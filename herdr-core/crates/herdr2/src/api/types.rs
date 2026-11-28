@@ -669,6 +669,39 @@ pub struct ApproveResult {
     pub outcome: String,
 }
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+pub struct AnswerParams {
+    /// The agent: `a7`, a name, or `machine/a7`.
+    #[arg(default_value = "", hide_default_value = true)]
+    pub agent: String,
+    /// Plain-text answer (option number, option label, or custom free-form reply).
+    #[arg(long, short = 'a', value_name = "TEXT", conflicts_with_all = ["content_json", "cancel"])]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Structured JSON object mapping question field IDs to selected/custom values.
+    #[arg(long = "content", value_name = "JSON", conflicts_with_all = ["answer", "cancel"])]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub content_json: Option<String>,
+    /// Structured JSON object mapping question field IDs to selected/custom values.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Value>,
+    /// Cancel / dismiss the pending question prompt without answering.
+    #[arg(long)]
+    #[serde(default)]
+    pub cancel: bool,
+    #[arg(skip)]
+    pub caller: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AnswerResult {
+    pub agent: String,
+    pub request_id: String,
+    pub outcome: String,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigParams {
     /// The agent: `a7`, a name, or `machine/a7`.

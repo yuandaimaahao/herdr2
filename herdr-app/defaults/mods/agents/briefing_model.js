@@ -155,7 +155,7 @@ export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false 
     }
   }
 
-  const permTitle = String(rec?.pending_permission?.title ?? "").trim();
+  const permTitle = String(rec?.pending_permission?.title ?? rec?.pending_question?.title ?? "").trim();
   if (permTitle) return permTitle;
 
   const micro = String(
@@ -232,6 +232,7 @@ function formatClockElapsed(ms) {
 export function buildHoverTooltip(agent, rec, { isZh = false, now = Date.now(), since = 0, elapsedMs = null, displayLabel = "" } = {}) {
   const tr = (en, zh) => (isZh ? zh : en);
   const statusMap = {
+    starting: tr("Starting…", "启动中…"),
     working: tr("Working", "运行中"),
     blocked: tr("Needs you", "待确认"),
     done: tr("Done", "已完成"),
@@ -262,8 +263,9 @@ export function buildHoverTooltip(agent, rec, { isZh = false, now = Date.now(), 
   const line1 = headerParts.join(" · ");
 
   const permTitle = !manual && rec?.pending_permission?.title ? String(rec.pending_permission.title).trim() : "";
+  const qTitle = !manual && rec?.pending_question?.title ? String(rec.pending_question.title).trim() : "";
   const aiStatusSummary = !manual
-    ? String(agent?.status_reason ?? rec?.status_reason ?? agent?.ai_status_summary ?? rec?.ai_status_summary ?? "").trim()
+    ? String(qTitle || agent?.status_reason || rec?.status_reason || agent?.ai_status_summary || rec?.ai_status_summary || "").trim()
     : "";
   const micro = String(agent?.micro_summary ?? rec?.micro_summary ?? "").trim();
 
@@ -326,6 +328,139 @@ export function permissionClusterKey(perm) {
   return { kind, key: `${kind}:${stem}` };
 }
 
+function isStandaloneLineage(rec) {
+  const lk = String(rec?.lineage?.kind || "").toLowerCase().replace("_", "-");
+  return lk === "handoff" || lk === "fork";
+}
+
+function isPlainShellTerminal(rec) {
+  return Boolean(rec?.program?.shell && !rec?.acp && !rec?.program?.agent);
+}
+
+/**
+ * Collects deduplicated live agent entries with canonical sidebar-aligned statuses:
+ * - Excludes trashed, finished, and plain shell terminals.
+ * - Preserves `manual_status` precedence.
+ * - Normalizes nested non-pinned sub-agents' non-manual `"done"` to `"idle"` (matching `kidStatus`),
+ *   and `"starting"` to `"idle"`.
+ */
+export function collectLiveAgentStates({ agents = [], terminals = [] } = {}) {
+  const termByAddr = new Map();
+  const liveAddrs = new Set();
+  for (const t of terminals) {
+    if (!t?.address) continue;
+    termByAddr.set(t.address, t);
+    if (t.state === "live" && !t.labels?.["herdr.trashed"]) liveAddrs.add(t.address);
+  }
+  for (const a of agents) {
+    if (!a?.address) continue;
+    const rec = termByAddr.get(a.address);
+    if (rec?.labels?.["herdr.trashed"] || rec?.state === "finished") continue;
+    liveAddrs.add(a.address);
+  }
+
+  const out = [];
+  const seen = new Set();
+
+  const push = (addr, rawStatus, a, rec) => {
+    if (!addr || seen.has(addr)) return;
+    if (rec?.labels?.["herdr.trashed"] || rec?.state === "finished") return;
+    seen.add(addr);
+
+    const manualStatus = a?.manual_status || rec?.manual_status || null;
+    let status = manualStatus || rawStatus || "idle";
+    const hasLiveParent = Boolean(
+      rec?.parent && liveAddrs.has(rec.parent) && !isStandaloneLineage(rec),
+    );
+    const isNestedSubAgent = hasLiveParent && !a?.pinned;
+    if (!manualStatus) {
+      if (isNestedSubAgent && status === "done") status = "idle";
+      if (status === "starting") status = "idle";
+    }
+    out.push({ addr, status, manualStatus, agent: a, rec });
+  };
+
+  for (const a of agents) {
+    if (!a?.address) continue;
+    const rec = termByAddr.get(a.address) ?? null;
+    push(a.address, a.manual_status || a.status || rec?.manual_status || rec?.status || "idle", a, rec);
+  }
+  for (const rec of terminals) {
+    if (rec?.state !== "live" || !rec?.address) continue;
+    if (isPlainShellTerminal(rec)) continue;
+    const eff = rec.manual_status || rec.status;
+    if (!eff && !rec.acp && !rec.program?.agent) continue;
+    push(rec.address, eff || "idle", null, rec);
+  }
+
+  return out;
+}
+
+/**
+ * Computes live state for the sidebar Catch-up Briefing ("速览") trigger button so its
+ * badge count, visual tone, and away-return banner stay 1:1 in sync with all live agents
+ * (including nested sub-agents and manual overrides).
+ */
+export function summarizeBriefingButtonState({ agents = [], terminals = [], awayBanner = null } = {}) {
+  const entries = collectLiveAgentStates({ agents, terminals });
+  let blockedCount = 0;
+  let doneCount = 0;
+  let workingCount = 0;
+  let idleCount = 0;
+  const urgentAddrs = new Set();
+
+  for (const { addr, status } of entries) {
+    if (status === "blocked" || status === "error") {
+      blockedCount += 1;
+      urgentAddrs.add(addr);
+    } else if (status === "done") {
+      doneCount += 1;
+      urgentAddrs.add(addr);
+    } else if (status === "working") {
+      workingCount += 1;
+    } else {
+      idleCount += 1;
+    }
+  }
+
+  const urgentCount = blockedCount + doneCount;
+  let awayChangedCount = 0;
+  if (awayBanner && typeof awayBanner === "object") {
+    if (Array.isArray(awayBanner.changed_addresses)) {
+      const unique = new Set();
+      for (const addr of awayBanner.changed_addresses) {
+        if (typeof addr === "string" && urgentAddrs.has(addr)) unique.add(addr);
+      }
+      awayChangedCount = unique.size;
+    } else {
+      const raw = Number(awayBanner.changed_count ?? 0) || 0;
+      awayChangedCount = urgentCount > 0 ? Math.min(raw, urgentCount) : 0;
+    }
+  }
+
+  const tone =
+    blockedCount > 0
+      ? "blocked"
+      : doneCount > 0
+        ? "done"
+        : workingCount > 0
+          ? "working"
+          : "idle";
+
+  return {
+    blockedCount,
+    doneCount,
+    workingCount,
+    idleCount,
+    urgentCount,
+    awayChangedCount,
+    awayActive: awayChangedCount > 0,
+    badgeCount: urgentCount,
+    tone,
+    hot: tone === "blocked",
+  };
+}
+
 /**
  * Builds an instant 0ms local Catch-up Briefing snapshot from desktop `agents()` + `terminals()`
  * before Core's `h2 ai briefing --json` (which adds Drove DAG impact & AI executive headline) resolves.
@@ -338,10 +473,7 @@ export function buildLocalFallbackBriefing({
   now = Date.now(),
 } = {}) {
   const tr = (en, zh) => (isZh ? zh : en);
-  const termByAddr = new Map();
-  for (const t of terminals) {
-    if (t?.address) termByAddr.set(t.address, t);
-  }
+  const liveEntries = collectLiveAgentStates({ agents, terminals });
 
   const criticalBlockers = [];
   const pendingDecisions = [];
@@ -351,13 +483,8 @@ export function buildLocalFallbackBriefing({
   const permBuckets = new Map();
   const seen = new Set();
 
-  const processEntry = (addr, rawStatus, a, rec) => {
-    if (!addr || seen.has(addr)) return;
-    if (rec?.labels?.["herdr.trashed"] || rec?.state === "finished") return;
+  for (const { addr, status, manualStatus, agent: a, rec } of liveEntries) {
     seen.add(addr);
-
-    const manualStatus = a?.manual_status || rec?.manual_status || null;
-    const status = manualStatus || rawStatus || "idle";
     const machine = addr.includes("/") ? addr.split("/")[0] : null;
     const isAcp = Boolean(a?.acp ?? rec?.acp);
     const title = resolveSemanticLabel(a, rec, null, null);
@@ -369,6 +496,7 @@ export function buildLocalFallbackBriefing({
       ? String(a?.status_kind ?? rec?.status_kind ?? a?.ai_status_kind ?? rec?.ai_status_kind ?? "").trim()
       : "";
     const perm = rec?.pending_permission ?? null;
+    const pendingQ = rec?.pending_question ?? null;
     const spaceName = a?.space_name || rec?.labels?.where || null;
 
     if (status === "error" || (!manualStatus && status === "blocked" && aiKind === "error")) {
@@ -386,7 +514,7 @@ export function buildLocalFallbackBriefing({
         blockedDownstreamKeys: [],
         hasDiff: false,
       });
-      return;
+      continue;
     }
 
     if (status === "blocked") {
@@ -402,7 +530,7 @@ export function buildLocalFallbackBriefing({
           machine,
           spaceName,
           title,
-          summary: perm?.title || aiSummary || micro || tr("Waiting for your confirmation", "等待你的输入或确认"),
+          summary: perm?.title || pendingQ?.title || aiSummary || micro || tr("Waiting for your confirmation", "等待你的输入或确认"),
           status: "blocked",
           manualStatus,
           blockedDownstreamCount: 0,
@@ -412,7 +540,7 @@ export function buildLocalFallbackBriefing({
           hasDiff: false,
         });
       }
-      return;
+      continue;
     }
 
     if (status === "done") {
@@ -430,7 +558,7 @@ export function buildLocalFallbackBriefing({
         blockedDownstreamKeys: [],
         hasDiff: true,
       });
-      return;
+      continue;
     }
 
     if (status === "working") {
@@ -448,7 +576,7 @@ export function buildLocalFallbackBriefing({
         blockedDownstreamKeys: [],
         hasDiff: false,
       });
-      return;
+      continue;
     }
 
     idleItems.push({
@@ -465,17 +593,6 @@ export function buildLocalFallbackBriefing({
       blockedDownstreamKeys: [],
       hasDiff: false,
     });
-  };
-
-  for (const a of agents) {
-    const rec = termByAddr.get(a.address) ?? null;
-    processEntry(a.address, a.manual_status || a.status || rec?.manual_status || rec?.status || "idle", a, rec);
-  }
-  for (const rec of terminals) {
-    if (rec?.state !== "live") continue;
-    const eff = rec.manual_status || rec.status;
-    if (!eff && !rec.acp && !rec.program?.agent) continue;
-    processEntry(rec.address, eff || "idle", null, rec);
   }
 
   const permissionClusters = [];

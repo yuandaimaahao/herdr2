@@ -264,6 +264,15 @@ impl AdapterManager {
             return;
         }
 
+        // If a background pre-install is currently downloading a large archive and a working
+        // `_npx` cached binary already exists locally, let the launch proceed immediately via
+        // the cached binary instead of stalling on the download lock.
+        if self.live_state(spec.preset_id).installing
+            && resolve_in_npx_cache(spec.binary_name, env, pathext_override).is_some()
+        {
+            return;
+        }
+
         // Wait on the per-adapter lock so a launch racing with background startup pre-install
         // cleanly joins that install instead of spawning a duplicate download or premature npx.
         let lock = self.lock_for(spec.preset_id);

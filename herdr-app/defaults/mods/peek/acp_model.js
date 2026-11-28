@@ -238,9 +238,65 @@ export function splitMarkdownBlocks(markdown) {
 }
 
 /**
+ * Returns true when a tool call represents an interactive user-question tool
+ * (`ask_question`, `AskUserQuestion`, `request_user_input`, or `Asking "..."`).
+ */
+export function isQuestionTool(toolKind, title = "") {
+  const kind = String(toolKind ?? "").trim().toLowerCase();
+  const label = String(title ?? "").trim().toLowerCase();
+  if (
+    kind === "ask_question" ||
+    kind === "ask_user_question" ||
+    kind === "askuserquestion" ||
+    kind === "request_user_input" ||
+    kind === "ask_user" ||
+    kind === "prompt_user"
+  ) {
+    return true;
+  }
+  return (
+    /\b(ask_question|ask_user_question|askuserquestion|request_user_input|ask_user|prompt_user)\b/.test(label) ||
+    /^asking\s+["'“]/.test(label)
+  );
+}
+
+/**
+ * Formats a compact `Asking "<question>"...` label matching Image-1's question step style.
+ */
+export function formatAskingTitle(questionText, maxChars = 110) {
+  const clean = String(questionText ?? "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^["“]+|["”]+$/g, "");
+  if (!clean) return "Asking a question";
+  if (clean.length <= maxChars) return `Asking "${clean}"`;
+  return `Asking "${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}"...`;
+}
+
+function isGenericQuestionToolTitle(rawTitle) {
+  const low = String(rawTitle ?? "").trim().toLowerCase();
+  return (
+    !low ||
+    low === "ask_question" ||
+    low === "run ask_question" ||
+    low === "askuserquestion" ||
+    low === "run askuserquestion" ||
+    low === "ask_user_question" ||
+    low === "request_user_input" ||
+    low === "asking for your input" ||
+    low === "asking question" ||
+    low === "tool call"
+  );
+}
+
+/**
  * Picks an existing shipped SVG icon matching a tool call kind or title.
  */
 export function toolIconPath(toolKind, title = "") {
+  if (isQuestionTool(toolKind, title)) {
+    return "mods/peek/circle-help.svg";
+  }
   const kind = String(toolKind ?? "").toLowerCase();
   const label = String(title ?? "").toLowerCase();
   if (kind === "execute" || kind === "command" || /\b(bash|sh|exec|run|shell|shell_command|exec_command)\b/.test(label)) {
@@ -1034,6 +1090,9 @@ export function buildConversationItems(entries, fallbackText = "", agentWorking 
   let activeStderr = null;
   let currentSpeakerKey = null;
   const checkpointStatsByTurn = new Map();
+  const maxEntryTurn = list.reduce((m, e) => Math.max(m, Number(e?.turn) || 0), 0);
+  const hasPendingQuestion = Boolean(options?.hasPendingQuestion);
+  const pendingQuestionTitle = String(options?.questionTitle ?? "").trim();
 
   const normalizeCheckpointFiles = (rawFiles) => {
     const files = (Array.isArray(rawFiles) ? rawFiles : []).map((f) => ({
@@ -1181,8 +1240,44 @@ export function buildConversationItems(entries, fallbackText = "", agentWorking 
           });
         }
       } else if (kind === "tool_call") {
-        const status = entry.status || "completed";
-        const title = entry.title || entry.id || "Tool call";
+        const rawStatus = String(entry.status || "completed").toLowerCase();
+        const entryTurn = Number(entry.turn ?? 0);
+        const rawTitle = entry.title || entry.id || "Tool call";
+        const qTool = isQuestionTool(entry.tool_kind, rawTitle);
+        if (qTool && activeGroup && activeGroup.steps.length > 0) {
+          flushGroup();
+          activeGroup = {
+            kind: "activity_group",
+            id: `ag-${idx}`,
+            turn: entry.turn ?? 0,
+            showSpeakerHeader: speakerNeeded(entry.turn),
+            steps: [],
+            toolCount: 0,
+            thoughtCount: 0,
+            planCount: 0,
+            permissionCount: 0,
+            runningCount: 0,
+            failedCount: 0,
+            activeTitle: null,
+            latestPlan: null,
+            ts_ms: entry.ts_ms ?? 0,
+            defaultExpanded: false,
+          };
+        }
+        const title = qTool && isGenericQuestionToolTitle(rawTitle) && pendingQuestionTitle && entryTurn === maxEntryTurn
+          ? formatAskingTitle(pendingQuestionTitle)
+          : rawTitle;
+        const isLatestActiveTurn = Boolean(agentWorking) && entryTurn === maxEntryTurn;
+        const stepRunning = isRunningStatus(rawStatus) && isLatestActiveTurn && !(qTool && hasPendingQuestion);
+        const status = stepRunning
+          ? rawStatus
+          : rawStatus === "failed"
+            ? "failed"
+            : rawStatus === "cancelled"
+              ? "cancelled"
+              : (rawStatus === "waiting" || (qTool && hasPendingQuestion && entryTurn === maxEntryTurn))
+                ? "waiting"
+                : "completed";
         const info = summarizeToolTitle(title);
         const detail = entry.detail ? String(entry.detail) : null;
         const mayBeDiff = Boolean(
@@ -1197,7 +1292,7 @@ export function buildConversationItems(entries, fallbackText = "", agentWorking 
         );
         const parsedDetail = mayBeDiff ? parseToolDetail({ tool_kind: entry.tool_kind, title, detail }) : null;
         activeGroup.toolCount += 1;
-        if (isRunningStatus(status)) {
+        if (stepRunning) {
           activeGroup.runningCount += 1;
           activeGroup.activeTitle = info.summary;
         } else if (status === "failed") {
@@ -1217,11 +1312,17 @@ export function buildConversationItems(entries, fallbackText = "", agentWorking 
           diffStats: parsedDetail?.mode === "diff"
             ? { additions: parsedDetail.additions, deletions: parsedDetail.deletions }
             : null,
-          expandable: Boolean(info.multiline || (title && title.length > 120) || detail || attachments.length > 0),
-          tool_kind: entry.tool_kind || "other",
+          expandable: Boolean(info.multiline || (title && title.length > 120 && !qTool) || detail || attachments.length > 0),
+          tool_kind: qTool ? "ask_question" : (entry.tool_kind || "other"),
+          isQuestionTool: qTool,
           status,
           ts_ms: entry.ts_ms ?? 0,
         });
+        if (qTool) {
+          if (!activeGroup.ts_ms && entry.ts_ms) activeGroup.ts_ms = entry.ts_ms;
+          flushGroup();
+          return;
+        }
       } else if (kind === "plan") {
         const planItems = Array.isArray(entry.items) ? entry.items.filter(Boolean) : [];
         if (planItems.length > 0) {
@@ -2435,4 +2536,321 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
     argv: null,
     tabName: null,
   };
+}
+
+function parseChatOptionLine(rawLine) {
+  let s = String(rawLine ?? "").trim();
+  if (!s) return null;
+  s = s.replace(/^(?:[-*•❯›>]\s*)+/, "").trim();
+  s = s.replace(/^(?:\*\*|__|`)*/, "");
+  let m = s.match(/^\[(\d{1,2}|[A-Fa-f])\]\s*(.+)$/);
+  if (!m) {
+    m = s.match(/^(\d{1,2}|[A-Fa-f])[.):、：]\s*(.+)$/);
+  }
+  if (!m) return null;
+  const label = String(m[2] ?? "").replace(/\*\*$/g, "").trim();
+  if (!label) return null;
+  return { value: label, label, description: null };
+}
+
+function looksLikeQuestionPromptLine(rawLine) {
+  const clean = String(rawLine ?? "")
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^(?:[-*•>]\s*)+/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .trim();
+  if (!clean || clean.length < 3) return false;
+  if (/[?？][:：]?\s*$/.test(clean)) return true;
+  return /(?:请选择|请确认|请指定|偏好|方案|选项|choose|select|which|prefer|options?:)/i.test(clean);
+}
+
+/**
+ * Extracts structured question card items from chat-fallback assistant output
+ * (e.g. when an adapter printed `Question?\n- [1] Option A\n- [2] Option B` instead of `elicitation/create`).
+ */
+export function extractChatFallbackQuestion(entries, st = null) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length === 0 || st === "working" || st === "starting" || st === "ended") return null;
+  const maxTurn = list.reduce((m, e) => Math.max(m, Number(e?.turn) || 0), 0);
+  if (maxTurn <= 0) return null;
+
+  const turnEntries = list.filter((e) => Number(e?.turn) === maxTurn);
+  const hadQuestionTool = turnEntries.some(
+    (e) => e?.kind === "tool_call" && isQuestionTool(e.tool_kind, e.title),
+  );
+  if (!hadQuestionTool && st !== "blocked") return null;
+
+  // Do not re-prompt if a user message already exists in a newer turn or after the assistant text.
+  let lastAssistantIdx = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.kind === "assistant" && Number(list[i]?.turn) === maxTurn && String(list[i]?.text ?? "").trim()) {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  if (lastAssistantIdx < 0) return null;
+  for (let i = lastAssistantIdx + 1; i < list.length; i++) {
+    if (list[i]?.kind === "user") return null;
+  }
+
+  const assistantText = turnEntries
+    .filter((e) => e?.kind === "assistant")
+    .map((e) => String(e?.text ?? ""))
+    .join("\n\n")
+    .trim();
+  if (!assistantText) return null;
+
+  const lines = assistantText.replace(/\r\n/g, "\n").split("\n");
+  const questions = [];
+  let inFence = false;
+  let pendingPromptLines = [];
+  let currentQuestion = null;
+
+  const flushQuestion = () => {
+    if (currentQuestion && currentQuestion.options.length >= 2) {
+      questions.push(currentQuestion);
+    }
+    currentQuestion = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (!trimmed) {
+      if (currentQuestion && currentQuestion.options.length >= 2) {
+        flushQuestion();
+        pendingPromptLines = [];
+      }
+      continue;
+    }
+    const opt = parseChatOptionLine(trimmed);
+    if (opt) {
+      if (!currentQuestion) {
+        const promptCandidate = pendingPromptLines
+          .slice(-2)
+          .map((l) => l.replace(/^#{1,6}\s+/, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim())
+          .filter(Boolean);
+        const promptLine = promptCandidate[promptCandidate.length - 1] ?? "";
+        if (!looksLikeQuestionPromptLine(promptLine) && !hadQuestionTool) {
+          pendingPromptLines = [];
+          continue;
+        }
+        const multi = /多选|multi[- ]?select|select all that apply|可多选/i.test(promptLine);
+        currentQuestion = {
+          id: `chat_q_${questions.length + 1}`,
+          header: null,
+          question: promptLine || "Please choose an option:",
+          multi_select: multi,
+          required: false,
+          allow_custom: true,
+          custom_field_id: `chat_q_${questions.length + 1}_other`,
+          other_sentinel: null,
+          field_type: multi ? "array" : "string",
+          default_value: null,
+          options: [],
+        };
+      }
+      currentQuestion.options.push(opt);
+    } else {
+      if (currentQuestion) {
+        flushQuestion();
+        pendingPromptLines = [];
+      }
+      pendingPromptLines.push(trimmed);
+    }
+  }
+  flushQuestion();
+
+  if (questions.length === 0) return null;
+  return {
+    mode: "chat_fallback",
+    request_id: `chat-turn-${maxTurn}`,
+    session_id: "",
+    tool_call_id: null,
+    title: questions[0].question,
+    questions,
+  };
+}
+
+/**
+ * Normalizes a live `pending_question` record (or chat-fallback question block) for the Peek Question Card.
+ */
+export function normalizePendingQuestion(rawQuestion, entries = [], st = null) {
+  if (rawQuestion && typeof rawQuestion === "object" && Array.isArray(rawQuestion.questions) && rawQuestion.questions.length > 0) {
+    const questions = rawQuestion.questions
+      .filter((q) => q && typeof q === "object" && q.id)
+      .map((q) => ({
+        id: String(q.id),
+        header: q.header ? String(q.header).trim() : null,
+        question: String(q.question || q.header || q.id).trim(),
+        multi_select: Boolean(q.multi_select),
+        required: Boolean(q.required),
+        allow_custom: q.allow_custom !== undefined ? Boolean(q.allow_custom) : true,
+        custom_field_id: q.custom_field_id ? String(q.custom_field_id) : null,
+        other_sentinel: q.other_sentinel ? String(q.other_sentinel) : null,
+        field_type: String(q.field_type || (q.multi_select ? "array" : "string")),
+        default_value: q.default_value ?? null,
+        options: Array.isArray(q.options)
+          ? q.options
+              .filter((o) => o && typeof o === "object" && o.value !== undefined)
+              .map((o) => ({
+                value: String(o.value),
+                label: String(o.label ?? o.value),
+                description: o.description ? String(o.description).trim() : null,
+              }))
+          : [],
+      }));
+    if (questions.length > 0) {
+      return {
+        mode: "elicitation",
+        request_id: String(rawQuestion.request_id || "q-live"),
+        session_id: String(rawQuestion.session_id || ""),
+        tool_call_id: rawQuestion.tool_call_id ? String(rawQuestion.tool_call_id) : null,
+        title: String(rawQuestion.title || questions[0].question),
+        questions,
+      };
+    }
+  }
+  return extractChatFallbackQuestion(entries, st);
+}
+
+function isRecommendedOption(opt) {
+  const hay = `${opt?.label ?? ""} ${opt?.description ?? ""}`;
+  return /\(recommended\)|（推荐）|\brecommended\b|推荐/i.test(hay);
+}
+
+/**
+ * Builds initial selection draft state for a normalized `pending_question`,
+ * pre-selecting `default_value` or the `(Recommended)` / first option on single-select questions.
+ */
+export function createQuestionDraft(questionObj) {
+  const byId = {};
+  const list = Array.isArray(questionObj?.questions) ? questionObj.questions : [];
+  for (const q of list) {
+    let selected = [];
+    let customText = "";
+    if (q.default_value !== null && q.default_value !== undefined) {
+      if (Array.isArray(q.default_value)) {
+        selected = q.default_value.map(String);
+      } else if (typeof q.default_value === "boolean") {
+        selected = [q.default_value ? "true" : "false"];
+      } else if (q.options.length > 0) {
+        selected = [String(q.default_value)];
+      } else {
+        customText = String(q.default_value);
+      }
+    } else if (!q.multi_select && q.options.length > 0) {
+      const rec = q.options.find(isRecommendedOption) ?? q.options[0];
+      if (rec) selected = [rec.value];
+    }
+    byId[q.id] = { selected, customText };
+  }
+  return {
+    requestId: questionObj?.request_id ?? "",
+    stepIndex: 0,
+    answers: byId,
+  };
+}
+
+/**
+ * Returns true when a question item has at least one selected option or non-empty custom answer
+ * (or is optional with non-empty submission across the form).
+ */
+export function isQuestionItemAnswered(q, entryDraft) {
+  const custom = String(entryDraft?.customText ?? "").trim();
+  const sel = Array.isArray(entryDraft?.selected) ? entryDraft.selected.filter(Boolean) : [];
+  return sel.length > 0 || custom.length > 0;
+}
+
+/**
+ * Builds the submission payload (`{ mode: "elicitation", content }` or `{ mode: "chat_fallback", text }`)
+ * from the user's selections and custom write-ins, or `null` if required answers are missing.
+ */
+export function buildQuestionSubmission(questionObj, draft) {
+  if (!questionObj || !Array.isArray(questionObj.questions) || questionObj.questions.length === 0) {
+    return null;
+  }
+  const answers = draft?.answers ?? {};
+  let anyProvided = false;
+  for (const q of questionObj.questions) {
+    const answered = isQuestionItemAnswered(q, answers[q.id]);
+    if (answered) anyProvided = true;
+    if (q.required && !answered) return null;
+  }
+  if (!anyProvided) return null;
+
+  if (questionObj.mode === "chat_fallback") {
+    const lines = [];
+    for (const q of questionObj.questions) {
+      const d = answers[q.id] ?? {};
+      const custom = String(d.customText ?? "").trim();
+      const sel = Array.isArray(d.selected) ? d.selected.filter(Boolean) : [];
+      const chosen = !q.multi_select && custom
+        ? custom
+        : [...sel, ...(custom ? [custom] : [])].join("; ");
+      if (!chosen) continue;
+      if (questionObj.questions.length === 1) {
+        lines.push(chosen);
+      } else {
+        lines.push(`${q.question}\n→ ${chosen}`);
+      }
+    }
+    const text = lines.join("\n\n").trim();
+    return text ? { mode: "chat_fallback", text } : null;
+  }
+
+  const content = {};
+  for (const q of questionObj.questions) {
+    const d = answers[q.id] ?? {};
+    const custom = String(d.customText ?? "").trim();
+    const sel = Array.isArray(d.selected) ? d.selected.filter(Boolean) : [];
+
+    if (q.multi_select) {
+      if (sel.length > 0) {
+        content[q.id] = sel;
+      } else if (custom && q.other_sentinel) {
+        content[q.id] = [q.other_sentinel];
+      }
+      if (custom) {
+        if (q.custom_field_id) {
+          content[q.custom_field_id] = custom;
+        } else if (sel.length === 0) {
+          content[q.id] = [custom];
+        }
+      }
+      continue;
+    }
+
+    if (custom) {
+      if (q.custom_field_id) {
+        content[q.custom_field_id] = custom;
+        if (q.other_sentinel) {
+          content[q.id] = q.other_sentinel;
+        }
+      } else if (q.field_type === "integer" && /^-?\d+$/.test(custom)) {
+        content[q.id] = Number.parseInt(custom, 10);
+      } else if (q.field_type === "number" && Number.isFinite(Number(custom))) {
+        content[q.id] = Number(custom);
+      } else {
+        content[q.id] = custom;
+      }
+    } else if (sel.length > 0) {
+      const first = sel[0];
+      if (q.field_type === "boolean") {
+        content[q.id] = first === "true";
+      } else if (q.field_type === "integer" && /^-?\d+$/.test(first)) {
+        content[q.id] = Number.parseInt(first, 10);
+      } else if (q.field_type === "number" && Number.isFinite(Number(first))) {
+        content[q.id] = Number(first);
+      } else {
+        content[q.id] = first;
+      }
+    }
+  }
+  return { mode: "elicitation", content };
 }

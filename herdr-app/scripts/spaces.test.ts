@@ -545,3 +545,22 @@ test("the list reveals the active space again when a machine header shifts its p
   h.view.render();
   expect(h.view.scroll.calls).toEqual([1, 2]);
 });
+
+test("locked space with an open agent keeps its folder even when a terminal tab cds elsewhere", () => {
+  const place = new Function("View", `${source}; return place;`)(class {});
+  const lockedSpace = {
+    id: "sp-a",
+    folder: "/work/ProjA",
+    locked: true,
+    tabs: [{ id: "tb-sh", active: true }],
+  };
+  const unlockedSpace = {
+    id: "sp-free",
+    folder: "/work/ProjA",
+    locked: false,
+    tabs: [{ id: "tb-sh", active: true }],
+  };
+  const panes = [{ tab: "tb-sh", focused: true, cwd: "/work/ProjB" }];
+  expect(place(lockedSpace, panes)).toBe("/work/ProjA");
+  expect(place(unlockedSpace, panes)).toBe("/work/ProjB");
+});

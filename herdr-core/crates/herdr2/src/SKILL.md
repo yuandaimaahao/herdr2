@@ -90,9 +90,10 @@ Wait reasons:
 
 Resolve a `blocked` agent:
 ```sh
-h2 get worker                  # inspect pending_permission.{request_id, title, kind, options}
-h2 approve worker              # approve (or --option <option_id>)
-h2 deny worker                 # deny/cancel (or --option <option_id>)
+h2 get worker                  # inspect pending_permission or pending_question
+h2 approve worker              # approve permission (or --option <option_id>)
+h2 deny worker                 # deny/cancel permission (or --option <option_id>)
+h2 answer worker --answer "1"  # answer structured ACP question (or --content '{...}' / --cancel)
 ```
 
 ## CLI-first orchestration (no MCP required)

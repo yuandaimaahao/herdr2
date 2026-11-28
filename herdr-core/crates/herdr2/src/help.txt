@@ -23,6 +23,8 @@ Communicate & control
   inbox ls|edit|rm <a> ...    inspect, edit, or remove prompts queued in an ACP inbox
   approve <a> [--option ID]   approve a blocked ACP agent's pending permission request
   deny <a> [--option ID]      deny a blocked ACP agent's pending permission request
+  answer <a> [--answer T|--content J|--cancel]
+                              answer or cancel a blocked ACP agent's pending question prompt
   config <a> --id K (--value V|--bool B)
                               set live ACP model, reasoning effort, fast mode, or session mode
   interrupt <a|t>             send ACP `session/cancel` or PTY interrupt (Esc / Ctrl-C)

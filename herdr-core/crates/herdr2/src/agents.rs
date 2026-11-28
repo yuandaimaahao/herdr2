@@ -1,7 +1,7 @@
 //! Agent records: ids, names, labels, ACP configuration, lifecycle facts and retention.
 //! Pure state, no IO; the core persists `Registry` as JSON.
 
-use crate::permissions::{PermissionMode, PublicPermission};
+use crate::permissions::{PermissionMode, PublicPermission, PublicQuestion};
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,9 @@ pub struct Agent {
     /// Current pending approval request when `status.state == "blocked"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permission: Option<PublicPermission>,
+    /// Current pending structured question (`elicitation/create`) when `status.state == "blocked"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_question: Option<PublicQuestion>,
     /// Number of user messages queued behind the active ACP turn.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub inbox_len: usize,
@@ -351,6 +354,7 @@ impl Registry {
                 inject_mcp: new.inject_mcp,
                 permission_mode: new.permission_mode,
                 pending_permission: None,
+                pending_question: None,
                 inbox_len: 0,
                 inbox: Vec::new(),
                 paused_inbox: Vec::new(),
@@ -433,6 +437,7 @@ impl Registry {
                 a.paused_inbox.clear();
             }
             a.pending_permission = None;
+            a.pending_question = None;
             a.inbox_len = 0;
             a.exit_code = code;
             a.signal = signal;

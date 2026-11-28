@@ -281,3 +281,136 @@ fn acp_available_commands_update_populates_get_read_and_omits_from_list() {
     let entry = list["agents"].as_array().unwrap().iter().find(|a| a["address"] == agent).unwrap();
     assert!(entry.get("available_commands").is_none(), "agent.list should omit available_commands: {entry}");
 }
+
+#[test]
+fn starting_interrupt_and_unused_recycle_bin_parking_release_locks_and_recover_in_place() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let mut conn = s.connect();
+
+    // 1) Hung ACP handshake (`starting`) is aborted immediately by `agent.interrupt`,
+    //    keeping the agent live and parked (`idle`) rather than timing out into `spawn_failed`.
+    let hung = conn.call(
+        10,
+        "agent.run",
+        serde_json::json!({
+            "argv": ["python3", "-c", "import time; time.sleep(120)"],
+            "keep": true,
+            "async_start": true,
+        }),
+    );
+    let hung_addr = hung["result"]["address"].as_str().unwrap().to_owned();
+    assert_eq!(hung["result"]["status"]["state"], "starting", "{hung}");
+
+    let t0 = std::time::Instant::now();
+    let intr = conn.call(
+        11,
+        "agent.interrupt",
+        serde_json::json!({
+            "agent": hung_addr,
+            "timeout": 5.0,
+        }),
+    );
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "interrupt took {:?}: {intr}", t0.elapsed());
+    assert_eq!(intr["result"]["outcome"], "stopped", "{intr}");
+    let after_intr = get(&s, &hung_addr);
+    assert_eq!(after_intr["state"], "live", "interrupted starting agent must stay live: {after_intr}");
+    assert_eq!(after_intr["status"]["state"], "idle", "{after_intr}");
+    assert_eq!(after_intr["reason"], "parked", "{after_intr}");
+
+    // 2) Moving an unused ACP agent (`turn == 0`) to Recycle Bin (`herdr.trashed`) parks its OS
+    //    process immediately (releasing any single-instance lock) while preserving its address for restore.
+    let lock_path = s.root.join("single_instance_acp.pid");
+    let wrapper_path = s.root.join("exclusive_fake_acp.py");
+    let fake_parts: Vec<String> = fake_acp_spec().split_whitespace().map(str::to_owned).collect();
+    let wrapper_py = format!(
+        r#"import os, sys, time
+lock = {lock:?}
+if os.path.exists(lock):
+    try:
+        old_pid = int(open(lock).read().strip())
+        os.kill(old_pid, 0)
+        # Another instance is still alive — simulate single-instance MCP/adapter hang!
+        time.sleep(120)
+        sys.exit(1)
+    except (ValueError, ProcessLookupError, OSError):
+        pass
+with open(lock, "w") as f:
+    f.write(str(os.getpid()))
+argv = {fake_parts:?}
+os.execvp(argv[0], argv)
+"#,
+        lock = lock_path.display().to_string(),
+        fake_parts = fake_parts,
+    );
+    std::fs::write(&wrapper_path, wrapper_py).unwrap();
+
+    let run1 = conn.call(
+        12,
+        "agent.run",
+        serde_json::json!({
+            "argv": ["python3", wrapper_path.display().to_string()],
+            "keep": true,
+            "async_start": true,
+        }),
+    );
+    let a1 = run1["result"]["address"].as_str().unwrap().to_owned();
+    wait_until("a1 becomes idle", || get(&s, &a1)["status"]["state"] == "idle");
+    let pid1 = get(&s, &a1)["pid"].as_u64().expect("a1 live pid");
+
+    // Trash unused `a1` just as `herdr-app` does (`agent.label` + `agent.keep(false)`).
+    let lbl = conn.call(
+        13,
+        "agent.label",
+        serde_json::json!({
+            "agent": a1,
+            "labels": { "herdr.trashed": "1700000000000", "herdr.parked": "1" },
+        }),
+    );
+    assert!(lbl.get("error").is_none(), "{lbl}");
+    let kp = conn.call(14, "agent.keep", serde_json::json!({ "agent": a1, "keep": false }));
+    assert!(kp.get("error").is_none(), "{kp}");
+
+    wait_until("trashed unused a1 parks process", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked"
+    });
+
+    // Wait briefly for OS process pid1 to exit so lock check sees it gone.
+    #[cfg(unix)]
+    wait_until("pid1 exited", || unsafe { libc::kill(pid1 as i32, 0) != 0 });
+
+    // Opening a new ACP agent `a2` with the same exclusive lock succeeds immediately instead of hanging!
+    let run2 = conn.call(
+        15,
+        "agent.run",
+        serde_json::json!({
+            "argv": ["python3", wrapper_path.display().to_string()],
+            "keep": true,
+            "async_start": true,
+        }),
+    );
+    let a2 = run2["result"]["address"].as_str().unwrap().to_owned();
+    wait_until("new agent a2 starts without lock conflict", || get(&s, &a2)["status"]["state"] == "idle");
+    s.json(&["kill", &a2]);
+
+    // Restoring `a1` from Recycle Bin wakes `a1` in place under the same address and runs turns cleanly.
+    let unlbl = conn.call(
+        16,
+        "agent.label",
+        serde_json::json!({
+            "agent": a1,
+            "labels": { "herdr.trashed": "", "herdr.parked": "" },
+        }),
+    );
+    assert!(unlbl.get("error").is_none(), "{unlbl}");
+    let rekeep = conn.call(17, "agent.keep", serde_json::json!({ "agent": a1, "keep": true }));
+    assert!(rekeep.get("error").is_none(), "{rekeep}");
+
+    wait_until("restored a1 reconnects with a live pid", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["status"]["state"] == "idle" && g["pid"].as_u64().is_some()
+    });
+    s.json(&["send", "--wait", &a1, "PING"]);
+    assert!(text(&s, &a1).contains("echo: PING"), "restored a1 must answer prompts");
+}

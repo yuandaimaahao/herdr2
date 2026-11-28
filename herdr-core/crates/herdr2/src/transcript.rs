@@ -529,6 +529,30 @@ impl Transcript {
         &self.entries
     }
 
+    /// Marks any dangling (`pending`, `in_progress`, or `waiting`) tool calls in `turn_num` as `final_status`,
+    /// returning the updated `Entry::ToolCall` records so callers can append to disk and broadcast live updates.
+    pub fn settle_turn_tool_calls(&mut self, turn_num: u64, final_status: &str, ts_ms: u64) -> Vec<Entry> {
+        let mut updated = Vec::new();
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::ToolCall { turn, id, status, ts_ms: entry_ts, .. } = entry
+                && *turn == turn_num
+                && matches!(status.to_ascii_lowercase().as_str(), "pending" | "in_progress" | "waiting")
+            {
+                if id.is_empty() {
+                    let generated = format!("tc-{turn_num}-{idx}");
+                    self.bytes += generated.len();
+                    *id = generated;
+                }
+                self.bytes = self.bytes.saturating_sub(status.len());
+                *status = final_status.to_string();
+                *entry_ts = ts_ms;
+                self.bytes += status.len();
+                updated.push(entry.clone());
+            }
+        }
+        updated
+    }
+
     /// Rewinds transcript state to `to_turn`, returning the retracted `(to_turn + 1)` user prompt if present.
     pub fn rewind_to_turn(&mut self, path: &Path, to_turn: u64, restore_files: bool, ts_ms: u64) -> Option<String> {
         let restored_prompt = self.entries.iter().find_map(|entry| match entry {

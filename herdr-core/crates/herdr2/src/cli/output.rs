@@ -56,6 +56,10 @@ pub(super) fn detail(a: &Value) -> String {
     if let Some(perm) = a["pending_permission"]["title"].as_str().filter(|s| !s.is_empty()) {
         return format!("approve: {perm}");
     }
+    if let Some(q) = a["pending_question"]["title"].as_str().filter(|s| !s.is_empty()) {
+        let head: String = q.lines().next().unwrap_or_default().chars().take(52).collect();
+        return format!("question: {head}");
+    }
     if let Some(msg) = a["status"]["msg"].as_str().filter(|s| !s.is_empty()) {
         return msg.lines().next().unwrap_or_default().chars().take(60).collect();
     }
@@ -82,6 +86,7 @@ pub(super) fn short(a: &Value) -> Value {
         "turn",
         "inbox_len",
         "pending_permission",
+        "pending_question",
         "exit_code",
         "signal",
         "reason",

@@ -1383,22 +1383,29 @@ impl Vt {
         Some(LinkHit { target, spans })
     }
 
-    /// Up to `limit` bottommost rows of the active viewport (preserving empty
-    /// rows and leading indentation) along with the cursor's index within the
-    /// returned slice if it lies inside that range.
+    /// Up to `limit` active viewport rows ending at the bottommost non-empty
+    /// row (or nearby cursor row), preserving intermediate empty rows and
+    /// leading indentation, along with the cursor's index within the returned
+    /// slice.
+    ///
+    /// Anchoring the window to the actual bottommost content row instead of
+    /// blindly slicing `self.rows - limit .. self.rows` ensures inline CLI
+    /// agents (such as Antigravity CLI, Claude Code, or Codex) whose prompt box
+    /// sits near the top of a tall viewport (`self.rows > limit` with blank
+    /// rows below) are still captured in full when recalling history with Up.
     pub fn active_prompt_rows(&self, limit: usize) -> (Vec<PromptRow>, Option<usize>) {
         if limit == 0 || self.rows == 0 || self.cols == 0 {
             return (Vec::new(), None);
         }
         let total = usize::from(self.rows);
-        let start = total.saturating_sub(limit);
         let mut cursor_y = 0u16;
         unsafe {
             ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut cursor_y as *mut _ as *mut c_void);
         }
-        let cursor_idx = usize::from(cursor_y).checked_sub(start).filter(|&i| i < total - start);
-        let mut out = Vec::with_capacity(total - start);
-        for y in start..total {
+        let cursor_row_abs = usize::from(cursor_y);
+        let mut out = Vec::with_capacity(total);
+        let mut last_non_empty = None;
+        for y in 0..total {
             let Some(mut r) = self.grid_ref(GHOSTTY_POINT_TAG_ACTIVE, 0, y as u32) else {
                 out.push(PromptRow { text: String::new(), dim: Vec::new(), inverse: Vec::new() });
                 continue;
@@ -1445,7 +1452,26 @@ impl Vt {
             text.truncate(trimmed.len());
             dim.truncate(keep_chars);
             inverse.truncate(keep_chars);
+            if !text.trim().is_empty() {
+                last_non_empty = Some(y);
+            }
             out.push(PromptRow { text, dim, inverse });
+        }
+        let Some(last) = last_non_empty else {
+            return (Vec::new(), None);
+        };
+        let content_end = if cursor_row_abs < total && cursor_row_abs <= last + 2 {
+            last.max(cursor_row_abs) + 1
+        } else {
+            last + 1
+        };
+        let start = content_end.saturating_sub(limit);
+        let cursor_idx = cursor_row_abs
+            .checked_sub(start)
+            .filter(|&i| i < content_end - start);
+        out.truncate(content_end);
+        if start > 0 {
+            out.drain(0..start);
         }
         (out, cursor_idx)
     }

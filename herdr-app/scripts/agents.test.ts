@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots } from "../defaults/mods/agents/briefing_model.js";
+import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState } from "../defaults/mods/agents/briefing_model.js";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
@@ -15,6 +15,7 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildHoverTooltip,
     buildLocalFallbackBriefing,
     mergeBriefingSnapshots,
+    summarizeBriefingButtonState,
     checking: () => true,
     ...globals,
   };
@@ -131,6 +132,15 @@ function element() {
 }
 function textOf(node: any): string {
   return typeof node === "string" ? node : (node?.children ?? []).map(textOf).join(" ");
+}
+function findById(node: any, id: string): any {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const hit = findById(child, id);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 test("a failed agent check keeps cached launchable agents and shows an error instead of missing agents", async () => {
@@ -1444,4 +1454,217 @@ test("single-machine local setup omits device headers while priority mode tags d
   const prioRoot = multiPriority.agents.render({}).node;
   expect(textOf(findById(prioRoot, "dev-tag-t1"))).toContain("本机");
   expect(textOf(findById(prioRoot, "dev-tag-wsl/a1"))).toContain("wsl");
+});
+
+test("briefing button state stays 1:1 synced with live agents, sub-agents, manual overrides, and reconciled away banners", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const zsh = { key: "zsh", name: "zsh", shell: true, agent: false };
+
+  // 1) Stale away banner clears automatically when all agents are idle/working (no stuck amber badge).
+  const cleared = summarizeBriefingButtonState({
+    agents: [
+      { address: "t1", status: "working", program: claude },
+      { address: "t2", status: "idle", program: claude },
+    ],
+    terminals: [
+      { address: "t1", state: "live", status: "working", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "done", program: claude, labels: {} }, // seen in model -> idle in agents()
+      { address: "t3", state: "live", status: "done", program: zsh, labels: {} }, // returned to shell -> ignored
+    ],
+    awayBanner: { away_minutes: 10, changed_count: 3, changed_addresses: ["t1", "t2", "t3"] },
+  });
+  expect(cleared.badgeCount).toBe(0);
+  expect(cleared.awayActive).toBe(false);
+  expect(cleared.awayChangedCount).toBe(0);
+  expect(cleared.tone).toBe("working");
+  expect(cleared.workingCount).toBe(1);
+
+  // 2) Done-only agents (even with an away banner) show `done` tone (not false `blocked` tone), and count shrinks as handled.
+  const doneOnly = summarizeBriefingButtonState({
+    agents: [
+      { address: "t1", status: "done", program: claude },
+      { address: "t2", status: "idle", program: claude },
+    ],
+    terminals: [
+      { address: "t1", state: "live", status: "done", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "idle", program: claude, labels: {} },
+    ],
+    awayBanner: { away_minutes: 8, changed_count: 2, changed_addresses: ["t1", "t2"] },
+  });
+  expect(doneOnly.tone).toBe("done");
+  expect(doneOnly.hot).toBe(false);
+  expect(doneOnly.badgeCount).toBe(1);
+  expect(doneOnly.awayActive).toBe(true);
+  expect(doneOnly.awayChangedCount).toBe(1);
+
+  // 3) Nested blocked/error sub-agents are counted individually (matching briefing dialog), while non-manual sub-agent `done` stays `idle`.
+  const withSubs = summarizeBriefingButtonState({
+    agents: [
+      { address: "a1", acp: true, status: "blocked", program: claude },
+    ],
+    terminals: [
+      { address: "a1", acp: true, state: "live", status: "blocked", program: claude, labels: {} },
+      { address: "a1-s1", acp: true, parent: "a1", state: "live", status: "blocked", program: claude, labels: {} },
+      { address: "a1-s2", acp: true, parent: "a1", state: "live", status: "error", program: claude, labels: {} },
+      { address: "a1-s3", acp: true, parent: "a1", state: "live", status: "done", program: claude, labels: {} },
+    ],
+  });
+  const localSnap = buildLocalFallbackBriefing({
+    agents: [{ address: "a1", acp: true, status: "blocked", program: claude }],
+    terminals: [
+      { address: "a1", acp: true, state: "live", status: "blocked", program: claude, labels: {} },
+      { address: "a1-s1", acp: true, parent: "a1", state: "live", status: "blocked", program: claude, labels: {} },
+      { address: "a1-s2", acp: true, parent: "a1", state: "live", status: "error", program: claude, labels: {} },
+      { address: "a1-s3", acp: true, parent: "a1", state: "live", status: "done", program: claude, labels: {} },
+    ],
+  });
+  expect(withSubs.tone).toBe("blocked");
+  expect(withSubs.blockedCount).toBe(3);
+  expect(withSubs.doneCount).toBe(0);
+  expect(withSubs.badgeCount).toBe(localSnap.counts.critical + localSnap.counts.needsYou + localSnap.counts.readyReview);
+
+  // 4) Sidebar renders ag-briefing dynamically in sync as agent statuses transition.
+  const element = (kind = "div") => {
+    const node: any = { kind, id: null, textColor: null, bg: null, tooltip: null, children: [] };
+    const proxy: any = new Proxy(
+      {},
+      {
+        get(_t, prop) {
+          if (prop === "node") return node;
+          if (prop === "id") return (v: string) => { node.id = v; return proxy; };
+          if (prop === "text_color") return (v: string) => { node.textColor = v; return proxy; };
+          if (prop === "bg") return (v: string) => { node.bg = v; return proxy; };
+          if (prop === "tooltip") return (v: string) => { node.tooltip = v; return proxy; };
+          if (prop === "when") return (cond: boolean, fn: (p: any) => any) => (cond ? fn(proxy) : proxy);
+          if (prop === "child") return (c: any) => { if (c != null) node.children.push(c?.node ?? c); return proxy; };
+          if (prop === "children") return (cs: any[]) => { for (const c of cs ?? []) if (c != null) node.children.push(c?.node ?? c); return proxy; };
+          return () => proxy;
+        },
+      },
+    );
+    return proxy;
+  };
+  const findById = (n: any, id: string): any => {
+    if (!n || typeof n !== "object") return null;
+    if (n.id === id) return n;
+    for (const c of n.children ?? []) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const textOf = (n: any): string => {
+    if (typeof n === "string") return n;
+    if (!n || typeof n !== "object") return "";
+    return (n.children ?? []).map(textOf).join(" ");
+  };
+
+  let curAgents: any[] = [
+    { address: "t1", pane: "p1", tab: "tb1", space: "s1", space_name: "API", program: claude, title: "A", status: "blocked", seq: 1 },
+    { address: "t2", pane: "p2", tab: "tb2", space: "s1", space_name: "API", program: claude, title: "B", status: "done", seq: 2 },
+  ];
+  let curTerms: any[] = [
+    { address: "t1", state: "live", status: "blocked", program: claude, labels: {} },
+    { address: "t2", state: "live", status: "done", program: claude, labels: {} },
+  ];
+  let curAway: any = { away_minutes: 12, changed_count: 2, changed_addresses: ["t1", "t2"] };
+  const themeObj = { blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777777", muted: "#888888", foreground: "#ffffff" };
+  const h = harness([], {
+    agents: () => curAgents,
+    terminals: () => curTerms,
+    panes: () => [],
+    focused: () => null,
+    spaces: () => [{ id: "s1", name: "API", tabs: [] }],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: (k: string) => (k === "briefing.away" ? curAway : k === "agents.sort" ? "grouped" : null),
+    theme: () => themeObj,
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  // Blocked + Done -> amber tone, badge "2"
+  let btn = findById(h.agents.render({}).node, "ag-briefing");
+  expect(btn.textColor).toBe("#f59e0b");
+  expect(textOf(btn)).toContain("速览 2");
+
+  // Resolve blocked t1 -> only done t2 remains -> green tone, badge "1"
+  curAgents = [
+    { address: "t1", pane: "p1", tab: "tb1", space: "s1", space_name: "API", program: claude, title: "A", status: "working", seq: 1 },
+    { address: "t2", pane: "p2", tab: "tb2", space: "s1", space_name: "API", program: claude, title: "B", status: "done", seq: 2 },
+  ];
+  curTerms = [
+    { address: "t1", state: "live", status: "working", program: claude, labels: {} },
+    { address: "t2", state: "live", status: "done", program: claude, labels: {} },
+  ];
+  btn = findById(h.agents.render({}).node, "ag-briefing");
+  expect(btn.textColor).toBe("#22c55e");
+  expect(textOf(btn)).toContain("速览 1");
+
+  // View done t2 -> t1 working, t2 idle -> blue working tone, no badge count, stale away banner no longer keeps it stuck
+  curAgents = [
+    { address: "t1", pane: "p1", tab: "tb1", space: "s1", space_name: "API", program: claude, title: "A", status: "working", seq: 1 },
+    { address: "t2", pane: "p2", tab: "tb2", space: "s1", space_name: "API", program: claude, title: "B", status: "idle", seq: 2 },
+  ];
+  curTerms = [
+    { address: "t1", state: "live", status: "working", program: claude, labels: {} },
+    { address: "t2", state: "live", status: "idle", program: claude, labels: {} },
+  ];
+  btn = findById(h.agents.render({}).node, "ag-briefing");
+  expect(btn.textColor).toBe("#3b82f6");
+  expect(textOf(btn).trim()).toBe("速览");
+
+  // All idle -> dim tone, no badge
+  curAgents = [
+    { address: "t1", pane: "p1", tab: "tb1", space: "s1", space_name: "API", program: claude, title: "A", status: "idle", seq: 1 },
+    { address: "t2", pane: "p2", tab: "tb2", space: "s1", space_name: "API", program: claude, title: "B", status: "idle", seq: 2 },
+  ];
+  curTerms = [
+    { address: "t1", state: "live", status: "idle", program: claude, labels: {} },
+    { address: "t2", state: "live", status: "idle", program: claude, labels: {} },
+  ];
+  btn = findById(h.agents.render({}).node, "ag-briefing");
+  expect(btn.textColor).toBe("#777777");
+  expect(textOf(btn).trim()).toBe("速览");
+});
+
+test("grouped agents sidebar displays newly created space B and keeps agent C under space B even with a cross-space parent", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const h = harness([], {
+    agents: () => [
+      { address: "a1", pane: "p1", tab: "tb1", space: "sp-a", space_name: "ProjA", program: claude, title: "Task A", status: "idle", seq: 1 },
+      { address: "t2", pane: "p2", tab: "tb2", space: "sp-b", space_name: "ProjB", program: claude, title: "Task B", status: "working", seq: 2 },
+    ],
+    terminals: () => [
+      { address: "a1", state: "live", status: "idle", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "working", parent: "a1", program: claude, labels: {} },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "a1", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t2", program: claude },
+    ],
+    focused: () => ({ space: "sp-b", tab: "tb2", pane: "p2", terminal: "t2" }),
+    spaces: () => [
+      { id: "sp-a", name: "ProjA", folder: "/work/ProjA", locked: true, tabs: [{ id: "tb1", name: "1", named: false }] },
+      { id: "sp-b", name: "ProjB", folder: "/work/ProjB", locked: true, tabs: [{ id: "tb2", name: "1", named: false }] },
+    ],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: (k: string) => (k === "agents.sort" ? "grouped" : null),
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111" }),
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  const tree = h.agents.render({}).node;
+  const groupA = findById(tree, "sp-sp-a");
+  const groupB = findById(tree, "sp-sp-b");
+  const bodyB = findById(tree, "agent-group-body-sp-sp-b");
+  expect(groupA).toBeTruthy();
+  expect(groupB).toBeTruthy();
+  expect(textOf(groupA)).toContain("ProjA");
+  expect(textOf(groupB)).toContain("ProjB");
+  expect(findById(bodyB, "ag-t2")).toBeTruthy();
 });

@@ -491,15 +491,52 @@ enum CliScreenInput {
 
 fn is_horizontal_rule(s: &str) -> bool {
     let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Exclude multi-column table borders/separators (`┌──┬──┐`, `├──┼──┤`, `│ a │ b │`).
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '│' | '┃' | '║' | '┬' | '┴' | '┼' | '╦' | '╩' | '╬'))
+    {
+        return false;
+    }
     let mut rule_chars = 0usize;
+    let mut box_dashes = 0usize;
+    let mut other_non_ws = 0usize;
     for ch in trimmed.chars() {
-        if matches!(ch, '─' | '━' | '═' | '-' | '_') {
+        if matches!(ch, '─' | '━' | '═') {
             rule_chars += 1;
-        } else if !matches!(ch, ' ' | '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼') {
-            return false;
+            box_dashes += 1;
+        } else if matches!(ch, '-' | '_') {
+            rule_chars += 1;
+        } else if !ch.is_whitespace()
+            && !matches!(
+                ch,
+                '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '┏' | '┓' | '┗' | '┛' | '├' | '┤' | '┣' | '┫'
+            )
+        {
+            other_non_ws += 1;
         }
     }
-    rule_chars >= 6
+    if other_non_ws == 0 {
+        return rule_chars >= 6;
+    }
+    // Inline-titled box borders such as Claude Code's `─── History 3/3 ────────`
+    // on Up-Arrow recall or ZCode/OpenCode's `╭─ Yolo ────────────────╮`.
+    let first = trimmed.chars().next().unwrap_or(' ');
+    let last = trimmed.chars().next_back().unwrap_or(' ');
+    let valid_start = matches!(first, '─' | '━' | '═' | '╭' | '╰' | '┌' | '└' | '┏' | '┗' | '├' | '┣');
+    let valid_end = matches!(last, '─' | '━' | '═' | '╮' | '╯' | '┐' | '┘' | '┓' | '┛' | '┤' | '┫');
+    valid_start && valid_end && box_dashes >= 8 && other_non_ws <= 36 && box_dashes >= other_non_ws
+}
+
+fn has_vertical_box_sides(row: &vt::PromptRow) -> bool {
+    let trimmed = row.text.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else { return false };
+    let Some(last) = chars.next_back() else { return false };
+    matches!(first, '│' | '┃' | '║') && matches!(last, '│' | '┃' | '║')
 }
 
 fn strip_box_sides(row: &vt::PromptRow) -> vt::PromptRow {
@@ -509,7 +546,7 @@ fn strip_box_sides(row: &vt::PromptRow) -> vt::PromptRow {
     while start < n && chars[start] == ' ' {
         start += 1;
     }
-    if start < n && matches!(chars[start], '│' | '┃') {
+    if start < n && matches!(chars[start], '│' | '┃' | '║') {
         start += 1;
         if start < n && chars[start] == ' ' {
             start += 1;
@@ -518,7 +555,7 @@ fn strip_box_sides(row: &vt::PromptRow) -> vt::PromptRow {
         while end > start && chars[end - 1] == ' ' {
             end -= 1;
         }
-        if end > start && matches!(chars[end - 1], '│' | '┃') {
+        if end > start && matches!(chars[end - 1], '│' | '┃' | '║') {
             end -= 1;
         }
         while end > start && chars[end - 1] == ' ' {
@@ -560,6 +597,9 @@ fn is_placeholder_text(candidate: &str) -> bool {
         "ask opencode",
         "ask a question",
         "type your",
+        "type a prompt",
+        "type to queue",
+        "type something",
         "message ",
         "send a message",
         "what would you like",
@@ -570,9 +610,19 @@ fn is_placeholder_text(candidate: &str) -> bool {
         "implement {",
         "summarize recent",
         "find and fix a bug",
-        "请输入",
+        "请输入提示词",
+        "请输入问题",
+        "请输入内容",
+        "请输入…",
+        "请输入...",
+        "输入原始提示词",
+        "说点什么",
     ];
-    let lower = candidate.trim().to_ascii_lowercase();
+    let trimmed = candidate.trim();
+    if trimmed == "请输入" {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     PLACEHOLDERS.iter().any(|p| lower.starts_with(p))
 }
 
@@ -651,6 +701,10 @@ fn strip_continuation_gutter(text: &str, gutter: usize) -> String {
     text[skip..].trim_end().to_owned()
 }
 
+fn leading_space_cols(s: &str) -> usize {
+    s.chars().take_while(|&c| c == ' ' || c == '\u{a0}').count()
+}
+
 fn is_cli_footer_row(row: &vt::PromptRow) -> bool {
     let trimmed = row.text.trim();
     if trimmed.is_empty() {
@@ -659,8 +713,12 @@ fn is_cli_footer_row(row: &vt::PromptRow) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     const FOOTERS: &[&str] = &[
         "? for shortcuts",
+        "← agents",
+        "← for agents",
+        "f2 to view",
         "shift+tab",
         "context left",
+        "context:",
         "bypass permissions",
         "accept edits",
         "esc to interrupt",
@@ -668,14 +726,26 @@ fn is_cli_footer_row(row: &vt::PromptRow) -> bool {
         "ctrl+c",
         "ctrl+d",
         "ctrl+j",
+        "ctrl+g to edit",
         "auto-accept",
         "plan mode",
         "using 1 ",
         "using 2 ",
         "tokens",
         "effort:",
+        "agent: idle",
+        "agent: working",
+        "agent: authenticating",
+        "agent: blocked",
+        "cache hit:",
+        "% rem",
+        "thinking:",
+        "[no credentials]",
     ];
-    if FOOTERS.iter().any(|f| lower.contains(f)) {
+    if FOOTERS.iter().any(|f| lower.contains(f))
+        || (lower.contains("context ") && lower.contains("% used"))
+        || ((lower.starts_with("cwd:") || lower.starts_with("model:")) && lower.contains('|'))
+    {
         return true;
     }
     let chars: Vec<char> = row.text.chars().collect();
@@ -697,15 +767,44 @@ fn is_cli_footer_row(row: &vt::PromptRow) -> bool {
     false
 }
 
+fn is_box_inner_status_row(row: &vt::PromptRow) -> bool {
+    if is_cli_footer_row(row) {
+        return true;
+    }
+    let trimmed = row.text.trim();
+    if let Some((lhs, rhs)) = trimmed.rsplit_once('|')
+        && !lhs.trim().is_empty()
+    {
+        let effort = rhs.trim().to_ascii_lowercase();
+        if matches!(
+            effort.as_str(),
+            "low" | "medium" | "high" | "xhigh" | "max" | "minimal" | "auto" | "none" | "disabled" | "enabled" | "fast" | "think" | "thinking"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_assistant_output_row(trimmed: &str) -> bool {
     let Some(first) = trimmed.chars().next() else { return false };
     matches!(
         first,
         '⏺' | '●' | '✦' | '◆' | '◇' | '✻' | '✽' | '✶' | '✢' | '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏' | '✓' | '✔' | '✗' | '✘' | '⚠' | '└' | '├'
     ) || trimmed.starts_with("• ")
+        || trimmed.starts_with("○ Thought")
+        || trimmed.starts_with("▸ Thought")
+        || trimmed.starts_with("⎿")
+        || trimmed.starts_with("※ recap:")
 }
 
-fn collect_input_from_slice(rows: &[vt::PromptRow], prompt_idx: usize, end_idx: usize, stop_on_blank: bool) -> CliScreenInput {
+fn collect_input_from_slice(
+    rows: &[vt::PromptRow],
+    prompt_idx: usize,
+    end_idx: usize,
+    stop_on_blank: bool,
+    cursor_row: Option<usize>,
+) -> CliScreenInput {
     let first_row = strip_box_sides(&rows[prompt_idx]);
     let Some((content_start, gutter)) = match_prompt_prefix(&first_row.text) else {
         return CliScreenInput::Unknown;
@@ -714,18 +813,20 @@ fn collect_input_from_slice(rows: &[vt::PromptRow], prompt_idx: usize, end_idx: 
 
     let mut lines: Vec<String> = Vec::new();
     let mut has_continuation = false;
-    for row in &rows[prompt_idx + 1..end_idx] {
+    for (offset, row) in rows[prompt_idx + 1..end_idx].iter().enumerate() {
+        let abs_idx = prompt_idx + 1 + offset;
         let clean = strip_box_sides(row);
         let trimmed = clean.text.trim();
         if trimmed.is_empty() {
-            if stop_on_blank {
+            if stop_on_blank && cursor_row.is_none_or(|c| abs_idx > c) {
                 break;
             }
             lines.push(String::new());
             continue;
         }
+        let unindented_assistant = leading_space_cols(&clean.text) < gutter && is_assistant_output_row(trimmed);
         if is_horizontal_rule(trimmed)
-            || (stop_on_blank && (is_cli_footer_row(&clean) || is_assistant_output_row(trimmed) || match_prompt_prefix(&clean.text).is_some()))
+            || (stop_on_blank && (is_cli_footer_row(&clean) || unindented_assistant || match_prompt_prefix(&clean.text).is_some()))
         {
             break;
         }
@@ -757,14 +858,118 @@ fn collect_input_from_slice(rows: &[vt::PromptRow], prompt_idx: usize, end_idx: 
     }
 }
 
+fn collect_enclosed_box_input(rows: &[vt::PromptRow], top: usize, bot: usize, cursor_inside: bool) -> Option<CliScreenInput> {
+    let top_trim = rows[top].text.trim();
+    let bot_trim = rows[bot].text.trim();
+    let rounded_or_square_top = top_trim.starts_with(['╭', '┌', '┏']) && top_trim.ends_with(['╮', '┐', '┓']);
+    let rounded_or_square_bot = bot_trim.starts_with(['╰', '└', '┗']) && bot_trim.ends_with(['╯', '┘', '┛']);
+    if !rounded_or_square_top || !rounded_or_square_bot {
+        return None;
+    }
+    if !cursor_inside && top_trim.chars().count() < 24 {
+        return None;
+    }
+    for row in &rows[top + 1..bot] {
+        if !has_vertical_box_sides(row) {
+            return None;
+        }
+        let clean = strip_box_sides(row);
+        if clean.text.contains(['│', '┃', '║']) {
+            return None;
+        }
+        if !cursor_inside && leading_space_cols(&clean.text) == 0 && is_assistant_output_row(clean.text.trim()) {
+            return None;
+        }
+    }
+
+    let mut end = bot;
+    while end > top + 1 {
+        let clean = strip_box_sides(&rows[end - 1]);
+        if clean.text.trim().is_empty() || is_box_inner_status_row(&clean) {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    if end <= top + 1 {
+        return Some(CliScreenInput::Empty);
+    }
+
+    let first_clean = strip_box_sides(&rows[top + 1]);
+    let first_line = extract_prompt_line_content(&first_clean, 0);
+    if first_line.is_none() && end == top + 2 {
+        return Some(CliScreenInput::Empty);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(first) = first_line {
+        lines.push(first);
+    } else if !first_clean.text.trim().is_empty() {
+        return Some(CliScreenInput::Empty);
+    }
+    for row in &rows[top + 2..end] {
+        let clean = strip_box_sides(row);
+        lines.push(clean.text.trim_end().to_owned());
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let joined = lines.join("\n");
+    if joined.trim().is_empty() {
+        Some(CliScreenInput::Empty)
+    } else {
+        Some(CliScreenInput::Text(joined))
+    }
+}
+
+fn inspect_bordered_slice(rows: &[vt::PromptRow], top: usize, bot: usize, cursor_inside: bool) -> Option<CliScreenInput> {
+    if top + 1 >= bot {
+        return None;
+    }
+    if let Some(prompt_rel) = (top + 1..bot).find(|&i| {
+        let clean = strip_box_sides(&rows[i]);
+        match_prompt_prefix(&clean.text).is_some()
+    }) {
+        // Active input boxes place the prompt on the first non-empty row inside `top`.
+        let leading_clean = (top + 1..prompt_rel).all(|i| strip_box_sides(&rows[i]).text.trim().is_empty());
+        let has_unindented_assistant = !cursor_inside
+            && (prompt_rel + 1..bot).any(|i| {
+                let clean = strip_box_sides(&rows[i]);
+                let trimmed = clean.text.trim();
+                !trimmed.is_empty() && leading_space_cols(&clean.text) == 0 && is_assistant_output_row(trimmed)
+            });
+        if leading_clean && !has_unindented_assistant {
+            return Some(collect_input_from_slice(rows, prompt_rel, bot, false, None));
+        }
+    }
+    collect_enclosed_box_input(rows, top, bot, cursor_inside)
+}
+
 /// Inspects the active bottom CLI input area (bordered input box or borderless
 /// bottom prompt) without scanning upward into earlier submitted conversation turns.
-fn inspect_cli_input_box(rows: &[vt::PromptRow], _cursor_row: Option<usize>) -> CliScreenInput {
+fn inspect_cli_input_box(rows: &[vt::PromptRow], cursor_row: Option<usize>) -> CliScreenInput {
     let Some(last_non_empty) = rows.iter().rposition(|r| !r.text.trim().is_empty()) else {
         return CliScreenInput::Unknown;
     };
 
-    // Pass 1: Bordered input box (Claude Code `─── ... ───`, Gemini `╭─── ... ╰───`).
+    // Pass 0: Cursor-anchored bordered input box. When the live cursor sits inside
+    // a `(top_rule, bot_rule)` box (including Claude Code's `─── History N/M ───`
+    // on Up-Arrow recall, Antigravity's box above running tasks, or ZCode's `╭─...╮`),
+    // locate it directly regardless of how many status/completion rows sit below `bot_rule`.
+    if let Some(c) = cursor_row.filter(|&c| c < rows.len()) {
+        let top_floor = c.saturating_sub(64);
+        let bot_ceil = (c + 64).min(rows.len());
+        let top = (top_floor..c).rev().find(|&i| is_horizontal_rule(&rows[i].text));
+        let bot = (c + 1..bot_ceil).find(|&i| is_horizontal_rule(&rows[i].text));
+        if let (Some(top), Some(bot)) = (top, bot)
+            && let Some(res) = inspect_bordered_slice(rows, top, bot, true)
+        {
+            return res;
+        }
+    }
+
+    // Pass 1: Bordered input box from the bottom (Claude Code `─── ... ───`,
+    // Antigravity CLI with optional tasks box below, Gemini/dsh-tui/ZCode `╭─── ... ╰───`).
     let mut bot_rule = None;
     let mut non_empty_seen = 0usize;
     for idx in (0..=last_non_empty).rev() {
@@ -776,27 +981,35 @@ fn inspect_cli_input_box(rows: &[vt::PromptRow], _cursor_row: Option<usize>) -> 
             bot_rule = Some(idx);
             break;
         }
+        // Do not skip upward past a bare borderless prompt (`›`, `❯`, `>`) into old scrollback boxes.
+        if !has_vertical_box_sides(&rows[idx]) && match_prompt_prefix(&rows[idx].text).is_some() {
+            break;
+        }
         non_empty_seen += 1;
-        if non_empty_seen >= 6 {
+        if non_empty_seen >= 14 {
             break;
         }
     }
-    if let Some(bot) = bot_rule {
-        let search_start = bot.saturating_sub(32);
-        if let Some(top) = (search_start..bot).rev().find(|&i| is_horizontal_rule(&rows[i].text))
-            && top + 1 < bot
-        {
-            if let Some(prompt_rel) = (top + 1..bot).find(|&i| {
-                let clean = strip_box_sides(&rows[i]);
-                match_prompt_prefix(&clean.text).is_some()
-            }) {
-                return collect_input_from_slice(rows, prompt_rel, bot, false);
+    if let Some(mut bot) = bot_rule {
+        for _ in 0..3 {
+            let search_start = bot.saturating_sub(64);
+            let Some(top) = (search_start..bot).rev().find(|&i| is_horizontal_rule(&rows[i].text)) else {
+                break;
+            };
+            if let Some(res) = inspect_bordered_slice(rows, top, bot, false) {
+                return res;
             }
+            // Step across compact auxiliary panels below the input box (e.g. running tasks/timers).
+            if bot - top <= 14 {
+                bot = top;
+                continue;
+            }
+            break;
         }
     }
 
     // Pass 2: Borderless or top-rule-only bottom prompt (Codex CLI, Aider, etc.).
-    let scan_floor = last_non_empty.saturating_sub(24);
+    let scan_floor = last_non_empty.saturating_sub(40);
     let mut content_end = last_non_empty + 1;
     // Trim trailing footer/chrome lines at the very bottom.
     while content_end > scan_floor {
@@ -817,7 +1030,7 @@ fn inspect_cli_input_box(rows: &[vt::PromptRow], _cursor_row: Option<usize>) -> 
         if trimmed.is_empty() {
             continue;
         }
-        if is_horizontal_rule(trimmed) || is_assistant_output_row(trimmed) {
+        if is_horizontal_rule(trimmed) || (leading_space_cols(&clean.text) < 2 && is_assistant_output_row(trimmed)) {
             break;
         }
         if match_prompt_prefix(&clean.text).is_some() {
@@ -827,7 +1040,7 @@ fn inspect_cli_input_box(rows: &[vt::PromptRow], _cursor_row: Option<usize>) -> 
     }
 
     if let Some(p_idx) = prompt_idx {
-        return collect_input_from_slice(rows, p_idx, content_end, true);
+        return collect_input_from_slice(rows, p_idx, content_end, true, cursor_row);
     }
 
     CliScreenInput::Unknown
@@ -1524,7 +1737,7 @@ impl TerminalView {
         let mut submitted_prompt =
             submitted_non_empty.then(|| pre_draft.trim().to_owned()).filter(|s| !s.is_empty());
         if submitted && !submitted_non_empty {
-            let (rows, cursor_row) = self.grid.borrow().vt.active_prompt_rows(40);
+            let (rows, cursor_row) = self.grid.borrow().vt.active_prompt_rows(80);
             if let CliScreenInput::Text(screen_text) = inspect_cli_input_box(&rows, cursor_row) {
                 submitted_non_empty = true;
                 submitted_prompt = Some(screen_text);
@@ -1567,7 +1780,7 @@ impl TerminalView {
     /// Returns `None` whenever the live input box is visibly empty or shows only
     /// placeholder text (never reusing an earlier submitted prompt from scrollback).
     pub fn cli_input_draft(&self) -> Option<String> {
-        let (rows, cursor_row) = self.grid.borrow().vt.active_prompt_rows(40);
+        let (rows, cursor_row) = self.grid.borrow().vt.active_prompt_rows(80);
         match inspect_cli_input_box(&rows, cursor_row) {
             CliScreenInput::Empty => {
                 self.draft.borrow_mut().clear();
@@ -1582,6 +1795,7 @@ impl TerminalView {
                     if !compact_screen.is_empty()
                         && (compact_tracked == compact_screen
                             || (compact_tracked.len() > compact_screen.len()
+                                && compact_screen.chars().count() >= 24
                                 && compact_tracked.contains(&compact_screen)))
                     {
                         return Some(tracked_trimmed.to_owned());
@@ -1604,7 +1818,7 @@ impl TerminalView {
     pub fn replace_cli_input_in_place(&mut self, old_text: &str, new_text: &str, cx: &mut Context<Self>) -> Duration {
         let (steps, clear_delay_ms, total_wait) = {
             let mut g = self.grid.borrow_mut();
-            let (rows, cursor_row) = g.vt.active_prompt_rows(40);
+            let (rows, cursor_row) = g.vt.active_prompt_rows(80);
             let visual_lines = match inspect_cli_input_box(&rows, cursor_row) {
                 CliScreenInput::Text(s) => s.lines().count(),
                 _ => 1,
@@ -7063,6 +7277,204 @@ mod tests {
         vt.write(b"? for shortcuts");
         let (rows, cursor_row) = vt.active_prompt_rows(10);
         assert_eq!(super::inspect_cli_input_box(&rows, cursor_row), super::CliScreenInput::Empty);
+    }
+
+    #[test]
+    fn history_recalled_inputs_are_detected_across_cli_agents_and_tall_viewports() {
+        // 1. Tall viewport (`rows = 61`, e.g. Antigravity CLI inline prompt near top of pane with 48 blank rows below).
+        //    Pressing Up Arrow recalls input without populating `CliDraftTracker`; `active_prompt_rows(80)` must
+        //    anchor on actual content instead of slicing empty bottom rows `21..61`.
+        let mut agy_vt = Vt::new(120, 61);
+        agy_vt.write(
+            concat!(
+                "\r\n  Antigravity CLI 1.5.18\r\n  ~/Project/herdr2\r\n\r\n",
+                "\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[m\r\n",
+                "\x1b[94m>\x1b[m 用户反馈 acp agent 启动很慢\r\n",
+                "  请排查启动慢的原因并给出优化建议\r\n",
+                "\x1b[90m────────────────────────────────────────────────────────────────────────────────\x1b[m\r\n",
+                "Agent: idle | Model: Gemini 4 Carbon (High) | Project: herdr2 | (main)\r\n",
+                "Context: ░░░░░░░░░░ 0 (0.0%) | Cache hit: 0% | auto\r\n",
+                "5h: ▯▯▯▯▯▯▯▯▯▯ 98.7% rem | Reset: now | 7d: ▮▮▮▯▯▯▯▯▯▯ 86.5% rem",
+                "\x1b[4A\r\x1b[36C",
+            )
+            .as_bytes(),
+        );
+        let (agy_rows, agy_cursor) = agy_vt.active_prompt_rows(40);
+        assert_eq!(
+            super::inspect_cli_input_box(&agy_rows, agy_cursor),
+            super::CliScreenInput::Text(
+                "用户反馈 acp agent 启动很慢\n请排查启动慢的原因并给出优化建议".to_owned()
+            )
+        );
+
+        // 2. Claude Code Up-Arrow recall replaces top rule with `─── History 3/3 ───` and may have
+        //    multi-line custom statuslines (`ccstatusline`) below `bot_rule` plus Markdown `───` / `>` above.
+        let claude_history_rows = vec![
+            plain_row("❯ 更早之前的提问"),
+            plain_row("● 下面是结论："),
+            plain_row("────────────────────────────────────────────────────────"),
+            plain_row("> 这是一段 Markdown 引用，绝不能被误当成输入框"),
+            plain_row("ctrl+g to edit in VS Code"),
+            plain_row("─── History 3/3 ────────────────────────────────────────"),
+            plain_row("❯\u{a0}帮我排查按向上键恢复历史输入后"),
+            plain_row("  • 润色快捷键误报没有输入信息的问题"),
+            plain_row("────────────────────────────────────────────────────────"),
+            plain_row("  Model: GLM-5.3 · ZCode | Thinking: high | Ctx: 82.5k | ⎇ main"),
+            plain_row("  [No credentials] | [No credentials]"),
+            plain_row("  cwd: /home/dev/herdr2 | Total: 290.9 t/s"),
+            plain_row("  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents"),
+        ];
+        assert_eq!(
+            super::inspect_cli_input_box(&claude_history_rows, Some(7)),
+            super::CliScreenInput::Text(
+                "帮我排查按向上键恢复历史输入后\n• 润色快捷键误报没有输入信息的问题".to_owned()
+            )
+        );
+        // Even if the TUI parked the hidden hardware cursor on the bottom status row (`None` / row 12):
+        assert_eq!(
+            super::inspect_cli_input_box(&claude_history_rows, None),
+            super::CliScreenInput::Text(
+                "帮我排查按向上键恢复历史输入后\n• 润色快捷键误报没有输入信息的问题".to_owned()
+            )
+        );
+
+        // 3. Antigravity CLI with a stacked running-tasks bordered panel below the input box.
+        let agy_with_tasks = vec![
+            plain_row("────────────────────────────────────────────────────────"),
+            plain_row("> t17 t1p t1q 完成后："),
+            plain_row("  1. 版本号+1"),
+            plain_row("  2. 热更新部署到本机"),
+            plain_row("────────────────────────────────────────────────────────"),
+            plain_row("  ● [00:30:37] h2 wait t1q --no-timeout --json running"),
+            plain_row("  ● [00:30:32] h2 wait t1p --no-timeout --json running"),
+            plain_row("────────────────────────────────────────────────────────"),
+            plain_row("Agent: idle | 2 tasks | Model: Gemini 4 Hydrogen (High)"),
+            plain_row("Context: ███████░░░ 310.0K/1.0M (29.6%)"),
+            plain_row("5h: ▮▮▯▯▯▯▯▯▯▯ 93.3% rem | Reset: 8m"),
+        ];
+        assert_eq!(
+            super::inspect_cli_input_box(&agy_with_tasks, Some(3)),
+            super::CliScreenInput::Text("t17 t1p t1q 完成后：\n1. 版本号+1\n2. 热更新部署到本机".to_owned())
+        );
+        assert_eq!(
+            super::inspect_cli_input_box(&agy_with_tasks, None),
+            super::CliScreenInput::Text("t17 t1p t1q 完成后：\n1. 版本号+1\n2. 热更新部署到本机".to_owned())
+        );
+
+        // 4. ZCode / OpenCode 4-sided titled box (`╭─ Yolo ───╮` ... `╰───╯`) without `❯`/`>`:
+        //    placeholder returns Empty; recalled input returns Text without the inner model/effort bar.
+        let zcode_empty = vec![
+            plain_row("╭─ Yolo ──────────────────────────────────────────────────╮"),
+            plain_row("│ Type a prompt                                           │"),
+            plain_row("│ GLM-5.4 account:bigmodel-individual-coding-plan | low   │"),
+            plain_row("╰─────────────────────────────────────────────────────────╯"),
+        ];
+        assert_eq!(super::inspect_cli_input_box(&zcode_empty, Some(1)), super::CliScreenInput::Empty);
+
+        let zcode_recalled = vec![
+            plain_row("╭─ Yolo ──────────────────────────────────────────────────╮"),
+            plain_row("│ 重构鉴权中间件并补充异常分支测试                        │"),
+            plain_row("│ 保持旧版配置兼容                                        │"),
+            plain_row("│ GLM-5.4 account:bigmodel-individual-coding-plan | high  │"),
+            plain_row("╰─────────────────────────────────────────────────────────╯"),
+        ];
+        assert_eq!(
+            super::inspect_cli_input_box(&zcode_recalled, Some(2)),
+            super::CliScreenInput::Text("重构鉴权中间件并补充异常分支测试\n保持旧版配置兼容".to_owned())
+        );
+
+        // 5. dsh-tui rounded box with 6+ status/version lines below `╰───╯`.
+        let dsh_empty = vec![
+            plain_row("╭─────────────────────────────────────────────────────────╮"),
+            plain_row("│ ❯ 说点什么，或输入 / 看命令…                            │"),
+            plain_row("╰─────────────────────────────────────────────────────────╯"),
+            plain_row("  deepseek-flash  ·  Max"),
+            plain_row("  ● 正在启动 DSH…"),
+            plain_row("  /home/dev/temp                              dsh-tui v0.20.0"),
+            plain_row("                                      ▸ DSH · dsh-core v0.2.2"),
+            plain_row("                                     Claude · claude-code v2.1"),
+            plain_row("                                      Codex · codex-cli v0.171"),
+        ];
+        assert_eq!(super::inspect_cli_input_box(&dsh_empty, Some(1)), super::CliScreenInput::Empty);
+
+        // 6. Codex borderless prompt with `Context 0% used` + `⚠ 2 warnings`, indented bullets,
+        //    blank paragraph break above cursor, and an old diagram box in scrollback.
+        let codex_diagram_then_empty = vec![
+            plain_row("╭──────────────────────────────╮"),
+            plain_row("│ API Gateway                  │"),
+            plain_row("╰──────────────────────────────╯"),
+            plain_row("›"),
+            plain_row(""),
+            plain_row("  gpt-6.2-sol high · Context 0% used · Standard · main"),
+            plain_row("  ← agents · ? for shortcuts             ⚠ 2 warnings · f2 to view"),
+        ];
+        assert_eq!(
+            super::inspect_cli_input_box(&codex_diagram_then_empty, Some(3)),
+            super::CliScreenInput::Empty
+        );
+        assert_eq!(
+            super::inspect_cli_input_box(&codex_diagram_then_empty, None),
+            super::CliScreenInput::Empty
+        );
+
+        let codex_recalled_multiline = vec![
+            plain_row("• Previous reply finished."),
+            plain_row("› 用户反馈："),
+            plain_row(""),
+            plain_row("  • 第一条现象说明"),
+            plain_row("  • 第二条复现步骤"),
+            plain_row(""),
+            plain_row("  gpt-6.2-sol high · Context 12% used · Standard · main"),
+            plain_row("  ← agents · ? for shortcuts             ⚠ 2 warnings · f2 to view"),
+        ];
+        assert_eq!(
+            super::inspect_cli_input_box(&codex_recalled_multiline, Some(4)),
+            super::CliScreenInput::Text("用户反馈：\n\n• 第一条现象说明\n• 第二条复现步骤".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn cli_input_draft_recalls_up_arrow_history_when_draft_tracker_is_empty(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        // Tall 226x61 terminal (matching real desktop pane geometry) where `self.draft` is cleared
+        // on Enter and Up-Arrow (`\x1b[A` / `\x1b[57352u`) restores previous input purely via PTY output.
+        let term = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t_hist".into(), (226, 61), cx));
+        term.update(cx, |t, cx| {
+            // User originally typed and submitted a prompt -> `draft` is now empty.
+            t.send("用户反馈 acp agent 启动很慢".as_bytes());
+            t.send(b"\r");
+            assert_eq!(t.draft.borrow().text(), "");
+
+            // Inline CLI agent renders empty prompt near row 5 of the 61-row viewport.
+            let idle_screen = concat!(
+                "\x1b[2J\x1b[H",
+                "  Antigravity CLI\r\n\r\n",
+                "────────────────────────────────────────────────────────────────────────────────\r\n",
+                "> \r\n",
+                "────────────────────────────────────────────────────────────────────────────────\r\n",
+                "Agent: idle | Model: Gemini 4 Carbon (High)\r\n",
+                "Context: ░░░░░░░░░░ 0 (0.0%)",
+                "\x1b[3A\r\x1b[3C",
+            );
+            assert!(t.ingest([crate::hc::Stream::Data(idle_screen.as_bytes().to_vec())], cx));
+            assert_eq!(t.cli_input_draft(), None);
+
+            // User presses Up Arrow; CLI agent redraws recalled prompt in-place with `History 1/1` rule.
+            t.send(b"\x1b[A");
+            assert_eq!(t.draft.borrow().text(), "");
+            let recalled_screen = concat!(
+                "\x1b[2J\x1b[H",
+                "  Claude Code\r\n\r\n",
+                "─── History 1/1 ────────────────────────────────────────────────────────────────\r\n",
+                "❯\u{a0}用户反馈 acp agent 启动很慢\r\n",
+                "────────────────────────────────────────────────────────────────────────────────\r\n",
+                "  Model: GLM-5.3 · ZCode | Thinking: high\r\n",
+                "  cwd: /home/dev/herdr2 | Total: 120 t/s",
+                "\x1b[3A\r\x1b[30C",
+            );
+            assert!(t.ingest([crate::hc::Stream::Data(recalled_screen.as_bytes().to_vec())], cx));
+            assert_eq!(t.cli_input_draft().as_deref(), Some("用户反馈 acp agent 启动很慢"));
+        });
     }
 
     #[test]

@@ -285,6 +285,79 @@ def handle_prompt(rpc_id, params: dict) -> None:
         elif line == "EXEC_TOOL":
             out = request_permission("tc-exec", "Execute command", "execute")
             outputs.append(f"exec_tool={out.get('outcome')}:{out.get('optionId', '')}")
+        elif line == "ASK_QUESTION":
+            notify(
+                "session/update",
+                {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-ask-1",
+                        "title": "Run ask_question",
+                        "kind": "other",
+                        "status": "in_progress",
+                    },
+                },
+            )
+            res = call_client(
+                "elicitation/create",
+                {
+                    "mode": "form",
+                    "sessionId": session_id,
+                    "toolCallId": "tc-ask-1",
+                    "message": "The agent has a question.",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "q1": {
+                                "type": "string",
+                                "title": "请问安装 droid-agent 时是否需要包含 MCP 支持？",
+                                "enum": [
+                                    "安装 droid-agent[mcp] (含 MCP Server 支持，推荐)",
+                                    "仅安装基础版 droid-agent (不含 MCP)",
+                                ],
+                            },
+                            "q1_other": {
+                                "type": "string",
+                                "title": "Other",
+                                "description": "Optional free-form answer",
+                            },
+                        },
+                    },
+                },
+            )
+            outputs.append(
+                f"ask_question={res.get('action')}:{json.dumps(res.get('content', {}), ensure_ascii=False, sort_keys=True)}"
+            )
+        elif line == "ASK_QUESTION_DANGLING":
+            notify(
+                "session/update",
+                {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "Context involves routing proxy deployment."},
+                    },
+                },
+            )
+            notify(
+                "session/update",
+                {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-dangling-ask",
+                        "title": "Run ask_question",
+                        "kind": "other",
+                        "status": "in_progress",
+                    },
+                },
+            )
+            outputs.append(
+                "你想用这个域名主要实现哪些用途？\n"
+                "- [1] (Recommended) 远程穿透内网与控制\n"
+                "- [2] 个人主页与免费域名邮箱转发"
+            )
         elif line.startswith("MCP_CALL:"):
             _, rest = line.split(":", 1)
             tool_name, args_json = rest.split(":", 1)

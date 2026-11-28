@@ -6722,6 +6722,31 @@ globalThis.__gpui = (() => {
       }
       __scroll_to_item(handle, index);
     },
+    offset: () => {
+      const [x, y] = __scroll_offset(handle);
+      return { x, y };
+    },
+    max_offset: () => {
+      const [x, y] = __scroll_max_offset(handle);
+      return { x, y };
+    },
+    set_offset: (x, y) => {
+      const nx = Number(x);
+      const ny = Number(y);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+        throw new TypeError("set_offset(x, y) expects finite numbers");
+      }
+      __scroll_set_offset(handle, nx, ny);
+    },
+    scroll_by: (dx, dy) => {
+      const ndx = Number(dx);
+      const ndy = Number(dy);
+      if (!Number.isFinite(ndx) || !Number.isFinite(ndy)) {
+        throw new TypeError("scroll_by(dx, dy) expects finite numbers");
+      }
+      const [ox, oy] = __scroll_offset(handle);
+      __scroll_set_offset(handle, ox + ndx, oy + ndy);
+    },
     release: () => __scroll_release(handle),
   });
 

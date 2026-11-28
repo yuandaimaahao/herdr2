@@ -47,9 +47,11 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// Where a space is now: its active tab's focused terminal folder, else its first terminal's, else where it was made.
+// Where a space is now: its locked folder when an agent is open, else its active tab's focused
+// terminal folder, else its first terminal's, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 function place(s, ps) {
+  if (s.locked && s.folder) return s.folder;
   const activeTab = (s.tabs ?? []).find((c) => c.active)?.id;
   if (activeTab) {
     const active = ps.find((p) => p.tab === activeTab && p.focused && p.cwd)

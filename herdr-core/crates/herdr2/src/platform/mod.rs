@@ -409,9 +409,35 @@ pub(crate) fn suppress_windows_console_flash_env(env: &mut std::collections::BTr
     }
 }
 
+const PROGRAM_ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+static PROGRAM_ENV_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, std::collections::BTreeMap<String, String>)>>,
+> = std::sync::OnceLock::new();
+
 /// The core's environment as programs get it: never an ssh login's marks,
 /// and on Linux the login session as the user manager has it now.
+///
+/// Cached for a short TTL (5s) outside unit tests so bursts of ACP/Drove launches
+/// do not repeatedly spawn `busctl`, read the Windows registry, or scan PATH/NVM dirs.
 pub async fn program_env() -> std::collections::BTreeMap<String, String> {
+    if !cfg!(test) {
+        let cache = PROGRAM_ENV_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Some((at, ref env)) = *cache.lock().unwrap_or_else(|p| p.into_inner())
+            && at.elapsed() < PROGRAM_ENV_CACHE_TTL
+        {
+            return env.clone();
+        }
+    }
+    let env = compute_program_env().await;
+    if !cfg!(test) {
+        let cache = PROGRAM_ENV_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), env.clone()));
+    }
+    env
+}
+
+async fn compute_program_env() -> std::collections::BTreeMap<String, String> {
     #[allow(unused_mut)]
     let mut env: std::collections::BTreeMap<String, String> = utf8_vars().collect();
     #[cfg(target_os = "linux")]

@@ -1699,6 +1699,8 @@ pub struct AppWindow {
     live_order: Vec<String>,
     /// PTY addresses that have hosted a child PID different from their root shell PID.
     shell_child_seen: HashSet<String>,
+    /// Live CLI agent PTYs already routed for their observed cwd, cleared when returning to shell.
+    routed_cli_agents: HashMap<String, String>,
     /// Headless ACP agent currently shown inside the `terminal-peek` dialog overlay.
     peeked_agent: Option<String>,
     /// True when the right side-chat panel was auto-retracted because the focused agent has no side-chats.
@@ -1873,6 +1875,7 @@ impl AppWindow {
             ended_acp: HashMap::new(),
             live_order: Vec::new(),
             shell_child_seen: HashSet::new(),
+            routed_cli_agents: HashMap::new(),
             peeked_agent: None,
             side_panel_auto_hidden: false,
             rename_focus: RenameFocus::Tab,
@@ -3830,6 +3833,7 @@ impl AppWindow {
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
+        self.sync_locked_space_folders();
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -3837,8 +3841,17 @@ impl AppWindow {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                // The branch of the terminal the space shows first.
-                let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
+                // The branch of the terminal the space shows first; for a space locked by an
+                // open agent, prefer an agent pane so a plain shell cd'ing elsewhere doesn't drift it.
+                let first = if m.locked_space_folders.contains_key(&p.id) {
+                    p.tabs
+                        .iter()
+                        .flat_map(|c| c.root.panes())
+                        .filter_map(|n| n.any_terminal().map(str::to_owned))
+                        .find(|a| m.folder_info.contains_key(a) && (is_acp_addr(a) || self.is_agent_pty(a)))
+                } else {
+                    p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane))
+                };
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
                 model::space_json(m, p, i, branch.as_deref(), &home)
             })
@@ -3862,7 +3875,11 @@ impl AppWindow {
             {
                 continue;
             }
-            if pane_addrs.contains(addr) || has_pane_ancestor(addr, &self.live, &pane_addrs) || has_live_parent(addr, &self.live, &self.closing_terminals) {
+            if pane_addrs.contains(addr)
+                || (!self.is_cross_space_shell_launched_acp(addr, rec)
+                    && (has_pane_ancestor(addr, &self.live, &pane_addrs)
+                        || has_live_parent(addr, &self.live, &self.closing_terminals)))
+            {
                 continue;
             }
             let machine = addr.split_once('/').map(|(mc, _)| mc);
@@ -4100,7 +4117,7 @@ impl AppWindow {
                         continue;
                     }
                     let Some(status) = pane_status
-                        .or_else(|| has_live_child(addr, &self.live, &self.closing_terminals).then_some("idle"))
+                        .or_else(|| self.has_live_owned_child(addr).then_some("idle"))
                         .or_else(|| self.is_agent_pty(addr).then_some("idle"))
                     else {
                         continue;
@@ -4169,16 +4186,141 @@ impl AppWindow {
         })).collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
         self.sync_trashed_agents();
+        let away_changed = self.reconcile_briefing_away(&agents);
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         changed |= mods::publish_layout(&self.chrome);
-        if changed {
+        if away_changed {
+            self.refresh_mods(cx);
+        } else if changed {
             self.refresh_snapshot_mods(cx);
         }
         self.write_where(cx);
+    }
+
+    fn effective_away_status(&self, addr: &str, rec: &Value) -> Option<String> {
+        if is_trashed_record(rec)
+            || self.closing_terminals.contains_key(addr)
+            || rec.get("state").and_then(Value::as_str) != Some("live")
+        {
+            return None;
+        }
+        let is_acp = rec.get("acp").and_then(Value::as_bool) == Some(true) || is_acp_addr(addr);
+        let is_agent_prog = rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true);
+        let is_shell_prog = !is_acp
+            && !is_agent_prog
+            && rec.pointer("/program/shell").and_then(Value::as_bool) == Some(true);
+        if is_shell_prog {
+            return None;
+        }
+        let manual = self
+            .model
+            .agents
+            .get(addr)
+            .and_then(|a| a.manual_status.as_deref())
+            .or_else(|| rec.get("manual_status").and_then(Value::as_str))
+            .filter(|s| !s.is_empty());
+        let mut status = self
+            .model
+            .status(addr)
+            .or(manual)
+            .or_else(|| rec.get("status").and_then(Value::as_str))
+            .unwrap_or_default();
+        if status.is_empty() {
+            return None;
+        }
+        let is_standalone_lineage = rec
+            .pointer("/lineage/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| matches!(k.to_ascii_lowercase().replace('_', "-").as_str(), "handoff" | "fork"));
+        let is_pinned = rec
+            .pointer("/labels/herdr.pinned")
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.is_empty());
+        let has_live_parent = rec
+            .get("parent")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .is_some_and(|p| {
+                self.live.get(p).is_some_and(|pr| {
+                    pr.get("state").and_then(Value::as_str) == Some("live")
+                        && !is_trashed_record(pr)
+                        && !self.closing_terminals.contains_key(p)
+                })
+            });
+        if manual.is_none() && has_live_parent && !is_standalone_lineage && !is_pinned && status == "done" {
+            status = "idle";
+        }
+        Some(status.to_owned())
+    }
+
+    fn reconcile_briefing_away(&self, agents: &[Value]) -> bool {
+        let Some(away) = mods::shared("briefing.away") else {
+            return false;
+        };
+        let Some(obj) = away.as_object() else {
+            return false;
+        };
+        let mut urgent_addrs: HashSet<String> = HashSet::new();
+        for a in agents {
+            if let (Some(addr), Some(st)) = (
+                a.get("address").and_then(Value::as_str),
+                a.get("status").and_then(Value::as_str),
+            ) && matches!(st, "blocked" | "done" | "error")
+            {
+                urgent_addrs.insert(addr.to_owned());
+            }
+        }
+        for (addr, rec) in &self.live {
+            if let Some(st) = self.effective_away_status(addr, rec)
+                && matches!(st.as_str(), "blocked" | "done" | "error")
+            {
+                urgent_addrs.insert(addr.clone());
+            }
+        }
+        if let Some(arr) = obj.get("changed_addresses").and_then(Value::as_array) {
+            let mut remaining: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|addr| urgent_addrs.contains(*addr))
+                .map(str::to_owned)
+                .collect();
+            remaining.sort();
+            remaining.dedup();
+            if remaining.is_empty() {
+                mods::set_shared_ephemeral("briefing.away".into(), Value::Null);
+                return true;
+            }
+            let prev: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+            let cur_count = obj.get("changed_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if remaining.len() != prev.len()
+                || cur_count != remaining.len()
+                || remaining.iter().map(String::as_str).ne(prev.into_iter())
+            {
+                let mut next = obj.clone();
+                next.insert("changed_count".into(), json!(remaining.len()));
+                next.insert("changed_addresses".into(), json!(remaining));
+                mods::set_shared_ephemeral("briefing.away".into(), Value::Object(next));
+                return true;
+            }
+            return false;
+        }
+        let prev_count = obj.get("changed_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let next_count = prev_count.min(urgent_addrs.len());
+        if next_count == 0 {
+            mods::set_shared_ephemeral("briefing.away".into(), Value::Null);
+            return true;
+        }
+        if next_count != prev_count {
+            let mut next = obj.clone();
+            next.insert("changed_count".into(), json!(next_count));
+            mods::set_shared_ephemeral("briefing.away".into(), Value::Object(next));
+            return true;
+        }
+        false
     }
 
     /// Tells the core where each terminal lives, in words: the `where` label,
@@ -4519,6 +4661,11 @@ impl AppWindow {
         }
 
         // Tier 3: parent or lineage parent space.
+        // Exception: when a plain shell PTY spawns an ACP agent in a different directory outside
+        // the shell's space (e.g. user cd'd to path B and started an agent), do not pin the new
+        // agent to the shell's space A — let folder resolution place it in space B instead.
+        let rec_cwd = self.agent_live_cwd(addr, rec);
+        let rec_top = self.model.folder_info.get(addr).map(|f| f.top.as_str()).filter(|s| !s.is_empty());
         for parent_ptr in ["/parent", "/lineage/parent"] {
             if let Some(parent_local) = rec.pointer(parent_ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 let parent_addr = if parent_local.contains('/') {
@@ -4526,9 +4673,17 @@ impl AppWindow {
                 } else {
                     crate::mirror::qualify(parent_local, machine)
                 };
-                if let Some(sp) = self.model.any_pane_of(&parent_addr).and_then(|p| self.model.space_of(&p))
+                if let Some(parent_pane) = self.model.any_pane_of(&parent_addr)
+                    && let Some(sp) = self.model.space_of(&parent_pane)
                     && sp.machine.as_deref() == machine
                 {
+                    if parent_ptr == "/parent"
+                        && self.is_plain_shell_pty(&parent_addr)
+                        && let Some(ref cwd) = rec_cwd
+                        && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, Some(&parent_pane))
+                    {
+                        continue;
+                    }
                     return Some(sp);
                 }
                 if let Some(parent_rec) = self.live.get(&parent_addr) {
@@ -4541,6 +4696,13 @@ impl AppWindow {
                                 .filter(on_machine)
                                 .find(|pr| crate::mirror::local(&pr.id, machine) == local_id || pr.id == local_id)
                         {
+                            if parent_ptr == "/parent"
+                                && self.is_plain_shell_pty(&parent_addr)
+                                && let Some(ref cwd) = rec_cwd
+                                && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, None)
+                            {
+                                continue;
+                            }
                             return Some(sp);
                         }
                     }
@@ -4583,11 +4745,28 @@ impl AppWindow {
         if cands.is_empty() {
             return None;
         }
+        self.find_best_space_for_candidates(&cands, machine, None, &local_home)
+    }
 
+    fn find_best_space_for_candidates(
+        &self,
+        cands: &[&str],
+        machine: Option<&str>,
+        exclude_space: Option<&str>,
+        local_home: &str,
+    ) -> Option<&model::Space> {
+        let on_machine = |pr: &&model::Space| pr.machine.as_deref() == machine && exclude_space != Some(pr.id.as_str());
         let mut best: Option<((u8, usize, u8, u8, u8), &model::Space)> = None;
         for pr in self.model.spaces.iter().filter(on_machine) {
-            let space_name = self.model.space_name(pr, &local_home);
-            // Collect candidate roots with provenance rank: explicit space folder (2) > pane repo/folder (1) > pane live cwd (0).
+            let space_name = self.model.space_name(pr, local_home);
+            let is_remote = machine.is_some();
+            let locked_root = self.model.locked_space_folders.get(&pr.id).map(String::as_str).filter(|s| !s.is_empty());
+            let concrete_root = locked_root.or_else(|| {
+                (!pr.folder.is_empty() && !model::is_home_like_folder(&pr.folder, local_home, is_remote))
+                    .then_some(pr.folder.as_str())
+            });
+            // Collect candidate roots with provenance rank:
+            // locked agent folder (3) > explicit space folder (2) > pane repo/folder (1) > pane live cwd (0).
             let mut roots: Vec<(String, u8)> = Vec::new();
             let mut push_root = |f: &str, rank: u8| {
                 let f = f.trim();
@@ -4600,36 +4779,59 @@ impl AppWindow {
                     roots.push((f.to_owned(), rank));
                 }
             };
+            if let Some(locked) = locked_root {
+                push_root(locked, 3);
+            }
             push_root(&pr.folder, 2);
             let mut total_panes = 0usize;
             let mut matching_panes = 0usize;
             for c in &pr.tabs {
                 for n in c.root.panes() {
+                    let is_foreign_shell_pane = n
+                        .terminal()
+                        .is_some_and(|p_addr| self.is_plain_shell_pty(p_addr))
+                        && concrete_root.is_some();
+                    let allows_pane_root = |f: &str| {
+                        if !is_foreign_shell_pane {
+                            return true;
+                        }
+                        let Some(base_root) = concrete_root else {
+                            return true;
+                        };
+                        let allow_desc = !model::is_home_like_folder(base_root, local_home, is_remote);
+                        path_matches_root(f, base_root, allow_desc)
+                    };
                     let mut pane_matched = false;
                     let mut pane_has_path = false;
                     if let Some(f) = self.model.pane_folders.get(&n.id) {
-                        pane_has_path = true;
-                        push_root(f, 1);
-                        let allow_desc = !(machine.is_none() && path_within_or_eq(f, &local_home) && path_within_or_eq(&local_home, f));
-                        if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
-                            pane_matched = true;
+                        if allows_pane_root(f) {
+                            pane_has_path = true;
+                            push_root(f, 1);
+                            let allow_desc = !model::is_home_like_folder(f, local_home, is_remote);
+                            if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
+                                pane_matched = true;
+                            }
                         }
                     }
                     if let Some(p_addr) = n.any_terminal() {
                         if let Some(f) = self.model.folder_info.get(p_addr) {
-                            pane_has_path = true;
-                            push_root(&f.top, 1);
-                            let allow_desc = !(machine.is_none() && path_within_or_eq(&f.top, &local_home) && path_within_or_eq(&local_home, &f.top));
-                            if cands.iter().any(|cand| path_matches_root(cand, &f.top, allow_desc)) {
-                                pane_matched = true;
+                            if allows_pane_root(&f.top) {
+                                pane_has_path = true;
+                                push_root(&f.top, 1);
+                                let allow_desc = !model::is_home_like_folder(&f.top, local_home, is_remote);
+                                if cands.iter().any(|cand| path_matches_root(cand, &f.top, allow_desc)) {
+                                    pane_matched = true;
+                                }
                             }
                         }
                         if let Some(f) = self.cwds.get(p_addr) {
-                            pane_has_path = true;
-                            push_root(f, 0);
-                            let allow_desc = !(machine.is_none() && path_within_or_eq(f, &local_home) && path_within_or_eq(&local_home, f));
-                            if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
-                                pane_matched = true;
+                            if allows_pane_root(f) {
+                                pane_has_path = true;
+                                push_root(f, 0);
+                                let allow_desc = !model::is_home_like_folder(f, local_home, is_remote);
+                                if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
+                                    pane_matched = true;
+                                }
                             }
                         }
                     }
@@ -4649,8 +4851,8 @@ impl AppWindow {
 
             let mut space_best: Option<(u8, usize, u8, u8, u8)> = None;
             for (root, root_rank) in &roots {
-                let allow_descendants = !(machine.is_none() && path_within_or_eq(root, &local_home) && path_within_or_eq(&local_home, root));
-                for cand in &cands {
+                let allow_descendants = !model::is_home_like_folder(root, local_home, is_remote);
+                for cand in cands {
                     if !path_matches_root(cand, root, allow_descendants) {
                         continue;
                     }
@@ -4674,6 +4876,441 @@ impl AppWindow {
             }
         }
         best.map(|(_, sp)| sp)
+    }
+
+    fn agent_live_cwd(&self, addr: &str, rec: &Value) -> Option<String> {
+        self.cwds
+            .get(addr)
+            .map(String::as_str)
+            .or_else(|| rec.pointer("/foreground/cwd").and_then(Value::as_str))
+            .or_else(|| rec.get("cwd").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn is_plain_shell_pty(&self, addr: &str) -> bool {
+        if is_acp_addr(addr) {
+            return false;
+        }
+        let Some(rec) = self.live.get(addr) else {
+            return false;
+        };
+        if rec.get("acp").and_then(Value::as_bool) == Some(true) || self.is_agent_pty(addr) {
+            return false;
+        }
+        rec.pointer("/program/shell").and_then(Value::as_bool) == Some(true)
+    }
+
+    fn is_live_active_agent(&self, addr: &str, rec: &Value) -> bool {
+        if self.closing_terminals.contains_key(addr)
+            || is_trashed_record(rec)
+            || rec.get("state").and_then(Value::as_str) != Some("live")
+        {
+            return false;
+        }
+        let is_acp = is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true);
+        is_acp || self.is_agent_pty(addr)
+    }
+
+    fn space_owns_path_excluding_pane(
+        &self,
+        sp: &model::Space,
+        live_cwd: &str,
+        top: Option<&str>,
+        exclude_pane: Option<&str>,
+    ) -> bool {
+        let local_home = home();
+        let is_remote = sp.machine.is_some();
+        let mut roots: Vec<&str> = Vec::new();
+        if let Some(locked) = self.model.locked_space_folders.get(&sp.id).map(String::as_str).filter(|s| !s.is_empty()) {
+            roots.push(locked);
+        }
+        if !sp.folder.is_empty() {
+            roots.push(sp.folder.as_str());
+        }
+        let has_concrete_space_root = roots
+            .iter()
+            .any(|r| !model::is_home_like_folder(r, &local_home, is_remote));
+        for c in &sp.tabs {
+            for n in c.root.panes() {
+                if exclude_pane == Some(n.id.as_str()) {
+                    continue;
+                }
+                if has_concrete_space_root && n.terminal().is_some_and(|p_addr| self.is_plain_shell_pty(p_addr)) {
+                    continue;
+                }
+                if let Some(f) = self.model.pane_folders.get(&n.id).map(String::as_str).filter(|s| !s.is_empty()) {
+                    roots.push(f);
+                }
+                if let Some(p_addr) = n.any_terminal() {
+                    if let Some(f) = self.model.folder_info.get(p_addr).map(|fi| fi.top.as_str()).filter(|s| !s.is_empty()) {
+                        roots.push(f);
+                    }
+                    if let Some(f) = self.cwds.get(p_addr).map(String::as_str).filter(|s| !s.is_empty()) {
+                        roots.push(f);
+                    }
+                }
+            }
+        }
+        if roots.is_empty() {
+            return true;
+        }
+        roots.into_iter().any(|root| {
+            let allow_desc = !model::is_home_like_folder(root, &local_home, is_remote);
+            path_matches_root(live_cwd, root, allow_desc)
+                || top.is_some_and(|t| path_matches_root(t, root, allow_desc))
+        })
+    }
+
+    fn is_cross_space_shell_launched_acp(&self, addr: &str, rec: &Value) -> bool {
+        if !(is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true)) {
+            return false;
+        }
+        if rec.get("state").and_then(Value::as_str) != Some("live")
+            || is_trashed_record(rec)
+            || is_side_chat_record(rec)
+            || rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1")
+        {
+            return false;
+        }
+        if rec.pointer("/labels/drove.worker").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+            || rec.pointer("/labels/drove.run").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        {
+            return false;
+        }
+        let Some(parent_local) = rec.get("parent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let machine = addr.split_once('/').map(|(mc, _)| mc);
+        let parent_addr = if parent_local.contains('/') {
+            parent_local.to_owned()
+        } else {
+            crate::mirror::qualify(parent_local, machine)
+        };
+        if !self.is_plain_shell_pty(&parent_addr) {
+            return false;
+        }
+        let Some(parent_pane) = self.model.pane_of(&parent_addr) else {
+            return false;
+        };
+        let Some(parent_space) = self.model.space_of(&parent_pane) else {
+            return false;
+        };
+        if parent_space.machine.as_deref() != machine {
+            return false;
+        }
+        let Some(cwd) = self.agent_live_cwd(addr, rec) else {
+            return false;
+        };
+        let top = self.model.folder_info.get(addr).map(|f| f.top.as_str()).filter(|s| !s.is_empty());
+        !self.space_owns_path_excluding_pane(parent_space, &cwd, top, Some(&parent_pane))
+    }
+
+    fn has_live_owned_child(&self, addr: &str) -> bool {
+        let parent_space_id = self
+            .model
+            .any_pane_of(addr)
+            .and_then(|p| self.model.space_of(&p))
+            .map(|s| s.id.as_str());
+        self.live.iter().any(|(child_addr, r)| {
+            if self.closing_terminals.contains_key(child_addr)
+                || is_trashed_record(r)
+                || r.get("state").and_then(Value::as_str) != Some("live")
+                || r.get("parent").and_then(Value::as_str) != Some(addr)
+            {
+                return false;
+            }
+            if self.is_cross_space_shell_launched_acp(child_addr, r) {
+                return false;
+            }
+            if let Some(p_sid) = parent_space_id
+                && let Some(c_sid) = self.model.any_pane_of(child_addr).and_then(|p| self.model.space_of(&p)).map(|s| s.id.as_str())
+                && c_sid != p_sid
+            {
+                return false;
+            }
+            true
+        })
+    }
+
+    fn space_has_other_live_agent(&self, space_id: &str, exclude_addr: &str) -> bool {
+        let Some(sp) = self.model.space(space_id) else {
+            return false;
+        };
+        let machine = sp.machine.as_deref();
+        let local_id = crate::mirror::local(&sp.id, machine);
+        for c in &sp.tabs {
+            for n in c.root.panes() {
+                if let Some(a) = n.any_terminal()
+                    && a != exclude_addr
+                    && self.live.get(a).is_some_and(|r| self.is_live_active_agent(a, r))
+                {
+                    return true;
+                }
+            }
+        }
+        self.live.iter().any(|(a, r)| {
+            if a == exclude_addr || !self.is_live_active_agent(a, r) {
+                return false;
+            }
+            if a.split_once('/').map(|(mc, _)| mc) != machine {
+                return false;
+            }
+            if self.model.any_pane_of(a).is_some() {
+                return false;
+            }
+            ["/labels/herdr.space", "/labels/herdr.owner_space"].iter().any(|ptr| {
+                r.pointer(ptr)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|id| !id.is_empty() && (id == local_id || id == sp.id))
+            })
+        })
+    }
+
+    /// Locks the automatic display name/folder for every space that currently has an open agent,
+    /// so a terminal switching paths inside that space never renames the space.
+    fn sync_locked_space_folders(&mut self) -> bool {
+        let local_home = home();
+        let mut space_agents: HashMap<String, Vec<String>> = HashMap::new();
+        for sp in &self.model.spaces {
+            for c in &sp.tabs {
+                for n in c.root.panes() {
+                    let Some(addr) = n.any_terminal() else { continue };
+                    let active = if let Some(rec) = self.live.get(addr) {
+                        self.is_live_active_agent(addr, rec)
+                    } else {
+                        n.acp_terminal().is_some() && !self.closing_terminals.contains_key(addr)
+                    };
+                    if active {
+                        space_agents.entry(sp.id.clone()).or_default().push(addr.to_owned());
+                    }
+                }
+            }
+        }
+        for (addr, rec) in &self.live {
+            if !self.is_live_active_agent(addr, rec) || self.model.any_pane_of(addr).is_some() {
+                continue;
+            }
+            let machine = addr.split_once('/').map(|(mc, _)| mc);
+            for ptr in ["/labels/herdr.space", "/labels/herdr.owner_space"] {
+                if let Some(lid) = rec.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    && let Some(sp) = self
+                        .model
+                        .spaces
+                        .iter()
+                        .find(|s| s.machine.as_deref() == machine && (crate::mirror::local(&s.id, machine) == lid || s.id == lid))
+                {
+                    space_agents.entry(sp.id.clone()).or_default().push(addr.clone());
+                    break;
+                }
+            }
+        }
+
+        let mut changed = false;
+        let existing_spaces: HashSet<String> = self.model.spaces.iter().map(|s| s.id.clone()).collect();
+        let before_len = self.model.locked_space_folders.len();
+        self.model
+            .locked_space_folders
+            .retain(|sid, _| existing_spaces.contains(sid) && space_agents.contains_key(sid));
+        if self.model.locked_space_folders.len() != before_len {
+            changed = true;
+        }
+
+        let space_ids: Vec<String> = self.model.spaces.iter().map(|s| s.id.clone()).collect();
+        for sid in space_ids {
+            let Some(addrs) = space_agents.get(&sid) else { continue };
+            if self.model.locked_space_folders.get(&sid).is_some_and(|f| !f.is_empty()) {
+                continue;
+            }
+            let (sp_folder, is_remote) = match self.model.space(&sid) {
+                Some(sp) => (sp.folder.clone(), sp.machine.is_some()),
+                None => continue,
+            };
+            let agent_folder = addrs
+                .iter()
+                .filter_map(|a| {
+                    let rec = self.live.get(a)?;
+                    self.agent_live_cwd(a, rec)
+                })
+                .find(|f| !model::is_home_like_folder(f, &local_home, is_remote))
+                .or_else(|| {
+                    addrs.iter().find_map(|a| {
+                        let rec = self.live.get(a)?;
+                        self.agent_live_cwd(a, rec)
+                    })
+                });
+            let chosen = if !sp_folder.is_empty() && !model::is_home_like_folder(&sp_folder, &local_home, is_remote) {
+                sp_folder.clone()
+            } else if let Some(af) = agent_folder {
+                af
+            } else {
+                sp_folder.clone()
+            };
+            if chosen.is_empty() {
+                continue;
+            }
+            if (sp_folder.is_empty() || model::is_home_like_folder(&sp_folder, &local_home, is_remote))
+                && !model::is_home_like_folder(&chosen, &local_home, is_remote)
+                && let Some(sp) = self.model.space_mut(&sid)
+            {
+                sp.folder = chosen.clone();
+            }
+            self.model.locked_space_folders.insert(sid, chosen);
+            changed = true;
+        }
+        changed
+    }
+
+    /// When a user opens a terminal in workspace A, switches to another path B, and starts a CLI
+    /// agent C there, relocates agent C into workspace B (creating workspace B if needed).
+    fn relocate_cli_agents_to_cwd_spaces(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.draining || QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let local_home = home();
+        let candidates: Vec<(String, String, String, String, Option<String>, Option<String>)> = self
+            .model
+            .spaces
+            .iter()
+            .flat_map(|sp| {
+                sp.tabs.iter().flat_map(move |tb| {
+                    tb.root.terminals().into_iter().filter_map(move |n| {
+                        let addr = n.terminal()?;
+                        Some((sp.id.clone(), sp.machine.clone(), tb.id.clone(), n.id.clone(), addr.to_owned()))
+                    })
+                })
+            })
+            .filter_map(|(sp_id, machine, _tb_id, pane_id, addr)| {
+                if is_acp_addr(&addr)
+                    || self.closing_terminals.contains_key(&addr)
+                    || self.changing_terminals.contains(&addr)
+                {
+                    return None;
+                }
+                let rec = self.live.get(&addr)?;
+                if !self.is_live_active_agent(&addr, rec) || is_side_chat_record(rec) {
+                    return None;
+                }
+                if !self.documents.get(machine.as_deref().unwrap_or("")).is_some_and(|s| s.available) {
+                    return None;
+                }
+                let live_cwd = self.agent_live_cwd(&addr, rec)?;
+                if self.routed_cli_agents.get(&addr).is_some_and(|prev| same_path(prev, &live_cwd)) {
+                    return None;
+                }
+                let top = self.model.folder_info.get(&addr).map(|f| f.top.clone()).filter(|s| !s.is_empty());
+                Some((addr, pane_id, sp_id, live_cwd, top, machine))
+            })
+            .collect();
+
+        let mut relocated = false;
+        for (addr, pane_id, src_space_id, live_cwd, top, machine) in candidates {
+            let Some(src_space) = self.model.space(&src_space_id) else {
+                continue;
+            };
+            if self.space_owns_path_excluding_pane(src_space, &live_cwd, top.as_deref(), Some(&pane_id)) {
+                self.routed_cli_agents.insert(addr, live_cwd);
+                continue;
+            }
+            let cands: Vec<&str> = std::iter::once(live_cwd.as_str()).chain(top.as_deref()).collect();
+            let existing_dest = self
+                .find_best_space_for_candidates(&cands, machine.as_deref(), Some(&src_space_id), &local_home)
+                .map(|sp| sp.id.clone());
+
+            let src_single_pane_only = src_space.tabs.len() == 1 && src_space.tabs[0].root.panes().len() == 1;
+            let src_is_unnamed_home = src_space.name.is_empty()
+                && model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some());
+            let src_has_other_agent = self.space_has_other_live_agent(&src_space_id, &addr);
+
+            // An unnamed, single-pane scratch `~` space with no other agents promotes in-place
+            // when no target workspace B exists yet (avoiding a stray empty `~` workspace).
+            if src_single_pane_only && src_is_unnamed_home && !src_has_other_agent && existing_dest.is_none() {
+                if let Some(sp) = self.model.space_mut(&src_space_id) {
+                    sp.folder = live_cwd.clone();
+                }
+                self.model.locked_space_folders.insert(src_space_id.clone(), live_cwd.clone());
+                self.routed_cli_agents.insert(addr, live_cwd);
+                relocated = true;
+                continue;
+            }
+
+            let was_focused = self.focused_pane.as_deref() == Some(pane_id.as_str())
+                || (self.model.active.as_deref() == Some(src_space_id.as_str())
+                    && self.model.focused_pane().as_deref() == Some(pane_id.as_str()));
+
+            // Keep workspace A alive with a fresh shell at A's folder when moving its only tab.
+            let should_keep_src_space = src_single_pane_only
+                && (src_has_other_agent
+                    || !src_space.name.is_empty()
+                    || (!src_space.folder.is_empty() && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())));
+            if should_keep_src_space {
+                let src_folder = self
+                    .model
+                    .locked_space_folders
+                    .get(&src_space_id)
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| src_space.folder.clone());
+                let _ = self.new_tab(
+                    Some(src_space_id.clone()),
+                    "",
+                    (!src_folder.is_empty()).then_some(src_folder),
+                    None,
+                    None,
+                    None,
+                    false,
+                    window,
+                );
+            }
+
+            let (dest_space_id, create_space) = match existing_dest {
+                Some(id) => (id, None),
+                None => (
+                    self.model.fresh_id_on("sp", machine.as_deref()),
+                    Some((live_cwd.clone(), machine.clone())),
+                ),
+            };
+            let Ok(dest_tab_id) = self.model.relocate_pane_to_space(&pane_id, &dest_space_id, create_space, was_focused) else {
+                continue;
+            };
+            self.model
+                .locked_space_folders
+                .entry(dest_space_id.clone())
+                .or_insert_with(|| live_cwd.clone());
+
+            let local_space = crate::mirror::local(&dest_space_id, machine.as_deref()).to_owned();
+            let local_tab = crate::mirror::local(&dest_tab_id, machine.as_deref()).to_owned();
+            if let Some(labels) = self
+                .live
+                .get_mut(&addr)
+                .and_then(|r| r.get_mut("labels"))
+                .and_then(Value::as_object_mut)
+            {
+                labels.insert("herdr.space".into(), json!(local_space));
+                labels.insert("herdr.owner_space".into(), json!(local_space));
+                labels.insert("herdr.tab".into(), json!(local_tab));
+            }
+            let core = self.core.clone();
+            let addr_owned = addr.clone();
+            let labels = json!({
+                "herdr.space": local_space,
+                "herdr.owner_space": local_space,
+                "herdr.tab": local_tab,
+            });
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = core.call("terminal.label", json!({ "terminal": addr_owned, "labels": labels })) {
+                        tracing::warn!("terminal.label on relocate: {e:#}");
+                    }
+                })
+                .detach();
+
+            self.routed_cli_agents.insert(addr, live_cwd);
+            relocated = true;
+        }
+        relocated
     }
 
     #[cfg(test)]
@@ -4778,6 +5415,12 @@ impl AppWindow {
         {
             let title = perm.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
             return (Some("permission"), Some("permission".into()), title);
+        }
+        if eff == "blocked"
+            && let Some(q) = rec.get("pending_question").filter(|v| v.is_object())
+        {
+            let title = q.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            return (Some("protocol"), Some("question".into()), title);
         }
         if eff == "blocked"
             && let Some(hold) = self.blocked_holds.get(addr)
@@ -4988,7 +5631,8 @@ impl AppWindow {
         if !is_acp && !is_agent_prog {
             return;
         }
-        let has_pending_perm = rec.get("pending_permission").is_some_and(Value::is_object);
+        let has_pending_perm = rec.get("pending_permission").is_some_and(Value::is_object)
+            || rec.get("pending_question").is_some_and(Value::is_object);
         let eff_source = if has_pending_perm { "permission" } else { source };
         if let Some(existing) = self.blocked_holds.get_mut(addr) {
             if ai_kind.is_some() {
@@ -5044,7 +5688,8 @@ impl AppWindow {
                 || rec.get("manual_status").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
             let cur_action_at = self.latest_user_action_at(&addr, cx);
             let cur_turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
-            let cur_has_perm = rec.get("pending_permission").is_some_and(Value::is_object);
+            let cur_has_perm = rec.get("pending_permission").is_some_and(Value::is_object)
+                || rec.get("pending_question").is_some_and(Value::is_object);
             let cur_raw_state = rec
                 .get("raw_state")
                 .and_then(Value::as_str)
@@ -6217,8 +6862,11 @@ impl AppWindow {
             let Some(addr) = obj.get("address").and_then(Value::as_str).map(str::to_owned) else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
             let raw_state = report.get("state").and_then(Value::as_str).or_else(|| report.as_str()).map(str::to_owned);
+            let inbox_len = obj.get("inbox_len").and_then(Value::as_u64).unwrap_or(0);
             let word = match raw_state.as_deref() {
-                Some("starting" | "working") => json!("working"),
+                Some("working") => json!("working"),
+                Some("starting") if inbox_len > 0 => json!("working"),
+                Some("starting") => json!("starting"),
                 Some("blocked" | "error") => json!("blocked"),
                 _ => json!("idle"),
             };
@@ -6249,7 +6897,14 @@ impl AppWindow {
                 .and_then(|p| p.get("title"))
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    obj.get("pending_question")
+                        .and_then(|q| q.get("title"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
             let rep_msg = perm_title
                 .or_else(|| {
                     report
@@ -6371,6 +7026,7 @@ impl AppWindow {
                     Self::write_core_label(self.core.clone(), addr.clone(), "herdr.status", String::new(), cx);
                 }
                 if let Some(obj) = self.live.get_mut(&addr).and_then(Value::as_object_mut) {
+                    obj.insert("status".into(), Value::Null);
                     obj.insert("semantic_title".into(), Value::Null);
                     obj.insert("micro_summary".into(), Value::Null);
                     obj.insert("ai_status_summary".into(), Value::Null);
@@ -6426,9 +7082,11 @@ impl AppWindow {
     /// finished agent you're looking at is no longer news), their folders, their
     /// streams. `listed`: the list itself changed.
     fn tend_terminals(&mut self, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Lock spaces that already have open agents before placing newly arriving terminals/agents.
+        let mut changed = self.sync_locked_space_folders();
         // Place newly labeled terminals first: one that is blocked on its first
         // listing is ours, and must ring.
-        let mut changed = self.reconcile(window, cx);
+        changed |= self.reconcile(window, cx);
         let visible: HashSet<String> = self.visible_addresses().into_iter().collect();
         let mut alerts: Vec<(String, model::Alert, bool)> = std::mem::take(&mut self.pending_ai_alerts)
             .into_iter()
@@ -6511,6 +7169,7 @@ impl AppWindow {
                         .is_some_and(|v| matches!((v.last_output_at(), v.last_submit_at()), (Some(out), Some(sub)) if sub > out));
                 (!submitted_since_output).then(|| {
                     let has_perm = rec.get("pending_permission").is_some_and(Value::is_object);
+                    let has_question = rec.get("pending_question").is_some_and(Value::is_object);
                     let ai_kind = rec
                         .get("ai_status_kind")
                         .and_then(Value::as_str)
@@ -6525,11 +7184,17 @@ impl AppWindow {
                             rec.pointer("/report/msg")
                                 .and_then(Value::as_str)
                                 .map(str::trim)
-                                .filter(|s| !s.is_empty() && !s.starts_with("approval needed"))
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && !s.starts_with("approval needed")
+                                        && !s.starts_with("question waiting")
+                                })
                         })
                         .map(str::to_owned);
                     let src = if has_perm {
                         "permission"
+                    } else if has_question {
+                        "protocol"
                     } else if ai_summary.is_some() || ai_kind.is_some() {
                         "ai"
                     } else if is_acp || rec.get("reported").and_then(Value::as_bool) == Some(true) {
@@ -6596,6 +7261,18 @@ impl AppWindow {
             }
         }
         self.track_folders(cx);
+        let drop_routed: Vec<String> = self
+            .routed_cli_agents
+            .keys()
+            .filter(|a| !self.live.contains_key(*a) || !self.is_agent_pty(a))
+            .cloned()
+            .collect();
+        for a in drop_routed {
+            self.routed_cli_agents.remove(&a);
+        }
+        let relocated = self.relocate_cli_agents_to_cwd_spaces(window, cx);
+        changed |= relocated;
+        changed |= self.sync_locked_space_folders();
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
@@ -6613,6 +7290,9 @@ impl AppWindow {
         });
         if changed {
             self.sync_without_marking_seen(window, cx);
+            if relocated {
+                self.flush_documents(false, window, cx);
+            }
         } else if listed || republished {
             self.publish(cx);
             if republished {
@@ -6716,7 +7396,7 @@ impl AppWindow {
                 self.model.acp_pane_of(a).is_none()
                     && !self.changing_terminals.contains(*a)
                     && !self.closing_terminals.contains_key(*a)
-                    && should_auto_mount_acp(r)
+                    && (should_auto_mount_acp(r) || self.is_cross_space_shell_launched_acp(a, r))
             })
             .filter(|(a, _)| {
                 let machine = a.split_once('/').map(|(m, _)| m);
@@ -7414,23 +8094,20 @@ impl AppWindow {
                     let user_closing = self.closing_terminals.contains_key(&addr);
                     let is_spawn_failed = result.as_ref().is_ok_and(|v| v["reason"].as_str() == Some("spawn_failed"));
                     let close = match &result {
-                        Ok(_) => user_closing || is_spawn_failed,
+                        Ok(_) => user_closing,
                         Err(e) => crate::hc::error_kind(e) == Some("not_found"),
                     };
                     if close {
                         self.ended_acp.remove(&addr);
-                        if is_spawn_failed && !user_closing {
-                            if let Ok(record) = result {
-                                self.notify_acp_launch_failure(&addr, record, window, cx);
-                            }
-                        } else {
-                            self.notify_launch_failure(&addr, window, cx);
-                        }
+                        self.notify_launch_failure(&addr, window, cx);
                         self.model.remove_pane(&pane);
                         changed = true;
                     } else if let Ok(v) = result
                         && v["state"] == "finished"
                     {
+                        if is_spawn_failed && !user_closing {
+                            self.notify_acp_launch_failure(&addr, v.clone(), window, cx);
+                        }
                         self.ended_acp.insert(addr.clone(), Self::normalize_ended_acp(&addr, v));
                         changed = true;
                     }
@@ -7612,35 +8289,49 @@ impl AppWindow {
             let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine);
             let matched = self.resolve_agent_space(addr, rec);
             let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine);
+            let agent_cwd = self.agent_live_cwd(addr, rec);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
+            } else if matched.is_some() {
+                matched
+            } else if agent_cwd.is_some() && self.is_agent_pty(addr) {
+                None
             } else {
-                matched.or(active_same).or(same_machine)
+                active_same.or(same_machine)
             };
-            let sp = chosen.ok_or_else(|| {
-                if self.model.active_space().is_some() {
+            if let Some(sp) = chosen {
+                (sp.id.clone(), sp.machine.clone(), None)
+            } else if let Some(folder) = agent_cwd {
+                let space = self.model.fresh_id_on("sp", addr_machine);
+                (space, addr_machine.map(str::to_owned), Some((folder, addr_machine.map(str::to_owned))))
+            } else {
+                return Err(if self.model.active_space().is_some() {
                     "A terminal's pane must stay on its own machine."
                 } else {
                     "no space to keep it in"
                 }
-            })?;
-            (sp.id.clone(), sp.machine.clone(), None)
+                .into());
+            }
         } else {
             let rec = &self.live[addr];
             let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine);
             let matched = self.resolve_agent_space(addr, rec);
             let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine);
+            let agent_cwd = self.agent_live_cwd(addr, rec);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
+            } else if matched.is_some() {
+                matched
+            } else if agent_cwd.is_some() {
+                None
             } else {
-                matched.or(active_same).or(same_machine)
+                active_same.or(same_machine)
             };
             if let Some(sp) = chosen {
                 (sp.id.clone(), sp.machine.clone(), None)
             } else {
                 let space = self.model.fresh_id_on("sp", addr_machine);
-                let folder = self.cwds.get(addr).cloned()
-                    .or_else(|| rec.get("cwd").and_then(Value::as_str).map(str::to_owned))
+                let folder = agent_cwd
                     .unwrap_or_else(|| if addr_machine.is_some() { String::new() } else { home() });
                 (space, addr_machine.map(str::to_owned), Some((folder, addr_machine.map(str::to_owned))))
             }
@@ -9084,9 +9775,28 @@ impl AppWindow {
         if is_acp {
             let is_builtin = matches!(
                 prog_key.as_str(),
-                "claude" | "codex" | "opencode" | "cursor" | "kimi" | "qwen" | "kiro" | "goose" | "zcode" | "trae"
+                "claude"
+                    | "codex"
+                    | "opencode"
+                    | "cursor"
+                    | "kimi"
+                    | "qwen"
+                    | "kiro"
+                    | "goose"
+                    | "zcode"
+                    | "trae"
+                    | "antigravity"
+                    | "copilot"
+                    | "gemini"
+                    | "pi"
+                    | "omp"
+                    | "hermes"
+                    | "glm"
+                    | "dsh"
+                    | "qoder"
+                    | "crush"
             );
-            let mut params = json!({ "keep": true });
+            let mut params = json!({ "keep": true, "async_start": true });
             if is_builtin {
                 params["agent"] = json!(prog_key);
             } else if let Some(argv) = raw_argv {
@@ -10305,7 +11015,8 @@ impl AppWindow {
             }
             "agent.briefing" => {
                 let away_minutes = a.get("away_minutes").and_then(Value::as_u64);
-                mods::set_shared("briefing.away".into(), Value::Null);
+                mods::set_shared_ephemeral("briefing.away".into(), Value::Null);
+                self.refresh_mods(cx);
                 let mut props = json!({ "briefing": true });
                 if let Some(mins) = away_minutes {
                     props["awayMinutes"] = json!(mins);
@@ -10515,8 +11226,11 @@ impl AppWindow {
                                         if target_kind == "agent" {
                                             let report = obj.remove("status").unwrap_or(Value::Null);
                                             let raw_state = report.get("state").and_then(Value::as_str).or_else(|| report.as_str()).map(str::to_owned);
+                                            let inbox_len = obj.get("inbox_len").and_then(Value::as_u64).unwrap_or(0);
                                             let word = match raw_state.as_deref() {
-                                                Some("starting" | "working") => json!("working"),
+                                                Some("working") => json!("working"),
+                                                Some("starting") if inbox_len > 0 => json!("working"),
+                                                Some("starting") => json!("starting"),
                                                 Some("blocked" | "error") => json!("blocked"),
                                                 _ => json!("idle"),
                                             };
@@ -10840,6 +11554,9 @@ impl AppWindow {
                 self.record_user_action(&target, cx);
                 if let Some(obj) = self.live.get_mut(&target).and_then(Value::as_object_mut) {
                     obj.insert("pending_permission".into(), Value::Null);
+                    if !approve {
+                        obj.insert("pending_question".into(), Value::Null);
+                    }
                     obj.insert("status".into(), json!("working"));
                     obj.insert("raw_state".into(), json!("working"));
                     obj.insert("ai_status_kind".into(), Value::Null);
@@ -12247,42 +12964,40 @@ impl AppWindow {
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
+            let mut away_updated = false;
             if active {
                 if let Some(blurred_at) = self.blurred_at.take() {
                     let away_secs = now.saturating_duration_since(blurred_at).as_secs();
                     const DEFAULT_AWAY_SECS: u64 = 300;
                     if away_secs >= DEFAULT_AWAY_SECS {
-                        let mut changed_count = 0usize;
+                        let mut changed_addresses: Vec<String> = Vec::new();
                         for (addr, rec) in &self.live {
-                            if is_trashed_record(rec) {
+                            let Some(cur) = self.effective_away_status(addr, rec) else {
                                 continue;
-                            }
-                            let cur = self
-                                .model
-                                .status(addr)
-                                .map(str::to_owned)
-                                .or_else(|| rec.get("status").and_then(Value::as_str).map(str::to_owned))
-                                .unwrap_or_default();
+                            };
                             if matches!(cur.as_str(), "blocked" | "done" | "error")
                                 && self.away_statuses.get(addr).map(String::as_str) != Some(cur.as_str())
                             {
-                                changed_count += 1;
+                                changed_addresses.push(addr.clone());
                             }
                         }
-                        if changed_count > 0 {
+                        changed_addresses.sort();
+                        if !changed_addresses.is_empty() {
                             let away_minutes = (away_secs / 60).max(1);
                             let triggered_at = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0, |d| d.as_millis() as u64);
-                            mods::set_shared(
+                            mods::set_shared_ephemeral(
                                 "briefing.away".into(),
                                 json!({
                                     "away_ms": away_secs * 1000,
                                     "away_minutes": away_minutes,
-                                    "changed_count": changed_count,
+                                    "changed_count": changed_addresses.len(),
+                                    "changed_addresses": changed_addresses,
                                     "triggered_at": triggered_at,
                                 }),
                             );
+                            away_updated = true;
                         }
                     }
                     self.away_statuses.clear();
@@ -12293,16 +13008,7 @@ impl AppWindow {
                 self.blurred_at = Some(now);
                 self.away_statuses.clear();
                 for (addr, rec) in &self.live {
-                    if is_trashed_record(rec) {
-                        continue;
-                    }
-                    let cur = self
-                        .model
-                        .status(addr)
-                        .map(str::to_owned)
-                        .or_else(|| rec.get("status").and_then(Value::as_str).map(str::to_owned))
-                        .unwrap_or_default();
-                    if !cur.is_empty() {
+                    if let Some(cur) = self.effective_away_status(addr, rec) {
                         self.away_statuses.insert(addr.clone(), cur);
                     }
                 }
@@ -12311,7 +13017,10 @@ impl AppWindow {
             // Tell mods now: render publishes window() too, but a mod it refreshes
             // waits for another frame, which an idle window that just lost focus
             // may not draw for a long time.
-            if mods::publish_window(self.window_json(window)) {
+            let window_changed = mods::publish_window(self.window_json(window));
+            if away_updated {
+                self.refresh_mods(cx);
+            } else if window_changed {
                 self.refresh_snapshot_mods(cx);
             }
         }
@@ -13622,10 +14331,6 @@ fn should_auto_mount_acp(rec: &Value) -> bool {
     !is_acp_subagent(rec) || has_explicit_space
 }
 
-fn has_live_child(addr: &str, live: &HashMap<String, Value>, closing: &HashMap<String, bool>) -> bool {
-    live.iter().any(|(a, r)| !closing.contains_key(a) && !is_trashed_record(r) && r.get("state").and_then(Value::as_str) == Some("live") && r.get("parent").and_then(Value::as_str) == Some(addr))
-}
-
 fn has_live_parent(addr: &str, live: &HashMap<String, Value>, closing: &HashMap<String, bool>) -> bool {
     live.get(addr)
         .and_then(|r| r.get("parent"))
@@ -13883,7 +14588,7 @@ impl Render for AppWindow {
                         && let Some(pane) = this.focused_pane.clone().or_else(|| this.model.focused_pane())
                         && let Some(addr) = this.model.any_address_of(&pane)
                         && (is_acp_addr(&addr) || this.pane_is_structured(&pane))
-                        && this.model.status(&addr) == Some("working")
+                        && matches!(this.model.status(&addr), Some("working" | "starting"))
                     {
                         let core = this.core.clone();
                         cx.background_executor()
@@ -16058,6 +16763,31 @@ export default class Probe extends View {
             assert!(out.get("error").is_none(), "{out}");
             assert!(this.model.acp_pane_of("a4").is_none());
             assert!(!this.ended_acp.contains_key("a4"));
+
+            // ACP tab that fails during async startup (`spawn_failed`) also stays mounted in `ended_acp`
+            // so the pane does not abruptly disappear and the user can read the diagnostic error.
+            let mut tb5 = super::Tab::with_pane("tb5", "agy", super::AppWindow::acp_pane_node("acp-p5", "a5"));
+            tb5.focus("acp-p5");
+            this.model.add_tab("space", tb5);
+            this.checked_closed(
+                this.core_generation,
+                vec![(
+                    "acp-p5".into(),
+                    "a5".into(),
+                    Ok(json!({
+                        "address": "a5",
+                        "agent": "antigravity",
+                        "name": "agy",
+                        "state": "finished",
+                        "reason": "spawn_failed"
+                    })),
+                )],
+                window,
+                cx,
+            );
+            assert_eq!(this.model.acp_pane_of("a5").as_deref(), Some("acp-p5"));
+            assert_eq!(this.ended_acp["a5"]["status"], json!("ended"));
+            assert_eq!(this.ended_acp["a5"]["reason"], json!("spawn_failed"));
         });
     }
 
@@ -17467,5 +18197,199 @@ export default class SystemToast extends View {
         assert!(super::should_release_manual_status(&manual, t1, Some(t1), 4, Some("idle"), false));
         assert!(super::should_release_manual_status(&manual, t_settled, Some(t0), 5, Some("idle"), true));
         assert!(super::should_release_manual_status(&manual, t_settled, Some(t0), 4, Some("working"), true));
+    }
+
+    #[test]
+    fn terminal_cd_and_agent_launch_creates_space_b_and_locks_space_a() {
+        in_own_process("terminal_cd_to_b_and_start_agent_routes_to_space_b_and_locks_space_a_name");
+    }
+
+    #[gpui::test]
+    fn terminal_cd_to_b_and_start_agent_routes_to_space_b_and_locks_space_a_name(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("terminal_cd_to_b_and_start_agent_routes_to_space_b_and_locks_space_a_name") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.spaces.clear();
+
+            // 1. Space A (unnamed, folder /home/u/Work/ProjA) already has an open ACP agent `a1`
+            //    plus a plain shell terminal `t2` opened inside Space A.
+            this.model.add_space(
+                "sp-a",
+                "",
+                "/home/u/Work/ProjA",
+                super::Tab::with_pane("tb-a1", "", super::AppWindow::acp_pane_node("p-a1", "a1")),
+            );
+            this.model.add_tab("sp-a", super::Tab::new("tb-t2", "", "p-t2", "t2"));
+            this.model.focus_pane("p-t2");
+            this.focused_pane = Some("p-t2".into());
+
+            // Shell `t2` cd's from ProjA to ProjB while still a plain shell.
+            this.terminals_listed(json!({
+                "terminals": [{
+                    "address": "t2",
+                    "state": "live",
+                    "argv": ["zsh"],
+                    "foreground": { "pid": 200, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/Work/ProjB" },
+                    "cwd": "/home/u/Work/ProjA",
+                    "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-t2" }
+                }],
+                "agents": [{
+                    "address": "a1",
+                    "agent": "claude",
+                    "state": "live",
+                    "status": { "state": "idle", "app": "claude" },
+                    "cwd": "/home/u/Work/ProjA",
+                    "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-a1" }
+                }]
+            }), window, cx);
+
+            // Space A already has an open agent (`a1`), so its name MUST stay "ProjA" even though `t2` cd'd to ProjB.
+            assert_eq!(this.model.spaces.len(), 1, "plain shell cd must not create Space B yet");
+            assert_eq!(this.model.space_name(this.model.space("sp-a").unwrap(), "/home/u"), "ProjA");
+            assert_eq!(
+                this.model.locked_space_folders.get("sp-a").map(String::as_str),
+                Some("/home/u/Work/ProjA")
+            );
+            let space_a_json = crate::model::space_json(&this.model, this.model.space("sp-a").unwrap(), 0, None, "/home/u");
+            assert_eq!(space_a_json["name"], json!("ProjA"));
+            assert_eq!(space_a_json["locked"], json!(true));
+
+            // 2. Now user starts CLI agent C (`claude`) inside `t2` while at /home/u/Work/ProjB.
+            this.terminals_listed(json!({
+                "terminals": [{
+                    "address": "t2",
+                    "state": "live",
+                    "argv": ["zsh"],
+                    "foreground": { "pid": 201, "name": "claude", "argv": ["claude"], "cwd": "/home/u/Work/ProjB" },
+                    "cwd": "/home/u/Work/ProjA",
+                    "status": { "state": "working", "app": "claude" },
+                    "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-t2" }
+                }],
+                "agents": [{
+                    "address": "a1",
+                    "agent": "claude",
+                    "state": "live",
+                    "status": { "state": "idle", "app": "claude" },
+                    "cwd": "/home/u/Work/ProjA",
+                    "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-a1" }
+                }]
+            }), window, cx);
+
+            // Requirement 1: Space B is created for /home/u/Work/ProjB; Space A remains intact with name "ProjA".
+            assert_eq!(this.model.spaces.len(), 2, "Space B must be created");
+            let sp_b = this.model.spaces.iter().find(|s| s.folder == "/home/u/Work/ProjB").expect("Space B created");
+            let sp_b_id = sp_b.id.clone();
+            assert_eq!(this.model.space_name(sp_b, "/home/u"), "ProjB");
+            assert_eq!(this.model.space_name(this.model.space("sp-a").unwrap(), "/home/u"), "ProjA");
+            assert_eq!(this.model.space("sp-a").unwrap().tabs.len(), 1);
+
+            // Requirement 2: Newly started agent C (`t2`) belongs to Space B and stays focused.
+            assert_eq!(this.model.space_of("p-t2").map(|s| s.id.as_str()), Some(sp_b_id.as_str()));
+            assert_eq!(this.model.active.as_deref(), Some(sp_b_id.as_str()));
+            assert_eq!(this.live["t2"]["labels"]["herdr.space"], json!(sp_b_id));
+            assert_eq!(this.live["t2"]["labels"]["herdr.owner_space"], json!(sp_b_id));
+
+            // Requirement 3: Agents list snapshot shows Space B with agent C under Space B, and Space A with a1.
+            let published_agents = crate::mods::agents().as_array().cloned().unwrap_or_default();
+            let c_entry = published_agents.iter().find(|v| v["address"] == json!("t2")).expect("agent C in agents()");
+            assert_eq!(c_entry["space"], json!(sp_b_id));
+            assert_eq!(c_entry["space_name"], json!("ProjB"));
+            let a1_entry = published_agents.iter().find(|v| v["address"] == json!("a1")).expect("agent a1 in agents()");
+            assert_eq!(a1_entry["space"], json!("sp-a"));
+            assert_eq!(a1_entry["space_name"], json!("ProjA"));
+
+            // 3. Another terminal `t3` opened in Space A, cd'd to ProjB (which ALREADY exists), starts `codex`
+            //    -> joins existing Space B without creating a duplicate space.
+            this.model.add_tab("sp-a", super::Tab::new("tb-t3", "", "p-t3", "t3"));
+            // Also test a terminal `t4` in a subdirectory of Space A -> stays in Space A.
+            this.model.add_tab("sp-a", super::Tab::new("tb-t4", "", "p-t4", "t4"));
+            // Also test a plain shell `t5` in Space A that cd'd to ProjC and spawns an ACP agent `a5` (parent: "t5").
+            this.model.add_tab("sp-a", super::Tab::new("tb-t5", "", "p-t5", "t5"));
+
+            this.terminals_listed(json!({
+                "terminals": [
+                    {
+                        "address": "t2",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 201, "name": "claude", "argv": ["claude"], "cwd": "/home/u/Work/ProjB" },
+                        "cwd": "/home/u/Work/ProjB",
+                        "status": { "state": "working", "app": "claude" },
+                        "labels": { "herdr.space": sp_b_id, "herdr.owner_space": sp_b_id, "herdr.tab": "tb-t2" }
+                    },
+                    {
+                        "address": "t3",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 301, "name": "codex", "argv": ["codex"], "cwd": "/home/u/Work/ProjB" },
+                        "cwd": "/home/u/Work/ProjA",
+                        "status": { "state": "working", "app": "codex" },
+                        "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-t3" }
+                    },
+                    {
+                        "address": "t4",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 401, "name": "claude", "argv": ["claude"], "cwd": "/home/u/Work/ProjA/crates/core" },
+                        "cwd": "/home/u/Work/ProjA",
+                        "status": { "state": "working", "app": "claude" },
+                        "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-t4" }
+                    },
+                    {
+                        "address": "t5",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 500, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/Work/ProjC" },
+                        "cwd": "/home/u/Work/ProjA",
+                        "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-t5" }
+                    }
+                ],
+                "agents": [
+                    {
+                        "address": "a1",
+                        "agent": "claude",
+                        "state": "live",
+                        "status": { "state": "idle", "app": "claude" },
+                        "cwd": "/home/u/Work/ProjA",
+                        "labels": { "herdr.space": "sp-a", "herdr.owner_space": "sp-a", "herdr.tab": "tb-a1" }
+                    },
+                    {
+                        "address": "a5",
+                        "agent": "claude",
+                        "state": "live",
+                        "parent": "t5",
+                        "status": { "state": "working", "app": "claude" },
+                        "cwd": "/home/u/Work/ProjC",
+                        "labels": {}
+                    }
+                ]
+            }), window, cx);
+
+            // `t3` moved into existing Space B (no duplicate Space B); `t4` stayed in Space A.
+            assert_eq!(this.model.space_of("p-t3").map(|s| s.id.as_str()), Some(sp_b_id.as_str()));
+            assert_eq!(this.model.space_of("p-t4").map(|s| s.id.as_str()), Some("sp-a"));
+            assert_eq!(this.model.spaces.iter().filter(|s| s.folder == "/home/u/Work/ProjB").count(), 1);
+
+            // `a5` (ACP agent launched from plain shell `t5` after `cd /home/u/Work/ProjC`) scheduled Space C creation.
+            let pending_a5 = this.pending_terminals.remove("a5").expect("a5 auto-mount pending");
+            this.apply_terminal_change("a5".into(), pending_a5.change, Ok(()), window, cx);
+            let sp_c = this.model.spaces.iter().find(|s| s.folder == "/home/u/Work/ProjC").expect("Space C created for a5");
+            let sp_c_id = sp_c.id.clone();
+            assert_eq!(this.model.space_name(sp_c, "/home/u"), "ProjC");
+            assert_eq!(this.model.space_name(this.model.space("sp-a").unwrap(), "/home/u"), "ProjA");
+
+            this.sync(window, cx);
+            let published_after = crate::mods::agents().as_array().cloned().unwrap_or_default();
+            let a5_entry = published_after.iter().find(|v| v["address"] == json!("a5")).expect("a5 in agents()");
+            assert_eq!(a5_entry["space"], json!(sp_c_id));
+            assert_eq!(a5_entry["space_name"], json!("ProjC"));
+            assert!(!published_after.iter().any(|v| v["address"] == json!("t5")), "plain shell t5 must not appear as an agent in Space A");
+        });
     }
 }

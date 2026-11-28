@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
-import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots } from "./briefing_model.js";
+import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState } from "./briefing_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -126,15 +126,15 @@ function title(tab, l) {
   const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const RANK = { error: 4, blocked: 4, done: 3, working: 2, idle: 1, starting: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 const kidStatus = (k, listed) => {
   if (k.manual_status) return k.manual_status;
   const s = listed.get(k.address) ?? k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
+  return s === "error" ? "blocked" : s === "done" || s === "starting" ? "idle" : s;
 };
-const statusLabels = () => ({ idle: tr("Idle", "空闲"), working: tr("Working", "运行中"), blocked: tr("Needs you", "待确认"), done: tr("Done", "已完成") });
+const statusLabels = () => ({ starting: tr("Starting…", "启动中…"), idle: tr("Idle", "空闲"), working: tr("Working", "运行中"), blocked: tr("Needs you", "待确认"), done: tr("Done", "已完成") });
 const statusItems = () => [
   { id: "idle", label: tr("Idle", "空闲") },
   { id: "working", label: tr("Working", "运行中") },
@@ -362,7 +362,7 @@ export default class Agents extends View {
   track(list, now) {
     let dirty = false;
     for (const a of list) {
-      const s = a.status === "done" ? "idle" : a.status;
+      const s = a.status === "done" || a.status === "starting" ? "idle" : a.status;
       if (this.changed[a.address]?.s === s) continue;
       this.changed[a.address] = { s, at: now };
       dirty = true;
@@ -1697,9 +1697,12 @@ export default class Agents extends View {
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
   // Handoff and Fork sessions are standalone top-level sessions even if legacy records carry `parent`.
   tree(all, addr, lead = []) {
+    const parentSpace = this.agentByAddr?.get(addr)?.space ?? null;
     const kids = all
       .filter((k) => {
         if (k.parent !== addr || k.state !== "live" || k.labels?.["herdr.trashed"]) return false;
+        const kidSpace = this.agentByAddr?.get(k.address)?.space ?? null;
+        if (parentSpace && kidSpace && kidSpace !== parentSpace) return false;
         const lk = String(k.lineage?.kind || "").toLowerCase().replace("_", "-");
         return lk !== "handoff" && lk !== "fork";
       })
@@ -1908,6 +1911,7 @@ export default class Agents extends View {
         ai_status_summary: k.ai_status_summary,
         ai_status_kind: k.ai_status_kind,
         pending_permission: k.pending_permission,
+        pending_question: k.pending_question,
       }, compact));
   }
 
@@ -1918,14 +1922,15 @@ export default class Agents extends View {
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       const permTitle = !a.manual_status && typeof a.pending_permission?.title === "string" ? a.pending_permission.title.trim() : "";
-      const reason = !a.manual_status ? (permTitle || String(a.status_reason ?? a.ai_status_summary ?? "").trim()) : "";
-      const kind = !a.manual_status ? String(a.status_kind ?? a.ai_status_kind ?? (permTitle ? "permission" : "")).trim() : "";
+      const qTitle = !a.manual_status && typeof a.pending_question?.title === "string" ? a.pending_question.title.trim() : "";
+      const reason = !a.manual_status ? (permTitle || qTitle || String(a.status_reason ?? a.ai_status_summary ?? "").trim()) : "";
+      const kind = !a.manual_status ? String(a.status_kind ?? a.ai_status_kind ?? (permTitle ? "permission" : qTitle ? "question" : "")).trim() : "";
       const isErr = kind === "error";
       const badgeLabel = reason || (isErr ? tr("Error", "异常") : kind === "permission" ? tr("Needs approval", "待审批") : tr("Needs you", "待确认"));
       return div().flex_none().max_w(136).truncate().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(badgeLabel);
     }
-    // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+    // Idle / starting: a ring; done: a dot.
+    if (a.status === "idle" || a.status === "starting") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
@@ -1939,7 +1944,8 @@ export default class Agents extends View {
     const trashed = trashedList();
     const collapsed = narrow();
     const sort = sortOf();
-    let list = agents();
+    const rawAgents = agents();
+    let list = rawAgents;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.agentByAddr = new Map(list.map((a) => [a.address, a]));
     const all = terminals();
@@ -2482,6 +2488,7 @@ export default class Agents extends View {
                 ai_status_summary: a.ai_status_summary ?? liveRec.ai_status_summary,
                 ai_status_kind: a.ai_status_kind ?? liveRec.ai_status_kind,
                 pending_permission: liveRec.pending_permission,
+                pending_question: liveRec.pending_question,
               }
             : a;
           if (isFloating) {
@@ -2763,13 +2770,33 @@ export default class Agents extends View {
         : groups.flatMap((g) => (this.folded.has(g.id) ? [header(g)] : [header(g), renderGroupBody(g)]));
 
     const awayBanner = typeof shared === "function" ? shared("briefing.away") : null;
-    const awayChangedCount = Number(awayBanner?.changed_count ?? 0) || 0;
-    const urgentCount = list.filter((a) => {
-      const r = rankOf(a);
-      return r >= RANK.done;
-    }).length;
-    const briefingBadgeCount = awayChangedCount > 0 ? awayChangedCount : urgentCount;
-    const briefingHot = awayChangedCount > 0 || list.some((a) => rankOf(a) >= RANK.blocked);
+    const briefingBtn = summarizeBriefingButtonState({
+      agents: rawAgents,
+      terminals: all,
+      awayBanner,
+    });
+    const awayChangedCount = briefingBtn.awayChangedCount;
+    const briefingBadgeCount = briefingBtn.badgeCount;
+    const briefingTone = briefingBtn.tone;
+    const blockedColor = t.blocked ?? "#f59e0b";
+    const doneColor = t.done ?? "#22c55e";
+    const workingColor = t.working ?? t.accent ?? "#3b82f6";
+    const briefingStatusParts = [];
+    if (briefingBtn.blockedCount > 0) briefingStatusParts.push(tr(`${briefingBtn.blockedCount} needs you`, `${briefingBtn.blockedCount} 待确认`));
+    if (briefingBtn.doneCount > 0) briefingStatusParts.push(tr(`${briefingBtn.doneCount} done`, `${briefingBtn.doneCount} 已完成`));
+    if (briefingBtn.workingCount > 0) briefingStatusParts.push(tr(`${briefingBtn.workingCount} working`, `${briefingBtn.workingCount} 运行中`));
+    const briefingStatusSummary = briefingStatusParts.join(" · ");
+    const briefingTooltip = withShortcut(
+      awayChangedCount > 0
+        ? tr(
+            `Catch-up Briefing (${awayChangedCount} updates while away${briefingStatusSummary ? ` · ${briefingStatusSummary}` : ""})`,
+            `离开重连简报（离开期间 ${awayChangedCount} 项待处理${briefingStatusSummary ? ` · ${briefingStatusSummary}` : ""}）`,
+          )
+        : briefingStatusSummary
+          ? tr(`Catch-up Briefing (${briefingStatusSummary})`, `全局进展速览（${briefingStatusSummary}）`)
+          : tr("Catch-up Briefing: priority blockers, batch approvals & diffs", "全局进展速览：阻塞排序、同类审批一键合批、完成项验收"),
+      "agent.briefing",
+    );
 
     return v_flex()
       .id("agents-sidebar")
@@ -2814,19 +2841,14 @@ export default class Agents extends View {
                     .items_center()
                     .rounded(5)
                     .text_size(10.5)
-                    .when(briefingHot, (b) => b.bg(`${t.blocked ?? "#f59e0b"}24`).border_1().border_color(`${t.blocked ?? "#f59e0b"}66`).text_color(t.blocked ?? "#f59e0b"))
-                    .when(!briefingHot, (b) => b.text_color(briefingBadgeCount > 0 ? t.foreground : t.dim))
+                    .when(briefingTone === "blocked", (b) => b.bg(`${blockedColor}24`).border_1().border_color(`${blockedColor}66`).text_color(blockedColor))
+                    .when(briefingTone === "done", (b) => b.bg(`${doneColor}20`).border_1().border_color(`${doneColor}55`).text_color(doneColor))
+                    .when(briefingTone === "working", (b) => b.bg(`${workingColor}18`).border_1().border_color(`${workingColor}44`).text_color(workingColor))
+                    .when(briefingTone === "idle", (b) => b.text_color(t.dim))
                     .cursor_pointer()
                     .hover((s) => s.bg(t.hover).text_color(t.foreground))
                     .on_click(() => this.openBriefing())
-                    .tooltip(
-                      withShortcut(
-                        awayChangedCount > 0
-                          ? tr(`Catch-up Briefing (${awayChangedCount} updates while away)`, `离开重连简报（离开期间 ${awayChangedCount} 项新动态）`)
-                          : tr("Catch-up Briefing: priority blockers, batch approvals & diffs", "全局进展速览：阻塞排序、同类审批一键合批、完成项验收"),
-                        "agent.briefing",
-                      ),
-                    )
+                    .tooltip(briefingTooltip)
                     .child(svg("mods/workspace-chrome/layers.svg").size(12))
                     .child(div().font_medium().child(tr("Brief", "速览")))
                     .when(briefingBadgeCount > 0, (b) => b.child(div().font_semibold().child(String(briefingBadgeCount)))),
@@ -2903,10 +2925,13 @@ export default class Agents extends View {
                 .id("ag-briefing-rail")
                 .p(4)
                 .rounded(5)
-                .text_color(briefingHot ? (t.blocked ?? "#f59e0b") : t.muted)
+                .when(briefingTone === "blocked", (b) => b.bg(`${blockedColor}20`).text_color(blockedColor))
+                .when(briefingTone === "done", (b) => b.bg(`${doneColor}1c`).text_color(doneColor))
+                .when(briefingTone === "working", (b) => b.text_color(workingColor))
+                .when(briefingTone === "idle", (b) => b.text_color(t.muted))
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip(withShortcut(tr("Catch-up Briefing", "全局进展速览"), "agent.briefing"))
+                .tooltip(briefingTooltip)
                 .on_click(() => this.openBriefing())
                 .child(svg("mods/workspace-chrome/layers.svg").size(13)),
             )

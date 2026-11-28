@@ -122,6 +122,10 @@ pub struct Model {
     seq: u64,
     /// Where each terminal works now: its repo (worktrees included) and branch.
     pub folder_info: HashMap<String, FolderInfo>,
+    /// Spaces that have at least one open agent, mapped to their locked canonical folder.
+    /// Once locked, an unnamed space's display name stays fixed to this folder and does not
+    /// drift when a terminal inside the space switches directories.
+    pub locked_space_folders: HashMap<String, String>,
 }
 
 /// Herdr's attention priority: blocked > done > working > idle > nothing.
@@ -322,28 +326,49 @@ impl Model {
         self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.root.find(node).is_some())
     }
 
-    /// Adds a space at the end and selects it.
-    /// What a space is called: its name, else its active tab's live folder
-    /// (falling back to the space's first terminal or initial folder), as Herdr names workspaces.
+    /// What a space is called: its name, else its locked agent folder when the space already
+    /// has an open agent, else its active tab's live folder (falling back to the space's first
+    /// terminal or initial folder), as Herdr names workspaces.
     pub fn space_name(&self, p: &Space, home: &str) -> String {
         if !p.name.is_empty() {
             return p.name.clone();
         }
         let folder_of = |n: &Node| {
-            n.terminal()
+            n.any_terminal()
                 .and_then(|a| self.folder_info.get(a))
                 .map(|f| f.top.clone())
                 .or_else(|| self.pane_folders.get(&n.id).cloned())
         };
-        let active_folder = p.active_tab().and_then(|c| {
-            let focused = c.focused_pane().and_then(|id| c.root.find(&id)).filter(|n| n.terminal().is_some());
-            focused
-                .and_then(folder_of)
-                .or_else(|| c.root.terminals().into_iter().find_map(folder_of))
-        });
-        let folder = active_folder
-            .or_else(|| p.tabs.iter().flat_map(|c| c.root.terminals()).find_map(folder_of))
-            .unwrap_or_else(|| p.folder.clone());
+        let folder = if let Some(locked) = self.locked_space_folders.get(&p.id).filter(|s| !s.is_empty()) {
+            locked.clone()
+        } else {
+            let is_agent_pane = |n: &&Node| {
+                n.acp_terminal().is_some()
+                    || n.terminal().is_some_and(|a| self.status(a).is_some())
+            };
+            if p.tabs.iter().flat_map(|c| c.root.panes()).any(|n| is_agent_pane(&n)) {
+                if !p.folder.is_empty() && !is_home_like_folder(&p.folder, home, p.machine.is_some()) {
+                    p.folder.clone()
+                } else {
+                    p.tabs
+                        .iter()
+                        .flat_map(|c| c.root.panes())
+                        .filter(|n| is_agent_pane(&n))
+                        .find_map(folder_of)
+                        .unwrap_or_else(|| p.folder.clone())
+                }
+            } else {
+                let active_folder = p.active_tab().and_then(|c| {
+                    let focused = c.focused_pane().and_then(|id| c.root.find(&id)).filter(|n| n.terminal().is_some());
+                    focused
+                        .and_then(folder_of)
+                        .or_else(|| c.root.terminals().into_iter().find_map(folder_of))
+                });
+                active_folder
+                    .or_else(|| p.tabs.iter().flat_map(|c| c.root.terminals()).find_map(folder_of))
+                    .unwrap_or_else(|| p.folder.clone())
+            }
+        };
         if p.machine.is_some() && is_remote_home_folder(&folder) {
             return "~".into();
         }
@@ -580,6 +605,88 @@ impl Model {
         Ok((new_tab_id, moved_addr))
     }
 
+    /// Relocates `pane_id` from its current space to `dest_space_id` (creating `dest_space_id`
+    /// with `create_space = Some((folder, machine))` when it does not exist yet).
+    /// Single-pane tabs move intact; panes in multi-pane split tabs are detached into a new tab.
+    /// Returns the destination tab id holding `pane_id`.
+    pub fn relocate_pane_to_space(
+        &mut self,
+        pane_id: &str,
+        dest_space_id: &str,
+        create_space: Option<(String, Option<String>)>,
+        focus: bool,
+    ) -> Result<String, String> {
+        let Some((src_space_idx, src_tab_idx)) = self.spaces.iter().enumerate().find_map(|(si, sp)| {
+            sp.tabs
+                .iter()
+                .position(|c| c.root.find(pane_id).is_some_and(Node::is_pane))
+                .map(|ti| (si, ti))
+        }) else {
+            return Err(format!("no pane {pane_id:?}"));
+        };
+        if self.spaces[src_space_idx].id == dest_space_id {
+            return Ok(self.spaces[src_space_idx].tabs[src_tab_idx].id.clone());
+        }
+        let machine = self.spaces[src_space_idx].machine.clone();
+        let multi_pane = self.spaces[src_space_idx].tabs[src_tab_idx].root.panes().len() > 1;
+        let moved_tab = if multi_pane {
+            let new_tab_id = self.fresh_id_on("tb", machine.as_deref());
+            let extracted = {
+                let src_tab = &mut self.spaces[src_space_idx].tabs[src_tab_idx];
+                let mut extracted = src_tab.root.remove(pane_id).ok_or_else(|| format!("no pane {pane_id:?}"))?;
+                extracted.size = None;
+                equalize_split_tree(&mut src_tab.root);
+                src_tab.zoomed = None;
+                src_tab.before.retain(|p| p != pane_id);
+                let here: Vec<String> = src_tab.root.panes().iter().map(|n| n.id.clone()).collect();
+                src_tab.before.retain(|p| here.contains(p));
+                if src_tab.focused.as_deref() == Some(pane_id) || !src_tab.focused.as_ref().is_some_and(|f| here.contains(f)) {
+                    src_tab.focused = src_tab.before.pop().or_else(|| here.first().cloned());
+                }
+                extracted
+            };
+            Tab::with_pane(&new_tab_id, "", extracted)
+        } else {
+            let src_space_id = self.spaces[src_space_idx].id.clone();
+            let mut removed = self.spaces[src_space_idx].tabs.remove(src_tab_idx);
+            let removed_id = removed.id.clone();
+            if self.spaces[src_space_idx].active.as_deref() == Some(removed_id.as_str()) {
+                let p = &mut self.spaces[src_space_idx];
+                p.active = p.tabs.get(src_tab_idx).or(p.tabs.last()).map(|c| c.id.clone());
+            }
+            if self.spaces[src_space_idx].tabs.is_empty() {
+                self.remove_space(&src_space_id);
+            }
+            removed.settled = None;
+            removed
+        };
+        let dest_tab_id = moved_tab.id.clone();
+        if self.space(dest_space_id).is_some() {
+            if focus {
+                self.add_tab(dest_space_id, moved_tab);
+                self.active = Some(dest_space_id.to_owned());
+            } else {
+                self.add_tab_unselected(dest_space_id, moved_tab);
+            }
+        } else if let Some((folder, dest_machine)) = create_space {
+            if focus {
+                self.add_space(dest_space_id, "", &folder, moved_tab);
+            } else {
+                self.add_space_unshown(dest_space_id, "", &folder, moved_tab);
+            }
+            if let Some(sp) = self.space_mut(dest_space_id) {
+                sp.machine = dest_machine;
+            }
+            self.order_spaces();
+        } else {
+            return Err(format!("no destination space {dest_space_id:?}"));
+        }
+        if focus {
+            self.focus_pane(pane_id);
+        }
+        Ok(dest_tab_id)
+    }
+
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
@@ -626,6 +733,7 @@ impl Model {
         let Some(pi) = self.spaces.iter().position(|p| p.id == id) else { return vec![] };
         let was_active = self.active_index() == Some(pi);
         let p = self.spaces.remove(pi);
+        self.locked_space_folders.remove(&p.id);
         self.recent.retain(|r| r.name != p.name);
         self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
         self.recent.truncate(20);
@@ -877,7 +985,7 @@ impl Model {
         changed
     }
 
-    /// What the UI shows: working, blocked, done (finished, unseen), idle, or None (not an agent).
+    /// What the UI shows: starting, working, blocked, done (finished, unseen), idle, or None (not an agent).
     pub fn status(&self, address: &str) -> Option<&'static str> {
         let a = self.agents.get(address)?;
         if let Some(manual) = a.manual_status.as_deref() {
@@ -890,6 +998,7 @@ impl Model {
             };
         }
         Some(match a.word.as_deref()? {
+            "starting" => "starting",
             "working" => "working",
             "blocked" | "error" => "blocked",
             _ if a.seen_turn.filter(|_| a.turn > 0).map_or(!a.seen, |s| a.turn > s) => "done",
@@ -962,6 +1071,19 @@ pub fn is_remote_home_folder(path: &str) -> bool {
     false
 }
 
+/// Whether `path` represents the home directory (`~`) for either a local or remote space.
+pub fn is_home_like_folder(path: &str, home: &str, is_remote: bool) -> bool {
+    if is_remote {
+        return is_remote_home_folder(path);
+    }
+    let p = path.trim().trim_end_matches(['/', '\\']);
+    if p.is_empty() || p == "~" {
+        return true;
+    }
+    let h = home.trim().trim_end_matches(['/', '\\']);
+    !h.is_empty() && if cfg!(windows) { p.eq_ignore_ascii_case(h) } else { p == h }
+}
+
 /// A folder as a name: its last part, `~` for the home folder (`/` and `\` both).
 pub fn folder_name(path: &str, home: &str) -> String {
     let full = path;
@@ -1030,6 +1152,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "index": index + 1,
         "name": m.space_name(p, home),
         "named": !p.name.is_empty(),
+        "locked": m.locked_space_folders.contains_key(&p.id),
         "folder": p.folder,
         "machine": p.machine,
         "branch": branch,
@@ -1681,6 +1804,14 @@ mod tests {
         assert_eq!(m.agents["a1"].work_ms, Some(4_500));
         assert_eq!(m.agents["a1"].total_work_ms, 9_000);
 
+        // Cold ACP handshake ("starting" at turn 0) neither starts working_since nor triggers Done alert on idle.
+        assert!(m.set_word("a2", Some("starting".into()), Some("antigravity".into()), false));
+        assert_eq!(m.status("a2"), Some("starting"));
+        assert_eq!(m.agents["a2"].working_since, None);
+        assert_eq!(Model::alert(Some("starting"), Some("idle"), false), None);
+        assert!(m.set_word("a2", Some("idle".into()), Some("antigravity".into()), false));
+        assert_eq!(m.status("a2"), Some("idle"));
+
         // Clearing an exited CLI agent removes tab-level status and execution timing.
         assert!(m.clear_agent("t1"));
         assert!(!m.clear_agent("t1"));
@@ -1689,5 +1820,50 @@ mod tests {
         assert_eq!(m.working_since(tab), None);
         assert_eq!(m.work_ms(tab), None);
         assert_eq!(m.total_work_ms(tab), 0);
+    }
+
+    #[test]
+    fn space_with_open_agent_keeps_fixed_name_and_relocates_pane_to_target_space() {
+        let mut m = Model::default();
+        let acp_pane = Node::block(
+            "p-acp",
+            Content::Mod {
+                name: "peek".into(),
+                props: json!({ "acp": true, "tab": true, "terminal": "a1" }),
+            },
+        );
+        m.add_space("sp-a", "", "/home/me/Work/ProjA", Tab::with_pane("tb-a1", "", acp_pane));
+        m.add_tab("sp-a", Tab::new("tb-sh", "", "p-sh", "t2"));
+        m.pane_folders.insert("p-sh".into(), "/home/me/Work/ProjB".into());
+        m.folder_info.insert("t2".into(), FolderInfo { top: "/home/me/Work/ProjB".into(), branch: Some("main".into()) });
+
+        // Active tab is the shell in ProjB, but sp-a already has an open ACP agent -> name stays ProjA.
+        assert_eq!(m.space_name(m.space("sp-a").unwrap(), "/home/me"), "ProjA");
+
+        // Explicit locked folder also prevents drift even when p.folder was home.
+        m.space_mut("sp-a").unwrap().folder = "/home/me".into();
+        m.locked_space_folders.insert("sp-a".into(), "/home/me/Work/ProjA".into());
+        assert_eq!(m.space_name(m.space("sp-a").unwrap(), "/home/me"), "ProjA");
+
+        // Relocate single-pane tab p-sh into a brand-new space sp-b.
+        let dest_tab = m
+            .relocate_pane_to_space("p-sh", "sp-b", Some(("/home/me/Work/ProjB".into(), None)), true)
+            .unwrap();
+        assert_eq!(dest_tab, "tb-sh");
+        assert_eq!(m.space("sp-a").unwrap().tabs.len(), 1);
+        assert_eq!(m.space("sp-b").unwrap().folder, "/home/me/Work/ProjB");
+        assert_eq!(m.space_name(m.space("sp-b").unwrap(), "/home/me"), "ProjB");
+        assert_eq!(m.active.as_deref(), Some("sp-b"));
+        assert_eq!(m.focused_pane().as_deref(), Some("p-sh"));
+
+        // Relocate a split pane into the existing space sp-b without disturbing the sibling pane in sp-a.
+        m.add_tab("sp-a", Tab::new("tb-split", "", "p-left", "t3"));
+        assert!(m.split("p-left", Axis::Row, "p-right", "t4"));
+        let split_dest_tab = m.relocate_pane_to_space("p-right", "sp-b", None, false).unwrap();
+        assert_ne!(split_dest_tab, "tb-split");
+        assert_eq!(m.tab("tb-split").unwrap().root.panes().len(), 1);
+        assert_eq!(m.space_of("p-left").unwrap().id, "sp-a");
+        assert_eq!(m.space_of("p-right").unwrap().id, "sp-b");
+        assert_eq!(m.space("sp-b").unwrap().tabs.len(), 2);
     }
 }

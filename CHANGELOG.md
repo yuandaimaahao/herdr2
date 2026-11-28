@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.0.32
+
+#### 中文
+
+**新增功能与性能优化**
+- **ACP Agent 原生交互式提问卡片与状态收敛**：
+  - Core 新增 ACP `elicitation.form` 能力支持、`agent.answer` RPC、`h2 answer` 命令及 `h2_answer` MCP 工具，并在回合结束时自动收尾仍处于等待/进行中的悬挂提问工具。
+  - Peek 对话流中以静态问号图标独立展示 `Asking "..."` 行，底部输入区切换为带快捷键与自定义输入的蓝框交互式提问卡片；提问发出后及等待回答期间停止外层与内层旋转动画。
+- **ACP Agent 冷启动全面加速（预热待命进程池与启动链路优化）**：
+  - 针对 `agy`、`cursor-agent` 等慢启动适配器新增 Warm Standby Pool（预热待命进程池，基于 `H2_AGENT_ID_FILE` 延迟绑定身份），同时拆分为快（6 并发）/ 慢（3 并发）恢复信号量分桶。
+  - 修复 `async_start` 提前改写 `npx -y` 导致锁死路径的问题，跳过冗余 `session/set_config_option` RPC 并缓存协议方言，并发/复用 Turn 0 checkpoint，缓存 `program_env()` 并补充慢启动分阶段日志。
+- **Markdown 预览超宽 Mermaid 图支持常驻横向滚动与拖拽平移**：
+  - 扩展 `gpui-kit` `ScrollHandle` 像素级偏移接口，在右侧 `Files` 预览与 `Peek` 对话预览中为超宽 Mermaid 图表启用常驻横向滚动条与鼠标按住左右拖拽平移。
+- **终端切换目录启动 Agent 自动归属工作区并锁定活跃工作区名称**：
+  - 当工作区已有开启的 Agent 时固定锁定其名称与规范目录，不因工作区内普通终端 `cd` 切换目录而漂移；在 A 工作区终端 `cd` 到路径 B 并启动 Agent C 时，自动创建/匹配 B 工作区并迁移归属到 B。
+
+**问题修复**
+- **修复未用 ACP Agent 移入回收站后新建 Agent 卡死并自动关闭消失的问题**：
+  - 移入回收站时自动休眠并清理未用/启动中 ACP 底层子进程与 MCP 锁，区分 `starting` 与 `working` 状态，支持启动期按 `Esc`/停止按钮即时中止，并在启动失败或超时时保留面板与诊断信息。
+- **修复智能体清单「速览」按钮状态与计数不同步问题**：
+  - 将 `briefing.away` 改为内存态并在每次 `publish()` 时按实时状态对账清理，统一 `summarizeBriefingButtonState` 聚合父子 Agent 状态，并在终端退出 CLI Agent 回到普通 shell 时清空残留状态。
+- **修复 CLI Agent 按向上键（`↑`）恢复历史输入后触发润色快捷键误报「没有输入信息」的问题**：
+  - 优化 `Vt::active_prompt_rows` 高视口捕获与 `inspect_cli_input_box` 光标锚定，完整兼容 `History N/M`、`╭─` 四面框（ZCode / OpenCode）、多行状态栏与多段缩进列表。
+
+---
+
+#### English
+
+**New Features & Performance Improvements**
+- **ACP Interactive Elicitation Question Card & Spinner Settlement**:
+  - Added ACP `elicitation.form` capability, `agent.answer` RPC, `h2 answer` CLI, and `h2_answer` MCP tool, and settled hanging waiting/in-progress tools when turns finish.
+  - Rendered standalone `Asking "..."` rows with a static icon (`circle-help.svg`) and a blue-bordered interactive question card in Peek, stopping outer/inner spinners once a question is presented.
+- **ACP Startup Acceleration (Warm Standby Pool & Spawn Pipeline Optimization)**:
+  - Added a Warm Standby Pool (`warm_pool.rs`) for slow-starting adapters (`agy`, `cursor-agent`, etc.) with deferred `H2_AGENT_ID_FILE` binding, and split daemon recovery semaphores into fast (6) / slow (3) buckets.
+  - Fixed `async_start` prematurely rewriting `argv` to `npx -y`, skipped redundant `set_config_option` RPCs with adapter quirk caching, parallelized/cached Turn 0 checkpoints, cached `program_env()`, and added phased spawn timing logs.
+- **Horizontal Scrollbar & Drag-to-Pan for Wide Mermaid Diagrams**:
+  - Extended `gpui-kit` `ScrollHandle` with pixel-offset APIs and added always-visible horizontal scrollbars plus mouse drag-to-pan for wide Mermaid diagrams in both `Files` and `Peek` Markdown previews.
+- **Workspace Name Locking & Auto-Routing Agents Launched After Terminal `cd`**:
+  - Locked space folders/names whenever a workspace has active agents so terminal `cd` no longer shifts workspace identity; launching an agent after `cd` into path B now creates/matches workspace B and relocates the agent there.
+
+**Bug Fixes**
+- **Fixed Trashed Unused ACP Agents Causing New Agents to Hang, Spin, and Vanish**:
+  - Parked and terminated unused (`turn == 0`) or `starting` ACP subprocesses on trash, separated `starting` from `working` in the UI, enabled immediate `Esc`/stop cancellation during startup, and kept failed panes with diagnostic cards instead of auto-closing.
+- **Fixed Agents Sidebar Briefing Button State & Count Desync**:
+  - Reconciled ephemeral `briefing.away` state on every `publish()`, unified `summarizeBriefingButtonState` across parent/child agents, and cleared stale PTY agent status when returning to a shell.
+- **Fixed `prompt.polish` Reporting Empty Input After Recalling CLI History with Up Arrow**:
+  - Fixed `Vt::active_prompt_rows` and `inspect_cli_input_box` to handle tall viewports, `History N/M` and 4-sided `╭─` borders (ZCode / OpenCode), multi-line status bars, and indented Codex lists.
+
 ## v2.0.31
 
 #### 中文

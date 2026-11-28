@@ -499,6 +499,17 @@
             ],
             "description": "Current pending approval request when `status.state == \"blocked\"`."
           },
+          "pending_question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current pending structured question (`elicitation/create`) when `status.state == \"blocked\"`."
+          },
           "permission_mode": {
             "$ref": "#/components/schemas/PermissionMode",
             "default": "approve-reads",
@@ -1309,6 +1320,25 @@
           "cachedInputTokens",
           "outputTokens",
           "cacheHitRatio"
+        ],
+        "type": "object"
+      },
+      "AnswerResult": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "request_id",
+          "outcome"
         ],
         "type": "object"
       },
@@ -4509,6 +4539,115 @@
         ],
         "type": "object"
       },
+      "PublicQuestion": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/PublicQuestionItem"
+            },
+            "type": "array"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "session_id",
+          "title",
+          "questions"
+        ],
+        "type": "object"
+      },
+      "PublicQuestionItem": {
+        "properties": {
+          "allow_custom": {
+            "default": false,
+            "type": "boolean"
+          },
+          "custom_field_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_value": true,
+          "field_type": {
+            "type": "string"
+          },
+          "header": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "multi_select": {
+            "default": false,
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/PublicQuestionOption"
+            },
+            "type": "array"
+          },
+          "other_sentinel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "type": "string"
+          },
+          "required": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "field_type"
+        ],
+        "type": "object"
+      },
+      "PublicQuestionOption": {
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "type": "object"
+      },
       "PutResult": {
         "properties": {
           "bytes": {
@@ -5192,6 +5331,17 @@
               }
             ],
             "description": "Current pending approval request when `status.state == \"blocked\"`."
+          },
+          "pending_question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current pending structured question (`elicitation/create`) when `status.state == \"blocked\"`."
           },
           "permission_mode": {
             "$ref": "#/components/schemas/PermissionMode",
@@ -6482,7 +6632,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.31"
+    "version": "2.0.32"
   },
   "methods": [
     {
@@ -8286,6 +8436,105 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ApproveResult"
+        }
+      }
+    },
+    {
+      "description": "Answer or cancel a blocked agent's pending ACP `elicitation/create` question prompt.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "agent.answer",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The agent: `a7`, a name, or `machine/a7`.",
+          "name": "agent",
+          "required": true,
+          "schema": {
+            "description": "The agent: `a7`, a name, or `machine/a7`.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Plain-text answer (option number, option label, or custom free-form reply).",
+          "name": "answer",
+          "required": false,
+          "schema": {
+            "description": "Plain-text answer (option number, option label, or custom free-form reply).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Cancel / dismiss the pending question prompt without answering.",
+          "name": "cancel",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Cancel / dismiss the pending question prompt without answering.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Structured JSON object mapping question field IDs to selected/custom values.",
+          "name": "content",
+          "required": false,
+          "schema": {
+            "description": "Structured JSON object mapping question field IDs to selected/custom values."
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AnswerResult"
         }
       }
     },

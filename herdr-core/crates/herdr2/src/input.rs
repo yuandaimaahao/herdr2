@@ -110,6 +110,28 @@ impl Core {
                     format!("approval needed: run `h2 approve {0}` / `h2 deny {0}`, or use --steer", a.address),
                 ));
             }
+            let has_pending_question = a.pending_question.is_some() || st.pending_questions.contains_key(&id);
+            if has_pending_question && !steer {
+                let clean = crate::transcript::strip_h2_envelope(text);
+                if clean.trim().is_empty() {
+                    return Err(RpcError::new(
+                        "blocked",
+                        format!("{} is waiting for an answer", a.address),
+                        format!("run `h2 answer {0} --answer \"...\"` or `h2 answer {0} --cancel`", a.address),
+                    ));
+                }
+                let turn = a.turn;
+                let queued_before = st.inboxes.get(&id).map_or(0, std::collections::VecDeque::len);
+                drop(st);
+                self.resolve_question(id, None, Some(&clean), false)?;
+                return Ok(Sent {
+                    status: Some("working".into()),
+                    turn,
+                    started: Some(true),
+                    after_turn: turn + queued_before as u64,
+                    inbox_len: queued_before,
+                });
+            }
             if let Some(want) = only_if
                 && word.as_deref() != Some(want)
             {
@@ -142,6 +164,35 @@ impl Core {
                     self.changed.notify_waiters();
                     return Ok(Sent { status: word, turn, started: Some(false), after_turn, inbox_len: len });
                 }
+                let can_wake = st
+                    .reg
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
+                if can_wake
+                    && let Some(core_arc) = self.upgrade()
+                {
+                    self.clear_manual_status_agent(&mut st, id);
+                    let q = st.inboxes.entry(id).or_default();
+                    if steer {
+                        q.push_front(prompt);
+                    } else {
+                        q.push_back(prompt);
+                    }
+                    self.sync_inbox(&mut st, id, true);
+                    let len = st.reg.agents.get(&id).map_or(0, |a| a.inbox_len);
+                    self.save(&st);
+                    self.changed.notify_waiters();
+                    drop(st);
+                    core_arc.spawn_parked_session(id);
+                    return Ok(Sent {
+                        status: Some("starting".into()),
+                        turn,
+                        started: Some(false),
+                        after_turn,
+                        inbox_len: len,
+                    });
+                }
                 return Err(RpcError::new("unavailable", format!("{agent_addr} has no active ACP session"), ""));
             };
 
@@ -173,11 +224,14 @@ impl Core {
         Ok(Sent { status, turn, started, after_turn, inbox_len })
     }
 
-    /// Cancels the active ACP turn via `session/cancel` and waits up to `timeout` for idle/exit.
+    /// Cancels the active ACP turn via `session/cancel` (or aborts an in-flight `"starting"` handshake)
+    /// and waits up to `timeout` for idle/exit.
     pub async fn interrupt(&self, id: u32, timeout: Duration) -> Result<(Interrupted, String), RpcError> {
+        let mut sweep_scope = None;
+        let mut aborted_starting = false;
         {
             let mut st = self.lock();
-            let (was_working, was_stuck) = {
+            let (was_working, was_starting, was_stuck) = {
                 let a = st
                     .reg
                     .agents
@@ -187,19 +241,70 @@ impl Core {
                 if !a.is_live() {
                     return Ok((Interrupted::Exited, "session/cancel".into()));
                 }
-                (working(a), a.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "blocked" | "error")))
+                let starting = !st.sessions.contains_key(&id)
+                    && (st.recovering.contains(&id)
+                        || a.status.as_ref().is_some_and(|s| s.state == "starting"));
+                (
+                    working(a),
+                    starting,
+                    a.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "blocked" | "error")),
+                )
             };
             self.clear_manual_status_agent(&mut st, id);
-            let had_pending_perm = st.pending_perms.contains_key(&id);
-            if let Some(session) = st.sessions.get(&id) {
-                let _ = session.cmd_tx.send(SessionCommand::Interrupt);
-            }
-            if !was_working && was_stuck && !had_pending_perm {
+            if was_starting {
+                let cancelled = st.cancel_startup(id, crate::runtime::StartupCancelReason::Interrupted);
+                st.recovering.remove(&id);
+                if let Some(q) = st.inboxes.get_mut(&id)
+                    && !q.is_empty()
+                {
+                    let drained: Vec<_> = q.drain(..).collect();
+                    if let Some(a) = st.reg.agents.get_mut(&id) {
+                        for item in drained {
+                            a.paused_inbox.push(crate::agents::QueuedInput {
+                                id: item.id,
+                                text: item.text,
+                                from: item.from,
+                                attachments: item.attachments,
+                                queued_ms: item.queued_ms,
+                            });
+                        }
+                    }
+                    self.sync_inbox(&mut st, id, false);
+                }
                 if let Some(a) = st.reg.agents.get_mut(&id) {
+                    a.pid = None;
+                    a.program_started_ms = None;
                     a.pending_permission = None;
+                    a.pending_question = None;
+                    a.reason = Some("parked".into());
+                }
+                if cancelled {
+                    sweep_scope = st.reg.agents.get(&id).and_then(|a| a.scope.clone());
                 }
                 self.apply_status(&mut st, id, &crate::status::StatusReport::root("idle"));
+                self.save(&st);
+                self.changed.notify_waiters();
+                aborted_starting = true;
+            } else {
+                let had_pending_perm =
+                    st.pending_perms.contains_key(&id) || st.pending_questions.contains_key(&id);
+                if let Some(session) = st.sessions.get(&id) {
+                    let _ = session.cmd_tx.send(SessionCommand::Interrupt);
+                }
+                if !was_working && was_stuck && !had_pending_perm {
+                    if let Some(a) = st.reg.agents.get_mut(&id) {
+                        a.pending_permission = None;
+                        a.pending_question = None;
+                    }
+                    self.apply_status(&mut st, id, &crate::status::StatusReport::root("idle"));
+                }
             }
+        }
+        if let Some(scope) = sweep_scope {
+            self.sweep_in_background(vec![scope]);
+        }
+        if aborted_starting {
+            return Ok((Interrupted::Stopped, "session/cancel".into()));
         }
         let settled = |st: &State| st.reg.agents.get(&id).is_none_or(|a| !a.is_live() || !working(a));
         self.wait_for(timeout, settled).await;
@@ -377,10 +482,23 @@ impl Core {
         }
         self.save(&st);
         self.changed.notify_waiters();
+        let can_wake = session.is_none()
+            && !st.recovering.contains(&id)
+            && st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
+            && st
+                .reg
+                .agents
+                .get(&id)
+                .is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
+        let res_agent = st.reg.agents.get(&id).expect("checked agent").clone();
         if let Some(session) = session {
             let _ = session.send(SessionCommand::WakeInbox);
+        } else if can_wake && let Some(core_arc) = self.upgrade() {
+            drop(st);
+            core_arc.spawn_parked_session(id);
+            return Ok(res_agent);
         }
-        Ok(st.reg.agents.get(&id).expect("checked agent").clone())
+        Ok(res_agent)
     }
 
     /// Discards all paused inbox items preserved from before a restart/reboot.

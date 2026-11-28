@@ -1,6 +1,6 @@
 // A side-by-side collapsible file browser for the focused pane's folder, with Typora-style live Markdown editing, image rendering, and IDE-themed code viewing.
 import { View, div, svg, list } from "gpui-kit";
-import { v_flex, h_flex, h_resizable, resizable_panel, Editor, EditorState, Input, InputState, TextareaState, Textarea, Popup, Scrollbar, TextView } from "gpui-base";
+import { v_flex, h_flex, h_resizable, resizable_panel, Editor, EditorState, Input, InputState, TextareaState, Textarea, Popup, Scrollbar, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, readTextFile, readImageDataUrl, writeTextFile, watchFolder, theme, settings, window, layout, run, props, shared, setShared, nextCommand, checking, notify, openOverlay } from "herdr";
 import { detectFileKind, CODE_THEMES, MD_THEMES, resolveCodeTheme, resolveMdTheme, resolveRelativeFileLink, resolveRelativeAssetPath } from "./themes.js";
 import {
@@ -273,6 +273,11 @@ export default class Files extends View {
     this.svgRenderCache = new Map();
     this.mermaidSourceBlocks = new Set();
     this.mermaidZoom = new Map();
+    this.mermaidScrollHandles = new Map();
+    this.mermaidViewportWidths = new Map();
+    this.mermaidPan = null;
+    this.mermaidPanAnchor = null;
+    this.lastMermaidStageBounds = null;
     this.selectedFile = null;
     this.showSeq = 0;
     this.lastHandledOpenSeq = 0;
@@ -1488,6 +1493,7 @@ export default class Files extends View {
     this.mdRenderLimit = 0;
     this.mermaidSourceBlocks.clear();
     this.mermaidZoom.clear();
+    this.releaseMermaidScrollHandles();
     this.imageDataUrl = null;
     this.remoteImages = new Map();
     this.remoteAttempted = new Set();
@@ -3130,6 +3136,87 @@ export default class Files extends View {
       );
   }
 
+  releaseMermaidScrollHandles() {
+    if (this.mermaidScrollHandles) {
+      for (const h of this.mermaidScrollHandles.values()) {
+        try { h?.release?.(); } catch {}
+      }
+      this.mermaidScrollHandles.clear();
+    }
+    this.mermaidViewportWidths?.clear?.();
+    this.mermaidPan = null;
+    this.mermaidPanAnchor = null;
+    this.lastMermaidStageBounds = null;
+  }
+
+  ensureMermaidScrollHandle(scrollKey) {
+    if (!this.mermaidScrollHandles) this.mermaidScrollHandles = new Map();
+    if (this.mermaidScrollHandles.has(scrollKey)) {
+      const hit = this.mermaidScrollHandles.get(scrollKey);
+      this.mermaidScrollHandles.delete(scrollKey);
+      this.mermaidScrollHandles.set(scrollKey, hit);
+      return hit;
+    }
+    while (this.mermaidScrollHandles.size >= 64) {
+      const oldestKey = this.mermaidScrollHandles.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.mermaidScrollHandles.get(oldestKey);
+      this.mermaidScrollHandles.delete(oldestKey);
+      try { oldest?.release?.(); } catch {}
+    }
+    const created = ScrollHandle.new();
+    this.mermaidScrollHandles.set(scrollKey, created);
+    return created;
+  }
+
+  applyMermaidScrollLeft(scrollKey, nextScrollLeft, viewportWidth, cx) {
+    const handle = this.ensureMermaidScrollHandle(scrollKey);
+    const clamped = Math.max(0, nextScrollLeft);
+    if (typeof handle?.set_offset === "function") {
+      this.mermaidPanAnchor = null;
+      handle.set_offset(-clamped, 0);
+    } else {
+      this.mermaidPanAnchor = {
+        scrollKey,
+        left: Math.max(0, Math.round(clamped)),
+        width: Math.max(1, Math.round(viewportWidth || 1)),
+      };
+      handle.scroll_to_item(1);
+    }
+    cx?.notify?.();
+  }
+
+  updateMermaidPan(e, cx) {
+    const pan = this.mermaidPan;
+    if (!pan) return;
+    if (e?.pressed_button !== undefined && e.pressed_button !== "left") {
+      this.finishMermaidPan(e, cx);
+      return;
+    }
+    const posX = e?.position?.x ?? pan.startX;
+    const dx = posX - pan.startX;
+    if (!pan.dragging && Math.abs(dx) > 4) {
+      pan.dragging = true;
+      this.codeBlockPress = null;
+    }
+    if (!pan.dragging) return;
+    const nextScrollLeft = Math.max(0, Math.min(pan.maxScroll, pan.startScrollLeft - dx));
+    if (Math.abs(nextScrollLeft - pan.currentScrollLeft) >= 0.5) {
+      pan.currentScrollLeft = nextScrollLeft;
+      this.applyMermaidScrollLeft(pan.scrollKey, nextScrollLeft, pan.viewportWidth, cx);
+    }
+  }
+
+  finishMermaidPan(_e, cx) {
+    const pan = this.mermaidPan;
+    if (!pan) return false;
+    const wasDragging = Boolean(pan.dragging);
+    this.mermaidPan = null;
+    this.mermaidPanAnchor = null;
+    if (wasDragging) cx?.notify?.();
+    return wasDragging;
+  }
+
   renderMermaidBlock(i, block, fence, t, mdTheme, textViewOptions, blockHover, editable) {
     const isEditingBody = this.editingBlock === i && this.editingMode === "code" && this.blockEditor;
     const isEditingLang = this.editingCodeLang?.blockIndex === i && this.codeLangInput;
@@ -3143,9 +3230,10 @@ export default class Files extends View {
     const currentSource = isEditingBody ? this.blockEditor.value() : fence.body;
     const rendered = currentSource.trim() ? this.getCachedMermaid(currentSource, mdTheme, zoom) : null;
 
-    const diagramPreview = (idPrefix) => {
+    const diagramPreview = (idPrefix, { bodyId = null, allowClickEdit = false } = {}) => {
       if (!currentSource.trim()) {
         return div()
+          .when(Boolean(bodyId), (el) => el.id(bodyId))
           .px(12)
           .py(14)
           .when(Boolean(mono), s => s.font_family(mono))
@@ -3155,6 +3243,7 @@ export default class Files extends View {
       }
       if (!rendered || !rendered.ok) {
         return v_flex()
+          .when(Boolean(bodyId), (el) => el.id(bodyId))
           .w_full()
           .gap(6)
           .px(10)
@@ -3185,20 +3274,34 @@ export default class Files extends View {
           );
       }
 
+      const scrollKey = `${idPrefix}-${i}`;
+      const viewportW = this.mermaidViewportWidths?.get(scrollKey) ?? 0;
+      const isWide = viewportW > 0 && rendered.width + 24 > viewportW;
+      const isDraggingThis = Boolean(this.mermaidPan?.dragging && this.mermaidPan?.scrollKey === scrollKey);
+      const scrollHandle = this.mermaidScrollHandles?.get(scrollKey) ?? null;
+      const panAnchor = this.mermaidPanAnchor?.scrollKey === scrollKey ? this.mermaidPanAnchor : null;
       const imgMd = `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${escapeXml(rendered.label)}" />`;
-      return div()
+
+      const scroller = h_flex()
         .id(`${idPrefix}-scroll-${i}`)
         .w_full()
         .min_w(0)
+        .relative()
         .overflow_x_scrollbar()
-        .px(12)
-        .py(12)
+        .mode("always")
+        .when(Boolean(scrollHandle), (sc) => sc.track_scroll(scrollHandle))
         .bg(diagramBg)
         .child(
           h_flex()
-            .w_full()
-            .min_w(rendered.width)
+            .id(`${idPrefix}-stage-${i}`)
+            .min_w_full()
+            .px(12)
+            .pt(12)
+            .pb(isWide ? 20 : 12)
             .justify_center()
+            .on_mouse_down("left", (e) => {
+              this.lastMermaidStageBounds = { scrollKey, bounds: e?.bounds ?? null };
+            })
             .child(
               div()
                 .w(rendered.width)
@@ -3211,7 +3314,97 @@ export default class Files extends View {
                     .scrollable(false)
                 )
             )
+        )
+        .when(Boolean(panAnchor), (sc) =>
+          sc.child(
+            div()
+              .id(`${idPrefix}-pan-anchor-${i}`)
+              .absolute()
+              .top(0)
+              .left(panAnchor.left)
+              .w(panAnchor.width)
+              .h(1)
+          )
         );
+
+      return div()
+        .id(bodyId || `${idPrefix}-viewport-${i}`)
+        .w_full()
+        .min_w(0)
+        .on_size_change((size, cx) => {
+          const w = Math.round(size?.width ?? 0);
+          if (w <= 0) return;
+          const prev = this.mermaidViewportWidths.get(scrollKey);
+          const wideNow = rendered.width + 24 > w;
+          let changed = false;
+          if (prev !== w) {
+            this.mermaidViewportWidths.set(scrollKey, w);
+            changed = true;
+          }
+          if (wideNow && !this.mermaidScrollHandles.has(scrollKey)) {
+            this.ensureMermaidScrollHandle(scrollKey);
+            changed = true;
+          }
+          if (changed) cx.notify();
+        })
+        .when(isDraggingThis, (el) => el.cursor_grabbing())
+        .when(!isDraggingThis && isWide, (el) => el.cursor_grab())
+        .when(!isDraggingThis && !isWide && allowClickEdit, (el) => el.cursor_pointer())
+        .when(isWide, (el) => el.on_mouse_move((e, cx) => this.updateMermaidPan(e, cx)))
+        .on_mouse_down("left", (e, cx) => {
+          const vpBounds = e?.bounds ?? null;
+          const posX = e?.position?.x ?? 0;
+          const posY = e?.position?.y ?? 0;
+          if (isWide && vpBounds && posY >= vpBounds.y + vpBounds.height - 16) {
+            this.codeBlockPress = null;
+            this.mermaidPan = null;
+            return;
+          }
+          const stageBounds = this.lastMermaidStageBounds?.scrollKey === scrollKey ? this.lastMermaidStageBounds.bounds : null;
+          const vpW = vpBounds?.width ?? viewportW ?? 0;
+          const contentW = Math.max(stageBounds?.width ?? 0, rendered.width + 24);
+          const maxScroll = vpW > 0 ? Math.max(0, contentW - vpW) : 0;
+          if (maxScroll > 1) {
+            const startScrollLeft = stageBounds && vpBounds
+              ? Math.max(0, Math.min(maxScroll, vpBounds.x - stageBounds.x))
+              : (typeof scrollHandle?.offset === "function" ? Math.max(0, -scrollHandle.offset().x) : 0);
+            this.mermaidPan = {
+              scrollKey,
+              dragging: false,
+              startX: posX,
+              startY: posY,
+              startScrollLeft,
+              currentScrollLeft: startScrollLeft,
+              maxScroll,
+              viewportWidth: vpW,
+            };
+            cx?.notify?.();
+          } else {
+            this.mermaidPan = null;
+          }
+          if (allowClickEdit) {
+            this.codeBlockPress = { index: i, x: posX, y: posY };
+          }
+        })
+        .on_mouse_up("left", (e, cx) => {
+          const dragged = this.finishMermaidPan(e, cx);
+          if (dragged) {
+            this.codeBlockPress = null;
+            return;
+          }
+          if (!allowClickEdit) return;
+          const press = this.codeBlockPress;
+          this.codeBlockPress = null;
+          const commitOut = this.committedOut;
+          this.committedOut = null;
+          if (!press || press.index !== i) return;
+          const dx = (e.position?.x ?? press.x) - press.x;
+          const dy = (e.position?.y ?? press.y) - press.y;
+          if (dx * dx + dy * dy > 64) return;
+          const targetIndex = commitOut && i > commitOut.editedIdx ? i + commitOut.delta : i;
+          if (this.doc?.blocks?.[targetIndex]) this.startCodeBlockEdit(targetIndex, cx, "end");
+        })
+        .child(scroller);
     };
 
     return v_flex()
@@ -3334,6 +3527,7 @@ export default class Files extends View {
                     this.tableActionButton(`files-md-mermaid-zoom-in-${i}`, "+", t, mdTheme, blockHover, cx => {
                       const next = Math.min(2, Math.round((zoom + 0.25) * 100) / 100);
                       this.mermaidZoom.set(i, next);
+                      this.ensureMermaidScrollHandle(`files-md-mermaid-${i}`);
                       cx.notify();
                     })
                   )
@@ -3392,7 +3586,7 @@ export default class Files extends View {
               .w_full()
               .border_t(1)
               .border_color(mdTheme.border)
-              .child(diagramPreview("files-md-mermaid-live"))
+              .child(diagramPreview("files-md-mermaid-live", { bodyId: `files-md-mermaid-live-body-${i}`, allowClickEdit: false }))
           )
       )
       .when(!isEditingBody && showSource, el =>
@@ -3434,32 +3628,7 @@ export default class Files extends View {
         )
       )
       .when(!isEditingBody && !showSource, el =>
-        el.child(
-          div()
-            .id(`files-md-mermaid-body-${i}`)
-            .w_full()
-            .min_w(0)
-            .when(editable, body =>
-              body
-                .cursor_pointer()
-                .on_mouse_down("left", e => {
-                  this.codeBlockPress = { index: i, x: e.position?.x ?? 0, y: e.position?.y ?? 0 };
-                })
-                .on_mouse_up("left", (e, cx) => {
-                  const press = this.codeBlockPress;
-                  this.codeBlockPress = null;
-                  const commitOut = this.committedOut;
-                  this.committedOut = null;
-                  if (!press || press.index !== i) return;
-                  const dx = (e.position?.x ?? press.x) - press.x;
-                  const dy = (e.position?.y ?? press.y) - press.y;
-                  if (dx * dx + dy * dy > 64) return;
-                  const targetIndex = commitOut && i > commitOut.editedIdx ? i + commitOut.delta : i;
-                  if (this.doc?.blocks?.[targetIndex]) this.startCodeBlockEdit(targetIndex, cx, "end");
-                })
-            )
-            .child(diagramPreview("files-md-mermaid"))
-        )
+        el.child(diagramPreview("files-md-mermaid", { bodyId: `files-md-mermaid-body-${i}`, allowClickEdit: editable }))
       );
   }
 
@@ -3502,17 +3671,18 @@ export default class Files extends View {
           );
       }
       const imgMd = `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${escapeXml(liveLatex.slice(0, 80))}" />`;
-      return div()
+      return h_flex()
         .id(`${idPrefix}-scroll-${i}`)
         .w_full()
         .min_w(0)
         .overflow_x_scrollbar()
-        .px(12)
-        .py(10)
+        .mode("always")
         .child(
           h_flex()
-            .w_full()
-            .min_w(rendered.width)
+            .min_w_full()
+            .px(12)
+            .pt(10)
+            .pb(16)
             .justify_center()
             .child(
               div()
@@ -4276,6 +4446,11 @@ export default class Files extends View {
       .text_color(t.foreground)
       .text_size(13)
       .track_focus(this.handle)
+      .when(Boolean(this.mermaidPan), (el) =>
+        el
+          .on_mouse_move((e, cx) => this.updateMermaidPan(e, cx))
+          .on_mouse_up("left", (e, cx) => { this.finishMermaidPan(e, cx); })
+      )
       .on_key_down((e, cx) => {
         if ((e.keystroke === "cmd-s" || e.keystroke === "ctrl-s") && this.file && !detectFileKind(this.file).isImage && !this.truncated) {
           cx.stop_propagation();

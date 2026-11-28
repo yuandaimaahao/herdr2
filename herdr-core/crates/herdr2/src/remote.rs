@@ -713,11 +713,16 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             } else {
                 record["inbox_len"] = 0.into();
                 record["inbox"] = json!([]);
+                record["pending_permission"] = Value::Null;
+                record["pending_question"] = Value::Null;
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
         }
         "status" => {
-            set(record, &["status", "records", "reported", "pending_permission", "inbox_len", "inbox"]);
+            set(
+                record,
+                &["status", "records", "reported", "pending_permission", "pending_question", "inbox_len", "inbox"],
+            );
             for k in ["working_since", "work_ms", "total_work_ms", "status_ms"] {
                 if let Some(v) = data.get(k) {
                     record[k] = v.clone();
@@ -1009,6 +1014,7 @@ const ON_AN_AGENT: &[&str] = &[
     "agent.wait",
     "agent.approve",
     "agent.deny",
+    "agent.answer",
     "agent.config",
     "agent.put",
 ];

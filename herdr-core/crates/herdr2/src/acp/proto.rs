@@ -1,6 +1,6 @@
 //! ACP (Agent Client Protocol) JSON-RPC 2.0 wire types and resilient parsers.
 
-use crate::permissions::PublicPermissionOption;
+use crate::permissions::{PublicPermissionOption, PublicQuestion, PublicQuestionItem, PublicQuestionOption};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,17 @@ pub struct SessionClientCapabilities {
 
 #[derive(Serialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ElicitationFormCapabilities {}
+
+#[derive(Serialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationCapabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<ElicitationFormCapabilities>,
+}
+
+#[derive(Serialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientCapabilitiesMeta {
     pub parameterized_model_picker: bool,
 }
@@ -42,17 +53,25 @@ pub struct ClientCapabilities {
     pub fs: FsCapabilities,
     pub terminal: bool,
     pub session: SessionClientCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<ElicitationCapabilities>,
     #[serde(rename = "_meta")]
     pub meta: ClientCapabilitiesMeta,
 }
 
 impl ClientCapabilities {
-    /// Advertises strictly headless orchestration: no client FS or terminal access.
+    /// Advertises strictly headless orchestration: no client FS or terminal access, with form elicitation enabled.
     pub fn headless() -> Self {
+        Self::headless_with_elicitation(true)
+    }
+
+    pub fn headless_with_elicitation(enable_elicitation: bool) -> Self {
         Self {
             fs: FsCapabilities { read_text_file: false, write_text_file: false },
             terminal: false,
             session: SessionClientCapabilities::default(),
+            elicitation: enable_elicitation
+                .then_some(ElicitationCapabilities { form: Some(ElicitationFormCapabilities {}) }),
             meta: ClientCapabilitiesMeta { parameterized_model_picker: true },
         }
     }
@@ -111,9 +130,13 @@ pub struct InitializeParams {
 
 impl InitializeParams {
     pub fn herdr2() -> Self {
+        Self::herdr2_for(true)
+    }
+
+    pub fn herdr2_for(enable_elicitation: bool) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
-            client_capabilities: ClientCapabilities::headless(),
+            client_capabilities: ClientCapabilities::headless_with_elicitation(enable_elicitation),
             client_info: ClientInfo { name: "herdr2", version: env!("CARGO_PKG_VERSION") },
         }
     }
@@ -1134,6 +1157,407 @@ pub fn permission_cancelled() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedElicitation {
+    pub session_id: String,
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    pub questions: Vec<PublicQuestionItem>,
+}
+
+fn is_generic_elicitation_message(msg: &str) -> bool {
+    let low = msg.trim().to_ascii_lowercase();
+    low.is_empty()
+        || low == "the agent has a question."
+        || (low.starts_with("the agent has ") && low.ends_with(" questions."))
+        || low == "please answer the following questions."
+        || low == "codex needs your input to continue."
+        || low.starts_with("an asynchronous tool call needs your input to continue")
+}
+
+fn natural_question_order_key(k: &str) -> (u8, u64, &str) {
+    if let Some(num) = k.strip_prefix('q').and_then(|s| s.parse::<u64>().ok()) {
+        return (0, num, k);
+    }
+    if let Some(num) = k.strip_prefix("question_").and_then(|s| s.parse::<u64>().ok()) {
+        return (1, num, k);
+    }
+    (2, 0, k)
+}
+
+fn detect_companion_base<'a>(
+    key: &'a str,
+    prop: &Value,
+    props: &'a serde_json::Map<String, Value>,
+) -> Option<String> {
+    if prop.get("type").and_then(Value::as_str) != Some("string") {
+        return None;
+    }
+    if prop.get("enum").is_some() || prop.get("oneOf").is_some() || prop.get("anyOf").is_some() {
+        return None;
+    }
+    if prop.pointer("/_meta/codex/role").and_then(Value::as_str) == Some("user_note")
+        && let Some(qid) = prop.pointer("/_meta/codex/questionId").and_then(Value::as_str)
+        && props.contains_key(qid)
+    {
+        return Some(qid.to_string());
+    }
+    for suffix in ["_other", "_custom", "_note"] {
+        if let Some(base) = key.strip_suffix(suffix)
+            && !base.is_empty()
+            && props.contains_key(base)
+        {
+            return Some(base.to_string());
+        }
+    }
+    None
+}
+
+fn extract_schema_options(field_type: &str, prop: &Value) -> Vec<PublicQuestionOption> {
+    let parse_choice_list = |arr: &[Value]| -> Vec<PublicQuestionOption> {
+        arr.iter()
+            .filter_map(|item| {
+                let value = item
+                    .get("const")
+                    .or_else(|| item.get("value"))
+                    .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))?;
+                let label = item
+                    .get("title")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&value)
+                    .to_string();
+                let description = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                Some(PublicQuestionOption { value, label, description })
+            })
+            .collect()
+    };
+    let parse_enum_list = |arr: &[Value]| -> Vec<PublicQuestionOption> {
+        arr.iter()
+            .filter_map(|v| {
+                let s = v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string()))?;
+                Some(PublicQuestionOption { value: s.clone(), label: s, description: None })
+            })
+            .collect()
+    };
+
+    match field_type {
+        "string" => {
+            if let Some(arr) = prop.get("oneOf").or_else(|| prop.get("anyOf")).and_then(Value::as_array) {
+                parse_choice_list(arr)
+            } else if let Some(arr) = prop.get("enum").and_then(Value::as_array) {
+                parse_enum_list(arr)
+            } else {
+                Vec::new()
+            }
+        }
+        "array" => {
+            let Some(items) = prop.get("items") else {
+                return Vec::new();
+            };
+            if let Some(arr) = items.get("anyOf").or_else(|| items.get("oneOf")).and_then(Value::as_array) {
+                parse_choice_list(arr)
+            } else if let Some(arr) = items.get("enum").and_then(Value::as_array) {
+                parse_enum_list(arr)
+            } else {
+                Vec::new()
+            }
+        }
+        "boolean" => vec![
+            PublicQuestionOption { value: "true".into(), label: "Yes".into(), description: None },
+            PublicQuestionOption { value: "false".into(), label: "No".into(), description: None },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Parses an ACP `elicitation/create` (`mode: "form"`) request across `agy`, `claude-agent-acp`,
+/// `codex-acp`, and standard JSON Schema form elicitations.
+pub fn parse_create_elicitation(params: &Value) -> Option<ParsedElicitation> {
+    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("form");
+    if mode != "form" {
+        return None;
+    }
+    let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let tool_call_id = params
+        .get("toolCallId")
+        .or_else(|| params.pointer("/toolCall/toolCallId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let raw_message = params.get("message").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+    let schema = params.get("requestedSchema")?;
+    let props = schema.get("properties").and_then(Value::as_object)?;
+    let required_set: std::collections::HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+
+    let mut companions: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut companion_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (key, prop) in props {
+        if let Some(base) = detect_companion_base(key, prop, props) {
+            companions.insert(base, key.clone());
+            companion_keys.insert(key.clone());
+        }
+    }
+
+    let mut primary_keys: Vec<&String> = props.keys().filter(|k| !companion_keys.contains(*k)).collect();
+    primary_keys.sort_by(|a, b| natural_question_order_key(a).cmp(&natural_question_order_key(b)));
+
+    if primary_keys.is_empty() {
+        return None;
+    }
+
+    let primary_count = primary_keys.len();
+    let has_specific_message = !is_generic_elicitation_message(raw_message);
+    let mut questions = Vec::with_capacity(primary_count);
+
+    for key in primary_keys {
+        let prop = &props[key];
+        let field_type = prop.get("type").and_then(Value::as_str).unwrap_or("string").to_string();
+        let multi_select = field_type == "array";
+        let custom_field_id = companions.get(key).cloned();
+        let mut options = extract_schema_options(&field_type, prop);
+        let mut other_sentinel = None;
+        if custom_field_id.is_some()
+            && let Some(pos) = options.iter().position(|o| {
+                o.value == "None of the above"
+                    || o.description.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("note field"))
+            })
+        {
+            let removed = options.remove(pos);
+            other_sentinel = Some(removed.value);
+        }
+        let allow_custom = custom_field_id.is_some() || (options.is_empty() && field_type == "string");
+
+        let prop_title = prop.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let prop_desc = prop.get("description").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+
+        let (header, question) = if primary_count == 1 && has_specific_message && prop_desc.is_none() {
+            match prop_title {
+                Some(t) if t != raw_message => {
+                    let t_ends_q = t.ends_with('?') || t.ends_with('？');
+                    if !t_ends_q && t.chars().count() <= 40 && raw_message.chars().count() > t.chars().count() {
+                        (Some(t.to_string()), raw_message.to_string())
+                    } else {
+                        (None, t.to_string())
+                    }
+                }
+                _ => (None, raw_message.to_string()),
+            }
+        } else if let (Some(t), Some(d)) = (prop_title, prop_desc) {
+            let t_ends_q = t.ends_with('?') || t.ends_with('？');
+            let d_ends_q = d.ends_with('?') || d.ends_with('？');
+            if (d_ends_q && !t_ends_q) || (d.chars().count() > t.chars().count() + 8 && t.chars().count() <= 32) {
+                (Some(t.to_string()), d.to_string())
+            } else {
+                (Some(d.to_string()), t.to_string())
+            }
+        } else {
+            let q = prop_title
+                .or(prop_desc)
+                .or_else(|| has_specific_message.then_some(raw_message))
+                .unwrap_or(key.as_str())
+                .to_string();
+            (None, q)
+        };
+
+        let default_value = prop.get("default").cloned().filter(|v| !v.is_null());
+        questions.push(PublicQuestionItem {
+            id: key.clone(),
+            header,
+            question,
+            multi_select,
+            required: required_set.contains(key.as_str()),
+            allow_custom,
+            custom_field_id,
+            other_sentinel,
+            field_type,
+            default_value,
+            options,
+        });
+    }
+
+    let title = questions
+        .first()
+        .map(|q| q.question.clone())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| has_specific_message.then(|| raw_message.to_string()))
+        .unwrap_or_else(|| "Question".into());
+
+    Some(ParsedElicitation { session_id, tool_call_id, title, questions })
+}
+
+pub fn elicitation_accepted(content: Value) -> Value {
+    json!({ "action": "accept", "content": content })
+}
+
+pub fn elicitation_cancelled() -> Value {
+    json!({ "action": "cancel" })
+}
+
+pub fn elicitation_declined() -> Value {
+    json!({ "action": "decline" })
+}
+
+/// Formats a compact single-line `Asking "<question>"` title for question tool calls in transcripts.
+pub fn format_asking_tool_title(question: &str) -> String {
+    let clean: String = question
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches('"')
+        .to_string();
+    if clean.is_empty() {
+        return "Asking a question".into();
+    }
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        format!("Asking \"{head}…\"")
+    } else {
+        format!("Asking \"{head}\"")
+    }
+}
+
+/// Maps a plain-text reply (1-based option index, option label/value, or free-form write-in)
+/// to an ACP `elicitation/create` `content` object.
+pub fn build_elicitation_content_from_text(q: &PublicQuestion, raw_text: &str) -> Value {
+    let text = raw_text.trim();
+    let mut out = serde_json::Map::new();
+    for (idx, item) in q.questions.iter().enumerate() {
+        if idx > 0 {
+            if item.required {
+                if let Some(ref def) = item.default_value {
+                    out.insert(item.id.clone(), def.clone());
+                } else if let Some(first) = item.options.first() {
+                    if item.multi_select {
+                        out.insert(item.id.clone(), json!([first.value]));
+                    } else if item.field_type == "boolean" {
+                        out.insert(item.id.clone(), json!(first.value == "true"));
+                    } else {
+                        out.insert(item.id.clone(), json!(first.value));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let stripped_num = text
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(text)
+            .trim_end_matches(['.', ')']);
+        let matched_opt = stripped_num
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n >= 1 && n <= item.options.len())
+            .and_then(|n| item.options.get(n - 1))
+            .or_else(|| {
+                item.options.iter().find(|o| {
+                    o.value.eq_ignore_ascii_case(text) || o.label.eq_ignore_ascii_case(text)
+                })
+            });
+
+        if let Some(opt) = matched_opt {
+            if item.multi_select {
+                out.insert(item.id.clone(), json!([opt.value]));
+            } else if item.field_type == "boolean" {
+                out.insert(item.id.clone(), json!(opt.value == "true"));
+            } else {
+                out.insert(item.id.clone(), json!(opt.value));
+            }
+        } else if let Some(ref custom_id) = item.custom_field_id {
+            out.insert(custom_id.clone(), json!(text));
+            if let Some(ref sentinel) = item.other_sentinel {
+                if item.multi_select {
+                    out.insert(item.id.clone(), json!([sentinel]));
+                } else {
+                    out.insert(item.id.clone(), json!(sentinel));
+                }
+            }
+        } else if item.field_type == "boolean" {
+            let b = matches!(text.to_ascii_lowercase().as_str(), "true" | "yes" | "y" | "1" | "是");
+            out.insert(item.id.clone(), json!(b));
+        } else if item.field_type == "integer"
+            && let Ok(n) = text.parse::<i64>()
+        {
+            out.insert(item.id.clone(), json!(n));
+        } else if item.field_type == "number"
+            && let Ok(n) = text.parse::<f64>()
+        {
+            out.insert(item.id.clone(), json!(n));
+        } else if item.multi_select {
+            out.insert(item.id.clone(), json!([text]));
+        } else {
+            out.insert(item.id.clone(), json!(text));
+        }
+    }
+    Value::Object(out)
+}
+
+/// Builds a concise human-readable Q&A detail summary from an accepted elicitation response.
+pub fn summarize_elicitation_answer(q: &PublicQuestion, content: &Value) -> String {
+    let Some(obj) = content.as_object() else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for item in &q.questions {
+        let custom = item
+            .custom_field_id
+            .as_ref()
+            .and_then(|cid| obj.get(cid))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let selected = obj.get(&item.id).and_then(|v| match v {
+            Value::String(s) => {
+                if item.other_sentinel.as_deref() == Some(s.as_str()) && custom.is_some() {
+                    None
+                } else {
+                    (!s.trim().is_empty()).then(|| s.trim().to_string())
+                }
+            }
+            Value::Array(arr) => {
+                let vals: Vec<&str> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !(item.other_sentinel.as_deref() == Some(*s) && custom.is_some()))
+                    .collect();
+                (!vals.is_empty()).then(|| vals.join(", "))
+            }
+            Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.into()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+        let ans = match (selected, custom) {
+            (Some(sel), Some(cus)) => format!("{sel} ({cus})"),
+            (Some(sel), None) => sel,
+            (None, Some(cus)) => cus.to_string(),
+            (None, None) => continue,
+        };
+        if q.questions.len() == 1 {
+            lines.push(format!("Answer: {ans}"));
+        } else {
+            let label = item.header.as_deref().unwrap_or(&item.question);
+            lines.push(format!("{label}: {ans}"));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,8 +1570,110 @@ mod tests {
         assert_eq!(value["clientCapabilities"]["fs"]["readTextFile"], false);
         assert_eq!(value["clientCapabilities"]["fs"]["writeTextFile"], false);
         assert_eq!(value["clientCapabilities"]["session"]["configOptions"]["boolean"], json!({}));
+        assert_eq!(value["clientCapabilities"]["elicitation"]["form"], json!({}));
         assert_eq!(value["clientCapabilities"]["_meta"]["parameterizedModelPicker"], true);
         assert_eq!(value["clientInfo"]["name"], "herdr2");
+
+        let drove_val = serde_json::to_value(InitializeParams::herdr2_for(false)).unwrap();
+        assert!(drove_val["clientCapabilities"].get("elicitation").is_none());
+    }
+
+    #[test]
+    fn parses_agy_claude_and_codex_form_elicitations() {
+        let agy = json!({
+            "mode": "form",
+            "sessionId": "s-agy",
+            "message": "The agent has a question.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "请问安装 droid-agent 时是否需要包含 MCP 支持？",
+                        "enum": ["安装 droid-agent[mcp] (推荐)", "仅安装基础版"]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer"
+                    }
+                }
+            }
+        });
+        let p_agy = parse_create_elicitation(&agy).unwrap();
+        assert_eq!(p_agy.title, "请问安装 droid-agent 时是否需要包含 MCP 支持？");
+        assert_eq!(p_agy.questions.len(), 1);
+        assert_eq!(p_agy.questions[0].id, "q1");
+        assert!(p_agy.questions[0].allow_custom);
+        assert_eq!(p_agy.questions[0].custom_field_id.as_deref(), Some("q1_other"));
+        assert_eq!(p_agy.questions[0].options.len(), 2);
+
+        let claude_single = json!({
+            "mode": "form",
+            "sessionId": "s-claude",
+            "toolCallId": "toolu_1",
+            "message": "Which database should we configure?",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "question_0": {
+                        "type": "string",
+                        "title": "Database",
+                        "oneOf": [
+                            { "const": "Postgres", "title": "Postgres", "description": "Production ready" },
+                            { "const": "SQLite", "title": "SQLite" }
+                        ]
+                    },
+                    "question_0_custom": { "type": "string", "title": "Other" }
+                }
+            }
+        });
+        let p_claude = parse_create_elicitation(&claude_single).unwrap();
+        assert_eq!(p_claude.tool_call_id.as_deref(), Some("toolu_1"));
+        assert_eq!(p_claude.questions[0].header.as_deref(), Some("Database"));
+        assert_eq!(p_claude.questions[0].question, "Which database should we configure?");
+        assert_eq!(p_claude.questions[0].custom_field_id.as_deref(), Some("question_0_custom"));
+
+        let codex = json!({
+            "mode": "form",
+            "sessionId": "s-codex",
+            "message": "Codex needs your input to continue.",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["question_0"],
+                "properties": {
+                    "question_0": {
+                        "type": "string",
+                        "title": "Pick deployment target?",
+                        "description": "Deploy",
+                        "oneOf": [
+                            { "const": "Cloudflare", "title": "Cloudflare" },
+                            { "const": "None of the above", "title": "None of the above", "description": "Provide a different answer in the note field." }
+                        ]
+                    },
+                    "question_0_note": {
+                        "type": "string",
+                        "title": "Note",
+                        "_meta": { "codex": { "questionId": "question_0", "role": "user_note" } }
+                    }
+                }
+            }
+        });
+        let p_codex = parse_create_elicitation(&codex).unwrap();
+        assert_eq!(p_codex.questions[0].question, "Pick deployment target?");
+        assert_eq!(p_codex.questions[0].header.as_deref(), Some("Deploy"));
+        assert_eq!(p_codex.questions[0].options.len(), 1);
+        assert_eq!(p_codex.questions[0].other_sentinel.as_deref(), Some("None of the above"));
+        let pub_q = PublicQuestion {
+            request_id: "q-1".into(),
+            session_id: "s-codex".into(),
+            tool_call_id: None,
+            title: p_codex.title,
+            questions: p_codex.questions,
+        };
+        let custom_ans = build_elicitation_content_from_text(&pub_q, "Self-hosted VPS");
+        assert_eq!(custom_ans["question_0"], "None of the above");
+        assert_eq!(custom_ans["question_0_note"], "Self-hosted VPS");
     }
 
     #[test]

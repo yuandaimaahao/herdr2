@@ -160,6 +160,97 @@ export default class extends View {
     }
 }
 
+#[gpui::test]
+fn plain_mod_scroll_handle_pixel_offset_methods_drive_horizontal_scroll(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { h_flex, ScrollHandle } from "gpui-base";
+import { report } from "fixture";
+export default class extends View {
+  init(_, cx) {
+    this.scroll = ScrollHandle.new();
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  render() {
+    return div()
+      .size_full()
+      .track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (e.key === "1") {
+          this.scroll.set_offset(-120, 0);
+          cx.notify();
+        } else if (e.key === "2") {
+          this.scroll.scroll_by(-40, 0);
+          const off = this.scroll.offset();
+          const max = this.scroll.max_offset();
+          report(off.x, max.x);
+          cx.notify();
+        }
+      })
+      .child(
+        h_flex()
+          .id("area")
+          .w(120)
+          .h(48)
+          .overflow_x_scrollbar()
+          .mode("always")
+          .track_scroll(this.scroll)
+          .children([0, 1, 2, 3, 4, 5, 6, 7].map(i =>
+            div().id("cell-" + i).w(50).h(40).flex_none().on_click(() => report(i, -1)).child(String(i))
+          ))
+      );
+  }
+}"#;
+    let fixture = Fixture::new(source);
+    let events: Rc<RefCell<Vec<(f64, f64)>>> = Rc::new(RefCell::new(Vec::new()));
+    let calls = events.clone();
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(
+                HostModule::new("fixture").function("report", move |a| {
+                    calls.borrow_mut().push((a.number(0)?, a.number(1)?));
+                    Ok(HostValue::Null)
+                }),
+            )
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    // Key "1" sets offset to -120px; key "2" scrolls by -40px -> -160px and reports (offset.x, max.x = 280).
+    visual.simulate_keystrokes("1");
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    visual.simulate_keystrokes("2");
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(events.borrow().first().copied(), Some((-160.0, 280.0)));
+    // At x = -160px, clicking viewport x = 60px hits content x = 220px -> cell-4 (200..250).
+    visual.simulate_click(gpui::point(gpui::px(60.), gpui::px(20.)), Default::default());
+    assert_eq!(events.borrow().last().copied(), Some((4.0, -1.0)));
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
+}
+
 /// `scroll_to_bottom` means the end of the list as it is drawn next: asked
 /// before the first frame, or in the handler that adds rows, it still lands on
 /// the last row.
