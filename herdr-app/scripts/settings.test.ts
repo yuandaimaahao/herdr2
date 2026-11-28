@@ -1737,3 +1737,96 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(ran[4].args.argv).toEqual(["pi"]);
   expect(closed).toBe(5);
 });
+
+test("Drove strength picker keeps trigger anchored before chips, opens below trigger with fixed body height, and coalesces rapid multi-select saves", async () => {
+  // 1. Structural invariants that prevent floating popup drift/jumps when toggling tasks:
+  //    - Popup anchors to top_left (below trigger) with a fixed-height scrollable body.
+  //    - Strength picker trigger sits before strengths.map(...) chips with a constant label.
+  expect(source).toContain('Popup.new(`st-dr-strpp-${id}`, trigger)\n      .anchor("top_left")');
+  expect(source).toContain('.id(`st-dr-str-body-${id}`)\n                .w_full()\n                .h(236)');
+  const rowIdx = source.indexOf("const strengthsRow = h_flex()");
+  expect(rowIdx).toBeGreaterThan(0);
+  const rowSlice = source.slice(rowIdx, rowIdx + 1400);
+  const pickerPos = rowSlice.indexOf("this.droveStrengthPicker(");
+  const chipsPos = rowSlice.indexOf("strengths.map(");
+  expect(pickerPos).toBeGreaterThan(0);
+  expect(chipsPos).toBeGreaterThan(pickerPos);
+
+  // 2. Rapid consecutive strength selections update optimistically and coalesce in-flight saves without dropping clicks.
+  let resolveFirst!: (val: any) => void;
+  const firstGate = new Promise<any>((r) => {
+    resolveFirst = r;
+  });
+  const savedPayloads: any[] = [];
+
+  const view = new Settings();
+  view.droveMachine = null;
+  view.droveData = {
+    config: {
+      roles: {
+        coder: {
+          label: "Coder",
+          access: "writable",
+          primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: [] },
+          fallbacks: [],
+        },
+      },
+    },
+    agents: { fullProbe: true, agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }] },
+  };
+  view.droveCallWithJsonFile = async (args: string[], payload: any) => {
+    expect(args).toEqual(["drove", "settings-set"]);
+    savedPayloads.push(JSON.parse(JSON.stringify(payload)));
+    if (savedPayloads.length === 1) {
+      return await firstGate;
+    }
+    return {
+      config: { roles: payload.roles },
+      agents: view.droveData.agents,
+    };
+  };
+
+  const pending: Promise<void>[] = [];
+  const cx = {
+    notify() {},
+    spawn(fn: (c: any) => Promise<void>) {
+      pending.push(fn(cx));
+    },
+  };
+
+  const selectStrength = (tag: string) => {
+    const chain = view.roleChain(view.droveData.config.roles.coder);
+    const cur = chain[0].strengths ?? [];
+    const nextStrengths = view.normalizeStrengthList([...cur, tag]);
+    view.droveUpdateRole("coder", (r: any) => view.applyRoleChain(r, [{ ...chain[0], strengths: nextStrengths }]), cx);
+  };
+
+  selectStrength("复杂架构");
+  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构"]);
+  selectStrength("多模块重构");
+  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构"]);
+  selectStrength("并发与状态机");
+  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
+
+  // Release first in-flight save returning stale 1-item snapshot; coalesced queue must preserve all 3 items and flush once more.
+  resolveFirst({
+    config: {
+      roles: {
+        coder: {
+          label: "Coder",
+          access: "writable",
+          primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: ["复杂架构"] },
+          fallbacks: [],
+        },
+      },
+    },
+    agents: view.droveData.agents,
+  });
+  await Promise.all(pending);
+
+  expect(savedPayloads.length).toBe(2);
+  expect(savedPayloads[0].roles.coder.primary.strengths).toEqual(["复杂架构"]);
+  expect(savedPayloads[1].roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
+  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
+  expect(view.droveSaving).toBe(false);
+});

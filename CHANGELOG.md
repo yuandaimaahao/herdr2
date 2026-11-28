@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.30
+
+#### 中文
+
+**新增功能**
+- **CLI 对话视图与 ACP Agent 支持 Mermaid 图表渲染**：
+  - 为 `peek` mod 引入纯 JS Mermaid → SVG 渲染引擎（`mermaid_svg.js`、`svg_utils.js`），在 ACP Agent 与 CLI 结构化对话视图中自动将 `mermaid` 代码块渲染为可缩放交互卡片。
+  - 支持流式输出防抖（未闭合围栏保留源码提示「生成中…」）、缩放调节（`−` / `100%` / `+`）、预览/源码切换、一键复制源码及语法报错时自动回退源码显示。
+
+**问题修复**
+- **修复 Drove 设置中配置「擅长任务」时悬浮窗位移/跳动的问题**：
+  - 将「+ 添加 / 管理」与「+ 备注」触发按钮固定排在动态标签列表之前并统一高度，避免选中任务或自动换行时触发器坐标漂移。
+  - 修正悬浮窗 `Popup` 锚点为 `top_left` 并锁定可滚动容器高度，调整「任务类型列表」与「已选擅长任务」布局顺序及固定宽度勾选图标，搭配乐观更新与并发保存合并，确保连续点击勾选时悬浮窗与选项位置完全稳定。
+
+---
+
+#### English
+
+**New Features**
+- **Mermaid Diagram Rendering in CLI Conversation View & ACP Agent Peek**:
+  - Added the pure-JS Mermaid-to-SVG renderer (`mermaid_svg.js`, `svg_utils.js`) to the `peek` mod to render fenced `mermaid` code blocks in both ACP Agent and structured CLI conversation replies.
+  - Supports streaming fence debouncing (keeping source while unclosed), zoom controls (`-` / `100%` / `+`), preview/source toggle, one-click source copy, and automatic fallback to raw code on parse errors.
+
+**Bug Fixes**
+- **Fixed Popover Shifting When Selecting Drove Agent Strengths in Settings**:
+  - Anchored the `+ Add / Manage` and `+ Note` triggers ahead of the wrapping tag pills with uniform row height so adding tags or wrapping lines never shifts the trigger coordinates.
+  - Switched the `Popup` anchor to `top_left` with a fixed-height scrollable container, placed the task list above selected tags with fixed-width checkmark slots, and added optimistic UI updates with coalesced saves so the popover and items stay completely stationary during rapid selections.
+
 ## v2.0.29
 
 #### 中文
