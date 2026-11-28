@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.0.31
+
+#### 中文
+
+**文案与体验优化**
+- **修正 Drove 角色候选顺位「主选 / 备」误导性文案与用户手册**：
+  - 将 Drove 设置页候选顺序徽章由 `#1 主选 / #2 备`（英文 `#1 Main / #2`）调整为 `#1 默认 / #2 / #3`（英文 `#1 Default / #2 / #3`），补充悬停提示明确说明配置了「擅长任务」或「选人备注」时其他候选也会被主动优先派单。
+  - 同步更新设置页角色说明与用户手册（`docs/user-guide/05-drove-orchestration.md`），清晰传达「优先按选人备注与擅长任务择优匹配，未命中、额度耗尽或重试时按 `#1 → #2 → #3…` 顺位兜底」的真实路由语义。
+
+---
+
+#### English
+
+**Improvements**
+- **Clarified Drove Candidate Priority Labels & Documentation (`#1 Default / #2 / #3`)**:
+  - Updated Drove Settings candidate priority badges from `#1 Main / #2` (`#1 主选 / #2 备`) to `#1 Default / #2 / #3` (`#1 默认 / #2 / #3`) with a tooltip explaining that candidates with matching `strengths` or routing `note` are prioritized even when listed at `#2` or `#3`.
+  - Updated the Drove Settings role overview and user guide (`docs/user-guide/05-drove-orchestration.md`) to accurately reflect priority matching by notes/strengths with `#1 → #2 → #3…` fallback order.
+
 ## v2.0.30
 
 #### 中文

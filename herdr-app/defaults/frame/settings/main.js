@@ -5061,9 +5061,9 @@ export default class Settings extends View {
         .items_center()
         .child(
           div()
-            .w(54)
-            .min_w(54)
-            .max_w(54)
+            .w(62)
+            .min_w(62)
+            .max_w(62)
             .h(28)
             .flex_none()
             .px(4)
@@ -5077,7 +5077,18 @@ export default class Settings extends View {
             .text_size(11)
             .when(isPrimary, (el) => el.font_semibold())
             .text_color(isPrimary ? t.accent : t.dim)
-            .child(isPrimary ? this.tr("#1 Main", "#1 主选") : this.tr(`#${idx + 1}`, `#${idx + 1} 备`)),
+            .tooltip(
+              isPrimary
+                ? this.tr(
+                    "Default candidate when no routing note or strength matches; other candidates may still be picked first for matching tasks.",
+                    "无选人备注或擅长标签命中时的默认顺位；配置擅长任务或备注后，其他候选也可能被优先派单。",
+                  )
+                : this.tr(
+                    `Fallback priority #${idx + 1}; may still be selected first when its strengths or routing note fit the task.`,
+                    `默认兜底顺位 #${idx + 1}；当其擅长任务或选人备注更匹配时，也会被优先派单。`,
+                  ),
+            )
+            .child(isPrimary ? this.tr("#1 Default", "#1 默认") : `#${idx + 1}`),
         )
         .child(
           this.drovePicker(
@@ -8475,8 +8486,8 @@ export default class Settings extends View {
                   .text_color(t.dim)
                   .child(
                     this.tr(
-                      "Assign one or more Agent + Model candidates and their strengths per role. Matches best-fit candidate first, falling back #1 → #2 → #3 on tie, quota exhaustion, or retry.",
-                      "为每个角色配置一个或多个 Agent + 模型及擅长任务；编排者优先按擅长类型选人，未命中、额度耗尽或重试时按 #1 → #2 → #3… 顺延。",
+                      "Assign one or more Agent + Model candidates per role. Dispatch prioritizes routing notes and strengths; falls back #1 → #2 → #3 on tie, quota exhaustion, or retry.",
+                      "为每个角色配置一个或多个候选 Agent + 模型；派单时优先按「选人备注」和「擅长任务」择优匹配，未命中、额度耗尽或重试时按 #1 → #2 → #3… 顺位依次兜底。",
                     ),
                   ),
               ),
