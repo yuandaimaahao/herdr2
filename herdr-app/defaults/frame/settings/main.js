@@ -409,6 +409,8 @@ export default class Settings extends View {
     this.droveData = null;
     this.droveLoading = false;
     this.droveSaving = false;
+    this.drovePendingPatch = null;
+    this.drovePendingSyncInputs = false;
     this.droveProbing = false;
     this.droveProbePromise = null;
     this.adapterStatus = null;
@@ -2046,24 +2048,68 @@ export default class Settings extends View {
     }
   }
 
+  mergeDrovePatch(base, incoming) {
+    if (!base) return { ...incoming };
+    const merged = { ...base, ...incoming };
+    if (base.ai && incoming.ai) merged.ai = { ...base.ai, ...incoming.ai };
+    if (base.magpie && incoming.magpie) merged.magpie = { ...base.magpie, ...incoming.magpie };
+    return merged;
+  }
+
+  applyOptimisticDrovePatch(patch) {
+    if (!this.droveData || typeof this.droveData !== "object") return;
+    const prevCfg = this.droveData.config && typeof this.droveData.config === "object"
+      ? this.droveData.config
+      : {};
+    const nextCfg = { ...prevCfg };
+    if ("roles" in patch && patch.roles) nextCfg.roles = JSON.parse(JSON.stringify(patch.roles));
+    if ("note" in patch) nextCfg.note = patch.note;
+    if (patch.ai && typeof patch.ai === "object") nextCfg.ai = { ...(prevCfg.ai ?? {}), ...patch.ai };
+    if (patch.magpie && typeof patch.magpie === "object") nextCfg.magpie = { ...(prevCfg.magpie ?? {}), ...patch.magpie };
+    this.droveData = { ...this.droveData, config: nextCfg };
+  }
+
   saveDrovePatch(patch, cx, syncInputs = false) {
-    if (this.droveSaving) return;
+    if (!patch || typeof patch !== "object") return;
+    const targetMachine = this.droveMachine ?? null;
+    const backupData = !this.droveSaving && this.droveData
+      ? JSON.parse(JSON.stringify(this.droveData))
+      : null;
+    this.applyOptimisticDrovePatch(patch);
+    if (syncInputs && this.droveData) this.syncDroveInputs(this.droveData);
+    this.drovePendingPatch = this.mergeDrovePatch(this.drovePendingPatch, patch);
+    if (syncInputs) this.drovePendingSyncInputs = true;
+    if (this.droveSaving) {
+      cx?.notify?.();
+      return;
+    }
     this.droveSaving = true;
     this.droveError = null;
-    cx.notify();
+    cx?.notify?.();
     cx.spawn(async (cx) => {
       try {
-        const next = await this.droveCallWithJsonFile(["drove", "settings-set"], patch);
-        if (next) {
-          this.droveData = next;
-          if (syncInputs) this.syncDroveInputs(next);
+        while (this.drovePendingPatch && (this.droveMachine ?? null) === targetMachine) {
+          const nextPatch = this.drovePendingPatch;
+          const shouldSync = Boolean(this.drovePendingSyncInputs);
+          this.drovePendingPatch = null;
+          this.drovePendingSyncInputs = false;
+          const next = await this.droveCallWithJsonFile(["drove", "settings-set"], nextPatch);
+          if (next && !this.drovePendingPatch && (this.droveMachine ?? null) === targetMachine) {
+            this.droveData = next;
+            if (shouldSync) this.syncDroveInputs(next);
+          }
         }
       } catch (e) {
-        this.droveError = String(e?.message ?? e);
-        notify({ title: this.tr("Drove settings not saved", "Drove 设置保存失败"), body: this.droveError, level: "error" });
+        if ((this.droveMachine ?? null) === targetMachine) {
+          this.drovePendingPatch = null;
+          this.drovePendingSyncInputs = false;
+          if (backupData) this.droveData = backupData;
+          this.droveError = String(e?.message ?? e);
+          notify({ title: this.tr("Drove settings not saved", "Drove 设置保存失败"), body: this.droveError, level: "error" });
+        }
       } finally {
         this.droveSaving = false;
-        cx.notify();
+        cx?.notify?.();
       }
     });
   }
@@ -2120,6 +2166,8 @@ export default class Settings extends View {
   selectTargetMachine(value, cx) {
     this.droveMachine = value;
     this.droveData = null;
+    this.drovePendingPatch = null;
+    this.drovePendingSyncInputs = false;
     this.droveProbePromise = null;
     this.adapterStatus = null;
     this.adapterError = null;
@@ -4391,6 +4439,9 @@ export default class Settings extends View {
       const next = this.normalizeStrengthList([...currentStrengths, raw]);
       onChange(next, cx);
     };
+    if (open) {
+      this.droveStrengthSubmit = addRaw;
+    }
 
     const rawQ = open ? (this.droveStrengthFilter ?? "") : "";
     const qTrim = rawQ.trim();
@@ -4399,14 +4450,16 @@ export default class Settings extends View {
       ? catalogItems.filter((it) => it.label.toLowerCase().includes(qLower))
       : catalogItems;
 
-    const trigger = div()
+    const trigger = h_flex()
       .id(`st-dr-str-add-${id}`)
+      .h(20)
+      .flex_none()
       .px(6)
-      .py(1)
       .rounded(4)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(open ? t.raised : t.background)
+      .items_center()
       .cursor_pointer()
       .text_size(11)
       .text_color(open ? t.accent : t.muted)
@@ -4425,15 +4478,16 @@ export default class Settings extends View {
         }
         cx.notify();
       })
-      .child(currentStrengths.length === 0 ? this.tr("+ Set strengths", "+ 设置擅长任务") : this.tr("+ Manage", "+ 添加 / 管理"));
+      .child(this.tr("+ Manage", "+ 添加 / 管理"));
 
     return Popup.new(`st-dr-strpp-${id}`, trigger)
-      .anchor("bottom_left")
+      .anchor("top_left")
       .flex()
       .flex_none()
       .when(open, (el) =>
         el.content(
           v_flex()
+            .id(`st-dr-str-menu-${id}`)
             .w(360)
             .rounded(8)
             .border_1()
@@ -4448,6 +4502,7 @@ export default class Settings extends View {
             .on_scroll_wheel((_e, cx) => cx.stop_propagation())
             .child(
               h_flex()
+                .w_full()
                 .px(8)
                 .py(7)
                 .gap(8)
@@ -4497,6 +4552,7 @@ export default class Settings extends View {
             )
             .child(
               h_flex()
+                .w_full()
                 .px(8)
                 .py(7)
                 .gap(6)
@@ -4528,115 +4584,163 @@ export default class Settings extends View {
                 ),
             )
             .child(
-              v_flex()
+              div()
+                .id(`st-dr-str-body-${id}`)
+                .w_full()
+                .h(236)
                 .p(8)
-                .gap(7)
-                .when(currentStrengths.length > 0, (box) =>
-                  box
-                    .child(div().text_size(11).text_color(t.dim).child(this.tr("Assigned (click × to remove)", "已选擅长任务（点击 × 移除）")))
+                .overflow_y_scrollbar()
+                .child(
+                  v_flex()
+                    .w_full()
+                    .gap(8)
                     .child(
-                      h_flex()
-                        .flex_wrap()
-                        .gap(4)
-                        .children(
-                          currentStrengths.map((tag, si) =>
-                            h_flex()
-                              .id(`st-dr-str-sel-${id}-${si}`)
-                              .px(6)
-                              .py(2)
-                              .gap(4)
-                              .rounded(5)
-                              .border_1()
-                              .border_color(t.accent)
-                              .bg(t.raised)
-                              .items_center()
-                              .child(div().text_size(11).text_color(t.foreground).child(tag))
-                              .child(
+                      v_flex()
+                        .w_full()
+                        .gap(6)
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(11).text_color(t.dim).child(this.tr("Task types (click to toggle, × to remove)", "任务类型列表（点击切换，× 可移除类型）")))
+                            .when(hasHidden, (row) =>
+                              row.child(
                                 div()
-                                  .id(`st-dr-str-selrm-${id}-${si}`)
+                                  .id(`st-dr-str-reset-${id}`)
                                   .cursor_pointer()
-                                  .text_size(11)
-                                  .text_color(t.muted)
-                                  .hover((s) => s.text_color(t.blocked))
-                                  .on_click((_e, cx) =>
-                                    onChange(currentStrengths.filter((_, i) => i !== si), cx),
+                                  .text_size(10.5)
+                                  .text_color(t.accent)
+                                  .on_click((_e, cx) => {
+                                    this.resetStrengthCatalog(roleId);
+                                    cx.notify();
+                                  })
+                                  .child(this.tr("Reset", "恢复默认")),
+                              ),
+                            ),
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(5)
+                            .when(filteredCatalog.length === 0, (box) =>
+                              box.child(div().text_size(11.5).text_color(t.dim).child(this.tr("No matching task types; type above and click Add", "无匹配项，可在上方输入后点击「添加」"))),
+                            )
+                            .children(
+                              filteredCatalog.map((item, pi) => {
+                                const preset = item.label;
+                                const active = hasTag(preset);
+                                return h_flex()
+                                  .id(`st-dr-str-pre-${id}-${pi}`)
+                                  .px(6)
+                                  .py(3)
+                                  .gap(5)
+                                  .rounded(5)
+                                  .border_1()
+                                  .border_color(active ? t.accent : t.border)
+                                  .bg(active ? t.accent : t.raised)
+                                  .items_center()
+                                  .cursor_pointer()
+                                  .on_click((_e, cx) => toggleTag(preset, cx))
+                                  .child(
+                                    h_flex()
+                                      .id(`st-dr-str-pretog-${id}-${pi}`)
+                                      .gap(3)
+                                      .items_center()
+                                      .child(
+                                        div()
+                                          .w(10)
+                                          .flex_none()
+                                          .flex()
+                                          .items_center()
+                                          .justify_center()
+                                          .text_size(10.5)
+                                          .text_color(active ? t.accent_foreground : t.dim)
+                                          .child(active ? "✓" : "+"),
+                                      )
+                                      .child(
+                                        div()
+                                          .text_size(11.5)
+                                          .text_color(active ? t.accent_foreground : t.foreground)
+                                          .child(preset),
+                                      ),
                                   )
-                                  .child("×"),
+                                  .child(
+                                    div()
+                                      .id(`st-dr-str-predel-${id}-${pi}`)
+                                      .cursor_pointer()
+                                      .text_size(10.5)
+                                      .text_color(active ? t.accent_foreground : t.dim)
+                                      .opacity(0.75)
+                                      .hover((s) => s.opacity(1.0).text_color(t.blocked))
+                                      .tooltip(this.tr("Remove this task type from list", "从任务类型列表中移除"))
+                                      .on_click((_e, cx) => {
+                                        cx.stop_propagation();
+                                        this.removeStrengthFromCatalog(roleId, preset);
+                                        if (active) {
+                                          onChange(currentStrengths.filter((s) => s.toLowerCase() !== preset.toLowerCase()), cx);
+                                        } else {
+                                          cx.notify();
+                                        }
+                                      })
+                                      .child("×"),
+                                  );
+                              }),
+                            ),
+                        ),
+                    )
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .pt(7)
+                        .gap(5)
+                        .border_t(1)
+                        .border_color(t.border)
+                        .child(div().text_size(11).text_color(t.dim).child(this.tr("Assigned (click × to remove)", "已选擅长任务（点击 × 移除）")))
+                        .when(currentStrengths.length === 0, (box) =>
+                          box.child(
+                            div()
+                              .text_size(11)
+                              .text_color(t.dim)
+                              .child(this.tr("None selected yet — click task types above to add", "暂未选择擅长任务，点击上方任务类型即可添加")),
+                          ),
+                        )
+                        .when(currentStrengths.length > 0, (box) =>
+                          box.child(
+                            h_flex()
+                              .w_full()
+                              .flex_wrap()
+                              .gap(4)
+                              .children(
+                                currentStrengths.map((tag, si) =>
+                                  h_flex()
+                                    .id(`st-dr-str-sel-${id}-${si}`)
+                                    .px(6)
+                                    .py(2)
+                                    .gap(4)
+                                    .rounded(5)
+                                    .border_1()
+                                    .border_color(t.accent)
+                                    .bg(t.raised)
+                                    .items_center()
+                                    .child(div().text_size(11).text_color(t.foreground).child(tag))
+                                    .child(
+                                      div()
+                                        .id(`st-dr-str-selrm-${id}-${si}`)
+                                        .cursor_pointer()
+                                        .text_size(11)
+                                        .text_color(t.muted)
+                                        .hover((s) => s.text_color(t.blocked))
+                                        .on_click((_e, cx) =>
+                                          onChange(currentStrengths.filter((_, i) => i !== si), cx),
+                                        )
+                                        .child("×"),
+                                    ),
+                                ),
                               ),
                           ),
                         ),
-                    ),
-                )
-                .child(
-                  h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(11).text_color(t.dim).child(this.tr("Task types (click to toggle, × to remove)", "任务类型列表（点击切换，× 可移除类型）")))
-                    .when(hasHidden, (row) =>
-                      row.child(
-                        div()
-                          .id(`st-dr-str-reset-${id}`)
-                          .cursor_pointer()
-                          .text_size(10.5)
-                          .text_color(t.accent)
-                          .on_click((_e, cx) => {
-                            this.resetStrengthCatalog(roleId);
-                            cx.notify();
-                          })
-                          .child(this.tr("Reset", "恢复默认")),
-                      ),
-                    ),
-                )
-                .child(
-                  h_flex()
-                    .flex_wrap()
-                    .gap(5)
-                    .when(filteredCatalog.length === 0, (box) =>
-                      box.child(div().text_size(11.5).text_color(t.dim).child(this.tr("No matching task types; type above and click Add", "无匹配项，可在上方输入后点击「添加」"))),
-                    )
-                    .children(
-                      filteredCatalog.map((item, pi) => {
-                        const preset = item.label;
-                        const active = hasTag(preset);
-                        return h_flex()
-                          .id(`st-dr-str-pre-${id}-${pi}`)
-                          .px(6)
-                          .py(3)
-                          .gap(5)
-                          .rounded(5)
-                          .border_1()
-                          .border_color(active ? t.accent : t.border)
-                          .bg(active ? t.accent : t.raised)
-                          .items_center()
-                          .child(
-                            div()
-                              .id(`st-dr-str-pretog-${id}-${pi}`)
-                              .cursor_pointer()
-                              .text_size(11.5)
-                              .text_color(active ? t.accent_foreground : t.foreground)
-                              .on_click((_e, cx) => toggleTag(preset, cx))
-                              .child(active ? `✓ ${preset}` : preset),
-                          )
-                          .child(
-                            div()
-                              .id(`st-dr-str-predel-${id}-${pi}`)
-                              .cursor_pointer()
-                              .text_size(10.5)
-                              .text_color(active ? t.accent_foreground : t.dim)
-                              .opacity(0.75)
-                              .hover((s) => s.opacity(1.0).text_color(t.blocked))
-                              .tooltip(this.tr("Remove this task type from list", "从任务类型列表中移除"))
-                              .on_click((_e, cx) => {
-                                this.removeStrengthFromCatalog(roleId, preset);
-                                if (active) {
-                                  onChange(currentStrengths.filter((s) => s.toLowerCase() !== preset.toLowerCase()), cx);
-                                } else {
-                                  cx.notify();
-                                }
-                              })
-                              .child("×"),
-                          );
-                      }),
                     ),
                 ),
             ),
@@ -4654,8 +4758,9 @@ export default class Settings extends View {
 
     const trigger = h_flex()
       .id(`st-dr-cnote-btn-${id}`)
+      .h(20)
+      .flex_none()
       .px(6)
-      .py(1)
       .gap(4)
       .rounded(4)
       .border_1()
@@ -5179,13 +5284,16 @@ export default class Settings extends View {
         .gap(4)
         .items_center()
         .flex_wrap()
-        .child(div().text_size(11).text_color(t.dim).child(this.tr("Best for:", "擅长任务：")))
+        .child(div().h(20).flex_none().flex().items_center().text_size(11).text_color(t.dim).child(this.tr("Best for:", "擅长任务：")))
+        .child(this.droveStrengthPicker(t, `${roleId}-c${idx}`, roleId, idx, strengths, setStrengths, cx))
+        .child(this.droveCandidateNotePicker(t, `${roleId}-c${idx}`, roleId, idx, candNote, setCandNote, cx))
         .children(
           strengths.map((tag, si) =>
             h_flex()
               .id(`st-dr-str-chip-${roleId}-${idx}-${si}`)
+              .h(20)
+              .flex_none()
               .px(6)
-              .py(1)
               .gap(4)
               .rounded(4)
               .border_1()
@@ -5204,9 +5312,7 @@ export default class Settings extends View {
                   .child("×"),
               ),
           ),
-        )
-        .child(this.droveStrengthPicker(t, `${roleId}-c${idx}`, roleId, idx, strengths, setStrengths, cx))
-        .child(this.droveCandidateNotePicker(t, `${roleId}-c${idx}`, roleId, idx, candNote, setCandNote, cx));
+        );
 
       return v_flex()
         .id(`st-dr-cand-wrap-${roleId}-${idx}`)

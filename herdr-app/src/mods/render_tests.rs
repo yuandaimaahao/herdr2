@@ -10895,3 +10895,370 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
     );
     assert!(sends.is_empty(), "Shift+Enter must not send: {sends:?}");
 }
+
+#[gpui::test]
+fn drove_strength_picker_popup_and_trigger_stay_stationary_across_multi_select(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+    use std::ops::Deref;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+
+    let mut values = fixture(
+        true,
+        json!({ "section": "drove" }),
+        updates("current", "current"),
+    );
+    values.insert(
+        "settings".into(),
+        json!({ "language": "zh-CN" }),
+    );
+    let mut host = module(values, calls.clone());
+    // Stub async hc calls so init/saveDrovePatch resolve cleanly without touching real daemon.
+    host = host.async_function("hc", |_| {
+        Ok(async { Ok(to_host(&json!({ "code": 0, "stdout": "{}", "stderr": "" }))) })
+    });
+
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-drove-str-pos.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(host)
+            .unwrap(),
+    );
+
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let dir = staged.0.clone();
+    std::fs::write(
+        dir.join("main.js"),
+        r#"import { div } from "gpui-kit";
+import { setShared } from "herdr";
+import Real from "./frame/settings/main.js";
+export default class Scenario extends Real {
+  async loadDrove() {}
+  maybeAutoProbeDrove() {}
+  init(props, cx) {
+    super.init(props, cx);
+    this.droveData = {
+      config: {
+        roles: {
+          coder: {
+            label: "程序员",
+            access: "writable",
+            primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: [] },
+            fallbacks: [],
+          },
+        },
+        ai: { enabled: true, baseUrl: "https://api.example.com/v1", model: "m1" },
+      },
+      aiStatus: { configured: true, switches: {} },
+      agents: {
+        fullProbe: true,
+        agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }],
+      },
+    };
+    this.droveCallWithJsonFile = async (_args, patch) => ({
+      ...this.droveData,
+      config: { ...this.droveData.config, ...patch },
+    });
+  }
+  droveStrengthPicker(t, id, roleId, idx, currentStrengths, onChange, cx) {
+    setShared("test.strengths", currentStrengths);
+    return div()
+      .id(`test-str-wrap-${id}`)
+      .flex()
+      .flex_none()
+      .on_mouse_move((e) => setShared("test.trigger_bounds", e.bounds))
+      .child(super.droveStrengthPicker(t, id, roleId, idx, currentStrengths, onChange, cx));
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let win = cx.add_window(|window, cx| RootedView(runtime.try_load(&dir, window, cx).unwrap()));
+    let view: gpui::Entity<gpui_shell::ScriptView> = win
+        .read_with(cx, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        })
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    let draw_twice = |visual: &mut VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    visual.update(|window, _| window.activate_window());
+    draw_twice(&mut visual);
+
+    // 1. Locate the strength trigger button (`st-dr-str-add-coder-c0`) via pointer hover.
+    let mut found_trigger: Option<Value> = None;
+    'scan: for y in (180..480).step_by(8) {
+        for x in (260..520).step_by(16) {
+            visual.simulate_mouse_move(point(px(x as f32), px(y as f32)), None, Modifiers::default());
+            if let Some(b) = calls.borrow().shared.get("test.trigger_bounds").cloned() {
+                found_trigger = Some(b);
+                break 'scan;
+            }
+        }
+    }
+    let initial_bounds = found_trigger.expect("should hit st-dr-strpp-coder-c0 trigger");
+    let trig_x = initial_bounds["x"].as_f64().unwrap() as f32;
+    let trig_y = initial_bounds["y"].as_f64().unwrap() as f32;
+    let trig_w = initial_bounds["width"].as_f64().unwrap() as f32;
+    let trig_h = initial_bounds["height"].as_f64().unwrap() as f32;
+    let trig_center = point(px(trig_x + trig_w * 0.5), px(trig_y + trig_h * 0.5));
+
+    // 2. Click trigger to open the floating popup directly below the trigger.
+    visual.simulate_click(trig_center, Modifiers::default());
+    draw_twice(&mut visual);
+    let open_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        open_tree.contains("st-dr-str-menu-coder-c0"),
+        "clicking trigger should open strength popup: {open_tree}"
+    );
+
+    // 3. Click 5 distinct task pills inside the open popup (below trigger.bottom) to force multi-line chip wrapping in strengthsRow.
+    let popup_left = trig_x;
+    let popup_top = trig_y + trig_h;
+    let mut first_preset_pt: Option<gpui::Point<gpui::Pixels>> = None;
+    let mut first_preset_name: Option<String> = None;
+
+    for row_dy in [126.0_f32, 156.0, 186.0] {
+        for col_dx in [36.0_f32, 130.0, 225.0, 305.0] {
+            let cur_len = calls
+                .borrow()
+                .shared
+                .get("test.strengths")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if cur_len >= 5 {
+                break;
+            }
+            let pt = point(px(popup_left + col_dx), px(popup_top + row_dy));
+            visual.simulate_click(pt, Modifiers::default());
+            draw_twice(&mut visual);
+            let next_list = calls
+                .borrow()
+                .shared
+                .get("test.strengths")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if next_list.len() > cur_len && first_preset_pt.is_none() {
+                first_preset_pt = Some(pt);
+                first_preset_name = next_list[0].as_str().map(str::to_owned);
+            }
+        }
+    }
+
+    let selected_after_five = calls
+        .borrow()
+        .shared
+        .get("test.strengths")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        selected_after_five.len() >= 4,
+        "clicking inside popup below trigger must select multiple task strengths without popup drifting away, got: {selected_after_five:?}"
+    );
+
+    // 4. Re-click the EXACT same window coordinate of the 1st preset: if neither the popup nor the task pill inside it moved,
+    //    the popup stays open and toggles that exact 1st preset off!
+    let first_pt = first_preset_pt.expect("first preset click point");
+    let first_name = first_preset_name.expect("first preset name");
+    visual.simulate_click(first_pt, Modifiers::default());
+    draw_twice(&mut visual);
+
+    let after_toggle_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        after_toggle_tree.contains("st-dr-str-menu-coder-c0"),
+        "popup must stay open at the exact same position on subsequent clicks: {after_toggle_tree}"
+    );
+    let selected_after_toggle: Vec<String> = calls
+        .borrow()
+        .shared
+        .get("test.strengths")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        !selected_after_toggle.contains(&first_name),
+        "clicking original preset #0 coordinate after multi-line chip wrap must still hit preset #0 ({first_name}), got: {selected_after_toggle:?}"
+    );
+
+    // 5. Dismiss popup and verify trigger bounds itself stayed pixel-identical (`0px` shift).
+    calls.borrow_mut().shared.remove("test.trigger_bounds");
+    visual.simulate_click(point(px(20.), px(20.)), Modifiers::default());
+    draw_twice(&mut visual);
+    visual.simulate_mouse_move(trig_center, None, Modifiers::default());
+    let final_bounds = calls
+        .borrow()
+        .shared
+        .get("test.trigger_bounds")
+        .cloned()
+        .expect("trigger must still be at its original center coordinate");
+    assert_eq!(
+        final_bounds, initial_bounds,
+        "trigger bounds must remain 100% identical after adding wrapped strength chips"
+    );
+
+    visual.update(|window, _| window.remove_window());
+    gpui_shell::policy::set_default(Policy::new());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn peek_renders_mermaid_diagrams_in_acp_and_cli_chat_view(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let claude = json!({"key":"claude", "name":"Claude Code", "icon":null, "tint":false, "tile":"#1c1d21", "color":"#ffffff", "shell":false, "agent":true});
+
+    let assistant_md = [
+        "Architecture overview:",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "  User[User] --> Peek[Peek Mod]",
+        "  Peek --> SVG[Mermaid SVG]",
+        "```",
+        "",
+        "```mermaid",
+        "sequenceDiagram",
+        "  participant A as ACP",
+        "  participant U as UI",
+        "  A->>U: markdown",
+        "```",
+        "",
+        "```mermaid",
+        "unsupportedDiagramType",
+        "  X --> Y",
+        "```",
+    ]
+    .join("\n");
+
+    let streaming_md = "Generating:\n\n```mermaid\nflowchart TD\n  A --> B";
+
+    for (mode_label, props_val, term_val) in [
+        (
+            "acp",
+            json!({"terminal": "local/a1", "acp": true}),
+            json!({"address":"local/a1","acp":true,"agent":"claude","parent":null,"state":"live","status":"idle","turn":2,"program":claude,"cwd":"/tmp/test","labels":{}}),
+        ),
+        (
+            "cli-chat",
+            json!({"terminal": "local/t1", "acp": true, "pty": true, "tab": true, "pane": "p1"}),
+            json!({"address":"local/t1","acp":false,"parent":null,"state":"live","status":"idle","turn":2,"program":claude,"cwd":"/tmp/test","labels":{}}),
+        ),
+    ] {
+        let addr = term_val["address"].as_str().unwrap();
+        let mut values = fixture(true, props_val, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        values.insert("terminals".into(), json!([term_val]));
+        values.insert("panes".into(), json!([
+            {"pane":"p1","tab":"tab1","terminal":addr,"title":"Claude","status":"idle","program":claude,"focused":true}
+        ]));
+        values.insert("agents".into(), json!([
+            {"address":addr,"pane":"p1","space":"s1","space_name":"Local","tab":"tab1","tab_index":1,"tab_name":"Claude","status":"idle","program":claude,"title":"Claude","seq":1,"focused":true}
+        ]));
+
+        let setup_js = format!(
+            "this.loadedTerminal = {addr_json}; this.entries = [{{kind:'user',turn:1,text:'draw diagram'}},{{kind:'assistant',turn:1,text:{md_json}}},{{kind:'assistant',turn:2,text:{stream_json}}}]; this.loadedOnce = true;",
+            addr_json = serde_json::to_string(addr).unwrap(),
+            md_json = serde_json::to_string(&assistant_md).unwrap(),
+            stream_json = serde_json::to_string(streaming_md).unwrap(),
+        );
+
+        let tree = describe_with_values(cx, &staged, "mods/peek", values.clone(), Some(&setup_js))
+            .unwrap_or_else(|e| panic!("{mode_label} render failed: {e}"));
+
+        for expected in [
+            "acp-mermaid-block-as-1-code-1",
+            "acp-mermaid-body-as-1-code-1",
+            "Flowchart",
+            "acp-mermaid-block-as-1-code-2",
+            "acp-mermaid-body-as-1-code-2",
+            "Sequence",
+            "acp-mermaid-fallback-as-1-code-3",
+            "acp-mermaid-source-as-2-code-1",
+            "data:image/svg+xml,",
+        ] {
+            assert!(
+                tree.contains(expected),
+                "{mode_label} missing expected Mermaid element {expected}: {tree}"
+            );
+        }
+        assert!(
+            !tree.contains("acp-mermaid-fallback-as-2-code-1"),
+            "{mode_label} streaming unclosed mermaid fence must not show fallback error: {tree}"
+        );
+
+        // Verify every generated SVG data URL rasterizes cleanly via GPUI's usvg/resvg SvgRenderer.
+        let mut svg_count = 0usize;
+        let mut rest = tree.as_str();
+        while let Some(pos) = rest.find("data:image/svg+xml,") {
+            let after = &rest[pos + "data:image/svg+xml,".len()..];
+            let end = after
+                .find(|c: char| matches!(c, '"' | '\'' | '\\' | ' ' | ')' | '>'))
+                .unwrap_or(after.len());
+            let decoded = percent_decode_test(&after[..end]);
+            assert!(
+                decoded.starts_with("<svg "),
+                "{mode_label} expected decoded SVG payload, got: {}",
+                &decoded[..decoded.len().min(80)]
+            );
+            let rendered = cx.update(|cx| {
+                cx.svg_renderer()
+                    .render_single_frame(decoded.as_bytes(), 1.0)
+            });
+            let image = rendered.unwrap_or_else(|e| {
+                panic!("{mode_label} SvgRenderer failed on SVG #{svg_count}: {e}\n{decoded}")
+            });
+            let size = image.size(0);
+            assert!(
+                i32::from(size.width) > 0 && i32::from(size.height) > 0,
+                "{mode_label} rendered SVG #{svg_count} has zero size: {size:?}"
+            );
+            svg_count += 1;
+            rest = &after[end..];
+        }
+        assert!(
+            svg_count >= 2,
+            "{mode_label} expected at least 2 rendered Mermaid SVGs, got {svg_count}"
+        );
+
+        // Verify toggling source view switches block 1 from diagram body to source code.
+        let toggle_js = format!("{setup_js} this.mermaidSourceBlocks['as-1-code-1'] = true;");
+        let src_tree = describe_with_values(cx, &staged, "mods/peek", values, Some(&toggle_js))
+            .unwrap_or_else(|e| panic!("{mode_label} source-toggle render failed: {e}"));
+        assert!(
+            src_tree.contains("acp-mermaid-source-as-1-code-1"),
+            "{mode_label} toggled mermaid block must show source view: {src_tree}"
+        );
+        assert!(
+            !src_tree.contains("acp-mermaid-body-as-1-code-1"),
+            "{mode_label} toggled mermaid block must hide diagram body: {src_tree}"
+        );
+    }
+}

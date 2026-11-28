@@ -6,6 +6,11 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
 import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, resolveAcpAuthErrorAction } from "./acp_model.js";
+import { renderMermaidSvg } from "./mermaid_svg.js";
+import { escapeXml } from "./svg_utils.js";
+
+const MAX_MERMAID_SVG_CACHE = 96;
+const isMermaidLang = (lang) => String(lang ?? "").trim().toLowerCase() === "mermaid";
 
 function shortcutFor(action) {
   if (typeof keys !== "function" || !action) return "";
@@ -295,6 +300,9 @@ export default class Peek extends View {
     this.expandedGroups = {};
     this.expandedSteps = {};
     this.wrappedCodes = {};
+    this.mermaidSourceBlocks = {};
+    this.mermaidZoom = {};
+    this.mermaidSvgCache = new Map();
     this.hoveredRows = {};
     this.workingStartedAt = null;
     this.copiedId = null;
@@ -3588,6 +3596,282 @@ export default class Peek extends View {
       .when(Boolean(item.changedFiles), (el) => el.child(this.renderChangedFilesCard(t, item, mono)));
   }
 
+  mermaidTheme(t) {
+    const dark = Boolean(readSettings()?.dark ?? true);
+    return {
+      dark,
+      background: t.background ?? t.surface,
+      surface: t.code_bg ?? t.popover ?? t.surface,
+      foreground: t.foreground,
+      muted: t.muted ?? t.dim,
+      border: t.border,
+      accent: t.accent ?? t.foreground,
+    };
+  }
+
+  getCachedMermaid(source, t, scale = 1) {
+    const mt = this.mermaidTheme(t);
+    const cacheKey = `${scale}|${mt.dark ? 1 : 0}|${mt.background}|${mt.surface}|${mt.foreground}|${mt.border}|${mt.accent}|${source}`;
+    if (!this.mermaidSvgCache) this.mermaidSvgCache = new Map();
+    if (this.mermaidSvgCache.has(cacheKey)) {
+      const hit = this.mermaidSvgCache.get(cacheKey);
+      this.mermaidSvgCache.delete(cacheKey);
+      this.mermaidSvgCache.set(cacheKey, hit);
+      return hit;
+    }
+    const val = renderMermaidSvg(source, { theme: mt, scale });
+    while (this.mermaidSvgCache.size >= MAX_MERMAID_SVG_CACHE) {
+      const oldest = this.mermaidSvgCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.mermaidSvgCache.delete(oldest);
+    }
+    this.mermaidSvgCache.set(cacheKey, val);
+    return val;
+  }
+
+  mermaidActionButton(id, label, t, onClick, active = false) {
+    return h_flex()
+      .id(id)
+      .h(22)
+      .px(6)
+      .items_center()
+      .justify_center()
+      .rounded(6)
+      .cursor_pointer()
+      .text_size(11)
+      .text_color(active ? t.foreground : t.dim)
+      .when(active, (el) => el.bg(t.selected ?? t.hover))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stopMouse)
+      .on_click((_e, cx) => onClick(cx))
+      .child(label);
+  }
+
+  renderMermaidBlock(t, key, block, mono, mdOpts) {
+    const code = String(block.code ?? "");
+    const fence = fenceFor(code);
+    const fenced = `${fence}mermaid\n${code}\n${fence}`;
+    const streaming = block.closed === false;
+    const showSource = streaming || Boolean(this.mermaidSourceBlocks?.[key]);
+    const zoom = Number(this.mermaidZoom?.[key]) || 1;
+    const zoomPct = Math.round(zoom * 100);
+    const rendered = !streaming && code.trim() ? this.getCachedMermaid(code, t, zoom) : null;
+    const codeBg = t.code_bg ?? t.popover ?? t.surface;
+    const diagramBg = t.surface ?? t.background ?? codeBg;
+    const warnColor = t.blocked ?? "#d97706";
+
+    return v_flex()
+      .id(`acp-mermaid-block-${key}`)
+      .w_full()
+      .min_w(0)
+      .rounded(9)
+      .border_1()
+      .border_color(t.border)
+      .bg(codeBg)
+      .overflow_hidden()
+      .child(
+        h_flex()
+          .h(28)
+          .pl(12)
+          .pr(6)
+          .gap(6)
+          .items_center()
+          .justify_between()
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(
+                div()
+                  .font_family(mono)
+                  .text_size(11)
+                  .font_medium()
+                  .text_color(t.accent ?? t.dim)
+                  .child(block.lang || "mermaid"),
+              )
+              .when(streaming, (el) =>
+                el.child(
+                  div()
+                    .px(5)
+                    .py(1)
+                    .rounded(4)
+                    .bg(t.background ?? t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(10)
+                    .text_color(t.dim)
+                    .child(tr("Streaming…", "生成中…")),
+                ),
+              )
+              .when(!streaming && Boolean(rendered?.ok && rendered?.label), (el) =>
+                el.child(
+                  div()
+                    .px(5)
+                    .py(1)
+                    .rounded(4)
+                    .bg(t.background ?? t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(10)
+                    .text_color(t.dim)
+                    .child(rendered.label),
+                ),
+              ),
+          )
+          .child(
+            h_flex()
+              .gap(3)
+              .items_center()
+              .when(!showSource && Boolean(rendered?.ok), (el) =>
+                el
+                  .child(
+                    this.mermaidActionButton(`acp-mermaid-zoom-out-${key}`, "−", t, (cx) => {
+                      this.mermaidZoom[key] = Math.max(0.5, Math.round((zoom - 0.25) * 100) / 100);
+                      cx.notify();
+                    }),
+                  )
+                  .child(
+                    this.mermaidActionButton(`acp-mermaid-zoom-reset-${key}`, `${zoomPct}%`, t, (cx) => {
+                      this.mermaidZoom[key] = 1;
+                      cx.notify();
+                    }),
+                  )
+                  .child(
+                    this.mermaidActionButton(`acp-mermaid-zoom-in-${key}`, "+", t, (cx) => {
+                      this.mermaidZoom[key] = Math.min(2, Math.round((zoom + 0.25) * 100) / 100);
+                      cx.notify();
+                    }),
+                  ),
+              )
+              .when(!streaming, (el) =>
+                el.child(
+                  this.mermaidActionButton(
+                    `acp-mermaid-toggle-${key}`,
+                    showSource ? tr("Diagram", "图表") : tr("Source", "源码"),
+                    t,
+                    (cx) => {
+                      this.mermaidSourceBlocks[key] = !this.mermaidSourceBlocks[key];
+                      cx.notify();
+                    },
+                    showSource,
+                  ),
+                ),
+              )
+              .child(this.copyPill(t, key, code, tr("Copy", "复制"))),
+          ),
+      )
+      .when(showSource, (el) =>
+        el.child(
+          v_flex()
+            .id(`acp-mermaid-source-${key}`)
+            .w_full()
+            .min_w(0)
+            .px(2)
+            .pb(2)
+            .overflow_hidden()
+            .child(
+              div()
+                .min_w(0)
+                .m(-1)
+                .font_family(mono)
+                .text_size(12.5)
+                .child(
+                  TextView.markdown(`acp-mermaid-src-tv-${key}`, fenced, mdOpts)
+                    .w_full()
+                    .min_w(0)
+                    .selectable(true)
+                    .scrollable(false),
+                ),
+            ),
+        ),
+      )
+      .when(!showSource && (!rendered || !rendered.ok), (el) =>
+        el.child(
+          v_flex()
+            .id(`acp-mermaid-fallback-${key}`)
+            .w_full()
+            .min_w(0)
+            .gap(6)
+            .px(10)
+            .py(8)
+            .child(
+              h_flex()
+                .w_full()
+                .px(8)
+                .py(5)
+                .gap(6)
+                .items_center()
+                .rounded(5)
+                .bg(withAlpha(warnColor, "1a") ?? codeBg)
+                .border_1()
+                .border_color(withAlpha(warnColor, "55") ?? t.border)
+                .child(
+                  div()
+                    .text_size(11)
+                    .font_semibold()
+                    .text_color(warnColor)
+                    .child(tr("Mermaid render fallback", "Mermaid 语法暂不支持或有误")),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .child(rendered?.error || ""),
+                ),
+            )
+            .child(
+              div()
+                .min_w(0)
+                .font_family(mono)
+                .text_size(12.5)
+                .child(
+                  TextView.markdown(`acp-mermaid-fallback-tv-${key}`, fenced, mdOpts)
+                    .w_full()
+                    .min_w(0)
+                    .selectable(true)
+                    .scrollable(false),
+                ),
+            ),
+        ),
+      )
+      .when(!showSource && Boolean(rendered?.ok), (el) => {
+        const imgMd = `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${escapeXml(rendered.label)}" />`;
+        return el.child(
+          div()
+            .id(`acp-mermaid-body-${key}`)
+            .w_full()
+            .min_w(0)
+            .overflow_x_scrollbar()
+            .px(12)
+            .py(12)
+            .bg(diagramBg)
+            .child(
+              h_flex()
+                .w_full()
+                .min_w(rendered.width)
+                .justify_center()
+                .child(
+                  div()
+                    .w(rendered.width)
+                    .flex_none()
+                    .child(
+                      TextView.markdown(`acp-mermaid-tv-${key}-${zoomPct}`, imgMd, mdOpts)
+                        .w(rendered.width)
+                        .text_color(t.foreground)
+                        .selectable(false)
+                        .scrollable(false),
+                    ),
+                ),
+            ),
+        );
+      });
+  }
+
   renderAssistantItem(t, item, mono) {
     const copyTurnKey = `turn-${item.id}`;
     const time = formatTime(item.ts_ms);
@@ -3598,6 +3882,9 @@ export default class Peek extends View {
     const blocks = (item.blocks ?? []).map((block, bi) => {
       if (block.type === "code") {
         const key = `${item.id}-code-${bi}`;
+        if (isMermaidLang(block.lang)) {
+          return this.renderMermaidBlock(t, key, block, mono, mdOpts);
+        }
         const fence = fenceFor(block.code);
         const fenced = `${fence}\n${block.code}\n${fence}`;
         const wrapped = Boolean(this.wrappedCodes?.[key]);

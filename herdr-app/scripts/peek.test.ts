@@ -35,6 +35,10 @@ import {
   buildCompletionItems,
   applyComposerCompletion,
 } from "../defaults/mods/peek/acp_model.js";
+import {
+  renderMermaidSvg,
+  detectMermaidKind,
+} from "../defaults/mods/peek/mermaid_svg.js";
 
 describe("parseUserEnvelope", () => {
   test("strips <h2 from=...> wrapper and preserves multi-line UTF-8 body", () => {
@@ -1252,5 +1256,48 @@ describe("composer command and mention completions", () => {
       text: "check @src/acp/proto.rs please",
       cursor: 24,
     });
+  });
+});
+
+describe("peek mermaid rendering", () => {
+  test("splits closed and streaming mermaid fences in assistant messages", () => {
+    const closed = splitMarkdownBlocks(
+      "Architecture:\n\n```mermaid\nflowchart LR\n  CLI --> Core\n  Core --> UI\n```\n\nDone.",
+    );
+    expect(closed).toEqual([
+      { type: "prose", text: "Architecture:" },
+      { type: "code", lang: "mermaid", code: "flowchart LR\n  CLI --> Core\n  Core --> UI", closed: true },
+      { type: "prose", text: "Done." },
+    ]);
+
+    const streaming = splitMarkdownBlocks(
+      "Generating:\n\n```mermaid\nsequenceDiagram\n  User->>Agent: ask",
+    );
+    expect(streaming).toEqual([
+      { type: "prose", text: "Generating:" },
+      { type: "code", lang: "mermaid", code: "sequenceDiagram\n  User->>Agent: ask", closed: false },
+    ]);
+  });
+
+  test("renders mermaid diagrams to SVG data URLs across themes and handles fallback", () => {
+    const src = "flowchart TD\n  A[CLI Chat] --> B[Peek Mod]\n  C[ACP Agent] --> B";
+    expect(detectMermaidKind(src)).toBe("flowchart");
+
+    const dark = renderMermaidSvg(src, {
+      theme: { dark: true, background: "#0f1115", surface: "#171a21", foreground: "#e6edf3", muted: "#8b949e", border: "#30363d", accent: "#58a6ff" },
+      scale: 1,
+    });
+    expect(dark.ok).toBe(true);
+    expect(dark.label).toBe("Flowchart");
+    expect(dark.width).toBeGreaterThan(0);
+    expect(dark.height).toBeGreaterThan(0);
+    expect(dark.dataUrl.startsWith("data:image/svg+xml,")).toBe(true);
+
+    const zoomed = renderMermaidSvg(src, { theme: { dark: false }, scale: 1.5 });
+    expect(zoomed.ok).toBe(true);
+    expect(zoomed.width).toBeGreaterThan(dark.width);
+
+    const invalid = renderMermaidSvg("unknownDiagram\n  A --> B", { theme: { dark: true } });
+    expect(invalid.ok).toBe(false);
   });
 });
