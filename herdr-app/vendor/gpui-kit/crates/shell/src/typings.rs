@@ -3065,6 +3065,14 @@ const BASE: &str = r#"  /** A row. */
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** Current GPUI scroll offset in logical pixels (negative values mean scrolled right/down). */
+    offset(): { x: number; y: number };
+    /** Maximum positive overflow extent in logical pixels along each axis. */
+    max_offset(): { x: number; y: number };
+    /** Set the GPUI scroll offset in logical pixels (negative values scroll right/down). */
+    set_offset(x: number, y: number): void;
+    /** Adjust the GPUI scroll offset by `(dx, dy)` in logical pixels. */
+    scroll_by(dx: number, dy: number): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }

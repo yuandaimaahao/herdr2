@@ -1,7 +1,7 @@
 //! `h2`: one API call per command. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
-    AgentParams, ApproveParams, AttachParams, ConfigParams, ExecParams, HandoffParams, InboxEditParams,
+    AgentParams, AnswerParams, ApproveParams, AttachParams, ConfigParams, ExecParams, HandoffParams, InboxEditParams,
     InboxRemoveParams, InboxSendParams, InterruptParams, KeepParams, KeysParams, LabelParams, ListParams, PutParams,
     ReadParams, RunParams, SendParams, SubscribeParams, WaitParams,
 };
@@ -213,6 +213,8 @@ enum Cmd {
     Approve(ApproveParams),
     /// Deny a blocked agent's pending ACP permission request.
     Deny(ApproveParams),
+    /// Answer or cancel a blocked agent's pending ACP question prompt.
+    Answer(AnswerParams),
     /// Configure a live ACP session option (model, reasoning effort, fast mode, session mode).
     Config(ConfigParams),
     /// Print an agent's transcript or final assistant text (`--last`).
@@ -915,6 +917,23 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             );
             Out { json: r, human }
         }
+        Cmd::Answer(mut p) => {
+            p.agent = pick(p.agent)?;
+            if let Some(raw_json) = p.content_json.take() {
+                let val: Value = serde_json::from_str(&raw_json)
+                    .map_err(|e| RpcError::new("usage", format!("invalid --content JSON: {e}"), ""))?;
+                p.content = Some(val);
+            }
+            p.caller = Some(caller());
+            let r = call("agent.answer", to(&p))?;
+            let human = format!(
+                "{} {} (request {})",
+                r["outcome"].as_str().unwrap_or("answered"),
+                r["agent"].as_str().unwrap_or("?"),
+                r["request_id"].as_str().unwrap_or("?")
+            );
+            Out { json: r, human }
+        }
         Cmd::Config(p) => {
             let r = call("agent.config", to(&p))?;
             let human = format!(
@@ -1427,6 +1446,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("interrupt", "agent.interrupt"),
     ("approve", "agent.approve"),
     ("deny", "agent.deny"),
+    ("answer", "agent.answer"),
     ("config", "agent.config"),
     ("read", "agent.read"),
     ("handoff", "agent.handoff"),

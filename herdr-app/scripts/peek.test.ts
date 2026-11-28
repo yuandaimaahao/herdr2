@@ -34,6 +34,11 @@ import {
   detectComposerTrigger,
   buildCompletionItems,
   applyComposerCompletion,
+  isQuestionTool,
+  formatAskingTitle,
+  normalizePendingQuestion,
+  createQuestionDraft,
+  buildQuestionSubmission,
 } from "../defaults/mods/peek/acp_model.js";
 import {
   renderMermaidSvg,
@@ -1299,5 +1304,124 @@ describe("peek mermaid rendering", () => {
 
     const invalid = renderMermaidSvg("unknownDiagram\n  A --> B", { theme: { dark: true } });
     expect(invalid.ok).toBe(false);
+  });
+});
+
+describe("ACP question card model and spinner suppression", () => {
+  test("maps ask_question tools to circle-help.svg and stops spinners once question is posed or turn ends", () => {
+    expect(isQuestionTool("other", "Run ask_question")).toBe(true);
+    expect(isQuestionTool("ask_question", 'Asking "Need MCP?"')).toBe(true);
+    expect(toolIconPath("other", "Run ask_question")).toBe("mods/peek/circle-help.svg");
+    expect(toolIconPath("ask_question", 'Asking "Need MCP?"')).toBe("mods/peek/circle-help.svg");
+
+    const entries = [
+      { kind: "user", turn: 1, text: "/plan 免费域名部署方案", ts_ms: 10 },
+      { kind: "thought", turn: 1, text: "Context involves routing proxy deployment.", ts_ms: 11 },
+      { kind: "tool_call", turn: 1, id: "tc-q", title: "Run ask_question", tool_kind: "other", status: "in_progress", ts_ms: 12 },
+    ];
+
+    // Case 1: Blocked waiting on pending_question -> runningCount MUST be 0, standalone question group has Asking "..."
+    const waitingItems = buildConversationItems(entries, "", false, {
+      hasPendingQuestion: true,
+      questionTitle: "你想用这个域名主要实现哪些“免费白嫖”用途？",
+    });
+    for (const item of waitingItems) {
+      if ((item as any).kind === "activity_group") {
+        expect((item as any).runningCount).toBe(0);
+        expect(summarizeActivityGroup(item as any)).not.toContain("Running:");
+      }
+    }
+    const qGroup = waitingItems[waitingItems.length - 1] as any;
+    const qStep = qGroup.steps[0];
+    expect(qStep.status).toBe("waiting");
+    expect(qStep.title).toBe('Asking "你想用这个域名主要实现哪些“免费白嫖”用途？"');
+
+    // Case 2: Turn already ended with dangling `in_progress` tool call -> settled to completed, runningCount === 0
+    const settledItems = buildConversationItems(entries, "", false);
+    for (const item of settledItems) {
+      if ((item as any).kind === "activity_group") {
+        expect((item as any).runningCount).toBe(0);
+        expect(summarizeActivityGroup(item as any)).not.toContain("Running:");
+      }
+    }
+    const settledGroup = settledItems[settledItems.length - 1] as any;
+    const settledStep = settledGroup.steps[0];
+    expect(settledStep.status).toBe("completed");
+  });
+
+  test("normalizes elicitation and chat-fallback questions and builds submissions", () => {
+    const rawElicitation = {
+      request_id: "q-1",
+      session_id: "s-1",
+      tool_call_id: "tc-1",
+      title: "请问安装 droid-agent (0.2.0) 时是否需要包含 MCP 支持？",
+      questions: [
+        {
+          id: "q1",
+          question: "请问安装 droid-agent (0.2.0) 时是否需要包含 MCP 支持？",
+          multi_select: false,
+          required: false,
+          allow_custom: true,
+          custom_field_id: "q1_other",
+          other_sentinel: null,
+          field_type: "string",
+          options: [
+            { value: "mcp", label: "安装 droid-agent[mcp] (含 MCP Server 支持，推荐)" },
+            { value: "base", label: "仅安装基础版 droid-agent (不含 MCP)" },
+          ],
+        },
+      ],
+    };
+    const norm = normalizePendingQuestion(rawElicitation, [], "blocked")!;
+    expect(norm.mode).toBe("elicitation");
+    const draft = createQuestionDraft(norm);
+    expect(draft.answers.q1.selected).toEqual(["mcp"]);
+    expect(buildQuestionSubmission(norm, draft)).toEqual({
+      mode: "elicitation",
+      content: { q1: "mcp" },
+    });
+
+    // Custom write-in overrides single-select preset option cleanly
+    draft.answers.q1.customText = "同时安装测试依赖";
+    expect(buildQuestionSubmission(norm, draft)).toEqual({
+      mode: "elicitation",
+      content: { q1_other: "同时安装测试依赖" },
+    });
+
+    // Codex `other_sentinel` sets `None of the above` alongside `_note`
+    norm.questions[0].other_sentinel = "None of the above";
+    expect(buildQuestionSubmission(norm, draft)).toEqual({
+      mode: "elicitation",
+      content: { q1: "None of the above", q1_other: "同时安装测试依赖" },
+    });
+
+    // Chat fallback extraction for `[1] ...` multi-question chat blocks (Image 2)
+    const fallbackEntries = [
+      { kind: "user", turn: 1, text: "/plan 我有一个域名，免费白嫖的方案", ts_ms: 1 },
+      { kind: "tool_call", turn: 1, id: "tc-1", title: "Run ask_question", status: "completed", ts_ms: 2 },
+      {
+        kind: "assistant",
+        turn: 1,
+        text: [
+          "你想用这个域名主要实现哪些“免费白嫖”用途？",
+          "- [1] (Recommended) 远程穿透内网与控制",
+          "- [2] 自建订阅转换或代理辅助服务",
+          "",
+          "你的域名目前方便托管 DNS 到 Cloudflare 吗？",
+          "- [1] (Recommended) 可以把域名的 DNS/NS 托管到 Cloudflare",
+          "- [2] 暂时不想改 NS 到 Cloudflare",
+        ].join("\n"),
+        ts_ms: 3,
+      },
+    ];
+    const chatQ = normalizePendingQuestion(null, fallbackEntries, "blocked")!;
+    expect(chatQ.mode).toBe("chat_fallback");
+    expect(chatQ.questions).toHaveLength(2);
+    const chatDraft = createQuestionDraft(chatQ);
+    const chatSub = buildQuestionSubmission(chatQ, chatDraft)!;
+    expect(chatSub.mode).toBe("chat_fallback");
+    expect(chatSub.text).toContain("远程穿透内网与控制");
+    expect(chatSub.text).toContain("Cloudflare");
+    expect(formatAskingTitle("Short question?")).toBe('Asking "Short question?"');
   });
 });

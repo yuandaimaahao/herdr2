@@ -6,8 +6,9 @@ pub mod media;
 pub mod presets;
 pub mod proto;
 pub mod transport;
+pub mod warm_pool;
 
-use crate::permissions::{self, Decision, PublicPermission, PublicPermissionOption};
+use crate::permissions::{self, Decision, PublicPermission, PublicPermissionOption, PublicQuestion};
 use crate::platform;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, Exit};
@@ -17,8 +18,9 @@ use proto::{
     AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpContextUsage, EnvVar, InitializeParams, InitializeResult,
     ParsedUpdate, PromptCapabilities, SessionCancelParams, SessionLoadParams, SessionNewParams, SessionNewResult,
     SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams,
-    SessionSetModelParams, StdioMcpServer, parse_available_commands, parse_request_permission, parse_session_config,
-    parse_session_update, permission_cancelled, permission_selected,
+    SessionSetModelParams, StdioMcpServer, elicitation_cancelled, format_asking_tool_title, parse_available_commands,
+    parse_create_elicitation, parse_request_permission, parse_session_config, parse_session_update,
+    permission_cancelled, permission_selected,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,6 +31,65 @@ use transport::{CallError, ChildWaiter, Inbound, Transport};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 const TURN_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const SLOW_SPAWN_LOG_MS: u128 = 2_000;
+const TURN0_FRESH_MS: u64 = 10_000;
+
+static UNTAGGED_MCP_ADAPTERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+static UNTYPED_CONFIG_ADAPTERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn trace_spawn_enabled() -> bool {
+    std::env::var("HERDR2_TRACE_SPAWN")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+fn adapter_quirk_key(argv: &[String]) -> Option<String> {
+    argv.first().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
+}
+
+fn adapter_prefers_untagged_mcp(key: Option<&str>) -> bool {
+    let Some(k) = key else { return false };
+    UNTAGGED_MCP_ADAPTERS
+        .get()
+        .is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
+}
+
+fn remember_untagged_mcp(key: Option<&str>) {
+    let Some(k) = key else { return };
+    let set = UNTAGGED_MCP_ADAPTERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    set.lock().unwrap_or_else(|p| p.into_inner()).insert(k.to_string());
+}
+
+fn adapter_prefers_untyped_config(key: Option<&str>) -> bool {
+    let Some(k) = key else { return false };
+    UNTYPED_CONFIG_ADAPTERS
+        .get()
+        .is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
+}
+
+fn remember_untyped_config(key: Option<&str>) {
+    let Some(k) = key else { return };
+    let set = UNTYPED_CONFIG_ADAPTERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    set.lock().unwrap_or_else(|p| p.into_inner()).insert(k.to_string());
+}
+
+/// Returns `true` when `options` already advertises `config_id` with `current_value` equal to `desired`.
+pub(crate) fn config_option_matches_value(options: &[AcpConfigOption], config_id: &str, desired: &Value) -> bool {
+    let Some(opt) = options.iter().find(|o| {
+        o.id == config_id
+            || (matches!(config_id, "model" | "mode") && o.category.as_deref() == Some(config_id))
+    }) else {
+        return false;
+    };
+    if opt.current_value == *desired {
+        return true;
+    }
+    match (opt.current_value.as_str(), desired.as_str()) {
+        (Some(cur), Some(want)) => cur.eq_ignore_ascii_case(want),
+        _ => false,
+    }
+}
 
 static NEXT_INBOX_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -70,6 +131,15 @@ pub struct PendingPermission {
     pub rpc_id: Value,
     pub title: String,
     pub options: Vec<PublicPermissionOption>,
+    pub transport: Transport,
+    pub turn: u64,
+}
+
+pub struct PendingQuestion {
+    pub request_id: String,
+    pub rpc_id: Value,
+    pub tool_call_id: Option<String>,
+    pub question: PublicQuestion,
     pub transport: Transport,
     pub turn: u64,
 }
@@ -122,6 +192,7 @@ pub struct StartedSession {
 
 /// Spawns the ACP child process and runs `initialize` + `session/new` (or `session/load`).
 pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcError> {
+    let t_total = std::time::Instant::now();
     if spec.dangerously_skip_permissions {
         presets::ensure_agy_skip_permissions(&mut spec.argv);
     }
@@ -129,7 +200,9 @@ pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcErr
     presets::apply_claude_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_cursor_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_codex_env_quirks(&spec.argv, &mut spec.env);
+    let t_spawn = std::time::Instant::now();
     let (transport, waiter, mut inbound_rx) = Transport::spawn(&spec.argv, &spec.env, &spec.cwd)?;
+    let spawn_ms = t_spawn.elapsed().as_millis();
 
     let init_res = match setup_session(&transport, &spec, &mut inbound_rx).await {
         Ok(res) => res,
@@ -139,6 +212,20 @@ pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcErr
             return Err(err);
         }
     };
+    let total_ms = t_total.elapsed().as_millis();
+    if total_ms >= SLOW_SPAWN_LOG_MS || trace_spawn_enabled() {
+        let prog = spec.argv.first().map_or("", String::as_str);
+        eprintln!(
+            "core: acp spawn {} ({prog}) total={}ms spawn={}ms init={}ms session={}ms config={}ms ({} rpcs)",
+            spec.address,
+            total_ms,
+            spawn_ms,
+            init_res.init_ms,
+            init_res.session_ms,
+            init_res.config_ms,
+            init_res.config_rpcs,
+        );
+    }
 
     Ok(StartedSession {
         transport,
@@ -164,6 +251,10 @@ struct SetupOk {
     config_options: Vec<AcpConfigOption>,
     available_commands: Vec<AcpAvailableCommand>,
     context_usage: Option<AcpContextUsage>,
+    init_ms: u128,
+    session_ms: u128,
+    config_ms: u128,
+    config_rpcs: usize,
 }
 
 /// Normalizes bypass aliases (such as `dangerously-skip-permissions`) to the ACP adapter's wire mode id.
@@ -637,6 +728,17 @@ pub async fn apply_config_option(
     value: &Value,
     source: Option<&str>,
 ) -> Result<Option<Vec<AcpConfigOption>>, RpcError> {
+    apply_config_option_for_adapter(transport, session_id, config_id, value, source, None).await
+}
+
+async fn apply_config_option_for_adapter(
+    transport: &Transport,
+    session_id: &str,
+    config_id: &str,
+    value: &Value,
+    source: Option<&str>,
+    adapter_key: Option<&str>,
+) -> Result<Option<Vec<AcpConfigOption>>, RpcError> {
     if source == Some("legacy_mode") {
         let mode_id = value.as_str().ok_or_else(|| RpcError::invalid_params("mode requires a string value"))?;
         transport
@@ -663,7 +765,9 @@ pub async fn apply_config_option(
     }
 
     let opt_type = if value.is_boolean() { "boolean" } else { "id" }.to_string();
-    for with_type in [Some(opt_type), None] {
+    let prefer_untyped = adapter_prefers_untyped_config(adapter_key);
+    let attempts = if prefer_untyped { [None, Some(opt_type)] } else { [Some(opt_type), None] };
+    for (idx, with_type) in attempts.into_iter().enumerate() {
         let params = SessionSetConfigOptionParams {
             session_id: session_id.into(),
             config_id: config_id.into(),
@@ -672,10 +776,13 @@ pub async fn apply_config_option(
         };
         match transport.request("session/set_config_option", &params, HANDSHAKE_TIMEOUT).await {
             Ok(resp) => {
+                if with_type.is_none() && !prefer_untyped {
+                    remember_untyped_config(adapter_key);
+                }
                 let parsed = parse_session_config(&resp);
                 return Ok((!parsed.is_empty() || resp.get("configOptions").is_some()).then_some(parsed));
             }
-            Err(e) if with_type.is_some() && e.is_invalid_params() => continue,
+            Err(e) if idx == 0 && e.is_invalid_params() => continue,
             Err(e) if e.is_method_not_found() && config_id == "model" => {
                 let model_id =
                     value.as_str().ok_or_else(|| RpcError::invalid_params("model requires a string value"))?;
@@ -717,11 +824,15 @@ async fn setup_session(
         }
     };
 
+    let adapter_key = adapter_quirk_key(&spec.argv);
     let init_timeout = step_timeout("ACP initialize failed")?;
+    let t_init = std::time::Instant::now();
+    let enable_elicitation = spec.mcp_profile.as_deref() != Some("drove-worker");
     let raw_init = transport
-        .request("initialize", &InitializeParams::herdr2(), init_timeout)
+        .request("initialize", &InitializeParams::herdr2_for(enable_elicitation), init_timeout)
         .await
         .map_err(|e| e.into_rpc_error("ACP initialize failed", &transport.recent_stderr()))?;
+    let init_ms = t_init.elapsed().as_millis();
     let init: InitializeResult = serde_json::from_value(raw_init).unwrap_or_default();
     let agent_info = init.agent_info.as_ref().and_then(|a| a.display_label());
     let can_load_session = init.agent_capabilities.as_ref().is_some_and(|c| c.load_session);
@@ -752,10 +863,12 @@ async fn setup_session(
             env,
         })
     } else if spec.inject_mcp {
-        let mut env = vec![
-            EnvVar { name: "H2_AGENT_ID".into(), value: spec.address.clone() },
-            EnvVar { name: "H2_AGENT_SOCKET".into(), value: spec.socket.clone() },
-        ];
+        let mut env = vec![EnvVar { name: "H2_AGENT_SOCKET".into(), value: spec.socket.clone() }];
+        if let Some(id_file) = spec.env.get("H2_AGENT_ID_FILE").filter(|s| !s.is_empty()) {
+            env.push(EnvVar { name: "H2_AGENT_ID_FILE".into(), value: id_file.clone() });
+        } else {
+            env.push(EnvVar { name: "H2_AGENT_ID".into(), value: spec.address.clone() });
+        }
         if let Ok(sess) = std::env::var("H2_SESSION")
             && !sess.is_empty()
         {
@@ -795,11 +908,14 @@ async fn setup_session(
         merged
     };
 
+    let t_session = std::time::Instant::now();
     let (session_id, mut config_options, mut available_commands, context_usage, resumed_session) =
         match (spec.resume_session_id.as_deref(), can_load_session) {
             (Some(prev_id), true) => {
                 let load_timeout = step_timeout("ACP session/load failed")?;
-                match load_session(transport, prev_id, spec, server.as_ref(), load_timeout).await {
+                match load_session(transport, prev_id, spec, server.as_ref(), load_timeout, adapter_key.as_deref())
+                    .await
+                {
                     Ok((mut opts, mut cmds)) => {
                         let mut usage = None;
                         // Drain historical session/update notifications replayed by session/load
@@ -821,8 +937,14 @@ async fn setup_session(
                     Err(_) => {
                         let fallback_spec = new_with_fallback(spec);
                         let new_timeout = step_timeout("ACP session/new failed")?;
-                        let (sid, opts, cmds) =
-                            new_session(transport, &fallback_spec, server.as_ref(), new_timeout).await?;
+                        let (sid, opts, cmds) = new_session(
+                            transport,
+                            &fallback_spec,
+                            server.as_ref(),
+                            new_timeout,
+                            adapter_key.as_deref(),
+                        )
+                        .await?;
                         (sid, opts, cmds, None, false)
                     }
                 }
@@ -830,102 +952,24 @@ async fn setup_session(
             _ => {
                 let fallback_spec = new_with_fallback(spec);
                 let new_timeout = step_timeout("ACP session/new failed")?;
-                let (sid, opts, cmds) = new_session(transport, &fallback_spec, server.as_ref(), new_timeout).await?;
+                let (sid, opts, cmds) =
+                    new_session(transport, &fallback_spec, server.as_ref(), new_timeout, adapter_key.as_deref())
+                        .await?;
                 (sid, opts, cmds, None, false)
             }
         };
+    let session_ms = t_session.elapsed().as_millis();
 
-    if let Some(mode_id) = &spec.mode
-        && !spec.config_overrides.contains_key("mode")
-    {
-        let is_claude = presets::is_claude_agent(None, &spec.argv);
-        let mode_opt = config_options.iter().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"));
-        let src = mode_opt.map(|o| o.source.clone());
-        let choices = mode_opt.map(|o| o.options.as_slice()).unwrap_or(&[]);
-        let normalized = normalize_mode_value(mode_id, is_claude, choices);
-        let val = json!(normalized);
-        if let Some(fresh) = apply_config_option(transport, &session_id, "mode", &val, src.as_deref()).await? {
-            config_options = fresh;
-        } else {
-            patch_config_value(&mut config_options, "mode", &val);
-        }
-    } else if spec.dangerously_skip_permissions
-        && !spec.config_overrides.contains_key("mode")
-        && let Some((wire_mode, src)) = bypass_mode_for_options(&config_options).or_else(|| {
-            (presets::is_claude_agent(None, &spec.argv) && config_options.is_empty())
-                .then(|| ("bypassPermissions".into(), None))
-        })
-    {
-        let val = json!(wire_mode);
-        if let Ok(maybe_fresh) = apply_config_option(transport, &session_id, "mode", &val, src.as_deref()).await {
-            if let Some(fresh) = maybe_fresh {
-                config_options = fresh;
-            } else {
-                patch_config_value(&mut config_options, "mode", &val);
-            }
-        }
-    }
-
-    if let Some(model) = &spec.model
-        && !spec.config_overrides.contains_key("model")
-    {
-        let split = split_model_variant_for_options(model, &config_options);
-        let src = config_options.iter().find(|o| o.id == "model").map(|o| o.source.clone());
-        let val = json!(split.model);
-        if let Some(fresh) = apply_config_option(transport, &session_id, "model", &val, src.as_deref()).await? {
-            config_options = fresh;
-        } else {
-            patch_config_value(&mut config_options, "model", &val);
-        }
-        let has_explicit_effort = spec.config_overrides.keys().any(|k| {
-            matches!(k.as_str(), "reasoning_effort" | "thought_level" | "thought" | "effort" | "thinking" | "reasoning")
-        });
-        let mut derived: Vec<(&str, Value)> = Vec::new();
-        if !has_explicit_effort && let Some(eff) = split.effort {
-            derived.push(("reasoning_effort", json!(eff)));
-        }
-        if !spec.config_overrides.contains_key("fast")
-            && !spec.config_overrides.contains_key("fast-mode")
-            && let Some(fast) = split.fast
-        {
-            derived.push(("fast-mode", json!(fast)));
-        }
-        if !spec.config_overrides.contains_key("context")
-            && let Some(ctx) = split.context
-        {
-            derived.push(("context", json!(ctx)));
-        }
-        for (cfg_id, val) in derived {
-            let Some((effective_id, effective_val, src)) = resolve_config_override(&config_options, cfg_id, &val)
-            else {
-                continue;
-            };
-            if let Ok(maybe_fresh) =
-                apply_config_option(transport, &session_id, &effective_id, &effective_val, src.as_deref()).await
-            {
-                if let Some(fresh) = maybe_fresh {
-                    config_options = fresh;
-                } else {
-                    patch_config_value(&mut config_options, &effective_id, &effective_val);
-                }
-            }
-        }
-    }
-
-    for (cfg_id, val) in &spec.config_overrides {
-        let Some((effective_id, effective_val, src)) = resolve_config_override(&config_options, cfg_id, val) else {
-            continue;
-        };
-        if let Ok(maybe_fresh) =
-            apply_config_option(transport, &session_id, &effective_id, &effective_val, src.as_deref()).await
-        {
-            if let Some(fresh) = maybe_fresh {
-                config_options = fresh;
-            } else {
-                patch_config_value(&mut config_options, &effective_id, &effective_val);
-            }
-        }
-    }
+    let t_config = std::time::Instant::now();
+    let config_rpcs = apply_session_overrides(
+        transport,
+        &session_id,
+        spec,
+        adapter_key.as_deref(),
+        &mut config_options,
+    )
+    .await?;
+    let config_ms = t_config.elapsed().as_millis();
 
     // Capture any immediate available_commands_update emitted during session setup.
     while let Ok(msg) = inbound_rx.try_recv() {
@@ -949,7 +993,175 @@ async fn setup_session(
         config_options,
         available_commands,
         context_usage,
+        init_ms,
+        session_ms,
+        config_ms,
+        config_rpcs,
     })
+}
+
+/// Applies requested mode, bypass-permissions, model (with variant splitting), and config overrides
+/// to an active ACP session, skipping options whose `current_value` already matches.
+pub(crate) async fn apply_session_overrides(
+    transport: &Transport,
+    session_id: &str,
+    spec: &SpawnSpec,
+    adapter_key: Option<&str>,
+    config_options: &mut Vec<AcpConfigOption>,
+) -> Result<usize, RpcError> {
+    let mut config_rpcs = 0usize;
+
+    if let Some(mode_id) = &spec.mode
+        && !spec.config_overrides.contains_key("mode")
+    {
+        let is_claude = presets::is_claude_agent(None, &spec.argv);
+        let mode_opt = config_options.iter().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"));
+        let src = mode_opt.map(|o| o.source.clone());
+        let choices = mode_opt.map(|o| o.options.as_slice()).unwrap_or(&[]);
+        let normalized = normalize_mode_value(mode_id, is_claude, choices);
+        let val = json!(normalized);
+        if !config_option_matches_value(config_options, "mode", &val) {
+            config_rpcs += 1;
+            if let Some(fresh) = apply_config_option_for_adapter(
+                transport,
+                session_id,
+                "mode",
+                &val,
+                src.as_deref(),
+                adapter_key,
+            )
+            .await?
+            {
+                *config_options = fresh;
+            } else {
+                patch_config_value(config_options, "mode", &val);
+            }
+        }
+    } else if spec.dangerously_skip_permissions
+        && !spec.config_overrides.contains_key("mode")
+        && let Some((wire_mode, src)) = bypass_mode_for_options(config_options).or_else(|| {
+            (presets::is_claude_agent(None, &spec.argv) && config_options.is_empty())
+                .then(|| ("bypassPermissions".into(), None))
+        })
+    {
+        let val = json!(wire_mode);
+        if !config_option_matches_value(config_options, "mode", &val) {
+            config_rpcs += 1;
+            if let Ok(maybe_fresh) = apply_config_option_for_adapter(
+                transport,
+                session_id,
+                "mode",
+                &val,
+                src.as_deref(),
+                adapter_key,
+            )
+            .await
+            {
+                if let Some(fresh) = maybe_fresh {
+                    *config_options = fresh;
+                } else {
+                    patch_config_value(config_options, "mode", &val);
+                }
+            }
+        }
+    }
+
+    if let Some(model) = &spec.model
+        && !spec.config_overrides.contains_key("model")
+    {
+        let split = split_model_variant_for_options(model, config_options);
+        let src = config_options.iter().find(|o| o.id == "model").map(|o| o.source.clone());
+        let val = json!(split.model);
+        if !config_option_matches_value(config_options, "model", &val) {
+            config_rpcs += 1;
+            if let Some(fresh) = apply_config_option_for_adapter(
+                transport,
+                session_id,
+                "model",
+                &val,
+                src.as_deref(),
+                adapter_key,
+            )
+            .await?
+            {
+                *config_options = fresh;
+            } else {
+                patch_config_value(config_options, "model", &val);
+            }
+        }
+        let has_explicit_effort = spec.config_overrides.keys().any(|k| {
+            matches!(k.as_str(), "reasoning_effort" | "thought_level" | "thought" | "effort" | "thinking" | "reasoning")
+        });
+        let mut derived: Vec<(&str, Value)> = Vec::new();
+        if !has_explicit_effort && let Some(eff) = split.effort {
+            derived.push(("reasoning_effort", json!(eff)));
+        }
+        if !spec.config_overrides.contains_key("fast")
+            && !spec.config_overrides.contains_key("fast-mode")
+            && let Some(fast) = split.fast
+        {
+            derived.push(("fast-mode", json!(fast)));
+        }
+        if !spec.config_overrides.contains_key("context")
+            && let Some(ctx) = split.context
+        {
+            derived.push(("context", json!(ctx)));
+        }
+        for (cfg_id, val) in derived {
+            let Some((effective_id, effective_val, src)) = resolve_config_override(config_options, cfg_id, &val)
+            else {
+                continue;
+            };
+            if config_option_matches_value(config_options, &effective_id, &effective_val) {
+                continue;
+            }
+            config_rpcs += 1;
+            if let Ok(maybe_fresh) = apply_config_option_for_adapter(
+                transport,
+                session_id,
+                &effective_id,
+                &effective_val,
+                src.as_deref(),
+                adapter_key,
+            )
+            .await
+            {
+                if let Some(fresh) = maybe_fresh {
+                    *config_options = fresh;
+                } else {
+                    patch_config_value(config_options, &effective_id, &effective_val);
+                }
+            }
+        }
+    }
+
+    for (cfg_id, val) in &spec.config_overrides {
+        let Some((effective_id, effective_val, src)) = resolve_config_override(config_options, cfg_id, val) else {
+            continue;
+        };
+        if config_option_matches_value(config_options, &effective_id, &effective_val) {
+            continue;
+        }
+        config_rpcs += 1;
+        if let Ok(maybe_fresh) = apply_config_option_for_adapter(
+            transport,
+            session_id,
+            &effective_id,
+            &effective_val,
+            src.as_deref(),
+            adapter_key,
+        )
+        .await
+        {
+            if let Some(fresh) = maybe_fresh {
+                *config_options = fresh;
+            } else {
+                patch_config_value(config_options, &effective_id, &effective_val);
+            }
+        }
+    }
+
+    Ok(config_rpcs)
 }
 
 fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<Value> {
@@ -983,21 +1195,27 @@ async fn new_session(
     spec: &SpawnSpec,
     mcp: Option<&StdioMcpServer>,
     timeout: Duration,
+    adapter_key: Option<&str>,
 ) -> Result<(String, Vec<AcpConfigOption>, Vec<AcpAvailableCommand>), RpcError> {
     let meta = build_session_meta(spec, true);
+    let prefer_untagged = mcp.is_some() && adapter_prefers_untagged_mcp(adapter_key);
+    let attempts = if prefer_untagged { [false, true] } else { [true, false] };
 
-    for tagged in [true, false] {
+    for (idx, tagged) in attempts.into_iter().enumerate() {
         let mcp_servers = mcp.map(|m| m.to_value(tagged)).into_iter().collect();
         let params = SessionNewParams { cwd: spec.cwd.clone(), mcp_servers, meta: meta.clone() };
         match transport.request("session/new", &params, timeout).await {
             Ok(val) => {
+                if !tagged && mcp.is_some() && !prefer_untagged {
+                    remember_untagged_mcp(adapter_key);
+                }
                 let config_options = parse_session_config(&val);
                 let available_commands = parse_available_commands(&val);
                 let parsed: SessionNewResult = serde_json::from_value(val)
                     .map_err(|e| RpcError::new("spawn_failed", format!("invalid session/new result: {e}"), ""))?;
                 return Ok((parsed.session_id, config_options, available_commands));
             }
-            Err(e) if tagged && e.is_invalid_params() && mcp.is_some() => continue,
+            Err(e) if idx == 0 && e.is_invalid_params() && mcp.is_some() => continue,
             Err(e) => return Err(e.into_rpc_error("ACP session/new failed", &transport.recent_stderr())),
         }
     }
@@ -1010,15 +1228,23 @@ async fn load_session(
     spec: &SpawnSpec,
     mcp: Option<&StdioMcpServer>,
     timeout: Duration,
+    adapter_key: Option<&str>,
 ) -> Result<(Vec<AcpConfigOption>, Vec<AcpAvailableCommand>), CallError> {
     let meta = build_session_meta(spec, false);
-    for tagged in [true, false] {
+    let prefer_untagged = mcp.is_some() && adapter_prefers_untagged_mcp(adapter_key);
+    let attempts = if prefer_untagged { [false, true] } else { [true, false] };
+    for (idx, tagged) in attempts.into_iter().enumerate() {
         let mcp_servers = mcp.map(|m| m.to_value(tagged)).into_iter().collect();
         let params =
             SessionLoadParams { session_id: session_id.into(), cwd: spec.cwd.clone(), mcp_servers, meta: meta.clone() };
         match transport.request("session/load", &params, timeout).await {
-            Ok(val) => return Ok((parse_session_config(&val), parse_available_commands(&val))),
-            Err(e) if tagged && e.is_invalid_params() && mcp.is_some() => continue,
+            Ok(val) => {
+                if !tagged && mcp.is_some() && !prefer_untagged {
+                    remember_untagged_mcp(adapter_key);
+                }
+                return Ok((parse_session_config(&val), parse_available_commands(&val)));
+            }
+            Err(e) if idx == 0 && e.is_invalid_params() && mcp.is_some() => continue,
             Err(e) => return Err(e),
         }
     }
@@ -1088,6 +1314,12 @@ async fn run_actor(
                             Some(Inbound::Permission { rpc_id, params }) => {
                                 handle_permission(&core, &transport, id, turn_num, rpc_id, &params);
                             }
+                            Some(Inbound::Elicitation { rpc_id, params }) => {
+                                handle_elicitation(&core, &transport, id, turn_num, rpc_id, &params);
+                            }
+                            Some(Inbound::CancelRequest(req_id)) => {
+                                handle_cancel_request(&core, id, turn_num, &req_id);
+                            }
                             Some(Inbound::Stderr(line)) => {
                                 record_entry(&core, id, Entry::Stderr { text: line, ts_ms: crate::runtime::now_ms() });
                             }
@@ -1101,6 +1333,7 @@ async fn run_actor(
                             Some(SessionCommand::Interrupt) => {
                                 turn_cancelled = true;
                                 cancel_pending_perm(&core, id, turn_num);
+                                cancel_pending_question(&core, id, turn_num);
                                 if !cancel_sent {
                                     let _ = transport.notify("session/cancel", &SessionCancelParams { session_id: session_id.clone() });
                                     cancel_sent = true;
@@ -1110,6 +1343,7 @@ async fn run_actor(
                                 turn_cancelled = true;
                                 push_front_prompt(&core, id, next);
                                 cancel_pending_perm(&core, id, turn_num);
+                                cancel_pending_question(&core, id, turn_num);
                                 if !cancel_sent {
                                     let _ = transport.notify("session/cancel", &SessionCancelParams { session_id: session_id.clone() });
                                     cancel_sent = true;
@@ -1213,6 +1447,14 @@ async fn run_actor(
                     let turn_num = current_turn(&core, id);
                     handle_permission(&core, &transport, id, turn_num, rpc_id, &params);
                 }
+                Some(Inbound::Elicitation { rpc_id, params }) => {
+                    let turn_num = current_turn(&core, id);
+                    handle_elicitation(&core, &transport, id, turn_num, rpc_id, &params);
+                }
+                Some(Inbound::CancelRequest(req_id)) => {
+                    let turn_num = current_turn(&core, id);
+                    handle_cancel_request(&core, id, turn_num, &req_id);
+                }
                 Some(Inbound::Stderr(line)) => {
                     record_entry(&core, id, Entry::Stderr { text: line, ts_ms: crate::runtime::now_ms() });
                 }
@@ -1226,7 +1468,9 @@ async fn run_actor(
                     push_front_prompt(&core, id, next);
                 }
                 Some(SessionCommand::Interrupt) => {
-                    cancel_pending_perm(&core, id, current_turn(&core, id));
+                    let turn_num = current_turn(&core, id);
+                    cancel_pending_perm(&core, id, turn_num);
+                    cancel_pending_question(&core, id, turn_num);
                 }
                 Some(SessionCommand::Signal(sig)) => {
                     transport.signal(sig);
@@ -1268,6 +1512,17 @@ fn acp_turn_may_mutate_files(core: &Core, id: u32, turn_num: u64) -> bool {
     st.transcripts.get(&id).is_some_and(|tr| turn_entries_may_mutate_files(tr.entries(), turn_num))
 }
 
+fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64, now_ms: u64) -> bool {
+    let Some(turn0) = tc.checkpoints.iter().find(|c| c.turn == 0) else {
+        return true;
+    };
+    if turn_num != 1 || tc.checkpoints.iter().any(|c| c.turn > 0) || turn0.is_manual_bookmark() {
+        return false;
+    }
+    // Skip redundant synchronous Turn 0 recapture when the baseline was just captured during startup.
+    now_ms.saturating_sub(turn0.ts_ms) >= TURN0_FRESH_MS
+}
+
 async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
     let (refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
@@ -1280,11 +1535,9 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
         tc.active_turn_num = Some(turn_num);
         tc.pending_rollback_turn = None;
         let handoff = tc.pending_handoff.take();
-        let has_turn0 = tc.checkpoints.iter().any(|c| c.turn == 0);
         let turn0_is_manual = tc.checkpoints.iter().any(|c| c.turn == 0 && c.is_manual_bookmark());
-        let has_later_turns = tc.checkpoints.iter().any(|c| c.turn > 0);
-        let refresh_turn0 = !has_turn0 || (turn_num == 1 && !has_later_turns && !turn0_is_manual);
-        let capture_pre_turn = !refresh_turn0 && turn_num > 0;
+        let refresh_turn0 = should_refresh_turn0(&tc, turn_num, crate::runtime::now_ms());
+        let capture_pre_turn = !refresh_turn0 && (turn_num > 1 || (turn_num == 1 && turn0_is_manual));
         core.save_target_checkpoints(&mut st, tc);
         (refresh_turn0, capture_pre_turn, handoff)
     };
@@ -1317,7 +1570,7 @@ fn finish_exit(core: &Arc<Core>, id: u32, token: u64, exited: Option<std::io::Re
         Some(Err(_)) | None => Exit { code: None, signal: None },
     };
     let mut st = core.lock();
-    if st.sessions.get(&id).is_some_and(|h| h.token != token) {
+    if !st.sessions.get(&id).is_some_and(|h| h.token == token) {
         return;
     }
     core.finish(&mut st, id, exit);
@@ -1512,6 +1765,7 @@ pub async fn rollback_acp_agent(
         let old_handle = st.sessions.remove(&id);
         st.inboxes.remove(&id);
         st.pending_perms.remove(&id);
+        st.pending_questions.remove(&id);
 
         let acp_sid = started.session_id.clone();
         let used_native_load = forked_sid.as_deref() == Some(acp_sid.as_str());
@@ -1568,6 +1822,7 @@ pub async fn rollback_acp_agent(
             a.inbox_len = 0;
             a.inbox.clear();
             a.pending_permission = None;
+            a.pending_question = None;
             a.program_started_ms = Some(crate::runtime::now_ms());
             sync_config_to_agent(a);
             let _ = crate::status::apply(a, &StatusReport::root("idle"));
@@ -1664,6 +1919,7 @@ async fn arbitrate_acp_turn_before_finish(
         let a = st.reg.agents.get(&id).filter(|a| a.is_live())?;
         if a.labels.contains_key("drove.worker")
             || a.pending_permission.is_some()
+            || a.pending_question.is_some()
             || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
         {
             return None;
@@ -1697,6 +1953,23 @@ async fn arbitrate_acp_turn_before_finish(
     )
 }
 
+fn settle_turn_tools(core: &Core, st: &mut crate::runtime::State, id: u32, turn_num: u64, final_status: &str) {
+    let ts_ms = crate::runtime::now_ms();
+    let Some(tr) = st.transcripts.get_mut(&id) else {
+        return;
+    };
+    let updated = tr.settle_turn_tool_calls(turn_num, final_status, ts_ms);
+    if updated.is_empty() {
+        return;
+    }
+    let addr = crate::agents::address(id);
+    for entry in updated {
+        let _ = crate::transcript::append_disk(&core.paths.state, &addr, &entry);
+        let payload = serde_json::to_value(&entry).unwrap_or_default();
+        core.emit(st, "transcript", id, payload);
+    }
+}
+
 fn finish_turn(
     core: &Core,
     id: u32,
@@ -1707,8 +1980,10 @@ fn finish_turn(
 ) {
     let mut st = core.lock();
     st.pending_perms.remove(&id);
+    st.pending_questions.remove(&id);
     if let Some(a) = st.reg.agents.get_mut(&id) {
         a.pending_permission = None;
+        a.pending_question = None;
     }
     let mut turn_err = None;
     let mut turn_usage_detail = None;
@@ -1720,14 +1995,19 @@ fn finish_turn(
             let cancelled = turn_cancelled || parsed.stop_reason.eq_ignore_ascii_case("cancelled");
             let is_drove_worker = st.reg.agents.get(&id).is_some_and(|a| a.labels.contains_key("drove.worker"));
             let has_queued_inbox = st.inboxes.get(&id).is_some_and(|q| !q.is_empty());
-            let entries = st.transcripts.get(&id).map(|t| t.entries()).unwrap_or(&[]);
-            let pending_q_tool =
-                !cancelled && !is_drove_worker && crate::status::acp_turn_has_pending_question_tool(entries, turn_num);
-            let question_summary = if cancelled || is_drove_worker {
-                None
-            } else {
-                crate::status::detect_acp_turn_needs_user_input(entries, turn_num)
+            let (pending_q_tool, question_summary) = {
+                let entries = st.transcripts.get(&id).map(|t| t.entries()).unwrap_or(&[]);
+                let pq = !cancelled
+                    && !is_drove_worker
+                    && crate::status::acp_turn_has_pending_question_tool(entries, turn_num);
+                let qs = if cancelled || is_drove_worker {
+                    None
+                } else {
+                    crate::status::detect_acp_turn_needs_user_input(entries, turn_num)
+                };
+                (pq, qs)
             };
+            settle_turn_tools(core, &mut st, id, turn_num, if cancelled { "cancelled" } else { "completed" });
             if pending_q_tool && !has_queued_inbox {
                 core.apply_status(
                     &mut st,
@@ -1796,6 +2076,7 @@ fn finish_turn(
             }
         }
         Err(err) => {
+            settle_turn_tools(core, &mut st, id, turn_num, "failed");
             let msg = match err {
                 CallError::Rpc(e) => e.message,
                 CallError::Timeout => "ACP turn timed out".into(),
@@ -2096,6 +2377,208 @@ fn handle_permission(core: &Core, transport: &Transport, id: u32, turn_num: u64,
             drop(st);
             core.spawn_agent_digest_ai(id, Duration::from_secs(5));
         }
+    }
+}
+
+fn is_generic_question_tool_title(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    low.is_empty()
+        || matches!(
+            low.as_str(),
+            "ask_question"
+                | "run ask_question"
+                | "askuserquestion"
+                | "run askuserquestion"
+                | "ask_user_question"
+                | "request_user_input"
+                | "asking for your input"
+                | "asking question"
+                | "tool call"
+        )
+}
+
+fn handle_elicitation(core: &Core, transport: &Transport, id: u32, turn_num: u64, rpc_id: Value, params: &Value) {
+    let Some(parsed) = parse_create_elicitation(params) else {
+        transport.reply_error(rpc_id, -32602, "unsupported or invalid elicitation/create params");
+        return;
+    };
+    let mut st = core.lock();
+    let auto_cancel = st.reg.agents.get(&id).is_some_and(|a| {
+        a.labels.contains_key("drove.worker") || a.permission_mode == permissions::PermissionMode::DenyAll
+    });
+    if auto_cancel {
+        transport.reply_result(rpc_id, elicitation_cancelled());
+        return;
+    }
+
+    let request_id = format!("q-{}-{}", id, platform::random_hex().get(..8).unwrap_or("0"));
+    let existing_tc = st.transcripts.get(&id).and_then(|tr| {
+        tr.entries().iter().rev().find_map(|e| match e {
+            Entry::ToolCall { turn, id: eid, title, tool_kind, .. } if *turn == turn_num => {
+                if let Some(ref want_id) = parsed.tool_call_id
+                    && !eid.is_empty()
+                    && eid == want_id
+                {
+                    return Some((eid.clone(), title.clone()));
+                }
+                let low_t = title.to_ascii_lowercase();
+                let low_k = tool_kind.as_deref().unwrap_or("").to_ascii_lowercase();
+                if crate::status::is_question_tool_name(&low_t) || crate::status::is_question_tool_name(&low_k) {
+                    Some((eid.clone(), title.clone()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+    });
+    let (tc_id, next_title) = match existing_tc {
+        Some((eid, old_title)) => {
+            let resolved_id = if !eid.is_empty() {
+                eid
+            } else {
+                parsed.tool_call_id.clone().unwrap_or_else(|| format!("ask-{request_id}"))
+            };
+            let title = if is_generic_question_tool_title(&old_title) {
+                format_asking_tool_title(&parsed.title)
+            } else {
+                old_title
+            };
+            (resolved_id, title)
+        }
+        None => (
+            parsed.tool_call_id.clone().unwrap_or_else(|| format!("ask-{request_id}")),
+            format_asking_tool_title(&parsed.title),
+        ),
+    };
+
+    let public = PublicQuestion {
+        request_id: request_id.clone(),
+        session_id: parsed.session_id,
+        tool_call_id: Some(tc_id.clone()),
+        title: parsed.title.clone(),
+        questions: parsed.questions,
+    };
+    st.pending_questions.insert(
+        id,
+        PendingQuestion {
+            request_id,
+            rpc_id,
+            tool_call_id: Some(tc_id.clone()),
+            question: public.clone(),
+            transport: transport.clone(),
+            turn: turn_num,
+        },
+    );
+    if let Some(a) = st.reg.agents.get_mut(&id) {
+        a.pending_question = Some(public);
+    }
+    core.record_transcript(
+        &mut st,
+        id,
+        Entry::ToolCall {
+            turn: turn_num,
+            id: tc_id,
+            title: next_title,
+            tool_kind: Some("ask_question".into()),
+            status: "waiting".into(),
+            detail: None,
+            attachments: Vec::new(),
+            ts_ms: crate::runtime::now_ms(),
+        },
+    );
+    core.apply_status(
+        &mut st,
+        id,
+        &StatusReport {
+            state: "blocked",
+            kind: Some("question"),
+            progress: None,
+            id: String::new(),
+            app: String::new(),
+            title: parsed.title,
+            message: "question waiting for user response".into(),
+        },
+    );
+    core.refresh_agent_digest_deterministic(&mut st, id, true);
+    drop(st);
+    core.spawn_agent_digest_ai(id, Duration::from_secs(5));
+}
+
+fn cancel_pending_question(core: &Core, id: u32, turn_num: u64) {
+    let mut st = core.lock();
+    if let Some(pending) = st.pending_questions.remove(&id) {
+        pending.transport.reply_result(pending.rpc_id, elicitation_cancelled());
+        if let Some(a) = st.reg.agents.get_mut(&id) {
+            a.pending_question = None;
+        }
+        if let Some(tc_id) = pending.tool_call_id {
+            core.record_transcript(
+                &mut st,
+                id,
+                Entry::ToolCall {
+                    turn: turn_num,
+                    id: tc_id,
+                    title: String::new(),
+                    tool_kind: Some("ask_question".into()),
+                    status: "cancelled".into(),
+                    detail: None,
+                    attachments: Vec::new(),
+                    ts_ms: crate::runtime::now_ms(),
+                },
+            );
+        }
+    }
+}
+
+fn handle_cancel_request(core: &Core, id: u32, turn_num: u64, req_id: &Value) {
+    let mut st = core.lock();
+    if st.pending_perms.get(&id).is_some_and(|p| p.rpc_id == *req_id) {
+        if let Some(pending) = st.pending_perms.remove(&id) {
+            pending.transport.reply_result(pending.rpc_id, permission_cancelled());
+            if let Some(a) = st.reg.agents.get_mut(&id) {
+                a.pending_permission = None;
+            }
+            core.record_transcript(
+                &mut st,
+                id,
+                Entry::Permission {
+                    turn: turn_num,
+                    title: pending.title,
+                    outcome: "cancelled".into(),
+                    ts_ms: crate::runtime::now_ms(),
+                },
+            );
+            core.apply_status(&mut st, id, &StatusReport::root("working"));
+            core.save(&st);
+        }
+        return;
+    }
+    if st.pending_questions.get(&id).is_some_and(|q| q.rpc_id == *req_id)
+        && let Some(pending) = st.pending_questions.remove(&id)
+    {
+        pending.transport.reply_result(pending.rpc_id, elicitation_cancelled());
+        if let Some(a) = st.reg.agents.get_mut(&id) {
+            a.pending_question = None;
+        }
+        if let Some(tc_id) = pending.tool_call_id {
+            core.record_transcript(
+                &mut st,
+                id,
+                Entry::ToolCall {
+                    turn: turn_num,
+                    id: tc_id,
+                    title: String::new(),
+                    tool_kind: Some("ask_question".into()),
+                    status: "cancelled".into(),
+                    detail: None,
+                    attachments: Vec::new(),
+                    ts_ms: crate::runtime::now_ms(),
+                },
+            );
+        }
+        core.apply_status(&mut st, id, &StatusReport::root("working"));
+        core.save(&st);
     }
 }
 
@@ -2472,5 +2955,89 @@ mod tests {
         assert_eq!(crate::api::attributed_sender(None, Some("d9152abb89f9af269de4f9e537b55cc0/ppid:42736")), None);
         assert_eq!(crate::api::attributed_sender(None, Some("wsl/t8")), Some("wsl/t8"));
         assert_eq!(crate::api::attributed_sender(Some("coordinator"), Some("ppid:42736")), Some("coordinator"));
+    }
+
+    #[test]
+    fn skips_redundant_config_option_updates_and_caches_adapter_quirks() {
+        let opts = vec![
+            AcpConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                description: None,
+                category: Some("mode".into()),
+                kind: "select".into(),
+                current_value: json!("bypassPermissions"),
+                options: vec![choice("default"), choice("bypassPermissions")],
+                source: "config".into(),
+            },
+            AcpConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: Some("model".into()),
+                kind: "select".into(),
+                current_value: json!("claude-sonnet-4-6"),
+                options: vec![choice("claude-sonnet-4-6"), choice("claude-opus-4-6")],
+                source: "config".into(),
+            },
+            AcpConfigOption {
+                id: "fast-mode".into(),
+                name: "Fast Mode".into(),
+                description: None,
+                category: None,
+                kind: "boolean".into(),
+                current_value: json!(false),
+                options: vec![],
+                source: "config".into(),
+            },
+        ];
+
+        assert!(config_option_matches_value(&opts, "mode", &json!("bypassPermissions")));
+        assert!(config_option_matches_value(&opts, "mode", &json!("bypasspermissions")));
+        assert!(!config_option_matches_value(&opts, "mode", &json!("default")));
+        assert!(config_option_matches_value(&opts, "model", &json!("claude-sonnet-4-6")));
+        assert!(!config_option_matches_value(&opts, "model", &json!("claude-opus-4-6")));
+        assert!(config_option_matches_value(&opts, "fast-mode", &json!(false)));
+        assert!(!config_option_matches_value(&opts, "fast-mode", &json!(true)));
+        assert!(!config_option_matches_value(&[], "mode", &json!("bypassPermissions")));
+
+        let key = "test-unique-adapter-quirk-bin";
+        assert!(!adapter_prefers_untagged_mcp(Some(key)));
+        remember_untagged_mcp(Some(key));
+        assert!(adapter_prefers_untagged_mcp(Some(key)));
+
+        assert!(!adapter_prefers_untyped_config(Some(key)));
+        remember_untyped_config(Some(key));
+        assert!(adapter_prefers_untyped_config(Some(key)));
+    }
+
+    #[test]
+    fn skips_redundant_turn0_recapture_when_baseline_is_fresh() {
+        let mut tc = crate::checkpoint::TargetCheckpoints::default();
+        // No turn 0 yet -> must capture.
+        assert!(should_refresh_turn0(&tc, 1, 100_000));
+
+        // Fresh turn 0 captured 2s ago -> skip redundant synchronous recapture on turn 1.
+        tc.checkpoints.push(crate::checkpoint::CheckpointMeta {
+            turn: 0,
+            session_turn: None,
+            ref_name: "refs/herdr2/checkpoints/default/a1/0".into(),
+            commit_oid: "abc".into(),
+            head_oid: Some("abc".into()),
+            prompt: None,
+            label: None,
+            label_source: None,
+            files: vec![],
+            ts_ms: 98_000,
+        });
+        assert!(!should_refresh_turn0(&tc, 1, 100_000));
+
+        // Stale turn 0 captured 15s ago -> refresh on turn 1 in case user edited files while idle.
+        assert!(should_refresh_turn0(&tc, 1, 115_000));
+
+        // Never overwrite a manual turn-0 bookmark.
+        tc.checkpoints[0].label = Some("clean-start".into());
+        tc.checkpoints[0].label_source = Some("manual".into());
+        assert!(!should_refresh_turn0(&tc, 1, 115_000));
     }
 }

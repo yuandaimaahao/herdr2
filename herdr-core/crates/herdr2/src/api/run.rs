@@ -77,16 +77,26 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     if p.async_start && !p.wait && !std::path::Path::new(&cwd).is_dir() {
         return Err(RpcError::new("spawn_failed", format!("missing working directory {cwd}"), ""));
     }
+    let t_run_start = std::time::Instant::now();
     let base_env = crate::platform::program_env().await;
+    let env_ms = t_run_start.elapsed().as_millis();
     let env = child_env(base_env, p.env.clone());
     let async_mode = p.async_start && !p.wait;
     if !async_mode {
+        let t_adapter = std::time::Instant::now();
         core.adapters.ensure_for_launch(core, resolved.preset.as_deref(), &resolved.argv, &env).await;
-    }
-    if let Some((_, effective_argv)) =
-        presets::resolve_acp_command_in_env(resolved.preset.as_deref(), &resolved.argv, &env)
-    {
-        resolved.argv = effective_argv;
+        if let Some((_, effective_argv)) =
+            presets::resolve_acp_command_in_env(resolved.preset.as_deref(), &resolved.argv, &env)
+        {
+            resolved.argv = effective_argv;
+        }
+        let adapter_ms = t_adapter.elapsed().as_millis();
+        if env_ms >= 500 || adapter_ms >= 1000 || acp::trace_spawn_enabled() {
+            eprintln!(
+                "core: agent.run prepare preset={:?} env={}ms adapter={}ms",
+                resolved.preset, env_ms, adapter_ms
+            );
+        }
     }
 
     let parent = match (&p.parent, &caller) {
@@ -104,7 +114,7 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         _ => None,
     };
 
-    let (id, address, env, created_async) = {
+    let (id, address, env, created_async, startup_cancel) = {
         let mut st = core.lock();
         not_stopping(&st)?;
         if let Some(name) = p.name.as_deref()
@@ -146,6 +156,7 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         }
         let created = a.clone();
         let address = a.address.clone();
+        let startup_cancel = async_mode.then(|| st.register_startup_cancel(id));
         if async_mode {
             let public = serde_json::to_value(Public(created.clone())).unwrap_or_default();
             core.emit(&mut st, "created", id, public);
@@ -154,7 +165,7 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         if async_mode {
             core.changed.notify_waiters();
         }
-        (id, address, env, created)
+        (id, address, env, created, startup_cancel)
     };
 
     let spec_skip = (p.dangerously_skip_permissions || default_claude_skip) && explicit_mode.is_none();
@@ -189,30 +200,69 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         handshake_timeout: None,
     };
     let clear_probe_agent = resolved.preset.clone();
+    let has_custom_env = !p.env.is_empty();
 
-    if async_mode {
+    if let Some((startup_token, mut cancel_rx)) = startup_cancel {
         let core_bg = core.core.clone();
         let caller_bg = caller.clone();
         let clear_probe_agent_bg = clear_probe_agent.clone();
         tokio::spawn(async move {
             let mut spec = spec;
-            core_bg.adapters.ensure_for_launch(&core_bg, clear_probe_agent_bg.as_deref(), &spec.argv, &spec.env).await;
-            if let Some((_, effective_argv)) =
-                presets::resolve_acp_command_in_env(clear_probe_agent_bg.as_deref(), &spec.argv, &spec.env)
-            {
-                spec.argv = effective_argv;
-                let mut st = core_bg.lock();
-                if let Some(a) = st.reg.agents.get_mut(&id) {
-                    a.argv = spec.argv.clone();
+            let t_adapter = std::time::Instant::now();
+            // Capture Turn 0 baseline concurrently with the ACP handshake when an initial prompt
+            // is queued, so the first turn is not blocked waiting for a synchronous git snapshot.
+            let ckpt0_task = initial_prompt.is_some().then(|| {
+                let core_ckpt = core_bg.clone();
+                tokio::spawn(async move {
+                    let _ = crate::checkpoint::capture_target_checkpoint(
+                        &core_ckpt,
+                        crate::runtime::TargetKey::Agent(id),
+                        Some(0),
+                        None,
+                        None,
+                        true,
+                        false,
+                    )
+                    .await;
+                })
+            });
+            let outcome = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    Err((Some(*cancel_rx.borrow()), None))
                 }
-            }
-            match acp::spawn_session(spec).await {
-                Ok(started) => {
+                res = async {
+                    core_bg.adapters.ensure_for_launch(&core_bg, clear_probe_agent_bg.as_deref(), &spec.argv, &spec.env).await;
+                    if let Some((_, effective_argv)) =
+                        presets::resolve_acp_command_in_env(clear_probe_agent_bg.as_deref(), &spec.argv, &spec.env)
+                    {
+                        spec.argv = effective_argv;
+                        let mut st = core_bg.lock();
+                        if let Some(a) = st.reg.agents.get_mut(&id) {
+                            a.argv = spec.argv.clone();
+                        }
+                    }
+                    let adapter_ms = t_adapter.elapsed().as_millis();
+                    if env_ms >= 500 || adapter_ms >= 1000 || acp::trace_spawn_enabled() {
+                        eprintln!(
+                            "core: agent.run(async) {} preset={:?} env={}ms adapter={}ms",
+                            spec.address, clear_probe_agent_bg, env_ms, adapter_ms
+                        );
+                    }
+                    spawn_or_claim_session(&core_bg, clear_probe_agent_bg.as_deref(), spec, has_custom_env).await
+                } => match res {
+                    Ok(pair) => Ok(pair),
+                    Err(err) => Err((None, Some(err))),
+                }
+            };
+            match outcome {
+                Ok((started, claimed_scope)) => {
                     if let Some(ref preset) = clear_probe_agent_bg {
                         core_bg.drove.clear_probe_error_for_agent(preset);
                     }
                     {
                         let mut st = core_bg.lock();
+                        st.clear_startup_cancel(id, startup_token);
                         st.recovering.remove(&id);
                         if st.stopping
                             || st.killing.contains(&id)
@@ -220,6 +270,26 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         {
                             started.transport.kill();
                             core_bg.remove(&mut st, id);
+                            return;
+                        }
+                        if st
+                            .reg
+                            .agents
+                            .get(&id)
+                            .is_some_and(|a| a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()))
+                        {
+                            started.transport.kill();
+                            if let Some(a) = st.reg.agents.get_mut(&id) {
+                                if let Some(scope) = claimed_scope {
+                                    a.scope = Some(scope);
+                                }
+                                a.pid = None;
+                                a.program_started_ms = None;
+                                a.reason = Some("parked".into());
+                                let _ = crate::status::apply(a, &StatusReport::root("idle"));
+                            }
+                            core_bg.save(&st);
+                            core_bg.changed.notify_waiters();
                             return;
                         }
                         let agent_info = started.agent_info.clone();
@@ -234,6 +304,9 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         st.sessions.insert(id, handle);
                         core_bg.sync_inbox(&mut st, id, false);
                         let a = st.reg.agents.get_mut(&id).expect("just created");
+                        if let Some(scope) = claimed_scope {
+                            a.scope = Some(scope);
+                        }
                         a.pid = pid;
                         a.acp_session_id = Some(acp_sid);
                         a.can_load_session = can_load;
@@ -249,6 +322,7 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         if agent_info.is_some() {
                             a.agent_info = agent_info;
                         }
+                        a.reason = None;
                         a.program_started_ms = Some(now_ms());
                         a.reported = true;
                         let _ = crate::status::apply(a, &StatusReport::root("idle"));
@@ -256,6 +330,9 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         core_bg.emit(&mut st, "restarted", id, public);
                         core_bg.save(&st);
                         core_bg.changed.notify_waiters();
+                    }
+                    if let Some(ckpt_handle) = ckpt0_task {
+                        let _ = ckpt_handle.await;
                     }
                     if let Some(text) = initial_prompt {
                         let sender = crate::api::attributed_sender(None, caller_bg.as_deref());
@@ -282,8 +359,26 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         .await;
                     }
                 }
-                Err(err) => {
+                Err((Some(_), _)) => {
+                    if let Some(ckpt_handle) = ckpt0_task {
+                        ckpt_handle.abort();
+                    }
+                    let scope = {
+                        let mut st = core_bg.lock();
+                        st.clear_startup_cancel(id, startup_token);
+                        st.reg.agents.get(&id).and_then(|a| a.scope.clone())
+                    };
+                    if let Some(s) = scope {
+                        core_bg.sweep_in_background(vec![s]);
+                    }
+                }
+                Err((None, maybe_err)) => {
+                    if let Some(ckpt_handle) = ckpt0_task {
+                        ckpt_handle.abort();
+                    }
+                    let err_msg = maybe_err.map(|e| e.message).unwrap_or_else(|| "ACP startup failed".into());
                     let mut st = core_bg.lock();
+                    st.clear_startup_cancel(id, startup_token);
                     st.recovering.remove(&id);
                     if let Some(a) = st.reg.agents.get_mut(&id)
                         && a.is_live()
@@ -292,7 +387,7 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
                         core_bg.record_transcript(
                             &mut st,
                             id,
-                            crate::transcript::Entry::Error { turn: 0, message: err.message, ts_ms: now_ms() },
+                            crate::transcript::Entry::Error { turn: 0, message: err_msg, ts_ms: now_ms() },
                         );
                         core_bg.record_finish(&mut st, id, crate::runtime::Exit::default(), "spawn_failed");
                         core_bg.save(&st);
@@ -305,20 +400,42 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         return Ok(RunResult { agent: Public(created_async), first_message: None, wait: None, output: None });
     }
 
-    let started = match acp::spawn_session(spec).await {
-        Ok(started) => {
-            if let Some(ref preset) = clear_probe_agent {
-                core.drove.clear_probe_error_for_agent(preset);
+    let ckpt0_task = initial_prompt.is_some().then(|| {
+        let core_ckpt = Arc::clone(&core.core);
+        tokio::spawn(async move {
+            let _ = crate::checkpoint::capture_target_checkpoint(
+                &core_ckpt,
+                crate::runtime::TargetKey::Agent(id),
+                Some(0),
+                None,
+                None,
+                true,
+                false,
+            )
+            .await;
+        })
+    });
+    let (started, claimed_scope) =
+        match spawn_or_claim_session(&core.core, clear_probe_agent.as_deref(), spec, has_custom_env).await {
+            Ok(res) => {
+                if let Some(ref preset) = clear_probe_agent {
+                    core.drove.clear_probe_error_for_agent(preset);
+                }
+                res
             }
-            started
-        }
-        Err(err) => {
-            let mut st = core.lock();
-            st.recovering.remove(&id);
-            core.remove(&mut st, id);
-            return Err(err);
-        }
-    };
+            Err(err) => {
+                if let Some(h) = ckpt0_task {
+                    h.abort();
+                }
+                let mut st = core.lock();
+                st.recovering.remove(&id);
+                core.remove(&mut st, id);
+                return Err(err);
+            }
+        };
+    if let Some(h) = ckpt0_task {
+        let _ = h.await;
+    }
 
     let created_agent = {
         let mut st = core.lock();
@@ -338,6 +455,9 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         let pid = handle.transport.pid();
         st.sessions.insert(id, handle);
         let a = st.reg.agents.get_mut(&id).expect("just created");
+        if let Some(scope) = claimed_scope {
+            a.scope = Some(scope);
+        }
         a.pid = pid;
         a.acp_session_id = Some(acp_sid);
         a.can_load_session = can_load;
@@ -429,6 +549,33 @@ pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     let snapshot = record(core, id).unwrap_or(created_agent);
     core.flush_saved().await?;
     Ok(RunResult { agent: Public(snapshot), first_message, wait, output })
+}
+
+async fn spawn_or_claim_session(
+    core: &Arc<Core>,
+    preset: Option<&str>,
+    spec: SpawnSpec,
+    has_custom_env: bool,
+) -> Result<(acp::StartedSession, Option<String>), RpcError> {
+    let warm_key = acp::warm_pool::WarmKey::from_spec(&spec, has_custom_env);
+    let socket = spec.socket.clone();
+    let mcp_exe = spec.mcp_exe.clone();
+    let argv_for_stats = spec.argv.clone();
+
+    if let Some(ref key) = warm_key
+        && let Some((started, warm_scope)) = core.warm_pool.claim(key, &spec).await
+    {
+        core.warm_pool.schedule_warm(core, preset.map(String::from), key.clone(), socket, mcp_exe);
+        return Ok((started, Some(warm_scope)));
+    }
+
+    let t0 = std::time::Instant::now();
+    let started = acp::spawn_session(spec).await?;
+    core.warm_pool.record_cold_spawn(&argv_for_stats, t0.elapsed());
+    if let Some(key) = warm_key {
+        core.warm_pool.schedule_warm(core, preset.map(String::from), key, socket, mcp_exe);
+    }
+    Ok((started, None))
 }
 
 /// Output a run hands back: at most `RUN_OUTPUT` bytes, whole lines from the

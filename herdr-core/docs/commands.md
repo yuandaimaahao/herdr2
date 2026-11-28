@@ -33,6 +33,8 @@ Communicate & control
   inbox ls|edit|rm <a> ...    inspect, edit, or remove prompts queued in an ACP inbox
   approve <a> [--option ID]   approve a blocked ACP agent's pending permission request
   deny <a> [--option ID]      deny a blocked ACP agent's pending permission request
+  answer <a> [--answer T|--content J|--cancel]
+                              answer or cancel a blocked ACP agent's pending question prompt
   config <a> --id K (--value V|--bool B)
                               set live ACP model, reasoning effort, fast mode, or session mode
   interrupt <a|t>             send ACP `session/cancel` or PTY interrupt (Esc / Ctrl-C)
@@ -346,6 +348,24 @@ Options:
       --on <MACHINE>   Target remote machine (`h2 machine ls`)
       --consume        Delete `--file` right after reading it
   -h, --help           Print help
+```
+
+## h2 answer
+
+```text
+Answer or cancel a blocked agent's pending ACP question prompt
+
+Usage: h2 answer [OPTIONS] [AGENT]
+
+Arguments:
+  [AGENT]  The agent: `a7`, a name, or `machine/a7`
+
+Options:
+  -a, --answer <TEXT>   Plain-text answer (option number, option label, or custom free-form reply)
+      --json            JSON output even in a terminal
+      --content <JSON>  Structured JSON object mapping question field IDs to selected/custom values
+      --cancel          Cancel / dismiss the pending question prompt without answering
+  -h, --help            Print help
 ```
 
 ## h2 approve

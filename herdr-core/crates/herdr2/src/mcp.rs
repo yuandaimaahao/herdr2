@@ -239,6 +239,15 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             }
             ("agent.deny", Value::Object(obj))
         }
+        "h2_answer" => {
+            let mut obj = args.as_object().cloned().unwrap_or_default();
+            if let Some(caller) = &me
+                && !obj.contains_key("caller")
+            {
+                obj.insert("caller".into(), json!(caller));
+            }
+            ("agent.answer", Value::Object(obj))
+        }
         other => {
             return tool_error(format!("unknown tool {other:?}"));
         }
@@ -715,6 +724,20 @@ fn tool_definitions() -> Value {
                     "option": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "h2_answer",
+            "description": "Answer or cancel a blocked agent's pending ACP question prompt (`elicitation/create`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["agent"],
+                "properties": {
+                    "agent": { "type": "string" },
+                    "answer": { "type": "string", "description": "1-based option index, option label, or custom reply" },
+                    "content": { "type": "object", "description": "Structured map of question IDs to selected/custom values" },
+                    "cancel": { "type": "boolean" }
+                }
+            }
         }
     ])
 }
@@ -745,8 +768,9 @@ mod tests {
         let (_, json_part) = text.split_once("\r\n\r\n").unwrap();
         let list: Value = serde_json::from_str(json_part).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t["name"] == "h2_handoff"));
+        assert!(tools.iter().any(|t| t["name"] == "h2_answer"));
     }
 
     #[test]

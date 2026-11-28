@@ -12,11 +12,19 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 /// Limits simultaneous ACP session handshakes during mass recovery after reboot.
-const MAX_CONCURRENT_ACP_RECOVERIES: usize = 4;
+/// Fast and slow adapters use separate buckets so multi-second handshakes (`agy`, `cursor-agent`)
+/// never head-of-line block fast adapters (`claude`, `codex`, etc.).
+const MAX_CONCURRENT_FAST_ACP_RECOVERIES: usize = 6;
+const MAX_CONCURRENT_SLOW_ACP_RECOVERIES: usize = 3;
 
-fn acp_recovery_semaphore() -> Arc<tokio::sync::Semaphore> {
-    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    Arc::clone(SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ACP_RECOVERIES))))
+fn acp_recovery_semaphore(argv: &[String]) -> Arc<tokio::sync::Semaphore> {
+    if crate::acp::warm_pool::is_known_slow_adapter(None, argv) {
+        static SLOW: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+        Arc::clone(SLOW.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SLOW_ACP_RECOVERIES))))
+    } else {
+        static FAST: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+        Arc::clone(FAST.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FAST_ACP_RECOVERIES))))
+    }
 }
 
 fn next_retry_delay(prev: u64, base: u64, started: Option<u64>, now: u64) -> u64 {
@@ -110,6 +118,295 @@ fn is_permanent_missing_path_error(msg: &str) -> bool {
 }
 
 impl Core {
+    /// Parks an unused or still-starting live ACP agent when moved to the Recycle Bin (`herdr.trashed`),
+    /// terminating its OS process and child MCP servers immediately while preserving its live record
+    /// and address so `agent.restore` can wake it seamlessly in place.
+    pub(crate) fn park_trashed_if_unused(&self, id: u32) {
+        let (old_session, scope) = {
+            let mut st = self.lock();
+            let Some(a) = st.reg.agents.get(&id) else {
+                return;
+            };
+            if !a.is_live() || !a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+                return;
+            }
+            let is_starting = st.recovering.contains(&id)
+                || a.acp_session_id.is_none()
+                || a.status.as_ref().is_some_and(|s| s.state == "starting");
+            let is_unused = a.turn == 0
+                && a.inbox_len == 0
+                && st.inboxes.get(&id).is_none_or(|q| q.is_empty())
+                && a.paused_inbox.is_empty()
+                && st.transcripts.get(&id).is_none_or(|t| t.entries().is_empty())
+                && a.pending_permission.is_none()
+                && !a.status.as_ref().is_some_and(|s| s.state == "working");
+            if !is_starting && !is_unused {
+                return;
+            }
+            let cancelled_starting = st.cancel_startup(id, crate::runtime::StartupCancelReason::Parked);
+            let was_recovering = st.recovering.remove(&id);
+            let old_session = st.sessions.remove(&id);
+            if !cancelled_starting && !was_recovering && old_session.is_none() {
+                return;
+            }
+            let scope = st.reg.agents.get(&id).and_then(|a| a.scope.clone());
+            if let Some(a) = st.reg.agents.get_mut(&id) {
+                a.pid = None;
+                a.program_started_ms = None;
+                a.reason = Some("parked".into());
+            }
+            self.apply_status(&mut st, id, &StatusReport::root("idle"));
+            self.save(&st);
+            self.changed.notify_waiters();
+            (old_session, scope)
+        };
+        if let Some(h) = old_session {
+            h.transport.kill();
+        }
+        if let Some(s) = scope {
+            self.sweep_in_background(vec![s]);
+        }
+    }
+
+    /// Wakes a parked/startup-cancelled live ACP agent `id` by spawning its ACP session in the background.
+    pub(crate) fn spawn_parked_session(self: Arc<Self>, id: u32) {
+        let candidate = {
+            let mut st = self.lock();
+            if st.stopping
+                || self.restart.load(Ordering::SeqCst)
+                || st.sessions.contains_key(&id)
+                || st.recovering.contains(&id)
+            {
+                return;
+            }
+            let Some(a) = st.reg.agents.get(&id) else {
+                return;
+            };
+            if !a.is_live() || a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+                return;
+            }
+            let skip_perms = a.permission_mode == PermissionMode::ApproveAll
+                || a.mode.as_deref().is_some_and(crate::permissions::is_bypass_mode_id);
+            let fallback_handoff_context = if a.acp_session_id.is_some() && a.turn > 0 {
+                st.transcripts
+                    .get(&id)
+                    .and_then(|tr| crate::transcript::build_portable_handoff(tr.entries(), a.turn, 16 * 1024))
+            } else {
+                None
+            };
+            let preset = a.agent.clone();
+            let tup = (
+                a.address.clone(),
+                a.argv.clone(),
+                a.cwd.clone(),
+                a.acp_session_id.clone(),
+                a.can_load_session,
+                a.system_prompt.clone(),
+                fallback_handoff_context,
+                a.model.clone(),
+                a.mode.clone(),
+                skip_perms,
+                a.config_overrides.clone(),
+                a.inject_mcp,
+                a.restart_env.clone(),
+                preset,
+            );
+            st.recovering.insert(id);
+            let cancel = st.register_startup_cancel(id);
+            if let Some(a) = st.reg.agents.get_mut(&id) {
+                a.pid = None;
+                a.reason = None;
+                a.restart_after_ms = 0;
+            }
+            self.apply_status(&mut st, id, &StatusReport::root("starting"));
+            self.save(&st);
+            self.changed.notify_waiters();
+            (tup, cancel)
+        };
+
+        let ((
+            address,
+            argv,
+            orig_cwd,
+            resume_session_id,
+            can_load_session,
+            system_prompt,
+            fallback_handoff_context,
+            model,
+            mode,
+            dangerously_skip_permissions,
+            config_overrides,
+            inject_mcp,
+            restart_env,
+            preset_hint,
+        ), (startup_token, mut cancel_rx)) = candidate;
+
+        tokio::spawn(async move {
+            let base_env = crate::platform::program_env().await;
+            let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
+            let env = crate::api::child_env(base_env, restart_env);
+            let cwd = if std::path::Path::new(&orig_cwd).is_dir() {
+                orig_cwd
+            } else {
+                env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
+            };
+            let (env, scope) = crate::api::agent_env(&self, id, &cwd, env);
+            {
+                let mut st = self.lock();
+                if let Some(a) = st.reg.agents.get_mut(&id) {
+                    a.scope = Some(scope);
+                    a.cwd = cwd.clone();
+                }
+                self.save(&st);
+            }
+            let mut spec = SpawnSpec {
+                address: address.clone(),
+                argv,
+                env,
+                cwd,
+                resume_session_id,
+                can_load_session,
+                system_prompt,
+                fallback_handoff_context,
+                model,
+                mode,
+                dangerously_skip_permissions,
+                config_overrides,
+                inject_mcp,
+                mcp_profile: None,
+                mcp_exe,
+                socket: self.paths.socket.display().to_string(),
+                handshake_timeout: None,
+            };
+            let outcome = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => Err((Some(*cancel_rx.borrow()), None)),
+                res = async {
+                    self.adapters.ensure_for_launch(&self, preset_hint.as_deref(), &spec.argv, &spec.env).await;
+                    if let Some((_, effective_argv)) =
+                        crate::acp::presets::resolve_acp_command_in_env(preset_hint.as_deref(), &spec.argv, &spec.env)
+                    {
+                        spec.argv = effective_argv;
+                        let mut st = self.lock();
+                        if let Some(a) = st.reg.agents.get_mut(&id) {
+                            a.argv = spec.argv.clone();
+                        }
+                    }
+                    acp::spawn_session(spec).await
+                } => match res {
+                    Ok(started) => Ok(started),
+                    Err(err) => Err((None, Some(err))),
+                }
+            };
+            match outcome {
+                Ok(started) => {
+                    let cleared_preset = {
+                        let mut st = self.lock();
+                        st.clear_startup_cancel(id, startup_token);
+                        st.recovering.remove(&id);
+                        if !st.reg.agents.get(&id).is_some_and(Agent::is_live)
+                            || st.stopping
+                            || st.killing.contains(&id)
+                        {
+                            started.transport.kill();
+                            return;
+                        }
+                        if st
+                            .reg
+                            .agents
+                            .get(&id)
+                            .is_some_and(|a| a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()))
+                        {
+                            started.transport.kill();
+                            if let Some(a) = st.reg.agents.get_mut(&id) {
+                                a.pid = None;
+                                a.program_started_ms = None;
+                                a.reason = Some("parked".into());
+                            }
+                            self.apply_status(&mut st, id, &StatusReport::root("idle"));
+                            self.save(&st);
+                            self.changed.notify_waiters();
+                            return;
+                        }
+                        let agent_info = started.agent_info.clone();
+                        let acp_sid = started.session_id.clone();
+                        let can_load = started.can_load_session;
+                        let prompt_caps = started.prompt_capabilities;
+                        let config_options = started.config_options.clone();
+                        let available_commands = started.available_commands.clone();
+                        let context_usage = started.context_usage;
+                        let handle = acp::spawn_actor(self.clone(), id, started);
+                        let pid = handle.transport.pid();
+                        st.sessions.insert(id, handle);
+                        self.sync_inbox(&mut st, id, false);
+                        let preset = st.reg.agents.get(&id).and_then(|a| a.agent.clone());
+                        if let Some(a) = st.reg.agents.get_mut(&id) {
+                            a.pid = pid;
+                            a.acp_session_id = Some(acp_sid);
+                            a.can_load_session = can_load;
+                            a.prompt_capabilities = Some(prompt_caps);
+                            a.config_options = config_options;
+                            if !available_commands.is_empty() {
+                                a.available_commands = available_commands;
+                            }
+                            if let Some(usage) = context_usage {
+                                a.context_usage = Some(usage);
+                            }
+                            acp::sync_config_to_agent(a);
+                            if agent_info.is_some() {
+                                a.agent_info = agent_info;
+                            }
+                            a.reason = None;
+                            a.pending_permission = None;
+                            a.program_started_ms = Some(now_ms());
+                            a.reported = true;
+                        }
+                        self.apply_status(&mut st, id, &StatusReport::root("idle"));
+                        let public = serde_json::to_value(crate::agents::Public(st.reg.agents[&id].clone()))
+                            .unwrap_or_default();
+                        self.emit(&mut st, "restarted", id, public);
+                        self.save(&st);
+                        self.changed.notify_waiters();
+                        preset
+                    };
+                    if let Some(ref preset) = cleared_preset {
+                        self.drove.clear_probe_error_for_agent(preset);
+                    }
+                }
+                Err((Some(_), _)) => {
+                    let scope = {
+                        let mut st = self.lock();
+                        st.clear_startup_cancel(id, startup_token);
+                        st.reg.agents.get(&id).and_then(|a| a.scope.clone())
+                    };
+                    if let Some(s) = scope {
+                        self.sweep_in_background(vec![s]);
+                    }
+                }
+                Err((None, maybe_err)) => {
+                    let err_msg = maybe_err.map(|e| e.message).unwrap_or_else(|| "ACP startup failed".into());
+                    let mut st = self.lock();
+                    st.clear_startup_cancel(id, startup_token);
+                    st.recovering.remove(&id);
+                    if st.reg.agents.get(&id).is_some_and(|a| a.is_live()) {
+                        let turn = st.reg.agents[&id].turn;
+                        if let Some(a) = st.reg.agents.get_mut(&id) {
+                            a.keep = false;
+                        }
+                        self.record_transcript(
+                            &mut st,
+                            id,
+                            crate::transcript::Entry::Error { turn, message: err_msg, ts_ms: now_ms() },
+                        );
+                        self.record_finish(&mut st, id, Exit { code: None, signal: None }, "spawn_failed");
+                        self.save(&st);
+                        self.changed.notify_waiters();
+                    }
+                }
+            }
+        });
+    }
+
     pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
         let Some(a) = st.reg.agents.get_mut(&id) else { return };
         a.pid = None;
@@ -158,6 +455,7 @@ impl Core {
                 .filter(|a| {
                     a.is_live()
                         && a.keep
+                        && !a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
                         && !st.sessions.contains_key(&a.id())
                         && !st.recovering.contains(&a.id())
                         && (startup || a.restart_after_ms <= now_ms())
@@ -225,7 +523,6 @@ impl Core {
         if !candidates.is_empty() {
             let base_env = crate::platform::program_env().await;
             let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
-            let sem = acp_recovery_semaphore();
 
             for (
                 id,
@@ -247,7 +544,7 @@ impl Core {
                 let core = Arc::clone(&self);
                 let base_env = base_env.clone();
                 let mcp_exe = mcp_exe.clone();
-                let sem = Arc::clone(&sem);
+                let sem = acp_recovery_semaphore(&argv);
                 tokio::spawn(async move {
                     let Ok(_permit) = sem.acquire_owned().await else {
                         core.lock().recovering.remove(&id);

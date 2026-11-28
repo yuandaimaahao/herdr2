@@ -377,13 +377,15 @@ pub fn detect_acp_turn_needs_user_input(entries: &[crate::transcript::Entry], tu
     None
 }
 
-fn is_question_tool_name(name: &str) -> bool {
+pub(crate) fn is_question_tool_name(name: &str) -> bool {
     name.contains("ask_question")
         || name.contains("ask_user_question")
         || name.contains("askuserquestion")
         || name.contains("request_user_input")
         || name.contains("ask_user")
         || name.contains("prompt_user")
+        || name.starts_with("asking \"")
+        || name.starts_with("asking '")
 }
 
 /// Detects whether an agent's final response text stopped to ask the user a question or request a choice.
@@ -721,12 +723,20 @@ fn is_option_list_line(line: &str) -> bool {
     let lettered = bytes.len() >= 2
         && matches!(bytes[0], b'A'..=b'F' | b'a'..=b'f')
         && (matches!(bytes[1], b'.' | b')' | b':') || t[1..].starts_with('：') || t[1..].starts_with('、'));
+    let bracketed = t.starts_with('[')
+        && t.find(']').is_some_and(|end| {
+            let inner = &t[1..end];
+            !inner.is_empty()
+                && inner.len() <= 3
+                && (inner.bytes().all(|b| b.is_ascii_digit())
+                    || (inner.len() == 1 && matches!(inner.as_bytes()[0], b'A'..=b'F' | b'a'..=b'f')))
+        });
     let named = t.starts_with("方案")
         || t.starts_with("选项")
         || low.starts_with("option ")
         || low.starts_with("approach ")
         || low.starts_with("choice ");
-    numbered || lettered || named
+    numbered || lettered || bracketed || named
 }
 
 fn is_short_choice_hint(line: &str) -> bool {

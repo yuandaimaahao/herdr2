@@ -96,6 +96,47 @@ pub struct PublicPermission {
     pub options: Vec<PublicPermissionOption>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct PublicQuestionOption {
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct PublicQuestionItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub allow_custom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_field_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_sentinel: Option<String>,
+    pub field_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PublicQuestionOption>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct PublicQuestion {
+    pub request_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    pub questions: Vec<PublicQuestionItem>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     AutoSelect(String),

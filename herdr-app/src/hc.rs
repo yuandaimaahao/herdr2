@@ -195,6 +195,7 @@ impl EventLines {
                 }
                 if is_agent && kind == "finished" {
                     t["pending_permission"] = Value::Null;
+                    t["pending_question"] = Value::Null;
                     t["inbox_len"] = json!(0);
                     t["inbox"] = json!([]);
                     t["paused_inbox"] = json!([]);
@@ -210,6 +211,7 @@ impl EventLines {
                 }
                 if is_agent {
                     t["pending_permission"] = data["pending_permission"].clone();
+                    t["pending_question"] = data["pending_question"].clone();
                     if !data["inbox_len"].is_null() {
                         t["inbox_len"] = data["inbox_len"].clone();
                     }

@@ -1316,6 +1316,46 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             Ok(())
         }),
     )?;
+    let scroll_offset = runtime.clone();
+    globals.set(
+        "__scroll_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            let scroll = alive(&ctx, &scroll_offset)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let off = scroll.handle.offset();
+            Ok(vec![f32::from(off.x) as f64, f32::from(off.y) as f64])
+        }),
+    )?;
+    let scroll_max_offset = runtime.clone();
+    globals.set(
+        "__scroll_max_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
+            let scroll = alive(&ctx, &scroll_max_offset)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            let max = scroll.handle.max_offset();
+            Ok(vec![f32::from(max.x) as f64, f32::from(max.y) as f64])
+        }),
+    )?;
+    let scroll_set_offset = runtime.clone();
+    globals.set(
+        "__scroll_set_offset",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, x: f64, y: f64| -> JsResult<()> {
+            let scroll = alive(&ctx, &scroll_set_offset)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            if !x.is_finite() || !y.is_finite() {
+                return Err(Exception::throw_type(&ctx, "set_offset(x, y) expects finite numbers"));
+            }
+            scroll.pending.set(None);
+            scroll.handle.set_offset(gpui::point(
+                gpui::px((x as f32).min(0.0)),
+                gpui::px((y as f32).min(0.0)),
+            ));
+            Ok(())
+        }),
+    )?;
     let discard_scroll = runtime.clone();
     globals.set(
         "__scroll_release",

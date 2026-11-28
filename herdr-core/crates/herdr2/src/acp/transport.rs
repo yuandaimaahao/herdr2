@@ -142,6 +142,8 @@ impl CallError {
 pub enum Inbound {
     Update(Value),
     Permission { rpc_id: Value, params: Value },
+    Elicitation { rpc_id: Value, params: Value },
+    CancelRequest(Value),
     Stderr(String),
     Closed,
 }
@@ -409,6 +411,9 @@ fn handle_message(inner: &Inner, inbound_tx: &mpsc::UnboundedSender<Inbound>, ms
             if m == "session/request_permission" {
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let _ = inbound_tx.send(Inbound::Permission { rpc_id, params });
+            } else if m == "elicitation/create" {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                let _ = inbound_tx.send(Inbound::Elicitation { rpc_id, params });
             } else {
                 if let Ok(line) = serde_json::to_string(&json!({
                     "jsonrpc": "2.0",
@@ -427,6 +432,12 @@ fn handle_message(inner: &Inner, inbound_tx: &mpsc::UnboundedSender<Inbound>, ms
             if m == "session/update" {
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let _ = inbound_tx.send(Inbound::Update(params));
+            } else if m == "$/cancel_request" || m == "$/cancelRequest" {
+                if let Some(req_id) =
+                    msg.pointer("/params/requestId").or_else(|| msg.pointer("/params/id")).cloned()
+                {
+                    let _ = inbound_tx.send(Inbound::CancelRequest(req_id));
+                }
             }
         }
         (None, None) => {}

@@ -320,7 +320,24 @@ pub fn call(stream: &Stream, method: &str, params: Value) -> Result<Value, RpcEr
 pub fn agent_id() -> Option<String> {
     let own_core =
         std::env::var_os("H2_AGENT_SOCKET").is_none_or(|s| Paths::from_env().is_ok_and(|p| p.socket.as_os_str() == s));
-    std::env::var("H2_AGENT_ID").ok().filter(|_| own_core)
+    if !own_core {
+        return None;
+    }
+    if let Ok(id) = std::env::var("H2_AGENT_ID")
+        && !id.trim().is_empty()
+    {
+        return Some(id);
+    }
+    if let Some(path) = std::env::var_os("H2_AGENT_ID_FILE")
+        && !path.is_empty()
+        && let Ok(raw) = std::fs::read_to_string(path)
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 /// The h2 workspace terminal we run in, if it belongs to the core we talk to.

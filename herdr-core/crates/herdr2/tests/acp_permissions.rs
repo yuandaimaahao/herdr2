@@ -234,3 +234,104 @@ fn completed_turn_without_question_is_done_not_blocked_and_ai_arbitrates_questio
 
     let _ = handle.join();
 }
+
+#[test]
+fn elicitation_form_blocks_with_pending_question_answers_and_settles_dangling_tool_calls() {
+    let s = Session::new();
+
+    // 1. Verify `initialize` advertises `clientCapabilities.elicitation.form`.
+    let probe = run_fake(&s, &["--prompt", "STATE"]);
+    wait_until("STATE turn completed", || {
+        let g = get(&s, &probe);
+        g["turn"].as_u64().is_some_and(|t| t >= 1) && g["status"]["state"] == "idle"
+    });
+    let state_out = text(&s, &probe);
+    assert!(state_out.contains("\"elicitation\""), "expected elicitation capability in STATE: {state_out}");
+
+    // 2. `elicitation/create` blocks with `pending_question`, sets tool to `waiting` + `Asking "..."`,
+    //    and resolves cleanly via `h2 answer --answer 1`.
+    let a1 = run_fake(&s, &["--prompt", "ASK_QUESTION"]);
+    wait_until("ASK_QUESTION blocked", || get(&s, &a1)["status"]["state"] == "blocked");
+    let info = get(&s, &a1);
+    assert_eq!(info["status"]["kind"], "question", "{info}");
+    assert_eq!(
+        info["pending_question"]["title"],
+        "请问安装 droid-agent 时是否需要包含 MCP 支持？",
+        "{info}"
+    );
+    assert_eq!(info["pending_question"]["questions"][0]["id"], "q1", "{info}");
+    assert_eq!(info["pending_question"]["questions"][0]["custom_field_id"], "q1_other", "{info}");
+
+    let waiting_read = s.json(&["read", &a1]);
+    let waiting_tc = waiting_read["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "tool_call" && e["id"] == "tc-ask-1")
+        .expect("waiting ask_question tool entry");
+    assert_eq!(waiting_tc["status"], "waiting", "{waiting_tc}");
+    assert_eq!(waiting_tc["tool_kind"], "ask_question", "{waiting_tc}");
+    assert!(
+        waiting_tc["title"].as_str().unwrap_or("").starts_with("Asking \"请问安装 droid-agent"),
+        "{waiting_tc}"
+    );
+
+    let ans = s.json(&["answer", &a1, "--answer", "1"]);
+    assert_eq!(ans["outcome"], "answered", "{ans}");
+    wait_until("ASK_QUESTION resumed and completed", || {
+        let g = get(&s, &a1);
+        g["turn"].as_u64().is_some_and(|t| t >= 2) && g["status"]["state"] == "idle"
+    });
+    assert!(get(&s, &a1)["pending_question"].is_null());
+    let a1_out = text(&s, &a1);
+    assert!(a1_out.contains("ask_question=accept:") && a1_out.contains("droid-agent[mcp]"), "{a1_out}");
+
+    let settled_read = s.json(&["read", &a1]);
+    let settled_tc = settled_read["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "tool_call" && e["id"] == "tc-ask-1")
+        .unwrap();
+    assert_eq!(settled_tc["status"], "completed", "{settled_tc}");
+    assert!(settled_tc["detail"].as_str().unwrap_or("").contains("Answer:"), "{settled_tc}");
+
+    // 3. Custom JSON write-in (`--content`) and cancellation (`--cancel`) both resolve cleanly.
+    let a2 = run_fake(&s, &["--prompt", "ASK_QUESTION"]);
+    wait_until("a2 ASK_QUESTION blocked", || get(&s, &a2)["status"]["state"] == "blocked");
+    s.json(&["answer", &a2, "--content", r#"{"q1_other":"自定义参数安装"}"#]);
+    wait_until("a2 custom answer completed", || {
+        let g = get(&s, &a2);
+        g["turn"].as_u64().is_some_and(|t| t >= 2) && g["status"]["state"] == "idle"
+    });
+    assert!(text(&s, &a2).contains("自定义参数安装"));
+
+    let a3 = run_fake(&s, &["--prompt", "ASK_QUESTION"]);
+    wait_until("a3 ASK_QUESTION blocked", || get(&s, &a3)["status"]["state"] == "blocked");
+    let cancel_res = s.json(&["answer", &a3, "--cancel"]);
+    assert_eq!(cancel_res["outcome"], "cancelled", "{cancel_res}");
+    wait_until("a3 cancel completed", || {
+        let g = get(&s, &a3);
+        g["turn"].as_u64().is_some_and(|t| t >= 2) && g["status"]["state"] == "idle"
+    });
+    assert!(text(&s, &a3).contains("ask_question=cancel:{}"));
+
+    // 4. Dangling `in_progress` tool call when an adapter falls back to `[1]`/`[2]` chat options
+    //    must settle to `completed` at turn end (never left spinning in `in_progress`).
+    let a4 = run_fake(&s, &["--prompt", "ASK_QUESTION_DANGLING"]);
+    wait_until("a4 dangling question turn finished", || {
+        let g = get(&s, &a4);
+        g["turn"].as_u64().is_some_and(|t| t >= 1) && g["status"]["state"] == "blocked"
+    });
+    let a4_read = s.json(&["read", &a4]);
+    let dangling_tc = a4_read["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "tool_call" && e["id"] == "tc-dangling-ask")
+        .expect("dangling ask tool entry");
+    assert_eq!(
+        dangling_tc["status"], "completed",
+        "dangling tool call must be settled at turn end: {dangling_tc}"
+    );
+}

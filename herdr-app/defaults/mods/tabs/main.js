@@ -206,6 +206,7 @@ function buildTabMicroTooltip(tab, lead, displayName, elapsed, termByAddr) {
   const rec = lead.terminal ? termByAddr.get(lead.terminal) : null;
   const st = lead.status ?? tab.status ?? "idle";
   const stMap = {
+    starting: tr("Starting…", "启动中…"),
     working: tr("Working", "运行中"),
     blocked: tr("Needs you", "待确认"),
     done: tr("Done", "已完成"),
@@ -230,7 +231,9 @@ function buildTabMicroTooltip(tab, lead, displayName, elapsed, termByAddr) {
         ? tr(`Needs you: ${reason}`, `待确认：${reason}`)
         : micro
           ? micro
-          : st === "working"
+          : st === "starting"
+            ? tr("Starting ACP session…", "正在启动 ACP 会话…")
+            : st === "working"
             ? tr("Actively working in background…", "后台执行中…")
             : st === "done"
               ? tr("Finished — click tab to inspect", "已完成 — 点击标签页检视")

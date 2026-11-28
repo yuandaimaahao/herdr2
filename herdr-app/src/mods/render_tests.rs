@@ -6359,6 +6359,193 @@ fn files_mod_renders_mermaid_diagrams_and_math_formulas_as_valid_svgs(cx: &mut T
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn files_mod_scrolls_and_drag_pans_wide_mermaid_diagrams(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref as _;
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let wide_md = concat!(
+        "# Wide Diagram\n\n",
+        "```mermaid\n",
+        "flowchart LR\n",
+        "  N1[\"Step 01 Init\"] --> N2[\"Step 02 Parse\"] --> N3[\"Step 03 Index\"] --> N4[\"Step 04 Link\"] --> N5[\"Step 05 Verify\"] --> N6[\"Step 06 Deploy\"]\n",
+        "```\n",
+    );
+
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    calls
+        .borrow_mut()
+        .files
+        .insert("/fixture/project/WIDE.md".into(), wide_md.into());
+    calls
+        .borrow_mut()
+        .shared
+        .insert("files.treeOpen".into(), json!(false));
+
+    let mut vals = fixture(
+        true,
+        json!({ "file": "WIDE.md" }),
+        updates("current", "current"),
+    );
+    vals.insert("checking".into(), json!(false));
+
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-files-wide-mermaid.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(vals, calls.clone()))
+            .unwrap(),
+    );
+
+    struct NarrowFilesBox {
+        root: gpui::Entity<gpui_shell::ShellRoot>,
+    }
+    impl gpui::Render for NarrowFilesBox {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div()
+                .w(gpui::px(360.))
+                .h(gpui::px(420.))
+                .relative()
+                .overflow_hidden()
+                .flex()
+                .child(gpui::div().size_full().child(self.root.clone()))
+        }
+    }
+
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let win = cx.add_window(|window, cx| {
+        let root = runtime
+            .try_load(&staged.0.join("mods/files"), window, cx)
+            .unwrap();
+        NarrowFilesBox { root }
+    });
+    let view: gpui::Entity<gpui_shell::ScriptView> = win
+        .read_with(cx, |boxed, cx| {
+            boxed.root.read(cx).content().clone().downcast().unwrap()
+        })
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+
+    let initial_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        initial_tree.contains("files-md-mermaid-scroll-1")
+            && initial_tree.contains("files-md-mermaid-stage-1"),
+        "expected wide mermaid scroll + stage nodes: {initial_tree}"
+    );
+    assert!(
+        initial_tree.contains(".cursor_grab")
+            && initial_tree.contains(":mode[Str(\"always\")]"),
+        "wide mermaid viewport must advertise grab cursor and always-mode scrollbar after layout measurement: {initial_tree}"
+    );
+
+    // 1) Dragging left across the wide Mermaid diagram pans right without opening the raw block editor.
+    let start_pt = gpui::point(gpui::px(280.), gpui::px(145.));
+    let mid_pt = gpui::point(gpui::px(160.), gpui::px(145.));
+    let end_pt = gpui::point(gpui::px(80.), gpui::px(145.));
+    visual.simulate_mouse_move(start_pt, None, Default::default());
+    visual.simulate_mouse_down(start_pt, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(mid_pt, Some(gpui::MouseButton::Left), Default::default());
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let dragging_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        dragging_tree.contains(".cursor_grabbing"),
+        "active mermaid drag must switch cursor to grabbing: {dragging_tree}"
+    );
+    assert!(
+        !dragging_tree.contains("files-md-code-editor"),
+        "dragging wide mermaid diagram must not open code editor: {dragging_tree}"
+    );
+
+    visual.simulate_mouse_move(end_pt, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(end_pt, gpui::MouseButton::Left, Default::default());
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let after_drag_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        !after_drag_tree.contains("files-md-code-editor"),
+        "releasing after horizontal drag must not enter Mermaid edit mode: {after_drag_tree}"
+    );
+
+    // 2) Horizontal wheel / Shift+wheel over the diagram also scrolls cleanly without entering edit mode.
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: mid_pt,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-120.), gpui::px(0.))),
+        ..Default::default()
+    });
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+
+    // 3) Stationary click on the diagram still opens the inline Mermaid editor.
+    visual.simulate_click(mid_pt, Default::default());
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    let edited_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        edited_tree.contains("files-md-code-editor"),
+        "stationary click on Mermaid diagram must still enter inline edit mode: {edited_tree}"
+    );
+
+    visual.update(|window, _| window.remove_window());
+    gpui_shell::policy::set_default(Policy::new());
+    cx.run_until_parked();
+}
+
 fn percent_decode_test(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

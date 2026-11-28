@@ -627,6 +627,7 @@ impl SharedStore {
         values.remove("files.open_request");
         values.remove("polish.active");
         values.remove("polish.state");
+        values.remove("briefing.away");
         Self { values, ephemeral: serde_json::Map::new(), path, writable, writer: None }
     }
 
@@ -1028,7 +1029,7 @@ pub fn take_interacted_agents() -> Vec<String> {
 fn h2_interaction_target(args: &[String]) -> Option<String> {
     let first = args.first()?.as_str();
     let start_idx = match first {
-        "send" | "approve" | "deny" | "interrupt" | "review" => 1,
+        "send" | "approve" | "deny" | "answer" | "interrupt" | "review" => 1,
         "inbox" if matches!(args.get(1).map(String::as_str), Some("send" | "resume")) => 2,
         "checkpoint" if args.get(1).map(String::as_str) == Some("rollback") => 2,
         _ => return None,
@@ -1044,6 +1045,8 @@ fn h2_interaction_target(args: &[String]) -> Option<String> {
                 && matches!(
                     flag,
                     "option"
+                        | "answer"
+                        | "content"
                         | "on"
                         | "file"
                         | "timeout"
@@ -2537,6 +2540,7 @@ mod tests {
         assert_eq!(h2_interaction_target(&v(&["inbox", "resume", "--json", "a6"])), Some("a6".into()));
         assert_eq!(h2_interaction_target(&v(&["approve", "--json", "--option", "allow", "a1"])), Some("a1".into()));
         assert_eq!(h2_interaction_target(&v(&["deny", "--json", "a2"])), Some("a2".into()));
+        assert_eq!(h2_interaction_target(&v(&["answer", "--json", "--content", "{\"q1\":\"1\"}", "a1"])), Some("a1".into()));
         assert_eq!(h2_interaction_target(&v(&["interrupt", "--json", "box/t3"])), Some("box/t3".into()));
         assert_eq!(h2_interaction_target(&v(&["checkpoint", "rollback", "--json", "--to", "2", "a4"])), Some("a4".into()));
         assert_eq!(h2_interaction_target(&v(&["keys", "--json", "t4", "up"])), None);

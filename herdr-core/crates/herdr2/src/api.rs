@@ -148,6 +148,9 @@ methods! { Ctx<'_>;
     "agent.deny" => agent_deny, ApproveParams => ApproveResult,
         "Deny or cancel a blocked agent's pending ACP `session/request_permission` prompt.",
         errors ["not_found", "machine_unknown", "finished", "invalid_state", "invalid_params"];
+    "agent.answer" => agent_answer, AnswerParams => AnswerResult,
+        "Answer or cancel a blocked agent's pending ACP `elicitation/create` question prompt.",
+        errors ["not_found", "machine_unknown", "finished", "invalid_state", "invalid_params"];
     "agent.config" => agent_config, ConfigParams => Public,
         "Set a live ACP session configuration option (model, reasoning effort, fast mode, session mode) and return the updated agent record.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "spawn_failed"];
@@ -558,20 +561,32 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
 
 async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
+    let mut wake_parked = false;
     {
         let mut st = core.lock();
+        let is_recovering = st.recovering.contains(&id);
+        let has_session = st.sessions.contains_key(&id);
         let a = st.reg.agents.get_mut(&id).expect("resolved");
         if !a.is_live() {
             return Err(RpcError::invalid_params("only live agents can be kept"));
         }
         a.keep = p.keep;
-        let lost = (!p.keep && a.pid.is_none()).then(|| a.reason.clone().unwrap_or_else(|| "crashed".into()));
+        let is_trashed = a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        let is_parked = a.reason.as_deref() == Some("parked");
+        let lost = (!p.keep && a.pid.is_none() && !is_trashed && !is_parked && !is_recovering)
+            .then(|| a.reason.clone().unwrap_or_else(|| "crashed".into()));
+        if p.keep && !is_trashed && !has_session && !is_recovering && is_parked {
+            wake_parked = true;
+        }
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, Exit::default(), &reason);
             core.changed.notify_waiters();
         }
         core.save(&st);
+    }
+    if wake_parked {
+        core.core.clone().spawn_parked_session(id);
     }
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -580,17 +595,30 @@ async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
 
 async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
-    let (trashed, worker_id) = {
+    let (trashed, wake_restored, worker_id) = {
         let mut st = core.lock();
         let was = st.reg.agents.get(&id).cloned();
+        let was_trashed = was
+            .as_ref()
+            .is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
         st.reg.label(id, &labels(&p.labels))?;
         core.save(&st);
         let labels = serde_json::to_value(&st.reg.agents[&id].labels).unwrap_or_default();
         core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
+        let has_session = st.sessions.contains_key(&id);
+        let is_recovering = st.recovering.contains(&id);
         let a = &st.reg.agents[&id];
-        (a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()), a.labels.get("drove.worker").cloned())
+        let now_trashed = a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        let wake_restored = was_trashed
+            && !now_trashed
+            && a.is_live()
+            && (a.keep || a.reason.as_deref() == Some("parked"))
+            && !has_session
+            && !is_recovering;
+        (now_trashed, wake_restored, a.labels.get("drove.worker").cloned())
     };
     if trashed {
+        core.park_trashed_if_unused(id);
         let target = TargetKey::Agent(id);
         let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
         {
@@ -603,6 +631,8 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
             crate::drove::pool::PoolSignal::SessionClosed { address: crate::agents::address(id) }
         };
         let _ = core.drove.pool_tx.send(sig);
+    } else if wake_restored {
+        core.core.clone().spawn_parked_session(id);
     }
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -998,6 +1028,14 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
     core.flush_saved().await?;
     let outcome = if approve { "approved" } else { "denied" }.into();
     Ok(ApproveResult { agent: crate::agents::address(id), request_id, option_id, outcome })
+}
+
+async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, RpcError> {
+    let id = resolve(core, &p.agent)?;
+    let (request_id, outcome) = core.resolve_question(id, p.content, p.answer.as_deref(), p.cancel)?;
+    core.saw(p.caller.as_deref(), id);
+    core.flush_saved().await?;
+    Ok(AnswerResult { agent: crate::agents::address(id), request_id, outcome })
 }
 
 async fn agent_config(core: Ctx<'_>, p: ConfigParams) -> Result<Public, RpcError> {

@@ -78,6 +78,7 @@ pub struct Core {
     pub ai: Arc<crate::ai::AiRuntime>,
     pub drove: Arc<crate::drove::DroveRuntime>,
     pub adapters: Arc<crate::acp::adapters::AdapterManager>,
+    pub warm_pool: Arc<crate::acp::warm_pool::WarmPool>,
     registry_writer: RegistryWriter,
     pty_registry_writer: RegistryWriter,
     self_ref: std::sync::OnceLock<std::sync::Weak<Core>>,
@@ -91,8 +92,10 @@ pub struct State {
     pub sessions: HashMap<u32, SessionHandle>,
     pub inboxes: HashMap<u32, VecDeque<QueuedPrompt>>,
     pub pending_perms: HashMap<u32, PendingPermission>,
+    pub pending_questions: HashMap<u32, crate::acp::PendingQuestion>,
     pub transcripts: HashMap<u32, Transcript>,
     pub recovering: HashSet<u32>,
+    pub starting_cancels: HashMap<u32, (u64, tokio::sync::watch::Sender<Option<StartupCancelReason>>)>,
     pub events: crate::events::Events,
     /// Waits matching streaming output (`agent.wait --output`).
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<String>>>,
@@ -150,6 +153,44 @@ pub struct State {
 
 const SAVE_SOON: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupCancelReason {
+    Interrupted,
+    Parked,
+    Killed,
+}
+
+static NEXT_STARTUP_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl State {
+    pub fn register_startup_cancel(
+        &mut self,
+        id: u32,
+    ) -> (u64, tokio::sync::watch::Receiver<Option<StartupCancelReason>>) {
+        let token = NEXT_STARTUP_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        if let Some((_, prev_tx)) = self.starting_cancels.insert(id, (token, tx)) {
+            let _ = prev_tx.send(Some(StartupCancelReason::Killed));
+        }
+        (token, rx)
+    }
+
+    pub fn clear_startup_cancel(&mut self, id: u32, token: u64) {
+        if self.starting_cancels.get(&id).is_some_and(|(t, _)| *t == token) {
+            self.starting_cancels.remove(&id);
+        }
+    }
+
+    pub fn cancel_startup(&mut self, id: u32, reason: StartupCancelReason) -> bool {
+        if let Some((_, tx)) = self.starting_cancels.remove(&id) {
+            let _ = tx.send(Some(reason));
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn sanitize_ckpt_key(raw: &str) -> String {
     let s: String = raw
         .trim()
@@ -198,6 +239,7 @@ impl Core {
         let peers = read_state(&paths.state.join("peers.json"))?;
         let ai = crate::ai::AiRuntime::open(&paths)?;
         let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
+        let warm_pool = Arc::new(crate::acp::warm_pool::WarmPool::new(paths.state.clone()));
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
             info,
@@ -221,6 +263,7 @@ impl Core {
             ai,
             drove,
             adapters: Arc::new(crate::acp::adapters::AdapterManager::new()),
+            warm_pool,
             self_ref: std::sync::OnceLock::new(),
         });
         let _ = core.self_ref.set(Arc::downgrade(&core));
@@ -248,6 +291,7 @@ impl Core {
                 if let Some(a) = st.reg.agents.get_mut(&id) {
                     a.pid = None;
                     a.pending_permission = None;
+                    a.pending_question = None;
                     for item in a.inbox.drain(..) {
                         if !a.paused_inbox.iter().any(|existing| existing.id == item.id) {
                             a.paused_inbox.push(item);
@@ -379,6 +423,7 @@ impl Core {
                     "records": a.records,
                     "reported": a.reported,
                     "pending_permission": a.pending_permission,
+                    "pending_question": a.pending_question,
                     "inbox_len": a.inbox_len,
                     "inbox": a.inbox,
                     "paused_inbox": a.paused_inbox,
@@ -454,6 +499,7 @@ impl Core {
             turn,
             reported,
             pending_permission,
+            pending_question,
             inbox_len,
             inbox,
             working_since,
@@ -466,6 +512,7 @@ impl Core {
             a.turn,
             a.reported,
             a.pending_permission.clone(),
+            a.pending_question.clone(),
             a.inbox_len,
             a.inbox.clone(),
             a.working_since,
@@ -483,6 +530,7 @@ impl Core {
                     "records": records,
                     "reported": reported,
                     "pending_permission": pending_permission,
+                    "pending_question": pending_question,
                     "inbox_len": inbox_len,
                     "inbox": inbox,
                     "working_since": working_since,
@@ -627,6 +675,7 @@ impl Core {
             };
             if a.labels.contains_key("drove.worker")
                 || a.pending_permission.is_some()
+                || a.pending_question.is_some()
                 || a.turn != turn_num
                 || a.inbox_len > 0
                 || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
@@ -666,6 +715,7 @@ impl Core {
             };
             if a.turn != turn_num
                 || a.pending_permission.is_some()
+                || a.pending_question.is_some()
                 || a.inbox_len > 0
                 || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
                 || a.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "error"))
@@ -920,6 +970,11 @@ impl Core {
             return Err(RpcError::new("finished", format!("{} already exited", a.address), ""));
         }
         let Some(pending) = st.pending_perms.remove(&id) else {
+            if !approve && st.pending_questions.contains_key(&id) {
+                drop(st);
+                let (req_id, _) = self.resolve_question(id, None, None, true)?;
+                return Ok((req_id, None));
+            }
             return Err(RpcError::new(
                 "invalid_state",
                 format!("{} has no pending permission request", address(id)),
@@ -967,6 +1022,86 @@ impl Core {
         self.apply_status(&mut st, id, &StatusReport::root("working"));
         self.save(&st);
         Ok((pending.request_id, chosen))
+    }
+
+    /// Resolves or cancels a blocked ACP form-elicitation question prompt (`elicitation/create`) for agent `id`.
+    pub fn resolve_question(
+        &self,
+        id: u32,
+        content: Option<serde_json::Value>,
+        text_answer: Option<&str>,
+        cancel: bool,
+    ) -> Result<(String, String), RpcError> {
+        let mut st = self.lock();
+        let a = st
+            .reg
+            .agents
+            .get(&id)
+            .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
+        if !a.is_live() {
+            return Err(RpcError::new("finished", format!("{} already exited", a.address), ""));
+        }
+        let Some(pending) = st.pending_questions.remove(&id) else {
+            return Err(RpcError::new(
+                "invalid_state",
+                format!("{} has no pending question prompt", address(id)),
+                "wait until status is blocked (question) or use `h2 send`",
+            ));
+        };
+
+        let (payload, outcome, detail) = if cancel {
+            (crate::acp::proto::elicitation_cancelled(), "cancelled".to_string(), None)
+        } else {
+            let resolved_content = match (content, text_answer) {
+                (Some(val), _) => {
+                    if !val.is_object() {
+                        st.pending_questions.insert(id, pending);
+                        return Err(RpcError::invalid_params("question content must be a JSON object"));
+                    }
+                    val
+                }
+                (None, Some(text)) if !text.trim().is_empty() => {
+                    crate::acp::proto::build_elicitation_content_from_text(&pending.question, text)
+                }
+                _ => {
+                    st.pending_questions.insert(id, pending);
+                    return Err(RpcError::invalid_params(
+                        "pass --answer <TEXT>, --content <JSON>, or --cancel",
+                    ));
+                }
+            };
+            let summary = crate::acp::proto::summarize_elicitation_answer(&pending.question, &resolved_content);
+            (
+                crate::acp::proto::elicitation_accepted(resolved_content),
+                "answered".to_string(),
+                (!summary.is_empty()).then_some(summary),
+            )
+        };
+
+        pending.transport.reply_result(pending.rpc_id, payload);
+        if let Some(a) = st.reg.agents.get_mut(&id) {
+            a.pending_question = None;
+        }
+        self.clear_manual_status_agent(&mut st, id);
+        if let Some(tc_id) = pending.tool_call_id {
+            self.record_transcript(
+                &mut st,
+                id,
+                Entry::ToolCall {
+                    turn: pending.turn,
+                    id: tc_id,
+                    title: String::new(),
+                    tool_kind: Some("ask_question".into()),
+                    status: if cancel { "cancelled".into() } else { "completed".into() },
+                    detail,
+                    attachments: Vec::new(),
+                    ts_ms: now_ms(),
+                },
+            );
+        }
+        self.apply_status(&mut st, id, &StatusReport::root("working"));
+        self.save(&st);
+        Ok((pending.request_id, outcome))
     }
 
     pub fn read_transcript(
@@ -1019,9 +1154,12 @@ impl Core {
     }
 
     pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
+        st.cancel_startup(id, StartupCancelReason::Killed);
+        st.recovering.remove(&id);
         st.sessions.remove(&id);
         st.inboxes.remove(&id);
         st.pending_perms.remove(&id);
+        st.pending_questions.remove(&id);
         if !st.reg.agents.get(&id).is_some_and(|a| a.is_live()) {
             return;
         }
@@ -1035,6 +1173,7 @@ impl Core {
         if let Some(a) = st.reg.agents.get_mut(&id) {
             a.first_task_turn = None;
             a.pending_permission = None;
+            a.pending_question = None;
             let change = crate::status::reset(a);
             self.status_changed(st, id, change);
         }
@@ -1088,6 +1227,7 @@ impl Core {
         st.sessions.remove(&id);
         st.inboxes.remove(&id);
         st.pending_perms.remove(&id);
+        st.pending_questions.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(transcript_path(&self.paths.state, &was.address));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
@@ -1393,10 +1533,18 @@ impl Core {
     /// Terminates live agents cleanly (`HUP` -> `TERM` -> `KILL`) and cleans up records/scopes.
     pub async fn kill(&self, ids: &[u32]) {
         let all_done = |st: &State| ids.iter().all(|id| !st.sessions.contains_key(id));
+        let mut early_scopes = Vec::new();
         {
             let mut st = self.lock();
             for &id in ids {
+                let cancelled_starting = st.cancel_startup(id, StartupCancelReason::Killed);
+                let was_recovering = st.recovering.remove(&id);
                 if !st.sessions.contains_key(&id) && st.reg.agents.get(&id).is_some_and(|a| a.is_live()) {
+                    if (cancelled_starting || was_recovering)
+                        && let Some(scope) = st.reg.agents.get(&id).and_then(|a| a.scope.clone())
+                    {
+                        early_scopes.push(scope);
+                    }
                     let reason = if st.killing.contains(&id) {
                         "killed"
                     } else if self.restart.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1408,6 +1556,9 @@ impl Core {
                 }
             }
             self.save(&st);
+        }
+        if !early_scopes.is_empty() {
+            self.sweep_in_background(early_scopes);
         }
         for (sig, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
             {
@@ -1434,7 +1585,11 @@ impl Core {
         self.sweep_in_background(scopes);
     }
 
-    fn sweep_in_background(&self, scopes: Vec<String>) {
+    pub(crate) fn upgrade(&self) -> Option<Arc<Core>> {
+        self.self_ref.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    pub(crate) fn sweep_in_background(&self, scopes: Vec<String>) {
         if scopes.is_empty() {
             return;
         }
@@ -1455,6 +1610,7 @@ impl Core {
 
     /// Planned restart: stop active ACP adapters cleanly and hand over PTY holders so kept entries recover.
     pub async fn handover(&self) -> io::Result<()> {
+        self.warm_pool.shutdown();
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;
@@ -1480,6 +1636,7 @@ impl Core {
 
     /// Server stop: terminate all live agents and PTY terminals, then flush registry state.
     pub async fn shutdown(&self) -> Result<(), RpcError> {
+        self.warm_pool.shutdown();
         let (live_agents, live_terminals): (Vec<u32>, Vec<u32>) = {
             let mut st = self.lock();
             st.stopping = true;

@@ -86,6 +86,7 @@ pub fn serve() -> io::Result<()> {
         crate::remote::start_all(&core);
         crate::drove::start_background(&core);
         crate::acp::adapters::start_background(&core);
+        core.warm_pool.start_reaper();
         tokio::spawn(core.clone().save_when_due());
         let term = platform::termination();
         tokio::pin!(term);
