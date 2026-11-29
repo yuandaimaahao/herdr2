@@ -1746,11 +1746,13 @@ test("Drove strength picker keeps trigger anchored before chips, opens below tri
   expect(source).toContain('.id(`st-dr-str-body-${id}`)\n                .w_full()\n                .h(236)');
   const rowIdx = source.indexOf("const strengthsRow = h_flex()");
   expect(rowIdx).toBeGreaterThan(0);
-  const rowSlice = source.slice(rowIdx, rowIdx + 1400);
+  const rowSlice = source.slice(rowIdx, rowIdx + 1600);
   const pickerPos = rowSlice.indexOf("this.droveStrengthPicker(");
   const chipsPos = rowSlice.indexOf("strengths.map(");
+  const notePos = rowSlice.indexOf("this.droveCandidateNotePicker(");
   expect(pickerPos).toBeGreaterThan(0);
   expect(chipsPos).toBeGreaterThan(pickerPos);
+  expect(notePos).toBeGreaterThan(chipsPos);
 
   // 2. Rapid consecutive strength selections update optimistically and coalesce in-flight saves without dropping clicks.
   let resolveFirst!: (val: any) => void;

@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.33
+
+#### 中文
+
+**UI 与交互优化**
+- **优化 ACP 能力栏单行布局并自动隐藏不可用的 Fast 选项**：
+  - 将 `Peek` 底部 ACP 能力栏改为单行不换行布局，固定 `effort` 与 `fast` 宽度并支持 `model` 与权限选项自适应省略，避免窄分屏下换两行。
+  - 当当前模型、接口或套餐不支持 `fast` 模式时（带不可用标记、提示文本或无可用开启项），自动隐藏 `fast` 选项。
+- **修复 ACP 权限选择弹出页说明文字被截断的问题**：
+  - 放宽权限与配置弹出页宽度至 `380px`，移除选项说明与顶部说明的 `.truncate()` 截断并支持自动换行与动态行高估算，确保长权限解释完整显示不被裁切。
+- **调整 Drove 设置中候选行「+ 备注」按钮位置**：
+  - 在 Drove 角色候选的「擅长任务」行中，保持「+ 添加 / 管理」按钮固定于标签之前，将「+ 备注」按钮移至已选擅长任务标签之后，界面排列更自然紧凑。
+
+---
+
+#### English
+
+**UI Improvements**
+- **Single-Row ACP Capability Bar & Auto-Hide Unsupported Fast Option**:
+  - Updated the ACP capability bar (`acp-cfg-bar`) in Peek to stay on a single row without wrapping, keeping compact pills fixed while gracefully truncating `model` and permission labels in narrow panes.
+  - Filtered out `fast` / `fast-mode` options in `normalizeConfigOptions` when flagged unavailable or unsupported by the active model/API provider/plan.
+- **Full Multiline Descriptions in ACP Permission Popovers**:
+  - Widened ACP config/permission popovers to `380px`, replaced truncated descriptions with wrapped multiline layout (`whitespace_normal`), and estimated wrapped line heights so full permission explanations remain readable without clipping.
+- **Repositioned Candidate `+ Note` Button in Drove Settings**:
+  - Kept the `+ Add / Manage` strength picker anchored before selected strength chips while placing the `+ Note` trigger after the chips for cleaner layout flow.
+
 ## v2.0.32
 
 #### 中文

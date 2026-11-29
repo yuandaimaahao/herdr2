@@ -4916,7 +4916,18 @@ export default class Peek extends View {
         ? tr(choice.description || "Skip all permission checks (bypassPermissions)", "跳过所有权限检查 (bypassPermissions)")
         : choice.description;
       const titleColor = isBypassChoice ? (t.blocked ?? "#f59e0b") : t.foreground;
-      estListH += choiceDesc ? 48 : 34;
+      if (choiceDesc) {
+        const descCharsPerLine = opt.iconKind === "model" || opt.iconKind === "mode" ? 46 : 38;
+        const descLines = String(choiceDesc)
+          .split(/\r?\n/)
+          .reduce((total, seg) => {
+            const units = Array.from(seg).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 1.8 : 1), 0);
+            return total + Math.max(1, Math.ceil(units / descCharsPerLine));
+          }, 0);
+        estListH += 34 + descLines * 15 + 4;
+      } else {
+        estListH += 34;
+      }
       rows.push(
         h_flex()
           .id(`acp-cfg-choice-${opt.id}-${idx}`)
@@ -4945,7 +4956,7 @@ export default class Peek extends View {
             v_flex()
               .flex_1()
               .min_w(0)
-              .gap(1)
+              .gap(2)
               .child(
                 h_flex()
                   .w_full()
@@ -4969,7 +4980,16 @@ export default class Peek extends View {
                   ),
               )
               .when(Boolean(choiceDesc), (el) =>
-                el.child(div().w_full().min_w(0).truncate().text_size(11).text_color(t.dim).child(choiceDesc)),
+                el.child(
+                  div()
+                    .w_full()
+                    .min_w(0)
+                    .whitespace_normal()
+                    .line_height("15px")
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .child(choiceDesc),
+                ),
               ),
           )
           .when(selected, (el) => el.child(svg(ICONS.check).size(13).flex_none().text_color(t.accent ?? t.foreground))),
@@ -5034,7 +5054,7 @@ export default class Peek extends View {
           .opacity(targetOpacity)
           .transition("opacity", { duration: closing ? 130 : 150, easing: closing ? "ease-in" : "ease-out" })
           .spring("top", closing ? { response: 140, damping: 0.96 } : { response: 175, damping: 0.84 })
-          .w(opt.iconKind === "model" ? 380 : opt.iconKind === "mode" ? 360 : 320)
+          .w(opt.iconKind === "model" || opt.iconKind === "mode" ? 380 : 320)
           .p(8)
           .gap(6)
           .rounded(14)
@@ -5078,7 +5098,7 @@ export default class Peek extends View {
                   .gap(1)
                   .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(headerTitle))
                   .when(Boolean(headerDesc), (el) =>
-                    el.child(div().truncate().text_size(11).text_color(t.dim).child(headerDesc)),
+                    el.child(div().w_full().min_w(0).whitespace_normal().line_height("15px").text_size(11).text_color(t.dim).child(headerDesc)),
                   ),
               )
               .child(
@@ -5134,7 +5154,7 @@ export default class Peek extends View {
       .id("acp-cfg-bar")
       .flex_1()
       .min_w(0)
-      .flex_wrap()
+      .overflow_hidden()
       .gap(2)
       .items_center()
       .when(isPty, (el) =>
@@ -5145,6 +5165,7 @@ export default class Peek extends View {
               .h(28)
               .px(8)
               .gap(5)
+              .flex_none()
               .items_center()
               .rounded(8)
               .text_size(12)
@@ -5162,6 +5183,7 @@ export default class Peek extends View {
             div()
               .px(6)
               .py(2)
+              .flex_none()
               .rounded(6)
               .bg(t.raised)
               .text_size(11)
@@ -5181,15 +5203,17 @@ export default class Peek extends View {
               return h_flex()
                 .id(`pty-badge-${b.id}`)
                 .h(28)
-                .px(8)
-                .gap(5)
+                .px(7)
+                .gap(4)
+                .min_w(0)
+                .flex_shrink(1)
                 .items_center()
                 .rounded(8)
                 .text_size(12)
                 .text_color(b.iconKind === "model" ? t.foreground : t.muted)
                 .tooltip(b.tooltip)
                 .child(effortNode ?? svg(bIcon).size(13).flex_none().text_color(t.dim))
-                .child(div().max_w(180).truncate().child(b.label));
+                .child(div().min_w(0).flex_shrink(1).max_w(180).truncate().child(b.label));
             }),
           ),
       )
@@ -5197,6 +5221,7 @@ export default class Peek extends View {
         opts.map((opt) => {
           const isBool = opt.kind === "boolean";
           const isModel = opt.iconKind === "model";
+          const isCompact = isBool || opt.iconKind === "thinking" || opt.iconKind === "fast";
           const isBypassMode = opt.iconKind === "mode"
             && (opt.currentValue === "bypassPermissions" || opt.currentValue === "dangerously-skip-permissions");
           const displayCurrentLabel = opt.iconKind === "thinking"
@@ -5235,8 +5260,10 @@ export default class Peek extends View {
           const trigger = h_flex()
             .id(`acp-cfg-${opt.id}`)
             .h(28)
-            .px(8)
-            .gap(5)
+            .px(7)
+            .gap(4)
+            .when(isCompact, (el) => el.flex_none())
+            .when(!isCompact, (el) => el.min_w(0).flex_shrink(1))
             .items_center()
             .rounded(8)
             .text_size(12.5)
@@ -5260,7 +5287,14 @@ export default class Peek extends View {
               else this.openConfigPopover(opt, cx);
             })
             .child(programModelIcon ?? effortNode ?? svg(glyph).size(13).flex_none().text_color(glyphColor))
-            .child(div().max_w(isBypassMode ? 220 : 190).truncate().child(pillText))
+            .child(
+              div()
+                .min_w(0)
+                .when(!isCompact, (el) => el.flex_shrink(1))
+                .max_w(isBypassMode ? 185 : (isModel ? 175 : 140))
+                .truncate()
+                .child(pillText),
+            )
             .when(!isBool, (el) => el.child(svg(open ? ICONS.chevronUp : ICONS.chevronDown).size(11).flex_none().text_color(t.dim)));
 
           if (isBool) return trigger;
@@ -5268,6 +5302,8 @@ export default class Peek extends View {
           const phase = open ? (this.enteringConfigId === opt.id ? "entering" : "open") : "closing";
           return Popup.new(`acp-popup-${opt.id}`, trigger)
             .anchor("bottom_left")
+            .when(isCompact, (el) => el.flex_none())
+            .when(!isCompact, (el) => el.min_w(0).flex_shrink(1))
             .when(open || isClosing, (el) => el.content(this.renderConfigPopupContent(t, opt, phase)));
         }),
       );
