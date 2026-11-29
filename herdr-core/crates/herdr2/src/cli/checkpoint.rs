@@ -403,11 +403,20 @@ fn read_hook_payload(source: &str, extra: &[String]) -> Value {
 
 fn render_list(r: &Value) -> String {
     let target = r["target"].as_str().unwrap_or("");
-    let iso = r["isolation"]["level"].as_str().unwrap_or("unknown");
+    let has_repo = r.get("repo_root").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let iso = if has_repo { r["isolation"]["level"].as_str().unwrap_or("unknown") } else { "non_git" };
     let mut lines = vec![format!("{target}  isolation={iso}")];
     if let Some(ckpts) = r["checkpoints"].as_array() {
         if ckpts.is_empty() {
-            lines.push("  (no checkpoints)".into());
+            if !has_repo {
+                if let Some(cwd) = r.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    lines.push(format!("  (no checkpoints — `{cwd}` is not a Git repository; run `git init` to enable snapshots)"));
+                } else {
+                    lines.push("  (no checkpoints — workspace is not a Git repository; run `git init` to enable snapshots)".into());
+                }
+            } else {
+                lines.push("  (no checkpoints)".into());
+            }
         } else {
             for c in ckpts {
                 let turn = c["turn"].as_u64().unwrap_or(0);
@@ -512,5 +521,19 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn render_list_explains_non_git_workspace_clearly() {
+        let non_git = json!({
+            "target": "t9",
+            "cwd": "/home/user/temp",
+            "cli_kind": "claude",
+            "checkpoints": []
+        });
+        let rendered = render_list(&non_git);
+        assert!(rendered.contains("isolation=non_git"), "{rendered}");
+        assert!(rendered.contains("/home/user/temp"), "{rendered}");
+        assert!(rendered.contains("not a Git repository"), "{rendered}");
     }
 }

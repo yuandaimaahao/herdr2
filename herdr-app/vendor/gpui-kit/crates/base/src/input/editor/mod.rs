@@ -207,6 +207,16 @@ impl EditorState {
         &mut self.extras.lsp
     }
 
+    /// Configure gutter line-annotation markers and range highlights on this editor.
+    pub fn set_line_annotations(&mut self, annotations: super::EditorLineAnnotations) -> bool {
+        if self.extras.line_annotations != annotations {
+            self.extras.line_annotations = annotations;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Syntax context at `offset`, or `Code` when the language has no provider.
     pub(crate) fn syntax_context_at(&self, offset: usize) -> super::SyntaxContext {
         self.mode.syntax_context_at(&self.text, offset)
@@ -264,6 +274,12 @@ impl crate::input::InputExtras for super::EditorExtras {
         self.hover_popover
             .as_ref()
             .map(|session| session.symbol_range.clone())
+    }
+
+    fn line_annotations(&self) -> Option<&super::EditorLineAnnotations> {
+        self.line_annotations
+            .enabled
+            .then_some(&self.line_annotations)
     }
 
     fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {

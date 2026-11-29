@@ -206,7 +206,36 @@ function items(p, git) {
     case "file": {
       const abs = String(tg.absolutePath ?? "").trim();
       const rel = String(tg.relativePath ?? "").trim();
+      const rawPath = String(tg.path ?? abs ?? rel ?? "").trim();
+      const openPath = abs || rawPath;
+      const isLocal = !tg.on;
+      const openArgs = {
+        path: rawPath || openPath,
+        ...(tg.line ? { line: tg.line } : {}),
+        ...(tg.endLine ? { end_line: tg.endLine } : {}),
+        ...(tg.on ? { on: tg.on } : {}),
+        ...(tg.cwd ? { cwd: tg.cwd } : {}),
+      };
+      const localArgs = {
+        path: openPath,
+        ...(tg.cwd ? { cwd: tg.cwd } : {}),
+      };
       return [
+        ...(tg.fromLink && openArgs.path
+          ? [[tr("Open in Files panel", "在文件面板中打开"), "files.open", openArgs]]
+          : []),
+        ...(isLocal && openPath && !tg.dir
+          ? [[tr("Open with default app", "用默认应用打开"), "files.open_external", localArgs]]
+          : []),
+        ...(isLocal && openPath
+          ? [[
+              tg.dir
+                ? tr("Open in file manager", "在文件管理器中打开")
+                : tr("Reveal in file manager", "在文件管理器中显示"),
+              "files.reveal",
+              localArgs,
+            ]]
+          : []),
         ...(abs ? [[tr("Copy absolute path", "复制绝对路径"), "clipboard.copy", { text: abs, notice: tr("Copied absolute path", "已复制绝对路径") }]] : []),
         ...(rel ? [[tr("Copy relative path", "复制相对路径"), "clipboard.copy", { text: rel, notice: tr("Copied relative path", "已复制相对路径") }]] : []),
       ];
@@ -252,6 +281,15 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
+  if (command === "files.open") {
+    return "mods/workspace-chrome/file-text.svg";
+  }
+  if (command === "files.open_external") {
+    return "mods/files/external-link.svg";
+  }
+  if (command === "files.reveal") {
+    return "mods/workspace-chrome/folder.svg";
+  }
   if (command === "clipboard.copy") {
     return "mods/peek/copy.svg";
   }
@@ -350,13 +388,16 @@ export default class Menu extends View {
         cx.notify();
       })
       .children(
-        list.map((it, i) =>
-          v_flex()
+        list.map((it, i) => {
+          const hasToggle = typeof it[3]?.toggle === "boolean";
+          const keyHint = hasToggle ? "" : shortcut(it[1], it[2]);
+          return v_flex()
             .when(
               i > 0 && (
                 it[1].endsWith(".close")
                 || (it[1] === "terminal.keep" && list[i - 1][1] === "agent.rename")
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
+                || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))
                 || it[1] === "terminal.pin"
                 || it[1] === "terminal.view"
@@ -368,38 +409,40 @@ export default class Menu extends View {
               el => el.child(div().mx(7).my(4).h(1).bg(t.border)),
             )
             .child(h_flex()
-            .id(`mi-${i}`)
-            .h(31)
-            .px(8)
-            .gap(9)
-            .rounded(7)
-            .items_center()
-            .justify_between()
-            .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(i, cx))
-            .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
-            .child(
-              typeof it[3]?.toggle === "boolean"
-                ? h_flex()
-                    .id(`mi-sw-${i}`)
-                    .w(28)
-                    .h(16)
-                    .p(2)
-                    .flex_none()
-                    .items_center()
-                    .when(it[3].toggle, (el) => el.justify_end())
-                    .when(!it[3].toggle, (el) => el.justify_start())
-                    .rounded(999)
-                    .bg(it[3].toggle ? (t.accent ?? t.selected) : t.raised)
-                    .border_1()
-                    .border_color(it[3].toggle ? (t.accent ?? t.border) : t.border)
-                    .child(div().size(10).rounded(999).bg(it[3].toggle ? (t.solid_foreground ?? "#ffffff") : t.dim))
-                : div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])),
-            )),
-        ),
+              .id(`mi-${i}`)
+              .h(31)
+              .px(8)
+              .gap(9)
+              .rounded(7)
+              .items_center()
+              .justify_between()
+              .text_color(t.foreground)
+              .when(i === this.at, (el) => el.bg(t.selected))
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => this.choose(i, cx))
+              .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+              .child(div().flex_1().min_w(0).truncate().child(it[0]))
+              .when(hasToggle || Boolean(keyHint), (el) =>
+                el.child(
+                  hasToggle
+                    ? h_flex()
+                        .id(`mi-sw-${i}`)
+                        .w(28)
+                        .h(16)
+                        .p(2)
+                        .flex_none()
+                        .items_center()
+                        .when(it[3].toggle, (s) => s.justify_end())
+                        .when(!it[3].toggle, (s) => s.justify_start())
+                        .rounded(999)
+                        .bg(it[3].toggle ? (t.accent ?? t.selected) : t.raised)
+                        .border_1()
+                        .border_color(it[3].toggle ? (t.accent ?? t.border) : t.border)
+                        .child(div().size(10).rounded(999).bg(it[3].toggle ? (t.solid_foreground ?? "#ffffff") : t.dim))
+                    : div().flex_none().text_size(11).text_color(t.dim).child(keyHint),
+                ),
+              ));
+        }),
       );
   }
 }

@@ -161,6 +161,16 @@ pub const COMMANDS: &[Command] = &[
         &[req("path"), opt("line"), opt("end_line"), opt("on"), opt("cwd")],
         "Open a file in the Files panel (works for workspace and external paths), optionally jumping to a line.",
     ),
+    cmd(
+        "files.open_external",
+        &[req("path"), opt("on"), opt("cwd")],
+        "Open a local file or folder with the operating system's default application.",
+    ),
+    cmd(
+        "files.reveal",
+        &[req("path"), opt("on"), opt("cwd")],
+        "Reveal a local file or folder in the operating system's file manager (Explorer / Finder / default file manager).",
+    ),
     cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),

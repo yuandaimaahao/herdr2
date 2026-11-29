@@ -3929,6 +3929,10 @@ impl ShellRuntime {
                     payload.set("secondary", *secondary)?;
                     payload.set("shift", *shift)?;
                 }
+                InputEvent::GutterClick { line, shift } => {
+                    payload.set("line", *line)?;
+                    payload.set("shift", *shift)?;
+                }
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur | InputEvent::PasteWithoutText => {}
             }
             handler.call::<_, ()>((
@@ -7287,7 +7291,15 @@ globalThis.__gpui = (() => {
         };
       },
     },
-    Editor: { new: (state) => element(__editor_element(state.__handle)) },
+    Editor: {
+      new: (state, options) =>
+        element(
+          __editor_element(
+            state.__handle,
+            options === undefined || options === null ? null : JSON.stringify(options),
+          ),
+        ),
+    },
     TextareaState: {
       new: (options) =>
         textareaState(

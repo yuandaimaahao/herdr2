@@ -89,19 +89,17 @@ function normalizeVisibleCheckpoints(rawList, includeInitialZero = false) {
   return sorted;
 }
 
-// Collapses multiline prompts / wrapper tags into a clean single-line summary so GPUI rows never overflow vertically.
-function formatCheckpointSummary(c, turn) {
-  const raw = c?.label || c?.prompt || "";
-  const cleaned = String(raw)
+// Collapses multiline prompts / wrapper tags into a clean single-line string so GPUI rows never overflow vertically.
+function cleanCheckpointText(raw) {
+  if (!raw) return "";
+  return String(raw)
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
+    .replace(/<\/?USER_REQUEST>/gi, " ")
     .replace(/<\/?pasted_content\b[^>]*>/gi, " ")
     .replace(/<\/?herdr2-handoff\b[^>]*>/gi, " ")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
-  if (cleaned) return cleaned;
-  return turn === 0
-    ? tr("Initial state (before Turn 1)", "初始状态 (第 1 轮前)")
-    : tr(`Turn ${turn}`, `第 ${turn} 轮`);
 }
 
 function isManualCheckpointBookmark(c) {
@@ -112,28 +110,120 @@ function isCurrentCheckpoint(c, turn, maxTurn) {
   return turn === maxTurn && (turn === 0 || !isManualCheckpointBookmark(c));
 }
 
-function formatCheckpointTooltip(c, turn) {
-  const summary = formatCheckpointSummary(c, turn);
-  const base = summary.length > 260 ? `${summary.slice(0, 260)}…` : summary;
-  if (c?.label && c?.label_source === "ai" && c?.prompt) {
-    const rawPrompt = String(c.prompt)
-      .replace(/<\/?pasted_content\b[^>]*>/gi, " ")
-      .replace(/<\/?herdr2-handoff\b[^>]*>/gi, " ")
-      .replace(/[\r\n\t]+/g, " ")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-    if (rawPrompt && rawPrompt !== summary) {
-      const clipped = rawPrompt.length > 160 ? `${rawPrompt.slice(0, 160)}…` : rawPrompt;
-      return `${base}\n${tr("Prompt", "原始指令")}: ${clipped}`;
-    }
+function formatCheckpointDisplay(c, turn) {
+  const cleanLabel = cleanCheckpointText(c?.label);
+  const cleanPrompt = cleanCheckpointText(c?.prompt);
+  const isAi = Boolean(cleanLabel && c?.label_source === "ai");
+  const isManual = isManualCheckpointBookmark(c);
+  const rawSessionTurn = Number(c?.session_turn);
+  const sessionTurn = turn > 0 && Number.isFinite(rawSessionTurn) && rawSessionTurn > 0 ? rawSessionTurn : null;
+
+  if (turn === 0) {
+    return {
+      primary: isManual && cleanLabel ? cleanLabel : tr("Initial state (before Turn 1)", "初始状态 (第 1 轮前)"),
+      secondary: null,
+      isAiLabel: false,
+      sessionTurn: null,
+    };
   }
-  return base;
+  if (isManual && cleanLabel) {
+    return {
+      primary: cleanLabel,
+      secondary: cleanPrompt && cleanPrompt !== cleanLabel ? cleanPrompt : null,
+      isAiLabel: false,
+      sessionTurn,
+    };
+  }
+  if (cleanPrompt) {
+    return {
+      primary: cleanPrompt,
+      secondary: isAi && cleanLabel && cleanLabel !== cleanPrompt ? cleanLabel : null,
+      isAiLabel: isAi,
+      sessionTurn,
+    };
+  }
+  if (cleanLabel) {
+    return {
+      primary: cleanLabel,
+      secondary: null,
+      isAiLabel: isAi,
+      sessionTurn,
+    };
+  }
+  return {
+    primary: tr(`Turn ${turn}`, `第 ${turn} 轮`),
+    secondary: null,
+    isAiLabel: false,
+    sessionTurn,
+  };
+}
+
+function formatCheckpointSummary(c, turn) {
+  return formatCheckpointDisplay(c, turn).primary;
+}
+
+function formatCheckpointTooltip(c, turn) {
+  const disp = formatCheckpointDisplay(c, turn);
+  const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const parts = [clip(disp.primary, 240)];
+  if (disp.secondary) {
+    const tag = disp.isAiLabel ? tr("AI Summary", "AI 里程碑") : tr("Prompt", "原始指令");
+    parts.push(`${tag}: ${clip(disp.secondary, 160)}`);
+  }
+  if (disp.sessionTurn && disp.sessionTurn !== turn) {
+    parts.push(tr(`Conversation turn #${disp.sessionTurn}`, `对应对话第 ${disp.sessionTurn} 轮`));
+  }
+  return parts.join("\n");
+}
+
+function computePreRepoGapNotice(checkpoints) {
+  const list = Array.isArray(checkpoints) ? checkpoints : [];
+  const firstTurn = list.find((c) => c != null && Number(c.turn) > 0 && !isManualCheckpointBookmark(c));
+  if (!firstTurn) return null;
+  const tNum = Number(firstTurn.turn);
+  const sTurn = Number(firstTurn.session_turn) || 0;
+  if (tNum > 1 && sTurn > 1) {
+    return tr(
+      `T1–T${tNum - 1} (first ${sTurn - 1} conversation turns) ran before Git repo initialization — no file snapshots`,
+      `T1–T${tNum - 1}（前 ${sTurn - 1} 轮对话）在 Git 仓库初始化前完成，未生成文件快照`,
+    );
+  }
+  if (tNum > 1) {
+    return tr(
+      `T1–T${tNum - 1} ran before Git repo initialization — no file snapshots`,
+      `T1–T${tNum - 1} 在 Git 仓库初始化前完成，未生成文件快照`,
+    );
+  }
+  if (sTurn > 1) {
+    return tr(
+      `First ${sTurn - 1} conversation turn(s) ran before Git repo initialization — snapshots start at #${sTurn}`,
+      `前 ${sTurn - 1} 轮对话在 Git 仓库初始化前完成，文件快照从第 ${sTurn} 轮对话开始记录`,
+    );
+  }
+  return null;
+}
+
+function formatNonGitWorkspaceNotice(cwd) {
+  const cleanCwd = typeof cwd === "string" ? cwd.trim() : "";
+  if (cleanCwd) {
+    return tr(
+      `Workspace (${cleanCwd}) is not a Git repository — run "git init" to enable turn snapshots`,
+      `当前目录（${cleanCwd}）不是 Git 仓库，无法记录轮次快照（执行 git init 后自动开启）`,
+    );
+  }
+  return tr(
+    'Workspace is not a Git repository — run "git init" to enable turn snapshots',
+    "当前目录不是 Git 仓库，无法记录轮次快照（执行 git init 后自动开启）",
+  );
 }
 
 export default class Checkpoints extends View {
   init(_props, cx) {
     this.checkpoints = [];
     this.isolation = null;
+    this.repoRoot = null;
+    this.workspaceCwd = null;
+    this.hasLoadedOnce = false;
     this.selectedTurn = null;
     this.confirmTurn = null;
     this.targetAddr = null;
@@ -262,6 +352,9 @@ export default class Checkpoints extends View {
       if (targetChanged) {
         this.checkpoints = [];
         this.isolation = null;
+        this.repoRoot = null;
+        this.workspaceCwd = null;
+        this.hasLoadedOnce = false;
         this.confirmTurn = null;
         this.selectedTurn = null;
         this.loadedCommitOid = null;
@@ -298,8 +391,16 @@ export default class Checkpoints extends View {
           return;
         }
         const parsed = JSON.parse(res.stdout || "{}");
-        const list = normalizeVisibleCheckpoints(parsed.checkpoints, true);
+        const hasRepo = Boolean(
+          parsed.repo_root
+          || parsed.isolation
+          || (Array.isArray(parsed.checkpoints) && parsed.checkpoints.length > 0),
+        );
+        const list = normalizeVisibleCheckpoints(parsed.checkpoints, hasRepo);
         this.checkpoints = list;
+        this.repoRoot = parsed.repo_root ?? (hasRepo ? "(repo)" : null);
+        this.workspaceCwd = parsed.cwd ?? null;
+        this.hasLoadedOnce = true;
         this.isolation = parsed.isolation ?? null;
         this.targetAddr = parsed.target || target;
         this.error = null;
@@ -1328,10 +1429,19 @@ export default class Checkpoints extends View {
     const isoLevel = this.isolation?.level ?? "unknown";
     const filesBlocked = isoLevel === "shared_blocked";
     const rowHeight = 34;
+    const twoLineRowHeight = 46;
+    const gapBannerHeight = 26;
     const rowGap = 4;
+    const gapNotice = computePreRepoGapNotice(this.checkpoints);
+    const firstPositiveIdx = this.checkpoints.findIndex((c) => Number(c.turn) > 0 && !isManualCheckpointBookmark(c));
+    const totalRowHeights = this.checkpoints.reduce((sum, c) => {
+      const disp = formatCheckpointDisplay(c, Number(c.turn));
+      return sum + (disp.secondary ? twoLineRowHeight : rowHeight);
+    }, 0);
+    const visualCount = this.checkpoints.length + (gapNotice ? 1 : 0);
     const listHeight = this.checkpoints.length > 0
-      ? this.checkpoints.length * rowHeight + Math.max(0, this.checkpoints.length - 1) * rowGap + 14
-      : 48;
+      ? totalRowHeights + (gapNotice ? gapBannerHeight : 0) + Math.max(0, visualCount - 1) * rowGap + 14
+      : (this.hasLoadedOnce && !this.repoRoot ? 64 : 48);
 
     const allDrafts = this.drafts();
     const diffMode = this.diffMode();
@@ -1582,57 +1692,124 @@ export default class Checkpoints extends View {
         );
       })
       .child(
-        div().flex_1().min_h(48).max_h(listHeight).relative().border_b(1).border_color(t.border)
+        div().flex_1().min_h(this.hasLoadedOnce && !this.repoRoot && !this.checkpoints.length ? 64 : 48).max_h(listHeight).relative().border_b(1).border_color(t.border)
           .child(
             v_flex().id("checkpoints-list").absolute().inset_0().overflow_y_scroll().p(6).gap(rowGap)
-              .children(this.checkpoints.map((c) => {
+              .children(this.checkpoints.flatMap((c, idx) => {
+                const outNodes = [];
+                if (gapNotice && idx === firstPositiveIdx) {
+                  outNodes.push(
+                    h_flex()
+                      .id("ckpt-pre-repo-gap")
+                      .h(gapBannerHeight)
+                      .flex_none()
+                      .px(8)
+                      .gap(6)
+                      .items_center()
+                      .rounded(5)
+                      .bg(t.raised)
+                      .tooltip(gapNotice)
+                      .child(div().flex_none().text_size(10).text_color(t.dim).child("⋯"))
+                      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.muted).child(gapNotice)),
+                  );
+                }
                 const turn = Number(c.turn);
                 const files = Array.isArray(c.files) ? c.files : [];
                 const cAdd = files.reduce((n, f) => n + (Number(f.added) || 0), 0);
                 const cDel = files.reduce((n, f) => n + (Number(f.deleted) || 0), 0);
-                const summary = formatCheckpointSummary(c, turn);
+                const disp = formatCheckpointDisplay(c, turn);
                 const tip = formatCheckpointTooltip(c, turn);
                 const selected = Number(this.selectedTurn) === turn;
                 const isCurrent = isCurrentCheckpoint(c, turn, maxTurn);
-                const isAiLabel = Boolean(c?.label && c?.label_source === "ai");
+                const isAiLabel = disp.isAiLabel;
+                const hasSecondary = Boolean(disp.secondary);
+                const showSessionTurn = Boolean(disp.sessionTurn && disp.sessionTurn !== turn);
                 const isBisectSuspect = Boolean(this.bisectResult && Number(this.bisectResult.suspectTurn) === turn);
                 const isBisectSafe = Boolean(this.bisectResult && Number(this.bisectResult.recommendedRollbackTurn) === turn);
-                return h_flex().id(`ckpt-${turn}`).h(rowHeight).flex_none().px(8).gap(8).items_center().rounded(7).overflow_hidden().cursor_pointer()
-                  .tooltip(tip)
-                  .when(selected, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-                  .on_click((_e, cx) => this.pickCheckpoint(turn, cx))
-                  .child(div().min_w(28).flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.accent ?? t.muted).child(`T${turn}`))
-                  .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().truncate().text_size(12.5).line_height("20px").child(summary))
-                  .when(isAiLabel && !isBisectSuspect && !isBisectSafe, (e) =>
-                    e.child(div().flex_none().whitespace_nowrap().px(4).py(0.5).rounded(4).bg(t.raised).text_size(9.5).text_color(t.dim).child("AI")),
-                  )
-                  .when(isBisectSuspect, (e) =>
-                    e.child(div().flex_none().whitespace_nowrap().px(5).py(1).rounded(4).bg(withAlpha(t.ansi1, "22") ?? t.raised).text_size(9.5).font_semibold().text_color(t.ansi1).child(tr("Suspect", "疑似引入"))),
-                  )
-                  .when(isBisectSafe, (e) =>
-                    e.child(div().flex_none().whitespace_nowrap().px(5).py(1).rounded(4).bg(withAlpha(t.ansi2, "22") ?? t.raised).text_size(9.5).font_semibold().text_color(t.ansi2).child(tr("Safe", "推荐回滚"))),
-                  )
-                  .when(cAdd > 0, (e) => e.child(div().flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.ansi2).child(`+${cAdd}`)))
-                  .when(cDel > 0, (e) => e.child(div().flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.ansi1).child(`−${cDel}`)))
-                  .when(isCurrent, (e) =>
-                    e.child(div().flex_none().whitespace_nowrap().px(6).py(2).rounded(5).bg(t.raised).text_size(10.5).line_height("14px").text_color(t.dim).child(tr("Current", "当前"))),
-                  )
-                  .when(!isCurrent, (e) =>
-                    e.child(
-                      div().id(`ckpt-rb-${turn}`).flex_none().whitespace_nowrap().px(6).py(2).rounded(5).border_1().border_color(t.border).text_size(10.5).line_height("14px").text_color(t.muted)
-                        .hover((s) => s.bg(t.hover))
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click((_e, cx) => {
-                          this.confirmTurn = this.confirmTurn === turn ? null : turn;
-                          this.note = null;
-                          cx.notify();
-                        })
-                        .child(tr("Restore…", "恢复…")),
+                outNodes.push(
+                  h_flex().id(`ckpt-${turn}`).h(hasSecondary ? twoLineRowHeight : rowHeight).flex_none().px(8).gap(8).items_center().rounded(7).overflow_hidden().cursor_pointer()
+                    .tooltip(tip)
+                    .when(selected, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+                    .on_click((_e, cx) => this.pickCheckpoint(turn, cx))
+                    .child(
+                      showSessionTurn
+                        ? v_flex()
+                            .min_w(32)
+                            .flex_none()
+                            .items_start()
+                            .justify_center()
+                            .child(div().whitespace_nowrap().text_size(11).line_height("14px").text_color(t.accent ?? t.muted).child(`T${turn}`))
+                            .child(div().whitespace_nowrap().text_size(9.5).line_height("12px").text_color(t.dim).child(`#${disp.sessionTurn}`))
+                        : div().min_w(28).flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.accent ?? t.muted).child(`T${turn}`),
+                    )
+                    .child(
+                      hasSecondary
+                        ? v_flex()
+                            .flex_1()
+                            .min_w(0)
+                            .justify_center()
+                            .gap(1)
+                            .child(div().w_full().min_w(0).overflow_hidden().whitespace_nowrap().truncate().text_size(12).line_height("17px").text_color(t.foreground).child(disp.primary))
+                            .child(
+                              h_flex()
+                                .w_full()
+                                .min_w(0)
+                                .gap(4)
+                                .items_center()
+                                .when(isAiLabel, (e) =>
+                                  e.child(div().flex_none().whitespace_nowrap().px(3.5).py(0.5).rounded(3).bg(t.raised).text_size(9).line_height("12px").text_color(t.dim).child("AI")),
+                                )
+                                .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().truncate().text_size(10.5).line_height("14px").text_color(t.muted).child(disp.secondary)),
+                            )
+                        : div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().truncate().text_size(12.5).line_height("20px").child(disp.primary),
+                    )
+                    .when(isAiLabel && !hasSecondary && !isBisectSuspect && !isBisectSafe, (e) =>
+                      e.child(div().flex_none().whitespace_nowrap().px(4).py(0.5).rounded(4).bg(t.raised).text_size(9.5).text_color(t.dim).child("AI")),
+                    )
+                    .when(isBisectSuspect, (e) =>
+                      e.child(div().flex_none().whitespace_nowrap().px(5).py(1).rounded(4).bg(withAlpha(t.ansi1, "22") ?? t.raised).text_size(9.5).font_semibold().text_color(t.ansi1).child(tr("Suspect", "疑似引入"))),
+                    )
+                    .when(isBisectSafe, (e) =>
+                      e.child(div().flex_none().whitespace_nowrap().px(5).py(1).rounded(4).bg(withAlpha(t.ansi2, "22") ?? t.raised).text_size(9.5).font_semibold().text_color(t.ansi2).child(tr("Safe", "推荐回滚"))),
+                    )
+                    .when(cAdd > 0, (e) => e.child(div().flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.ansi2).child(`+${cAdd}`)))
+                    .when(cDel > 0, (e) => e.child(div().flex_none().whitespace_nowrap().text_size(11).line_height("18px").text_color(t.ansi1).child(`−${cDel}`)))
+                    .when(isCurrent, (e) =>
+                      e.child(div().flex_none().whitespace_nowrap().px(6).py(2).rounded(5).bg(t.raised).text_size(10.5).line_height("14px").text_color(t.dim).child(tr("Current", "当前"))),
+                    )
+                    .when(!isCurrent, (e) =>
+                      e.child(
+                        div().id(`ckpt-rb-${turn}`).flex_none().whitespace_nowrap().px(6).py(2).rounded(5).border_1().border_color(t.border).text_size(10.5).line_height("14px").text_color(t.muted)
+                          .hover((s) => s.bg(t.hover))
+                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                          .on_click((_e, cx) => {
+                            this.confirmTurn = this.confirmTurn === turn ? null : turn;
+                            this.note = null;
+                            cx.notify();
+                          })
+                          .child(tr("Restore…", "恢复…")),
+                      ),
                     ),
-                  );
+                );
+                return outNodes;
               }))
               .when(!this.checkpoints.length, (e) =>
-                e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? tr("Loading checkpoints…", "正在加载快照…") : tr("No checkpoints yet", "暂无轮次快照")))),
+                e.child(
+                  div()
+                    .p(8)
+                    .text_size(11.5)
+                    .line_height("17px")
+                    .whitespace_normal()
+                    .text_color(t.dim)
+                    .child(
+                      this.error
+                        || (this.loading
+                          ? tr("Loading checkpoints…", "正在加载快照…")
+                          : (this.hasLoadedOnce && !this.repoRoot
+                              ? formatNonGitWorkspaceNotice(this.workspaceCwd)
+                              : tr("No checkpoints yet", "暂无轮次快照"))),
+                    ),
+                ),
               ),
           )
           .child(Scrollbar.vertical("checkpoints-list").absolute().inset_0()),
@@ -1740,7 +1917,18 @@ export default class Checkpoints extends View {
           )
           .child(Scrollbar.vertical(diffListId).viewport_from_layout().absolute().inset_0())
           .when(!this.checkpoints.length && !this.loading && !this.error, (e) =>
-            e.child(div().absolute().top(6).px(12).text_color(t.dim).child(tr("Turn diffs appear after each agent turn completes", "每轮对话完成后将在此显示轮次 diff"))),
+            e.child(
+              div()
+                .absolute()
+                .top(6)
+                .px(12)
+                .text_color(t.dim)
+                .child(
+                  this.hasLoadedOnce && !this.repoRoot
+                    ? tr("Initialize a Git repository to view per-turn file diffs here", "初始化 Git 仓库后，每轮对话的文件改动 diff 将在此展示")
+                    : tr("Turn diffs appear after each agent turn completes", "每轮对话完成后将在此显示轮次 diff"),
+                ),
+            ),
           ),
       )
       .when(Boolean(this.composer), (e) => e.child(this.renderDockedComposer(this.composer, t)))

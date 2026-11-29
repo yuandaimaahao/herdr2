@@ -1780,7 +1780,7 @@ export default class Agents extends View {
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         this.selectAgent(k.address);
-        openOverlay({ mod: "menu", kind: "popup", width: k.acp ? 280 : 220, props: { tab: "agent", target: { terminal: k.address, pane } } });
+        openOverlay({ mod: "menu", kind: "popup", width: k.acp ? 340 : 220, props: { tab: "agent", target: { terminal: k.address, pane } } });
       })
       .on_click(() => {
         this.selectAgent(k.address);
@@ -2142,7 +2142,7 @@ export default class Agents extends View {
           .on_mouse_down("right", (_e, cx) => {
             cx.stop_propagation();
             this.selectAgent(a.address);
-            openOverlay({ mod: "menu", kind: "popup", width: a.acp ? 280 : 220, props: { tab: "agent", target: { terminal: a.address, pane: a.pane ?? null } } });
+            openOverlay({ mod: "menu", kind: "popup", width: a.acp ? 340 : 220, props: { tab: "agent", target: { terminal: a.address, pane: a.pane ?? null } } });
           })
           .on_click(() => {
             this.selectAgent(a.address);
@@ -2243,7 +2243,7 @@ export default class Agents extends View {
             .on_mouse_down("right", (_e, cx) => {
               cx.stop_propagation();
               this.selectAgent(a.address);
-              openOverlay({ mod: "menu", kind: "popup", width: a.acp ? 280 : 220, props: { tab: "agent", target: { terminal: a.address, pane: a.pane ?? null } } });
+              openOverlay({ mod: "menu", kind: "popup", width: a.acp ? 340 : 220, props: { tab: "agent", target: { terminal: a.address, pane: a.pane ?? null } } });
             })
             .when(canDrag, (dragEl) =>
               dragEl

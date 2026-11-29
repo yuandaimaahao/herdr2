@@ -11905,6 +11905,50 @@ impl AppWindow {
                 self.open_file_in_panel(raw_path, line, end_line, on, cwd, window, cx);
                 return;
             }
+            "files.open_external" => {
+                let raw_path = Self::arg(a, "path").unwrap_or_default();
+                if raw_path.trim().is_empty() {
+                    return self.fail("files.open_external: path is required");
+                }
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                match self.resolve_local_file_path(raw_path, on, cwd) {
+                    Ok(path) if path.exists() => {
+                        crate::links::open(&crate::links::Target::File(path));
+                    }
+                    Ok(path) => {
+                        return self.fail(format!("files.open_external: path not found: {}", path.display()));
+                    }
+                    Err(msg) => {
+                        return self.fail(format!("files.open_external: {msg}"));
+                    }
+                }
+                return;
+            }
+            "files.reveal" => {
+                let raw_path = Self::arg(a, "path").unwrap_or_default();
+                if raw_path.trim().is_empty() {
+                    return self.fail("files.reveal: path is required");
+                }
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                match self.resolve_local_file_path(raw_path, on, cwd) {
+                    Ok(path) if path.exists() => {
+                        crate::links::reveal(&path);
+                    }
+                    Ok(path) => {
+                        if let Some(parent) = path.parent().filter(|p| p.exists()) {
+                            crate::links::reveal(parent);
+                        } else {
+                            return self.fail(format!("files.reveal: path not found: {}", path.display()));
+                        }
+                    }
+                    Err(msg) => {
+                        return self.fail(format!("files.reveal: {msg}"));
+                    }
+                }
+                return;
+            }
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let Some(f) = self.folders.get(name) else { return self.fail(format!("no mod folder {name:?}")) };
@@ -12468,6 +12512,64 @@ impl AppWindow {
             let parent = parent_addr.unwrap_or_default();
             self.open_side_chat_window(address, &parent, window, cx);
         }
+    }
+
+    fn resolve_local_file_path(
+        &self,
+        raw_path: &str,
+        on: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<std::path::PathBuf, String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err("path is required".to_string());
+        }
+        let active_space = self.model.active_space();
+        let effective_on = on
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| active_space.and_then(|s| s.machine.clone()));
+        if effective_on.is_some() {
+            return Err("only local paths can be opened externally".to_string());
+        }
+        let base_cwd = cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.focused_pane
+                    .as_deref()
+                    .and_then(|pid| self.terms.get(pid))
+                    .and_then(|t| self.cwds.get(&t.address).cloned())
+            })
+            .or_else(|| active_space.map(|s| s.folder.clone()));
+
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            std::env::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| std::path::PathBuf::from(trimmed))
+        } else {
+            std::path::PathBuf::from(trimmed)
+        };
+        let joined = if expanded.is_absolute() {
+            expanded
+        } else if let Some(ref base) = base_cwd {
+            std::path::Path::new(base).join(expanded)
+        } else {
+            expanded
+        };
+        let mut normalized = std::path::PathBuf::new();
+        for comp in joined.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                other => normalized.push(other),
+            }
+        }
+        Ok(normalized)
     }
 
     fn open_file_in_panel(

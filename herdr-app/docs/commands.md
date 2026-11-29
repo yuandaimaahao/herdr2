@@ -631,6 +631,26 @@ Open a file in the Files panel (works for workspace and external paths), optiona
 | `on` | no |
 | `cwd` | no |
 
+## `files.open_external`
+
+Open a local file or folder with the operating system's default application.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `on` | no |
+| `cwd` | no |
+
+## `files.reveal`
+
+Reveal a local file or folder in the operating system's file manager (Explorer / Finder / default file manager).
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `on` | no |
+| `cwd` | no |
+
 ## `overlay.close`
 
 Close an overlay (default: the top dialog or popup).

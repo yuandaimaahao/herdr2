@@ -1265,6 +1265,9 @@ pub struct CheckpointListParams {
 #[derive(Serialize, JsonSchema)]
 pub struct CheckpointListResult {
     pub target: String,
+    /// Current working directory of the target agent or foreground CLI process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -25,7 +25,7 @@ use rquickjs::{
 };
 
 use crate::{
-    entities::{EntityHandle, InputEventName, OtpEventName, SliderEventName},
+    entities::{EditorEventName, EntityHandle, InputEventName, OtpEventName, SliderEventName},
     scope::{self, ScopePhase},
     spec::{Component, SpecId},
 };
@@ -643,7 +643,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                   name: String,
                   handler: Handler|
                   -> JsResult<bool> {
-                subscribe(&ctx, &subscribe_editor, handle, &name, handler, "editor")
+                subscribe_editor_event(&ctx, &subscribe_editor, handle, &name, handler)
             },
         ),
     )?;
@@ -662,9 +662,24 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
     globals.set(
         "__editor_element",
         Func::from(
-            move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<SpecId> {
+            move |ctx: Ctx<'_>,
+                  handle: EntityHandle,
+                  options_json: Option<String>|
+                  -> JsResult<SpecId> {
                 let store = alive(&ctx, &editor_element)?;
-                if store.entities().editor(handle).is_none() {
+                let annotations = match options_json {
+                    Some(json) => {
+                        let parsed: crate::entities::EditorElementOptions =
+                            serde_json::from_str(&json)
+                                .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))?;
+                        parsed.line_annotations
+                    }
+                    None => None,
+                };
+                if !store
+                    .entities()
+                    .set_editor_line_annotations(handle, annotations)
+                {
                     return Err(Exception::throw_type(
                         &ctx,
                         "this editor state has been released and can no longer be rendered",
@@ -1584,6 +1599,55 @@ fn subscribe(
             ctx,
             &format!("this {what} state has been released"),
         ));
+    }
+    Ok(true)
+}
+
+fn subscribe_editor_event(
+    ctx: &Ctx<'_>,
+    runtime: &Weak<ShellRuntime>,
+    handle: EntityHandle,
+    name: &str,
+    handler: Handler,
+) -> JsResult<bool> {
+    let event = EditorEventName::from_name(name).ok_or_else(|| {
+        Exception::throw_type(
+            ctx,
+            &format!(
+                "unknown editor event `{name}`; expected one of: {}",
+                EditorEventName::NAMES.join(", ")
+            ),
+        )
+    })?;
+
+    let saved = handler.0;
+    let dispatch = runtime.clone();
+    let store = alive(ctx, runtime)?;
+    let owner = InputCallbackOwner {
+        policy: scope::policy(),
+        application: scope::current_application_generation(),
+        view: scope::current_view().map(|view| view.downgrade()),
+    };
+
+    let subscribed = scope::with_current(|window, cx| {
+        store
+            .entities()
+            .subscribe_editor(handle, event, window, cx, move |emitted, window, cx| {
+                let Some(runtime) = dispatch.upgrade() else {
+                    return;
+                };
+                runtime.dispatch_input_event(&saved, &owner, emitted, window, cx);
+            })
+    })
+    .ok_or_else(|| {
+        Exception::throw_type(
+            ctx,
+            "on(...) needs a live host call; subscribe from init() or an event handler",
+        )
+    })?;
+
+    if !subscribed {
+        return Err(Exception::throw_type(ctx, "this editor state has been released"));
     }
     Ok(true)
 }

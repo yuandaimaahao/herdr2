@@ -935,7 +935,7 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => {
           cx.stop_propagation();
           const hasAcp = panes().some(p => p.tab === c.id && p.acp);
-          openOverlay({ mod: "menu", kind: "popup", width: hasAcp ? 280 : 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
+          openOverlay({ mod: "menu", kind: "popup", width: hasAcp ? 340 : 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
         });
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();

@@ -92,6 +92,7 @@ enum Record {
         // HERDR: presentation overrides stay with the retained script editor.
         font_family: Option<String>,
         font_size: Option<f32>,
+        line_annotations: Option<EditorLineAnnotationsSpec>,
         application: Option<Rc<ApplicationGeneration>>,
         subscriptions: Vec<Subscription>,
     },
@@ -195,6 +196,21 @@ pub(crate) struct EditorColors {
     pub caret: Option<String>,
     pub border: Option<String>,
     pub invisible: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct EditorLineAnnotationsSpec {
+    pub enabled: bool,
+    pub commented_ranges: Vec<(usize, usize)>,
+    pub active_range: Option<(usize, usize)>,
+    pub accent: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct EditorElementOptions {
+    pub line_annotations: Option<EditorLineAnnotationsSpec>,
 }
 
 // HERDR: script editor construction options, decoded before retaining any state.
@@ -507,6 +523,7 @@ impl EntityStore {
             state,
             font_family: options.font_family,
             font_size: options.font_size,
+            line_annotations: None,
             application,
             subscriptions: Vec::new(),
         })
@@ -516,6 +533,34 @@ impl EntityStore {
     pub fn editor(&self, handle: EntityHandle) -> Option<Entity<EditorState>> {
         match self.record(handle) {
             Some(Record::Editor { state, .. }) => Some(state.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_editor_line_annotations(
+        &mut self,
+        handle: EntityHandle,
+        spec: Option<EditorLineAnnotationsSpec>,
+    ) -> bool {
+        match self.record_mut(handle) {
+            Some(Record::Editor {
+                line_annotations, ..
+            }) => {
+                *line_annotations = spec;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn editor_line_annotations(
+        &self,
+        handle: EntityHandle,
+    ) -> Option<EditorLineAnnotationsSpec> {
+        match self.record(handle) {
+            Some(Record::Editor {
+                line_annotations, ..
+            }) => line_annotations.clone(),
             _ => None,
         }
     }
@@ -875,6 +920,34 @@ impl EntityStore {
                 | Record::Textarea { subscriptions, .. }
                 | Record::Editor { subscriptions, .. },
             ) => {
+                subscriptions.push(subscription);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn subscribe_editor(
+        &mut self,
+        handle: EntityHandle,
+        event: EditorEventName,
+        window: &mut Window,
+        cx: &mut App,
+        handler: impl Fn(&InputEvent, &mut Window, &mut App) + 'static,
+    ) -> bool {
+        let subscription = match self.record(handle) {
+            Some(Record::Editor { state, .. }) => {
+                let state = state.clone();
+                window.subscribe(&state, cx, move |_, emitted: &InputEvent, window, cx| {
+                    if event.matches(emitted) {
+                        handler(emitted, window, cx);
+                    }
+                })
+            }
+            _ => return false,
+        };
+        match self.record_mut(handle) {
+            Some(Record::Editor { subscriptions, .. }) => {
                 subscriptions.push(subscription);
                 true
             }
@@ -1358,6 +1431,37 @@ impl InputEventName {
                 | (Self::Blur, InputEvent::Blur)
                 | (Self::PasteOther, InputEvent::PasteWithoutText)
         )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditorEventName {
+    Input(InputEventName),
+    GutterClick,
+}
+
+impl EditorEventName {
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name == "gutter_click" {
+            return Some(Self::GutterClick);
+        }
+        InputEventName::from_name(name).map(Self::Input)
+    }
+
+    pub const NAMES: &'static [&'static str] = &[
+        "change",
+        "submit",
+        "focus",
+        "blur",
+        "paste_other",
+        "gutter_click",
+    ];
+
+    fn matches(self, event: &InputEvent) -> bool {
+        match self {
+            Self::Input(inner) => inner.matches(event),
+            Self::GutterClick => matches!(event, InputEvent::GutterClick { .. }),
+        }
     }
 }
 

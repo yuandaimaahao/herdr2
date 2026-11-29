@@ -51,6 +51,7 @@ pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
 const FOLD_ICON_WIDTH: Pixels = px(14.);
 const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
+const LINE_ANNOTATION_GUTTER_WIDTH: Pixels = px(18.);
 const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const MIN_LINE_NUMBER_DIGITS: usize = 3;
 const MAX_LINE_NUMBER_DIGITS: usize = 7;
@@ -435,6 +436,23 @@ struct FoldIconLayout {
     line_number_hitbox: Hitbox,
     /// List of (display_row, is_folded, icon_element) pairs for each fold candidate
     icons: Vec<(usize, bool, gpui::AnyElement)>,
+}
+
+struct AnnotationGutterRow {
+    buffer_line: usize,
+    y_top: Pixels,
+    y_bottom: Pixels,
+    hit_element: gpui::AnyElement,
+}
+
+#[derive(Default)]
+struct AnnotationGutterLayout {
+    enabled: bool,
+    accent: Hsla,
+    plus_accent: Option<ShapedLine>,
+    plus_muted: Option<ShapedLine>,
+    dot_accent: Option<ShapedLine>,
+    rows: Vec<AnnotationGutterRow>,
 }
 
 pub(super) struct TextElement<M: InputModeKind> {
@@ -1121,6 +1139,10 @@ impl<M: InputModeKind> TextElement<M> {
             px(0.)
         };
 
+        if state.extras.line_annotations().is_some() {
+            line_number_width += LINE_ANNOTATION_GUTTER_WIDTH;
+        }
+
         if state.mode.is_folding() {
             // Add extra space for fold icons
             line_number_width += FOLD_ICON_HITBOX_WIDTH
@@ -1451,6 +1473,166 @@ impl<M: InputModeKind> TextElement<M> {
             }
 
             icon.paint(window, cx);
+        }
+    }
+
+    fn layout_annotation_gutter(
+        &self,
+        original_x: Pixels,
+        input_bounds: &Bounds<Pixels>,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+        font: gpui::Font,
+        text_size: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnnotationGutterLayout {
+        let (accent, muted_color, gutter_left, hit_width, specs) = {
+            let state = self.state.read(cx);
+            let Some(ann) = state.extras.line_annotations() else {
+                return AnnotationGutterLayout::default();
+            };
+            let accent = ann.accent.unwrap_or(state.editor_style.caret);
+            let muted = state.editor_style.muted_foreground;
+            let gutter_left = original_x - state.editor_paddings.left;
+            let fold_reserve = if state.mode.is_folding() {
+                FOLD_ICON_HITBOX_WIDTH
+            } else {
+                px(0.)
+            };
+            let hit_width =
+                (state.editor_paddings.left + last_layout.line_number_width - fold_reserve)
+                    .max(px(0.));
+
+            let mut specs = Vec::with_capacity(last_layout.visible_buffer_lines.len());
+            let mut offset_y = last_layout.visible_top;
+            for (line, &buffer_line) in last_layout
+                .lines
+                .iter()
+                .zip(last_layout.visible_buffer_lines.iter())
+            {
+                let row_height = line.wrapped_lines.len() as f32 * last_layout.line_height;
+                let raw_top = bounds.origin.y + offset_y;
+                let raw_bottom = raw_top + row_height;
+                let y_top = raw_top.max(input_bounds.top());
+                let y_bottom = raw_bottom.min(input_bounds.bottom());
+                if y_bottom > y_top && hit_width > px(0.) {
+                    specs.push((buffer_line, y_top, y_bottom));
+                }
+                offset_y += row_height;
+            }
+            (accent, muted, gutter_left, hit_width, specs)
+        };
+
+        let marker_size = text_size * 0.9;
+        let shape_glyph = |glyph: &'static str, color: Hsla, window: &mut Window| {
+            let s = SharedString::new_static(glyph);
+            window.text_system().shape_line(
+                s.clone(),
+                marker_size,
+                &[TextRun {
+                    len: s.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+        };
+        let plus_accent = Some(shape_glyph("+", accent, window));
+        let plus_muted = Some(shape_glyph("+", muted_color, window));
+        let dot_accent = Some(shape_glyph("●", accent, window));
+
+        let mut rows = Vec::with_capacity(specs.len());
+        for (buffer_line, y_top, y_bottom) in specs {
+            let mut hit_element = gpui::div()
+                .id(("line-annot", buffer_line))
+                .size_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, {
+                    let state = self.state.clone();
+                    let line_1based = buffer_line + 1;
+                    move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        let shift = event.modifiers.shift;
+                        state.update(cx, |_, cx| {
+                            cx.emit(super::InputEvent::GutterClick {
+                                line: line_1based,
+                                shift,
+                            });
+                        });
+                    }
+                })
+                .into_any_element();
+            hit_element.prepaint_as_root(
+                point(gutter_left, y_top),
+                size(hit_width, y_bottom - y_top).into(),
+                window,
+                cx,
+            );
+            rows.push(AnnotationGutterRow {
+                buffer_line,
+                y_top,
+                y_bottom,
+                hit_element,
+            });
+        }
+
+        AnnotationGutterLayout {
+            enabled: true,
+            accent,
+            plus_accent,
+            plus_muted,
+            dot_accent,
+            rows,
+        }
+    }
+
+    fn paint_annotation_gutter(
+        &mut self,
+        layout: &mut AnnotationGutterLayout,
+        hover_zone: Bounds<Pixels>,
+        hovered_row: Option<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !layout.enabled {
+            return;
+        }
+        self.state.read(cx).hovered_annotation_line.set(hovered_row);
+        if !layout.rows.is_empty() {
+            let spans: Vec<(usize, Pixels, Pixels)> = layout
+                .rows
+                .iter()
+                .map(|r| (r.buffer_line, r.y_top, r.y_bottom))
+                .collect();
+            let entity_id = self.state.entity_id();
+            let state = self.state.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let next_hovered = if hover_zone.contains(&event.position) {
+                    spans
+                        .iter()
+                        .find(|&&(_, top, bottom)| {
+                            event.position.y >= top && event.position.y < bottom
+                        })
+                        .map(|&(line, _, _)| line)
+                } else {
+                    None
+                };
+                if state.read(cx).hovered_annotation_line.get() != next_hovered {
+                    state.read(cx).hovered_annotation_line.set(next_hovered);
+                    cx.notify(entity_id);
+                }
+            });
+        }
+        for row in layout.rows.iter_mut() {
+            row.hit_element.paint(window, cx);
         }
     }
 
@@ -2305,6 +2487,7 @@ pub(super) struct PrepaintState {
     bounds: Bounds<Pixels>,
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
+    annotation_gutter_layout: AnnotationGutterLayout,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -2904,6 +3087,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
         );
 
         let state = self.state.read(cx);
+        let line_annotations_ref = state.extras.line_annotations();
+        let annotation_accent = line_annotations_ref
+            .and_then(|ann| ann.accent)
+            .unwrap_or(state.editor_style.caret);
         let line_numbers = if state.mode.line_number() {
             let mut line_numbers = Vec::with_capacity(last_layout.visible_buffer_lines.len());
             let other_line_runs = vec![TextRun {
@@ -2922,6 +3109,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 underline: None,
                 strikethrough: None,
             }];
+            let annotated_line_runs = vec![TextRun {
+                len: line_number_len,
+                font: style.font(),
+                color: annotation_accent,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }];
 
             // build line numbers
             for (line, &buffer_line) in last_layout
@@ -2929,14 +3124,20 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
             {
+                let line_1based = buffer_line + 1;
                 let line_no: SharedString = format!(
                     "{:>width$}",
-                    displayed_line_number(buffer_line + 1),
+                    displayed_line_number(line_1based),
                     width = line_number_len
                 )
                 .into();
 
-                let runs = if current_row == Some(buffer_line) {
+                let is_annotated = line_annotations_ref.is_some_and(|ann| {
+                    ann.is_in_active_range(line_1based) || ann.is_commented(line_1based)
+                });
+                let runs = if is_annotated {
+                    &annotated_line_runs
+                } else if current_row == Some(buffer_line) {
                     &current_line_runs
                 } else {
                     &other_line_runs
@@ -2972,6 +3173,16 @@ impl<M: InputModeKind> Element for TextElement<M> {
             )));
         let fold_icon_layout =
             self.layout_fold_icons(original_x, &bounds, &last_layout, window, cx);
+        let annotation_gutter_layout = self.layout_annotation_gutter(
+            original_x,
+            &input_bounds,
+            &bounds,
+            &last_layout,
+            style.font(),
+            text_size,
+            window,
+            cx,
+        );
         let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
 
         let token_elements = self.prepaint_tokens(&last_layout, bounds, token_elements, window, cx);
@@ -2994,6 +3205,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             range_decoration_frames,
             indent_guides_path,
             fold_icon_layout,
+            annotation_gutter_layout,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -3010,7 +3222,15 @@ impl<M: InputModeKind> Element for TextElement<M> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, selected_range, editor_style, editor_paddings) = {
+        let (
+            focus_handle,
+            show_cursor,
+            disabled,
+            selected_range,
+            editor_style,
+            editor_paddings,
+            line_annotations,
+        ) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -3019,6 +3239,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 *state.active_selection(),
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.extras.line_annotations().cloned(),
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -3045,7 +3266,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             editor_style.background
         };
 
-        // Paint active line
+        // Paint active / annotated line backgrounds
         let mut offset_y = px(0.);
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
             offset_y += invisible_top_padding;
@@ -3055,17 +3276,31 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
             {
+                let line_1based = buffer_line + 1;
                 let is_active = prepaint.current_row == Some(buffer_line);
                 let p = point(input_bounds.origin.x, origin.y + offset_y);
                 let height = line_height * lines.len() as f32;
-                // Paint the current line background
-                if is_active {
-                    if let Some(bg_color) = active_line_color {
-                        window.paint_quad(fill(
-                            Bounds::new(p, size(bounds.size.width, height)),
-                            bg_color,
-                        ));
+                let row_bg = if let Some(ann) = line_annotations.as_ref() {
+                    let accent = prepaint.annotation_gutter_layout.accent;
+                    if ann.is_in_active_range(line_1based) {
+                        Some(accent.opacity(0.15))
+                    } else if ann.is_commented(line_1based) {
+                        Some(accent.opacity(0.07))
+                    } else if is_active {
+                        active_line_color
+                    } else {
+                        None
                     }
+                } else if is_active {
+                    active_line_color
+                } else {
+                    None
+                };
+                if let Some(bg_color) = row_bg {
+                    window.paint_quad(fill(
+                        Bounds::new(p, size(bounds.size.width, height)),
+                        bg_color,
+                    ));
                 }
                 offset_y += height;
             }
@@ -3237,8 +3472,34 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }
         }
 
-        // Paint line numbers
+        // Paint line numbers & line-annotation gutter
         let mut offset_y = px(0.);
+        let gutter_bounds = editor_gutter_bounds(
+            input_bounds,
+            prepaint.last_layout.line_number_width,
+            prepaint.ghost_lines_height,
+            editor_paddings,
+        );
+        let hover_zone = Bounds::new(
+            point(gutter_bounds.origin.x, input_bounds.top()),
+            size(
+                gutter_bounds.size.width + input_bounds.size.width,
+                input_bounds.size.height,
+            ),
+        );
+        let mouse_pos = window.mouse_position();
+        let hovered_annotation_row = if prepaint.annotation_gutter_layout.enabled
+            && hover_zone.contains(&mouse_pos)
+        {
+            prepaint
+                .annotation_gutter_layout
+                .rows
+                .iter()
+                .find(|r| mouse_pos.y >= r.y_top && mouse_pos.y < r.y_bottom)
+                .map(|r| r.buffer_line)
+        } else {
+            None
+        };
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
             offset_y += invisible_top_padding;
 
@@ -3249,33 +3510,79 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let gutter_bg = editor_style
                 .editor_gutter_background
                 .unwrap_or(editor_background);
-            let gutter_bounds = editor_gutter_bounds(
-                input_bounds,
-                prepaint.last_layout.line_number_width,
-                prepaint.ghost_lines_height,
-                editor_paddings,
-            );
             window.paint_quad(fill(gutter_bounds, gutter_bg));
+
+            let annot_offset_x = if prepaint.annotation_gutter_layout.enabled {
+                LINE_ANNOTATION_GUTTER_WIDTH
+            } else {
+                px(0.)
+            };
+            let annot_accent = prepaint.annotation_gutter_layout.accent;
 
             // Each item is the normal lines.
             for (lines, &buffer_line) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
             {
-                let p = point(input_bounds.origin.x, origin.y + offset_y);
+                let line_1based = buffer_line + 1;
+                let p = point(input_bounds.origin.x + annot_offset_x, origin.y + offset_y);
                 let is_active = prepaint.current_row == Some(buffer_line);
+                let is_hovered = hovered_annotation_row == Some(buffer_line);
+                let in_active_range = line_annotations
+                    .as_ref()
+                    .is_some_and(|ann| ann.is_in_active_range(line_1based));
+                let has_comment = line_annotations
+                    .as_ref()
+                    .is_some_and(|ann| ann.is_commented(line_1based));
 
                 let height = line_height * lines.len() as f32;
-                // paint active line number background
-                if is_active {
-                    if let Some(bg_color) = active_line_color {
+                let gutter_row_bg = if in_active_range {
+                    Some(annot_accent.opacity(0.18))
+                } else if has_comment {
+                    Some(annot_accent.opacity(0.09))
+                } else if is_hovered && prepaint.annotation_gutter_layout.enabled {
+                    Some(editor_style.foreground.opacity(0.06))
+                } else if is_active {
+                    active_line_color
+                } else {
+                    None
+                };
+                if let Some(bg_color) = gutter_row_bg {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(gutter_bounds.origin.x, p.y),
+                            size(gutter_bounds.size.width, height),
+                        ),
+                        bg_color,
+                    ));
+                }
+
+                if prepaint.annotation_gutter_layout.enabled {
+                    if in_active_range || has_comment {
                         window.paint_quad(fill(
                             Bounds::new(
                                 point(gutter_bounds.origin.x, p.y),
-                                size(gutter_bounds.size.width, height),
+                                size(px(3.), height),
                             ),
-                            bg_color,
+                            if in_active_range {
+                                annot_accent
+                            } else {
+                                annot_accent.opacity(0.85)
+                            },
                         ));
+                    }
+                    let marker = if has_comment {
+                        prepaint.annotation_gutter_layout.dot_accent.as_ref()
+                    } else if in_active_range || is_hovered {
+                        prepaint.annotation_gutter_layout.plus_accent.as_ref()
+                    } else if is_active {
+                        prepaint.annotation_gutter_layout.plus_muted.as_ref()
+                    } else {
+                        None
+                    };
+                    if let Some(glyph) = marker {
+                        let marker_p = point(gutter_bounds.origin.x + px(5.), p.y);
+                        _ = glyph.paint(marker_p, line_height, TextAlign::Left, None, window, cx);
                     }
                 }
 
@@ -3295,6 +3602,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
         self.paint_fold_icons(
             &mut prepaint.fold_icon_layout,
             prepaint.current_row,
+            window,
+            cx,
+        );
+        self.paint_annotation_gutter(
+            &mut prepaint.annotation_gutter_layout,
+            hover_zone,
+            hovered_annotation_row,
             window,
             cx,
         );

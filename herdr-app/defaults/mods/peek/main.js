@@ -160,6 +160,27 @@ function linkifyFilePaths(text) {
   return out;
 }
 
+function resolveLinkPaths(filePath, cwd) {
+  const raw = String(filePath ?? "").trim();
+  const base = String(cwd ?? "").trim();
+  const isAbs = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\") || raw.startsWith("~/");
+  if (isAbs) {
+    let relativePath = "";
+    if (base) {
+      const normBase = base.replace(/\\/g, "/").replace(/\/+$/, "");
+      const normRaw = raw.replace(/\\/g, "/");
+      if (normRaw.startsWith(`${normBase}/`)) {
+        relativePath = normRaw.slice(normBase.length + 1);
+      }
+    }
+    return { absolutePath: raw, relativePath };
+  }
+  const cleanRel = raw.replace(/^\.[\\/]+/, "").replace(/^[/\\]+/, "");
+  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+  const absolutePath = base ? `${base.replace(/[/\\]+$/, "")}${sep}${cleanRel}` : "";
+  return { absolutePath, relativePath: cleanRel || raw };
+}
+
 function parseClickableFileLink(rawUrl) {
   const url = String(rawUrl ?? "").trim();
   if (!url || /^https?:\/\//i.test(url) || /^mailto:/i.test(url)) return null;
@@ -2411,15 +2432,37 @@ export default class Peek extends View {
   handleMarkdownLinkClick(url, ev, cx) {
     const fileTarget = parseClickableFileLink(url);
     if (fileTarget) {
+      const addr = this.activeTerminal();
+      const on = typeof addr === "string" && addr.includes("/") ? addr.split("/")[0] : null;
+      const cwd = this.term()?.cwd || spaces().find((s) => s.active)?.folder || null;
+      if (ev?.button === "right") {
+        const { absolutePath, relativePath } = resolveLinkPaths(fileTarget.path, cwd);
+        openOverlay({
+          mod: "menu",
+          kind: "popup",
+          width: 240,
+          props: {
+            tab: "file",
+            target: {
+              path: fileTarget.path,
+              line: fileTarget.line,
+              endLine: fileTarget.endLine,
+              absolutePath,
+              relativePath,
+              on,
+              cwd,
+              fromLink: true,
+            },
+          },
+        });
+        return;
+      }
       const isMac = typeof appWindow === "function" && appWindow()?.platform === "macos";
       const ctrlClick = isMac
         ? (Boolean(ev?.meta) && !ev?.ctrl)
         : (Boolean(ev?.ctrl) && !ev?.meta);
       const isLeft = !ev?.button || ev.button === "left";
       if (!ctrlClick || !isLeft || ev?.alt || ev?.shift) return;
-      const addr = this.activeTerminal();
-      const on = typeof addr === "string" && addr.includes("/") ? addr.split("/")[0] : null;
-      const cwd = this.term()?.cwd || spaces().find((s) => s.active)?.folder || null;
       const args = { path: fileTarget.path };
       if (fileTarget.line) args.line = fileTarget.line;
       if (fileTarget.endLine) args.end_line = fileTarget.endLine;
@@ -2429,7 +2472,10 @@ export default class Peek extends View {
       return;
     }
     if (/^https?:\/\//i.test(String(url ?? ""))) {
-      try { cx.open_url(url); } catch {}
+      const isLeft = !ev?.button || ev.button === "left";
+      if (isLeft) {
+        try { cx.open_url(url); } catch {}
+      }
     }
   }
 
@@ -7481,9 +7527,9 @@ export default class Peek extends View {
         if (!this.inputFocused && !this.configFilterFocused && !this.inboxEditFocused && !this.questionCustomFocused) this.handle?.focus?.();
       })
       .when(isTab && Boolean(myPane), (el) =>
-        el.on_mouse_down("right", (_e, cx) => {
+        el.on_mouse_up("right", (_e, cx) => {
           cx.stop_propagation();
-          openOverlay({ mod: "menu", kind: "popup", width: 280, props: { tab: "pane", target: { pane: myPane, terminal } } });
+          openOverlay({ mod: "menu", kind: "popup", width: 340, props: { tab: "pane", target: { pane: myPane, terminal } } });
         }),
       )
       .on_key_down((e, cx) => {

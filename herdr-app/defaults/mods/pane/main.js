@@ -1090,7 +1090,7 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "menu", kind: "popup", width: isAcp ? 280 : 220, props: { tab: "pane", target: { pane, terminal: p.terminal } } });
+        openOverlay({ mod: "menu", kind: "popup", width: isAcp ? 340 : 220, props: { tab: "pane", target: { pane, terminal: p.terminal } } });
       })
       .on_click(() => run("pane.focus", { pane }))
       .child(topRow)

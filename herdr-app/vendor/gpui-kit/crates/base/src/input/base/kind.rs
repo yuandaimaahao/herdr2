@@ -112,6 +112,11 @@ pub trait InputExtras: Default + 'static {
         None
     }
 
+    /// Gutter line-annotation markers and line highlights for a code editor.
+    fn line_annotations(&self) -> Option<&EditorLineAnnotations> {
+        None
+    }
+
     /// The inline completion to paint as ghost text.
     fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
         None
@@ -349,6 +354,31 @@ impl InputModeKind for TextareaMode {
 // `EditorMode`'s implementation lives with the editor code, next to the
 // language features it dispatches to.
 
+/// Gutter line-annotation markers and line highlights for a code editor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorLineAnnotations {
+    pub enabled: bool,
+    /// 1-based inclusive `(start_line, end_line)` ranges with saved notes.
+    pub commented_ranges: Vec<(usize, usize)>,
+    /// 1-based inclusive `(start_line, end_line)` range currently open in composer.
+    pub active_range: Option<(usize, usize)>,
+    /// Accent color for gutter markers and line highlights.
+    pub accent: Option<gpui::Hsla>,
+}
+
+impl EditorLineAnnotations {
+    pub fn is_in_active_range(&self, line_1based: usize) -> bool {
+        self.active_range
+            .is_some_and(|(s, e)| line_1based >= s && line_1based <= e)
+    }
+
+    pub fn is_commented(&self, line_1based: usize) -> bool {
+        self.commented_ranges
+            .iter()
+            .any(|&(s, e)| line_1based >= s && line_1based <= e)
+    }
+}
+
 /// What a code editor adds on top of multi-line text: language features.
 pub struct EditorExtras {
     pub(crate) lsp: Lsp,
@@ -359,6 +389,7 @@ pub struct EditorExtras {
     pub(crate) hover_popover: Option<HoverPopoverState>,
     pub(crate) hover_definition: HoverDefinition,
     pub(crate) context_menu_task: Task<anyhow::Result<()>>,
+    pub(crate) line_annotations: EditorLineAnnotations,
 }
 
 impl Default for EditorExtras {
@@ -372,6 +403,7 @@ impl Default for EditorExtras {
             hover_popover: None,
             hover_definition: HoverDefinition::default(),
             context_menu_task: Task::ready(Ok(())),
+            line_annotations: EditorLineAnnotations::default(),
         }
     }
 }
