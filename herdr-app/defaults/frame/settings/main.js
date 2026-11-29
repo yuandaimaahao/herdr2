@@ -5297,7 +5297,6 @@ export default class Settings extends View {
         .flex_wrap()
         .child(div().h(20).flex_none().flex().items_center().text_size(11).text_color(t.dim).child(this.tr("Best for:", "擅长任务：")))
         .child(this.droveStrengthPicker(t, `${roleId}-c${idx}`, roleId, idx, strengths, setStrengths, cx))
-        .child(this.droveCandidateNotePicker(t, `${roleId}-c${idx}`, roleId, idx, candNote, setCandNote, cx))
         .children(
           strengths.map((tag, si) =>
             h_flex()
@@ -5323,7 +5322,8 @@ export default class Settings extends View {
                   .child("×"),
               ),
           ),
-        );
+        )
+        .child(this.droveCandidateNotePicker(t, `${roleId}-c${idx}`, roleId, idx, candNote, setCandNote, cx));
 
       return v_flex()
         .id(`st-dr-cand-wrap-${roleId}-${idx}`)

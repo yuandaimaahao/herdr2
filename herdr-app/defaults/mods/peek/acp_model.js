@@ -1582,11 +1582,46 @@ function normalizeThinkingOptionName(rawName, id) {
   return clean;
 }
 
+function isFastOption(opt) {
+  const id = String(opt?.id ?? "").toLowerCase();
+  const cat = String(opt?.category ?? "").toLowerCase();
+  return id === "fast-mode" || id === "fast" || cat === "speed" || (opt?.kind === "boolean" && cat === "model_config");
+}
+
+function isFastValueEnabled(val) {
+  if (val === true) return true;
+  const lower = String(val ?? "").trim().toLowerCase();
+  return lower === "true" || lower === "on" || lower === "1" || lower === "yes" || lower === "fast";
+}
+
+function isUnsupportedFastOption(raw, kind, currentValue, choices) {
+  if (!isFastOption({ id: raw?.id, category: raw?.category, kind })) return false;
+  if (raw?.disabled === true || raw?.supported === false || raw?.available === false) return true;
+  if (isFastValueEnabled(currentValue)) return false;
+  const desc = String(raw?.description ?? "").trim();
+  if (
+    desc &&
+    /\b(not available|not supported|unsupported|currently unavailable|disabled by|not enabled|requires extra usage)\b/i.test(
+      desc,
+    )
+  ) {
+    return true;
+  }
+  if (kind !== "boolean" && Array.isArray(choices) && choices.length > 0) {
+    const hasEnableChoice = choices.some((c) => {
+      const v = String(c?.value ?? "").trim().toLowerCase();
+      return v.length > 0 && !["false", "off", "0", "no", "disabled", "none"].includes(v);
+    });
+    if (!hasEnableChoice) return true;
+  }
+  return false;
+}
+
 const CAPABILITY_ORDER = [
   (o) => o.category === "model" || o.id === "model",
   (o) => o.id === "context" || o.id === "context_window",
   isThinkingOption,
-  (o) => o.id === "fast-mode" || o.id === "fast" || (o.kind === "boolean" && o.category === "model_config"),
+  isFastOption,
   isModeOption,
 ];
 
@@ -1699,6 +1734,7 @@ export function normalizeConfigOptions(rawOptions, record) {
         group: c?.group ? String(c.group) : null,
       }))
       .filter((c) => c.value.length > 0);
+    if (isUnsupportedFastOption(raw, kind, currentValue, rawChoices)) return;
     const isMode = isModeOption({ category, id });
     const isThinking = isThinkingOption({ category, id });
     const isClaudeMode = isMode && isClaudeAgentRecord(record, rawChoices);

@@ -421,6 +421,62 @@ describe("normalizeConfigOptions & filterConfigChoices", () => {
       expect(altMode.choices.some((c) => c.value === "bypassPermissions" && c.name === "dangerously-skip-permissions")).toBe(true);
     }
   });
+
+  test("hides unsupported or unavailable fast mode options while keeping supported ones", () => {
+    const unavailableForModel = normalizeConfigOptions(
+      [
+        { id: "model", name: "Model", category: "model", kind: "select", current_value: "claude-sonnet-4-6", options: [{ value: "claude-sonnet-4-6", name: "Sonnet 4.6" }] },
+        { id: "thought_level", name: "Effort", category: "thought_level", kind: "select", current_value: "high", options: [{ value: "high", name: "High" }] },
+        {
+          id: "fast",
+          name: "Fast mode",
+          category: "speed",
+          kind: "boolean",
+          current_value: false,
+          description: "Faster responses on supported models — not available for the selected model",
+        },
+        { id: "mode", name: "Mode", category: "mode", kind: "select", current_value: "bypassPermissions", options: [{ value: "bypassPermissions", name: "Bypass" }] },
+      ],
+      { agent: "claude" },
+    );
+    expect(unavailableForModel.map((o) => o.id)).toEqual(["model", "thought_level", "mode"]);
+
+    const unavailableForProvider = normalizeConfigOptions(
+      [
+        {
+          id: "fast",
+          name: "Fast mode",
+          category: "speed",
+          kind: "boolean",
+          current_value: false,
+          description: "Faster responses on supported models — not available on this API provider",
+        },
+      ],
+      { agent: "claude" },
+    );
+    expect(unavailableForProvider.some((o) => o.id === "fast")).toBe(false);
+
+    const disabledFlag = normalizeConfigOptions(
+      [{ id: "fast-mode", name: "Fast Mode", kind: "boolean", current_value: false, supported: false }],
+      { agent: "claude" },
+    );
+    expect(disabledFlag.some((o) => o.id === "fast-mode")).toBe(false);
+
+    const supportedFast = normalizeConfigOptions(
+      [
+        {
+          id: "fast",
+          name: "Fast mode",
+          category: "speed",
+          kind: "boolean",
+          current_value: false,
+          description: "Faster responses on supported models",
+        },
+      ],
+      { agent: "claude" },
+    );
+    expect(supportedFast.some((o) => o.id === "fast" && o.iconKind === "fast")).toBe(true);
+  });
 });
 
 describe("PTY structured formatting & snapshot fallback", () => {
