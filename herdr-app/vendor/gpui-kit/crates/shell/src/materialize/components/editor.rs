@@ -41,6 +41,20 @@ pub(in crate::materialize) fn editor(
             accent: spec
                 .accent
                 .and_then(|hex| crate::value::Bridged::Str(hex).as_color().ok()),
+            inline_comments: spec
+                .inline_comments
+                .into_iter()
+                .map(|c| gpui_base::input::EditorInlineComment {
+                    id: c.id,
+                    line: c.line,
+                    header: c.header,
+                    hint: c.hint,
+                    body: c.body,
+                    editing: c.editing,
+                    outdated: c.outdated,
+                    outdated_label: c.outdated_label,
+                })
+                .collect(),
         },
         _ => gpui_base::input::EditorLineAnnotations::default(),
     };

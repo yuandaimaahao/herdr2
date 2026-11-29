@@ -3933,6 +3933,9 @@ impl ShellRuntime {
                     payload.set("line", *line)?;
                     payload.set("shift", *shift)?;
                 }
+                InputEvent::AnnotationClick { id } => {
+                    payload.set("id", id.as_str())?;
+                }
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur | InputEvent::PasteWithoutText => {}
             }
             handler.call::<_, ()>((

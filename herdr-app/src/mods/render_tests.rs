@@ -7069,7 +7069,7 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
         "files shared review bar must render: {files_tree}"
     );
 
-    // 4) Files mod unified Editor + Line-Comment mode: syntax editor + gutter annotations + saved comments strip + docked composer + real GPUI draw().
+    // 4) Files mod unified Editor + inline line-comment cards: syntax editor + gutter annotations + inline view-zones + docked composer + real GPUI draw().
     let files_review_setup = r#"
         this.repoRoot = this.root;
         this.file = 'src/main.rs';
@@ -7096,13 +7096,9 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
     );
     assert!(
         !files_review_tree.contains("files-edit-mode")
-            && !files_review_tree.contains("files-add-comment"),
-        "separate Edit / Note mode pills must be merged into unified editor: {files_review_tree}"
-    );
-    assert!(
-        files_review_tree.contains("files-code-comments")
-            && files_review_tree.contains("Extract helper"),
-        "expected saved file comments strip in unified code editor: {files_review_tree}"
+            && !files_review_tree.contains("files-add-comment")
+            && !files_review_tree.contains("files-code-comments"),
+        "separate Edit/Note pills and bottom strip must be replaced by inline editor annotations: {files_review_tree}"
     );
     assert!(
         files_review_tree.contains("files-review-composer"),
@@ -11768,7 +11764,23 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
     vis_src.update(|window, cx| window.draw(cx).clear(cx));
     vis_src.run_until_parked();
 
-    // Click line 2 in gutter (toolbar=36px, line 1 ~ y=45, line 2 ~ y=66), then Shift+Click line 3 (~ y=86).
+    // Click line 1 in gutter (toolbar=36px, line 1 ~ y=46) to open a single-line annotation (L1).
+    vis_src.simulate_click(point(px(14.), px(46.)), Modifiers::default());
+    vis_src.run_until_parked();
+    vis_src.update(|window, cx| window.draw(cx).clear(cx));
+    let single_line_tree = vis_src.update(|_, cx| {
+        view_src
+            .read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        single_line_tree.contains("src/app.rs · L1\""),
+        "expected gutter click on line 1 to open single-line L1 composer: {single_line_tree}"
+    );
+
+    // Click line 2 in gutter (~ y=66), then Shift+Click line 3 (~ y=86) to select multi-line L2–L3.
     vis_src.simulate_click(point(px(14.), px(66.)), Modifiers::default());
     vis_src.run_until_parked();
     vis_src.update(|window, cx| window.draw(cx).clear(cx));
@@ -11796,6 +11808,72 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
     vis_src.update(|window, _| window.remove_window());
     cx.run_until_parked();
 
+    // 1b) Saved single-line comment renders an inline card directly below line 1 inside the Editor
+    //     (pushing line 2 downward), and clicking the inline card opens it for edit/delete.
+    let inline_setup = r#"
+        this.refresh = () => {};
+        this.pollOpenFile = () => {};
+        this.repoRoot = this.root;
+        this.file = 'src/app.rs';
+        this.selectedFile = 'src/app.rs';
+        this.loadingFile = false;
+        this.fileError = null;
+        this.liveText = 'fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}';
+        this.diskText = this.liveText;
+        this.setReviewDrafts([{ id: 'inline-l1', path: 'src/app.rs', side: 'file', start_line: 1, end_line: 1, body: 'Single-line inline note on L1' }]);
+        this.reviewComposer = null;
+        this.rebuildEditor();
+    "#;
+    let rt_inline = ShellRuntime::new_isolated().unwrap();
+    let inline_wrapped = staged.wrapper("mods/files", inline_setup);
+    let win_inline = cx.add_window(|window, cx| {
+        RootedView(rt_inline.try_load(&inline_wrapped, window, cx).unwrap())
+    });
+    let view_inline: gpui::Entity<gpui_shell::ScriptView> = win_inline
+        .read_with(cx, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        })
+        .unwrap();
+    let mut vis_inline = VisualTestContext::from_window(win_inline.into(), cx);
+    vis_inline.update(|window, cx| window.draw(cx).clear(cx));
+    vis_inline.run_until_parked();
+
+    // Line 1 (~ 36..56) is followed by the inline comment card (~ 56..120), pushing line 2's gutter down (~ 120..140).
+    vis_inline.simulate_click(point(px(14.), px(128.)), Modifiers::default());
+    vis_inline.run_until_parked();
+    vis_inline.update(|window, cx| window.draw(cx).clear(cx));
+    let shifted_gutter_tree = vis_inline.update(|_, cx| {
+        view_inline
+            .read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        shifted_gutter_tree.contains("src/app.rs · L2\""),
+        "inline comment card after line 1 must push line 2's gutter downward to ~y=128: {shifted_gutter_tree}"
+    );
+
+    // Click inside the inline comment card immediately below line 1 (toolbar=36px, line 1 ~ 36..56, card ~ 56..120).
+    vis_inline.simulate_click(point(px(140.), px(80.)), Modifiers::default());
+    vis_inline.run_until_parked();
+    vis_inline.update(|window, cx| window.draw(cx).clear(cx));
+    let inline_clicked_tree = vis_inline.update(|_, cx| {
+        view_inline
+            .read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        inline_clicked_tree.contains("files-review-composer")
+            && inline_clicked_tree.contains("files-rc-comp-del")
+            && inline_clicked_tree.contains("src/app.rs · L1\""),
+        "clicking inline comment card below line 1 must open that comment for edit/delete: {inline_clicked_tree}"
+    );
+    vis_inline.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+
     // Verify selection floating `+ Note` pill and live-edit line shifting via script state.
     let shift_tree = describe_with_values(
         cx,
@@ -11814,6 +11892,10 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
             this.setReviewDrafts([{ id: 's1', path: 'src/app.rs', side: 'file', start_line: 2, end_line: 3, body: 'Keep synced' }]);
             this.rebuildEditor();
             this.shiftAnnotationsAfterEdit(this.liveText, '// header 1\n// header 2\n' + this.liveText);
+            const shifted = this.reviewDrafts()[0];
+            if (!shifted || shifted.start_line !== 4 || shifted.end_line !== 5) {
+                throw new Error('Expected shifted comment L4–L5, got: ' + JSON.stringify(shifted));
+            }
             this.liveText = '// header 1\n// header 2\n' + this.liveText;
             this.code.set_value(this.liveText);
             this.code.set_selected_range({ start: 0, end: 20 });
@@ -11822,8 +11904,8 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
     )
     .unwrap();
     assert!(
-        shift_tree.contains("src/app.rs · L4–L5"),
-        "inserting 2 lines above must shift saved comment from L2–L3 to L4–L5: {shift_tree}"
+        !shift_tree.contains("files-code-comments"),
+        "saved comments must render inline inside Editor rather than in a bottom strip: {shift_tree}"
     );
     assert!(
         shift_tree.contains("files-code-sel-cmt-btn") && shift_tree.contains("L1–L2"),

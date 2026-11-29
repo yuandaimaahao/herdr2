@@ -133,6 +133,8 @@ pub enum InputEvent {
     PasteWithoutText,
     /// A click on the 1-based line annotation gutter of a code editor.
     GutterClick { line: usize, shift: bool },
+    /// A click on an inline annotation card inside a code editor.
+    AnnotationClick { id: String },
 }
 
 pub(super) const CONTEXT: &str = "Input";
@@ -1034,7 +1036,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                 return (vi, sub_line_index, Some(adjusted_pos));
             }
 
-            y_offset += line.size(line_height).height;
+            y_offset += line.size(line_height).height
+                + last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
         }
         (0, 0, None)
     }
@@ -2698,7 +2705,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let display_pos = self
             .display_map
             .buffer_pos_to_display_pos(crate::input::BufferPoint::new(row, point.column));
-        let row_offset_y = line_height * display_pos.row;
+        let row_offset_y = last_layout.display_row_y(display_pos.row);
 
         // For Right alignment use 0 margin: the cursor indicator is clamped inside bounds
         // in layout_cursors, so shifting the text here would cause a first-click visual jump.
@@ -3322,7 +3329,12 @@ impl<M: InputModeKind> InputBaseState<M> {
                 return (self.resolve_index(line_start_offset), false, 0);
             }
 
-            y_offset += line_layout.size(line_height).height;
+            y_offset += line_layout.size(line_height).height
+                + last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
             last_line_pos = Some(pos);
         }
 
@@ -4572,7 +4584,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 }
             }
 
-            y_offset += line.size(line_height).height;
+            y_offset += line.size(line_height).height
+                + last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
         }
 
         let start_origin = start_origin.or_else(|| {

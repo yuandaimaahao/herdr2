@@ -455,6 +455,12 @@ struct AnnotationGutterLayout {
     rows: Vec<AnnotationGutterRow>,
 }
 
+#[derive(Default)]
+struct MeasuredInlineComments {
+    by_line: std::collections::BTreeMap<usize, Vec<(gpui::AnyElement, Pixels)>>,
+    zone_breaks: Rc<Vec<(usize, Pixels)>>,
+}
+
 pub(super) struct TextElement<M: InputModeKind> {
     pub(crate) state: Entity<InputBaseState<M>>,
     placeholder: SharedString,
@@ -576,7 +582,7 @@ impl<M: InputModeKind> TextElement<M> {
         let visible_buffer_lines = &last_layout.visible_buffer_lines;
         let caret_for = |row: usize, offset: usize, affinity: bool| -> Point<Pixels> {
             // y of the top of buffer line `row` in content space.
-            let top = line_height * state.display_map.buffer_line_to_display_row(row);
+            let top = last_layout.display_row_y(state.display_map.buffer_line_to_display_row(row));
             let line_origin = point(px(0.), top);
 
             if let Some(vi) = visible_buffer_lines.iter().position(|&bl| bl == row) {
@@ -743,21 +749,32 @@ impl<M: InputModeKind> TextElement<M> {
         (cursor_infos, scroll_offset, current_row)
     }
 
-    /// Layout the match range to a Path.
+    /// Layout the match range to a Path, splitting across inline view-zone gaps so
+    /// multi-line highlights never paint across an inline comment card.
     pub(crate) fn layout_match_range(
         range: Range<usize>,
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
     ) -> Option<Path<Pixels>> {
         let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
         let origin = bounds.origin + point(last_layout.line_number_width, px(0.));
         let mut builder = gpui::PathBuilder::fill();
-        builder.move_to(origin + *points.first()?);
-        for point in points.iter().skip(1) {
-            builder.line_to(origin + *point);
+        let mut chunk_start = 0;
+        for i in 1..=corners.len() {
+            let split_here = i == corners.len()
+                || (corners[i].top_left.y - corners[i - 1].bottom_left.y).abs() > px(0.5);
+            if split_here {
+                let points = frame_outline_points(&corners[chunk_start..i]);
+                if let Some(&first) = points.first() {
+                    builder.move_to(origin + first);
+                    for point in points.iter().skip(1) {
+                        builder.line_to(origin + *point);
+                    }
+                    builder.close();
+                }
+                chunk_start = i;
+            }
         }
-        builder.close();
         builder.build().ok()
     }
 
@@ -776,10 +793,11 @@ impl<M: InputModeKind> TextElement<M> {
 
         let mut y = last_layout.visible_top;
         let mut corners = Vec::new();
-        for (&line_offset, line) in last_layout
+        for (vi, (&line_offset, line)) in last_layout
             .visible_line_byte_offsets
             .iter()
             .zip(last_layout.lines.iter())
+            .enumerate()
         {
             let mut offset = line_offset;
             let alignment = last_layout.alignment_offset(line.longest_width);
@@ -811,6 +829,11 @@ impl<M: InputModeKind> TextElement<M> {
                 offset = end;
                 y += last_layout.line_height;
             }
+            y += last_layout
+                .visible_after_heights
+                .get(vi)
+                .copied()
+                .unwrap_or(px(0.));
         }
         (!corners.is_empty()).then_some(corners)
     }
@@ -1044,6 +1067,16 @@ impl<M: InputModeKind> TextElement<M> {
         line_height: Pixels,
         input_height: Pixels,
     ) -> (Range<usize>, Vec<usize>, Pixels) {
+        self.calculate_visible_range_with_zones(state, line_height, input_height, &[])
+    }
+
+    fn calculate_visible_range_with_zones(
+        &self,
+        state: &InputBaseState<M>,
+        line_height: Pixels,
+        input_height: Pixels,
+        zone_breaks: &[(usize, Pixels)],
+    ) -> (Range<usize>, Vec<usize>, Pixels) {
         // Add extra rows to avoid showing empty space when scroll to bottom.
         let extra_rows = 1;
         if state.is_single_line() {
@@ -1057,6 +1090,7 @@ impl<M: InputModeKind> TextElement<M> {
             return (0..0, Vec::new(), px(0.));
         }
 
+        let total_zone_h = zone_breaks.iter().fold(px(0.), |acc, &(_, h)| acc + h);
         let mut scroll_top = if let Some(deferred_scroll_offset) = state.deferred_scroll_offset {
             deferred_scroll_offset.y
         } else {
@@ -1065,19 +1099,44 @@ impl<M: InputModeKind> TextElement<M> {
         scroll_top = clamp_auto_grow_vertical_scroll_offset(
             &state.mode,
             scroll_top,
-            line_height * total_lines,
+            line_height * total_lines + total_zone_h,
             input_height,
         );
 
-        // Display rows are uniformly `line_height` tall, so the visible window maps
-        // directly to a display-row range.
         let viewport_top = (-scroll_top).max(px(0.));
         let viewport_bottom = viewport_top + input_height;
-        let line_height_f = f32::from(line_height);
-        let first_display =
-            ((f32::from(viewport_top) / line_height_f).floor() as usize).min(display_count - 1);
-        let last_display =
-            ((f32::from(viewport_bottom) / line_height_f).ceil() as usize).min(display_count - 1);
+
+        let display_y = |d: usize| -> Pixels {
+            let mut extra = px(0.);
+            for &(after_row, h) in zone_breaks {
+                if after_row <= d {
+                    extra += h;
+                } else {
+                    break;
+                }
+            }
+            line_height * d + extra
+        };
+
+        let (first_display, last_display) = if zone_breaks.is_empty() {
+            let line_height_f = f32::from(line_height);
+            let first =
+                ((f32::from(viewport_top) / line_height_f).floor() as usize).min(display_count - 1);
+            let last = ((f32::from(viewport_bottom) / line_height_f).ceil() as usize)
+                .min(display_count - 1);
+            (first, last)
+        } else {
+            let rows: Vec<usize> = (0..display_count).collect();
+            // Include any inline comment zone immediately following display row `d` (`display_y(d + 1)`)
+            // so a partially scrolled comment card stays mounted until its bottom leaves the viewport.
+            let first = rows
+                .partition_point(|&d| display_y(d + 1) <= viewport_top)
+                .min(display_count - 1);
+            let last = rows
+                .partition_point(|&d| display_y(d) < viewport_bottom)
+                .min(display_count - 1);
+            (first, last.max(first))
+        };
 
         let start_line = state.display_map.display_row_to_buffer_line(first_display);
         let end_line = state.display_map.display_row_to_buffer_line(last_display);
@@ -1087,8 +1146,8 @@ impl<M: InputModeKind> TextElement<M> {
             .display_map
             .buffer_line_to_display_row_range(start_line)
         {
-            Some(range) => line_height * range.start,
-            None => line_height * first_display,
+            Some(range) => display_y(range.start),
+            None => display_y(first_display),
         };
 
         let visible_range = start_line..(end_line + 1 + extra_rows).min(buffer_line_count);
@@ -1334,10 +1393,11 @@ impl<M: InputModeKind> TextElement<M> {
             let mut infos = Vec::with_capacity(last_layout.visible_buffer_lines.len());
             let mut offset_y = last_layout.visible_top;
 
-            for (line, &buffer_line) in last_layout
+            for (vi, (line, &buffer_line)) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
                 if state.display_map.is_fold_candidate(buffer_line) {
                     let is_folded = state.display_map.is_folded_at(buffer_line);
@@ -1349,7 +1409,12 @@ impl<M: InputModeKind> TextElement<M> {
                     });
                 }
 
-                offset_y += line.wrapped_lines.len() * last_layout.line_height;
+                offset_y += line.wrapped_lines.len() * last_layout.line_height
+                    + last_layout
+                        .visible_after_heights
+                        .get(vi)
+                        .copied()
+                        .unwrap_or(px(0.));
             }
 
             infos
@@ -1506,10 +1571,11 @@ impl<M: InputModeKind> TextElement<M> {
 
             let mut specs = Vec::with_capacity(last_layout.visible_buffer_lines.len());
             let mut offset_y = last_layout.visible_top;
-            for (line, &buffer_line) in last_layout
+            for (vi, (line, &buffer_line)) in last_layout
                 .lines
                 .iter()
                 .zip(last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
                 let row_height = line.wrapped_lines.len() as f32 * last_layout.line_height;
                 let raw_top = bounds.origin.y + offset_y;
@@ -1519,7 +1585,12 @@ impl<M: InputModeKind> TextElement<M> {
                 if y_bottom > y_top && hit_width > px(0.) {
                     specs.push((buffer_line, y_top, y_bottom));
                 }
-                offset_y += row_height;
+                offset_y += row_height
+                    + last_layout
+                        .visible_after_heights
+                        .get(vi)
+                        .copied()
+                        .unwrap_or(px(0.));
             }
             (accent, muted, gutter_left, hit_width, specs)
         };
@@ -1634,6 +1705,226 @@ impl<M: InputModeKind> TextElement<M> {
         for row in layout.rows.iter_mut() {
             row.hit_element.paint(window, cx);
         }
+    }
+
+    fn measure_inline_comments(
+        &self,
+        available_width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> MeasuredInlineComments {
+        use gpui::{
+            FontWeight, InteractiveElement as _, ParentElement as _, Styled as _,
+            prelude::FluentBuilder as _,
+        };
+
+        let (comments, accent, editor_bg, fg, muted_fg, border_col, buffer_line_count) = {
+            let state = self.state.read(cx);
+            let Some(ann) = state.extras.line_annotations() else {
+                return MeasuredInlineComments::default();
+            };
+            if ann.inline_comments.is_empty() {
+                return MeasuredInlineComments::default();
+            }
+            (
+                ann.inline_comments.clone(),
+                ann.accent.unwrap_or(state.editor_style.caret),
+                state.editor_style.background,
+                state.editor_style.foreground,
+                state.editor_style.muted_foreground,
+                state.editor_style.border,
+                state.display_map.buffer_line_count(),
+            )
+        };
+        if buffer_line_count == 0 {
+            return MeasuredInlineComments::default();
+        }
+
+        let card_width = available_width.max(px(120.));
+        let theme_tokens = crate::Theme::global(cx).tokens.clone();
+        let sans_font = theme_tokens.typography.sans.clone();
+        let raised_bg = fg.opacity(0.06).blend(editor_bg);
+        let warning_col = gpui::hsla(38. / 360., 0.92, 0.50, 1.0);
+
+        let mut by_line: std::collections::BTreeMap<usize, Vec<(gpui::AnyElement, Pixels)>> =
+            std::collections::BTreeMap::new();
+
+        for (ix, comment) in comments.into_iter().enumerate() {
+            let max_line = buffer_line_count;
+            let raw_line = comment.line.max(1);
+            let clamped_line_1based = raw_line.min(max_line);
+            let target_buffer_line = clamped_line_1based - 1;
+            let effective_outdated = comment.outdated || raw_line > max_line;
+
+            let card_bg = if comment.editing {
+                accent.opacity(0.14)
+            } else {
+                raised_bg
+            };
+            let card_border = if comment.editing {
+                accent
+            } else if effective_outdated {
+                warning_col
+            } else {
+                accent.opacity(0.42).blend(border_col.opacity(0.4))
+            };
+            let comment_id = comment.id.clone();
+
+            let mut element = gpui::div()
+                .id(("editor-inline-rc", ix))
+                .w(card_width)
+                .px(px(10.))
+                .py(px(4.))
+                .bg(editor_bg)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, {
+                    let state = self.state.clone();
+                    move |_, window: &mut Window, cx: &mut App| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        state.update(cx, |_, cx| {
+                            cx.emit(super::InputEvent::AnnotationClick {
+                                id: comment_id.clone(),
+                            });
+                        });
+                    }
+                })
+                .child(
+                    gpui::div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .max_w(px(580.))
+                        .p(px(8.))
+                        .gap(px(4.))
+                        .rounded(px(8.))
+                        .bg(card_bg)
+                        .border_1()
+                        .border_color(card_border)
+                        .font_family(sans_font.clone())
+                        .child(
+                            gpui::div()
+                                .flex()
+                                .flex_row()
+                                .w_full()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    gpui::div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(accent.opacity(0.14))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(accent)
+                                        .child(comment.header),
+                                )
+                                .when(
+                                    effective_outdated && !comment.outdated_label.is_empty(),
+                                    |row| {
+                                        row.child(
+                                            gpui::div()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(warning_col.opacity(0.15))
+                                                .text_size(px(10.))
+                                                .text_color(warning_col)
+                                                .child(comment.outdated_label),
+                                        )
+                                    },
+                                )
+                                .child(gpui::div().flex_1())
+                                .when(!comment.hint.is_empty(), |row| {
+                                    row.child(
+                                        gpui::div()
+                                            .text_size(px(10.))
+                                            .text_color(if comment.editing {
+                                                accent
+                                            } else {
+                                                muted_fg
+                                            })
+                                            .child(comment.hint),
+                                    )
+                                }),
+                        )
+                        .child(
+                            gpui::div()
+                                .w_full()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(fg)
+                                .whitespace_normal()
+                                .child(comment.body),
+                        ),
+                )
+                .into_any_element();
+
+            let measured_size = element.layout_as_root(
+                size(
+                    gpui::AvailableSpace::Definite(card_width),
+                    gpui::AvailableSpace::MinContent,
+                ),
+                window,
+                cx,
+            );
+            by_line
+                .entry(target_buffer_line)
+                .or_default()
+                .push((element, measured_size.height));
+        }
+
+        let state = self.state.read(cx);
+        let mut breaks_map: std::collections::BTreeMap<usize, Pixels> =
+            std::collections::BTreeMap::new();
+        for (&buffer_line, list) in &by_line {
+            if let Some(range) = state.display_map.buffer_line_to_display_row_range(buffer_line) {
+                let sum_h = list.iter().fold(px(0.), |acc, &(_, h)| acc + h);
+                if sum_h > px(0.) {
+                    *breaks_map.entry(range.end).or_insert(px(0.)) += sum_h;
+                }
+            }
+        }
+        let zone_breaks = Rc::new(breaks_map.into_iter().collect());
+        MeasuredInlineComments {
+            by_line,
+            zone_breaks,
+        }
+    }
+
+    fn prepaint_inline_comments(
+        &self,
+        original_x: Pixels,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+        mut measured: MeasuredInlineComments,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<gpui::AnyElement> {
+        if measured.by_line.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let card_x = original_x + last_layout.line_number_width;
+        let mut offset_y = last_layout.visible_top;
+        for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
+            offset_y += last_layout.lines[vi].size(last_layout.line_height).height;
+            if let Some(cards) = measured.by_line.remove(&buffer_line) {
+                for (mut card_el, card_h) in cards {
+                    card_el.prepaint_at(point(card_x, bounds.origin.y + offset_y), window, cx);
+                    offset_y += card_h;
+                    out.push(card_el);
+                }
+            } else {
+                offset_y += last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
+            }
+        }
+        out
     }
 
     fn token_element(
@@ -2139,7 +2430,12 @@ impl<M: InputModeKind> TextElement<M> {
                     ));
                 }
             }
-            y += layout.lines[ix].size(layout.line_height).height;
+            y += layout.lines[ix].size(layout.line_height).height
+                + layout
+                    .visible_after_heights
+                    .get(ix)
+                    .copied()
+                    .unwrap_or(px(0.));
         }
         let mut out = Vec::new();
         let mut token_bounds = std::collections::HashMap::new();
@@ -2488,6 +2784,7 @@ pub(super) struct PrepaintState {
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
     annotation_gutter_layout: AnnotationGutterLayout,
+    inline_comment_elements: Vec<gpui::AnyElement>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -2776,10 +3073,20 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window,
             cx,
         );
+        let measured_inline_comments = self.measure_inline_comments(
+            (bounds.size.width - line_number_width).max(px(1.)),
+            window,
+            cx,
+        );
         let state = self.state.read(cx);
 
-        let (visible_range, visible_buffer_lines, visible_top) =
-            self.calculate_visible_range(&state, line_height, bounds.size.height);
+        let (visible_range, visible_buffer_lines, visible_top) = self
+            .calculate_visible_range_with_zones(
+                &state,
+                line_height,
+                bounds.size.height,
+                &measured_inline_comments.zone_breaks,
+            );
         let visible_start_offset = state.text.line_start_offset(visible_range.start);
         let visible_end_offset = state
             .text
@@ -2797,6 +3104,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
         let visible_line_byte_offsets: Vec<usize> = visible_buffer_lines
             .iter()
             .map(|&bl| state.text.line_start_offset(bl))
+            .collect();
+        let visible_after_heights: Vec<Pixels> = visible_buffer_lines
+            .iter()
+            .map(|bl| {
+                measured_inline_comments
+                    .by_line
+                    .get(bl)
+                    .map_or(px(0.), |list| {
+                        list.iter().fold(px(0.), |acc, &(_, h)| acc + h)
+                    })
+            })
             .collect();
 
         // For password input (masked: true), convert byte offsets to masked display byte offsets so that
@@ -2820,6 +3138,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
             visible_range,
             visible_buffer_lines,
             visible_line_byte_offsets,
+            visible_after_heights,
+            zone_breaks: measured_inline_comments.zone_breaks.clone(),
             visible_top,
             visible_range_offset,
             line_height,
@@ -2990,6 +3310,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 longest_line_width
             },
             (total_wrapped_lines as f32 * line_height
+                + last_layout.total_zone_height()
                 + empty_bottom_height.max(ghost_lines_height))
             .max(bounds.size.height),
         );
@@ -3173,6 +3494,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             )));
         let fold_icon_layout =
             self.layout_fold_icons(original_x, &bounds, &last_layout, window, cx);
+        let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
         let annotation_gutter_layout = self.layout_annotation_gutter(
             original_x,
             &input_bounds,
@@ -3183,7 +3505,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window,
             cx,
         );
-        let hitbox = window.insert_hitbox(input_bounds, HitboxBehavior::Normal);
+        let inline_comment_elements = self.prepaint_inline_comments(
+            original_x,
+            &bounds,
+            &last_layout,
+            measured_inline_comments,
+            window,
+            cx,
+        );
 
         let token_elements = self.prepaint_tokens(&last_layout, bounds, token_elements, window, cx);
         PrepaintState {
@@ -3206,6 +3535,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             indent_guides_path,
             fold_icon_layout,
             annotation_gutter_layout,
+            inline_comment_elements,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -3272,9 +3602,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
             offset_y += invisible_top_padding;
 
             // Each item is the normal lines.
-            for (lines, &buffer_line) in line_numbers
+            for (vi, (lines, &buffer_line)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
                 let line_1based = buffer_line + 1;
                 let is_active = prepaint.current_row == Some(buffer_line);
@@ -3302,7 +3633,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         bg_color,
                     ));
                 }
-                offset_y += height;
+                offset_y += height
+                    + prepaint
+                        .last_layout
+                        .visible_after_heights
+                        .get(vi)
+                        .copied()
+                        .unwrap_or(px(0.));
             }
         }
 
@@ -3323,11 +3660,12 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // backgrounds need their own pass. It runs ahead of the indent guides, selections,
         // and text so a highlighted range sits under them instead of covering them.
         let mut offset_y = invisible_top_padding;
-        for (line, &buffer_line) in prepaint
+        for (vi, (line, &buffer_line)) in prepaint
             .last_layout
             .lines
             .iter()
             .zip(prepaint.last_layout.visible_buffer_lines.iter())
+            .enumerate()
         {
             let p = point(
                 origin.x + prepaint.last_layout.line_number_width + scroll_offset,
@@ -3343,7 +3681,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 cx,
             );
 
-            offset_y += line.size(line_height).height;
+            offset_y += line.size(line_height).height
+                + prepaint
+                    .last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
 
             // Ghost lines shift every later line down.
             if Some(buffer_line) == prepaint.current_row {
@@ -3402,11 +3746,12 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // Track the y-position of the cursor row for positioning the first line suffix
         let mut cursor_row_y = None;
 
-        for (line, &buffer_line) in prepaint
+        for (vi, (line, &buffer_line)) in prepaint
             .last_layout
             .lines
             .iter()
             .zip(prepaint.last_layout.visible_buffer_lines.iter())
+            .enumerate()
         {
             let row = buffer_line;
             let line_y = origin.y + offset_y;
@@ -3424,7 +3769,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 window,
                 cx,
             );
-            offset_y += line.size(line_height).height;
+            offset_y += line.size(line_height).height
+                + prepaint
+                    .last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
 
             if Some(row) == prepaint.current_row {
                 cursor_row_y = Some(line_y);
@@ -3463,6 +3814,18 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         for element in &mut prepaint.token_elements {
             element.paint(window, cx);
+        }
+        if !prepaint.inline_comment_elements.is_empty() {
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: input_bounds,
+                }),
+                |window| {
+                    for card in &mut prepaint.inline_comment_elements {
+                        card.paint(window, cx);
+                    }
+                },
+            );
         }
 
         // Paint blinking cursors (shared blink state for all carets)
@@ -3520,9 +3883,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let annot_accent = prepaint.annotation_gutter_layout.accent;
 
             // Each item is the normal lines.
-            for (lines, &buffer_line) in line_numbers
+            for (vi, (lines, &buffer_line)) in line_numbers
                 .iter()
                 .zip(prepaint.last_layout.visible_buffer_lines.iter())
+                .enumerate()
             {
                 let line_1based = buffer_line + 1;
                 let p = point(input_bounds.origin.x + annot_offset_x, origin.y + offset_y);
@@ -3590,6 +3954,12 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     _ = line.paint(p, line_height, TextAlign::Left, None, window, cx);
                     offset_y += line_height;
                 }
+                offset_y += prepaint
+                    .last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
 
                 // Add ghost line height after cursor row for line numbers alignment
                 if !prepaint.ghost_lines.is_empty() && prepaint.current_row == Some(buffer_line) {

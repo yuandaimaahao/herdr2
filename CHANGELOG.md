@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.0.35
+
+- **Files**: Add inline expanded annotation cards (view zones) directly beneath annotated single lines and multi-line ranges inside the `gpui-kit` source code editor across source files, Markdown source mode, and the left pane of Markdown split view, with click-to-edit/delete and automatic line tracking.
+- **Workspaces**: Validate active agent directories in `sync_locked_space_folders()` and `Model::space_name()` so stale inherited `sp.folder` values automatically heal to the workspace agents' active directory instead of locking workspaces to the wrong project name.
+
 ## v2.0.34
 
 - **Files**: Merge standalone Annotation view into the syntax-highlighted source editor via inline gutter markers and line-range highlights (`gpui-kit` Editor), and add side-by-side Markdown split view (source left, live preview right); keep clicked file links opening inside Herdr2 with right-click / toolbar actions (`files.open_external`, `files.reveal`) for system default apps and file managers.

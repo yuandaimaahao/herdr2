@@ -3833,7 +3833,7 @@ impl AppWindow {
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
-        self.sync_locked_space_folders();
+        let _ = self.sync_locked_space_folders(true);
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -5071,7 +5071,14 @@ impl AppWindow {
 
     /// Locks the automatic display name/folder for every space that currently has an open agent,
     /// so a terminal switching paths inside that space never renames the space.
-    fn sync_locked_space_folders(&mut self) -> bool {
+    ///
+    /// When `allow_heal_stale_folder` is true (after CLI agent relocation), a space whose persisted
+    /// `folder` (or stale lock) matches NONE of its remaining active agents is healed to the active
+    /// agents' canonical folder instead of keeping a stale inherited folder name.
+    ///
+    /// Returns `(changed, folder_updated)` where `folder_updated` indicates `sp.folder` changed and
+    /// should be persisted to the layout document.
+    fn sync_locked_space_folders(&mut self, allow_heal_stale_folder: bool) -> (bool, bool) {
         let local_home = home();
         let mut space_agents: HashMap<String, Vec<String>> = HashMap::new();
         for sp in &self.model.spaces {
@@ -5109,6 +5116,7 @@ impl AppWindow {
         }
 
         let mut changed = false;
+        let mut folder_updated = false;
         let existing_spaces: HashSet<String> = self.model.spaces.iter().map(|s| s.id.clone()).collect();
         let before_len = self.model.locked_space_folders.len();
         self.model
@@ -5121,29 +5129,96 @@ impl AppWindow {
         let space_ids: Vec<String> = self.model.spaces.iter().map(|s| s.id.clone()).collect();
         for sid in space_ids {
             let Some(addrs) = space_agents.get(&sid) else { continue };
-            if self.model.locked_space_folders.get(&sid).is_some_and(|f| !f.is_empty()) {
-                continue;
-            }
             let (sp_folder, is_remote) = match self.model.space(&sid) {
                 Some(sp) => (sp.folder.clone(), sp.machine.is_some()),
                 None => continue,
             };
-            let agent_folder = addrs
+
+            let agent_entries: Vec<(String, Option<String>)> = addrs
                 .iter()
                 .filter_map(|a| {
                     let rec = self.live.get(a)?;
-                    self.agent_live_cwd(a, rec)
+                    let live_cwd = self.agent_live_cwd(a, rec)?;
+                    let top = self.model.folder_info.get(a).map(|f| f.top.clone()).filter(|s| !s.is_empty());
+                    Some((live_cwd, top))
                 })
-                .find(|f| !model::is_home_like_folder(f, &local_home, is_remote))
-                .or_else(|| {
-                    addrs.iter().find_map(|a| {
-                        let rec = self.live.get(a)?;
-                        self.agent_live_cwd(a, rec)
-                    })
-                });
-            let chosen = if !sp_folder.is_empty() && !model::is_home_like_folder(&sp_folder, &local_home, is_remote) {
+                .collect();
+
+            let matches_any_agent = |root: &str| {
+                if agent_entries.is_empty() {
+                    return true;
+                }
+                let allow_desc = !model::is_home_like_folder(root, &local_home, is_remote);
+                agent_entries.iter().any(|(cwd, top)| {
+                    path_matches_root(cwd, root, allow_desc)
+                        || top.as_deref().is_some_and(|t| path_matches_root(t, root, allow_desc))
+                })
+            };
+
+            if let Some(existing_locked) = self
+                .model
+                .locked_space_folders
+                .get(&sid)
+                .filter(|f| !f.is_empty())
+                .cloned()
+            {
+                if matches_any_agent(&existing_locked) {
+                    continue;
+                }
+                if !allow_heal_stale_folder {
+                    self.model.locked_space_folders.remove(&sid);
+                    changed = true;
+                    continue;
+                }
+            }
+
+            let canonical_candidates: Vec<String> = agent_entries
+                .iter()
+                .map(|(cwd, top)| {
+                    if let Some(t) = top
+                        && !model::is_home_like_folder(t, &local_home, is_remote)
+                    {
+                        t.clone()
+                    } else {
+                        cwd.clone()
+                    }
+                })
+                .collect();
+
+            let pick_best_agent_folder = |non_home_only: bool| -> Option<String> {
+                let mut best: Option<((usize, std::cmp::Reverse<usize>), String)> = None;
+                for cand in &canonical_candidates {
+                    if non_home_only && model::is_home_like_folder(cand, &local_home, is_remote) {
+                        continue;
+                    }
+                    let allow_desc = !model::is_home_like_folder(cand, &local_home, is_remote);
+                    let covered = agent_entries
+                        .iter()
+                        .filter(|(cwd, top)| {
+                            path_matches_root(cwd, cand, allow_desc)
+                                || top.as_deref().is_some_and(|t| path_matches_root(t, cand, allow_desc))
+                        })
+                        .count();
+                    let segments = trim_path_sep(cand).split(['/', '\\']).filter(|s| !s.is_empty()).count();
+                    let score = (covered, std::cmp::Reverse(segments));
+                    if best.as_ref().is_none_or(|(cur, _)| score > *cur) {
+                        best = Some((score, cand.clone()));
+                    }
+                }
+                best.map(|(_, path)| path)
+            };
+
+            let agent_folder = pick_best_agent_folder(true).or_else(|| pick_best_agent_folder(false));
+            let sp_folder_non_home =
+                !sp_folder.is_empty() && !model::is_home_like_folder(&sp_folder, &local_home, is_remote);
+            let sp_folder_matches_any_agent = sp_folder_non_home && matches_any_agent(&sp_folder);
+
+            let chosen = if sp_folder_matches_any_agent {
                 sp_folder.clone()
             } else if let Some(af) = agent_folder {
+                if sp_folder_non_home && !allow_heal_stale_folder {
+                    continue;
+                }
                 af
             } else {
                 sp_folder.clone()
@@ -5151,16 +5226,22 @@ impl AppWindow {
             if chosen.is_empty() {
                 continue;
             }
-            if (sp_folder.is_empty() || model::is_home_like_folder(&sp_folder, &local_home, is_remote))
-                && !model::is_home_like_folder(&chosen, &local_home, is_remote)
+            if !model::is_home_like_folder(&chosen, &local_home, is_remote)
+                && !same_path(&sp_folder, &chosen)
+                && (sp_folder.is_empty()
+                    || model::is_home_like_folder(&sp_folder, &local_home, is_remote)
+                    || !sp_folder_matches_any_agent)
                 && let Some(sp) = self.model.space_mut(&sid)
             {
                 sp.folder = chosen.clone();
+                folder_updated = true;
             }
-            self.model.locked_space_folders.insert(sid, chosen);
-            changed = true;
+            if self.model.locked_space_folders.get(&sid) != Some(&chosen) {
+                self.model.locked_space_folders.insert(sid, chosen);
+                changed = true;
+            }
         }
-        changed
+        (changed || folder_updated, folder_updated)
     }
 
     /// When a user opens a terminal in workspace A, switches to another path B, and starts a CLI
@@ -5220,13 +5301,66 @@ impl AppWindow {
                 .map(|sp| sp.id.clone());
 
             let src_single_pane_only = src_space.tabs.len() == 1 && src_space.tabs[0].root.panes().len() == 1;
-            let src_is_unnamed_home = src_space.name.is_empty()
-                && model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some());
             let src_has_other_agent = self.space_has_other_live_agent(&src_space_id, &addr);
+            let src_has_other_pane_in_src_folder = !src_space.folder.is_empty()
+                && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())
+                && src_space.tabs.iter().flat_map(|c| c.root.panes()).any(|n| {
+                    if n.id == pane_id {
+                        return false;
+                    }
+                    let pane_folder = n
+                        .any_terminal()
+                        .and_then(|a| {
+                            self.cwds
+                                .get(a)
+                                .map(String::as_str)
+                                .or_else(|| self.live.get(a).and_then(|r| r.pointer("/foreground/cwd").and_then(Value::as_str)))
+                        })
+                        .or_else(|| self.model.pane_folders.get(&n.id).map(String::as_str));
+                    let pane_top = n
+                        .any_terminal()
+                        .and_then(|a| self.model.folder_info.get(a).map(|fi| fi.top.as_str()).filter(|s| !s.is_empty()));
+                    pane_folder.is_some_and(|f| path_matches_root(f, &src_space.folder, true))
+                        || pane_top.is_some_and(|t| path_matches_root(t, &src_space.folder, true))
+                });
+            let src_all_other_panes_match_live_cwd = src_space.tabs.iter().flat_map(|c| c.root.panes()).all(|n| {
+                if n.id == pane_id {
+                    return true;
+                }
+                let pane_folder = n
+                    .any_terminal()
+                    .and_then(|a| {
+                        self.cwds
+                            .get(a)
+                            .map(String::as_str)
+                            .or_else(|| self.live.get(a).and_then(|r| r.pointer("/foreground/cwd").and_then(Value::as_str)))
+                    })
+                    .or_else(|| self.model.pane_folders.get(&n.id).map(String::as_str));
+                let allow_desc = !model::is_home_like_folder(&live_cwd, &local_home, machine.is_some());
+                pane_folder.is_some_and(|f| path_matches_root(f, &live_cwd, allow_desc))
+            });
+            let other_space_owns_src_folder = !src_space.folder.is_empty()
+                && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())
+                && self
+                    .find_best_space_for_candidates(&[src_space.folder.as_str()], machine.as_deref(), Some(&src_space_id), &local_home)
+                    .is_some_and(|other| {
+                        same_path(&other.folder, &src_space.folder)
+                            || self
+                                .model
+                                .locked_space_folders
+                                .get(&other.id)
+                                .is_some_and(|f| same_path(f, &src_space.folder))
+                    });
 
-            // An unnamed, single-pane scratch `~` space with no other agents promotes in-place
-            // when no target workspace B exists yet (avoiding a stray empty `~` workspace).
-            if src_single_pane_only && src_is_unnamed_home && !src_has_other_agent && existing_dest.is_none() {
+            // Promote an unnamed space in-place when no target workspace B exists yet and the
+            // space has no other agents or panes remaining in its old/inherited folder (e.g. a
+            // scratch `~` space or a `+`-created space whose shell(s) cd'd to B).
+            if existing_dest.is_none()
+                && src_space.name.is_empty()
+                && !src_has_other_agent
+                && !src_has_other_pane_in_src_folder
+                && (src_single_pane_only || src_all_other_panes_match_live_cwd)
+            {
                 if let Some(sp) = self.model.space_mut(&src_space_id) {
                     sp.folder = live_cwd.clone();
                 }
@@ -5240,11 +5374,14 @@ impl AppWindow {
                 || (self.model.active.as_deref() == Some(src_space_id.as_str())
                     && self.model.focused_pane().as_deref() == Some(pane_id.as_str()));
 
-            // Keep workspace A alive with a fresh shell at A's folder when moving its only tab.
+            // Keep workspace A alive with a fresh shell at A's folder when moving its only tab,
+            // unless it was an unnamed duplicate of another space that already owns A's folder.
             let should_keep_src_space = src_single_pane_only
                 && (src_has_other_agent
                     || !src_space.name.is_empty()
-                    || (!src_space.folder.is_empty() && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())));
+                    || (!other_space_owns_src_folder
+                        && !src_space.folder.is_empty()
+                        && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())));
             if should_keep_src_space {
                 let src_folder = self
                     .model
@@ -7083,7 +7220,7 @@ impl AppWindow {
     /// streams. `listed`: the list itself changed.
     fn tend_terminals(&mut self, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Lock spaces that already have open agents before placing newly arriving terminals/agents.
-        let mut changed = self.sync_locked_space_folders();
+        let (mut changed, mut folder_healed) = self.sync_locked_space_folders(false);
         // Place newly labeled terminals first: one that is blocked on its first
         // listing is ours, and must ring.
         changed |= self.reconcile(window, cx);
@@ -7272,7 +7409,9 @@ impl AppWindow {
         }
         let relocated = self.relocate_cli_agents_to_cwd_spaces(window, cx);
         changed |= relocated;
-        changed |= self.sync_locked_space_folders();
+        let (locked_changed, healed) = self.sync_locked_space_folders(true);
+        changed |= locked_changed;
+        folder_healed |= healed;
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
                 t.view.update(cx, |v, cx| v.reattach_if_needed(self.core.clone(), cx));
@@ -7290,7 +7429,7 @@ impl AppWindow {
         });
         if changed {
             self.sync_without_marking_seen(window, cx);
-            if relocated {
+            if relocated || folder_healed {
                 self.flush_documents(false, window, cx);
             }
         } else if listed || republished {
@@ -14372,7 +14511,7 @@ pub(crate) fn path_within_or_eq(child: &str, root: &str) -> bool {
     child.strip_prefix(root).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
 }
 
-fn path_matches_root(child: &str, root: &str, allow_descendants: bool) -> bool {
+pub(crate) fn path_matches_root(child: &str, root: &str, allow_descendants: bool) -> bool {
     let c = trim_path_sep(child);
     let r = trim_path_sep(root);
     if c.is_empty() || r.is_empty() {
@@ -18492,6 +18631,147 @@ export default class SystemToast extends View {
             assert_eq!(a5_entry["space"], json!(sp_c_id));
             assert_eq!(a5_entry["space_name"], json!("ProjC"));
             assert!(!published_after.iter().any(|v| v["address"] == json!("t5")), "plain shell t5 must not appear as an agent in Space A");
+        });
+    }
+
+    #[test]
+    fn stale_space_folder_heals_to_active_agents_workspace() {
+        in_own_process("stale_space_folder_heals_to_active_agents_workspace_without_splitting");
+    }
+
+    #[gpui::test]
+    fn stale_space_folder_heals_to_active_agents_workspace_without_splitting(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("stale_space_folder_heals_to_active_agents_workspace_without_splitting") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.spaces.clear();
+
+            // 1. Space `sp-lineage` was created with stale folder `/home/u/Project/herdr2`,
+            //    while all its agents (`t8`, `t11`) and shell (`t1d`) run in `/home/u/MyWork/lineageos`.
+            //    Space `sp-herdr2` is the real `/home/u/Project/herdr2` workspace.
+            this.model.add_space(
+                "sp-lineage",
+                "",
+                "/home/u/Project/herdr2",
+                super::Tab::new("tb-t8", "", "p-t8", "t8"),
+            );
+            this.model.add_tab("sp-lineage", super::Tab::new("tb-t11", "", "p-t11", "t11"));
+            this.model.add_tab("sp-lineage", super::Tab::new("tb-t1d", "", "p-t1d", "t1d"));
+            this.model.add_space(
+                "sp-herdr2",
+                "",
+                "/home/u/Project/herdr2",
+                super::Tab::new("tb-t16", "", "p-t16", "t16"),
+            );
+            // 2. Also test a space `sp-single` with stale folder `/home/u/Project/herdr2`,
+            //    containing 1 agent (`t20`) + 1 shell (`t21`) both in `/home/u/MyWork/kernel`.
+            this.model.add_space(
+                "sp-single",
+                "",
+                "/home/u/Project/herdr2",
+                super::Tab::new("tb-t20", "", "p-t20", "t20"),
+            );
+            this.model.add_tab("sp-single", super::Tab::new("tb-t21", "", "p-t21", "t21"));
+
+            this.terminals_listed(json!({
+                "terminals": [
+                    {
+                        "address": "t8",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 1001, "name": "agy", "argv": ["agy"], "cwd": "/home/u/MyWork/lineageos" },
+                        "cwd": "/home/u/Project/herdr2",
+                        "status": { "state": "done", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-lineage", "herdr.owner_space": "sp-lineage", "herdr.tab": "tb-t8" }
+                    },
+                    {
+                        "address": "t11",
+                        "state": "live",
+                        "argv": ["agy"],
+                        "foreground": { "pid": 1002, "name": "agy", "argv": ["agy"], "cwd": "/home/u/MyWork/lineageos" },
+                        "cwd": "/home/u/MyWork/lineagesos",
+                        "status": { "state": "done", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-lineage", "herdr.owner_space": "sp-lineage", "herdr.tab": "tb-t11" }
+                    },
+                    {
+                        "address": "t1d",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 1003, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/MyWork/lineageos" },
+                        "cwd": "/home/u/MyWork/lineageos",
+                        "labels": { "herdr.space": "sp-lineage", "herdr.owner_space": "sp-lineage", "herdr.tab": "tb-t1d" }
+                    },
+                    {
+                        "address": "t16",
+                        "state": "live",
+                        "argv": ["agy"],
+                        "foreground": { "pid": 1004, "name": "agy", "argv": ["agy"], "cwd": "/home/u/Project/herdr2" },
+                        "cwd": "/home/u/Project/herdr2",
+                        "status": { "state": "working", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-herdr2", "herdr.owner_space": "sp-herdr2", "herdr.tab": "tb-t16" }
+                    },
+                    {
+                        "address": "t20",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 1005, "name": "agy", "argv": ["agy"], "cwd": "/home/u/MyWork/kernel" },
+                        "cwd": "/home/u/Project/herdr2",
+                        "status": { "state": "idle", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-single", "herdr.owner_space": "sp-single", "herdr.tab": "tb-t20" }
+                    },
+                    {
+                        "address": "t21",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 1006, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/MyWork/kernel" },
+                        "cwd": "/home/u/MyWork/kernel",
+                        "labels": { "herdr.space": "sp-single", "herdr.owner_space": "sp-single", "herdr.tab": "tb-t21" }
+                    }
+                ],
+                "agents": []
+            }), window, cx);
+
+            // No duplicate spaces were spawned; each stale space healed in-place.
+            assert_eq!(this.model.spaces.len(), 3);
+            let sp_lineage = this.model.space("sp-lineage").expect("sp-lineage exists");
+            assert_eq!(sp_lineage.folder, "/home/u/MyWork/lineageos");
+            assert_eq!(this.model.space_name(sp_lineage, "/home/u"), "lineageos");
+            assert_eq!(
+                this.model.locked_space_folders.get("sp-lineage").map(String::as_str),
+                Some("/home/u/MyWork/lineageos")
+            );
+            assert_eq!(this.model.space_of("p-t8").map(|s| s.id.as_str()), Some("sp-lineage"));
+            assert_eq!(this.model.space_of("p-t11").map(|s| s.id.as_str()), Some("sp-lineage"));
+            assert_eq!(this.model.space_of("p-t1d").map(|s| s.id.as_str()), Some("sp-lineage"));
+
+            let sp_herdr2 = this.model.space("sp-herdr2").expect("sp-herdr2 exists");
+            assert_eq!(sp_herdr2.folder, "/home/u/Project/herdr2");
+            assert_eq!(this.model.space_name(sp_herdr2, "/home/u"), "herdr2");
+
+            let sp_single = this.model.space("sp-single").expect("sp-single exists");
+            assert_eq!(sp_single.folder, "/home/u/MyWork/kernel");
+            assert_eq!(this.model.space_name(sp_single, "/home/u"), "kernel");
+            assert_eq!(this.model.space_of("p-t20").map(|s| s.id.as_str()), Some("sp-single"));
+            assert_eq!(this.model.space_of("p-t21").map(|s| s.id.as_str()), Some("sp-single"));
+
+            let published_agents = crate::mods::agents().as_array().cloned().unwrap_or_default();
+            for addr in ["t8", "t11"] {
+                let entry = published_agents.iter().find(|v| v["address"] == json!(addr)).expect("lineage agent published");
+                assert_eq!(entry["space"], json!("sp-lineage"));
+                assert_eq!(entry["space_name"], json!("lineageos"));
+            }
+            let t16_entry = published_agents.iter().find(|v| v["address"] == json!("t16")).expect("herdr2 agent published");
+            assert_eq!(t16_entry["space"], json!("sp-herdr2"));
+            assert_eq!(t16_entry["space_name"], json!("herdr2"));
+            let t20_entry = published_agents.iter().find(|v| v["address"] == json!("t20")).expect("kernel agent published");
+            assert_eq!(t20_entry["space"], json!("sp-single"));
+            assert_eq!(t20_entry["space_name"], json!("kernel"));
         });
     }
 }
