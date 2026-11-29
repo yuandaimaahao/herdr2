@@ -200,11 +200,25 @@ pub(crate) struct EditorColors {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
+pub(crate) struct EditorInlineCommentSpec {
+    pub id: String,
+    pub line: usize,
+    pub header: String,
+    pub hint: String,
+    pub body: String,
+    pub editing: bool,
+    pub outdated: bool,
+    pub outdated_label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct EditorLineAnnotationsSpec {
     pub enabled: bool,
     pub commented_ranges: Vec<(usize, usize)>,
     pub active_range: Option<(usize, usize)>,
     pub accent: Option<String>,
+    pub inline_comments: Vec<EditorInlineCommentSpec>,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -1438,14 +1452,16 @@ impl InputEventName {
 pub enum EditorEventName {
     Input(InputEventName),
     GutterClick,
+    AnnotationClick,
 }
 
 impl EditorEventName {
     pub fn from_name(name: &str) -> Option<Self> {
-        if name == "gutter_click" {
-            return Some(Self::GutterClick);
+        match name {
+            "gutter_click" => Some(Self::GutterClick),
+            "annotation_click" => Some(Self::AnnotationClick),
+            _ => InputEventName::from_name(name).map(Self::Input),
         }
-        InputEventName::from_name(name).map(Self::Input)
     }
 
     pub const NAMES: &'static [&'static str] = &[
@@ -1455,12 +1471,14 @@ impl EditorEventName {
         "blur",
         "paste_other",
         "gutter_click",
+        "annotation_click",
     ];
 
     fn matches(self, event: &InputEvent) -> bool {
         match self {
             Self::Input(inner) => inner.matches(event),
             Self::GutterClick => matches!(event, InputEvent::GutterClick { .. }),
+            Self::AnnotationClick => matches!(event, InputEvent::AnnotationClick { .. }),
         }
     }
 }

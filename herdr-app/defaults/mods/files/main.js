@@ -996,6 +996,23 @@ export default class Files extends View {
         this.handleEditorGutterClick(event, cx);
       });
     } catch {}
+    try {
+      state.on("annotation_click", (event, cx) => {
+        if (this.code !== state) return;
+        const id = String(event?.id ?? "");
+        if (!id) return;
+        const comment = this.reviewDrafts().find((c) => c.id === id);
+        if (!comment) return;
+        if (
+          this.reviewComposer?.editingId === comment.id &&
+          String(this.commentInput.value() ?? "").trim() === String(comment.body ?? "").trim()
+        ) {
+          this.closeReviewComposer(cx);
+        } else {
+          this.editReviewComment(comment, null, cx);
+        }
+      });
+    } catch {}
     this.code = state;
     this.editorSig = sig;
     this.applyPendingLineJump();
@@ -4312,29 +4329,14 @@ export default class Files extends View {
       ));
   }
 
-  renderCodeCommentsStrip(openComments, t) {
-    if (!openComments.length) return null;
-    const accent = t.accent ?? "#3b82f6";
-    return v_flex()
-      .id("files-code-comments")
-      .flex_none()
-      .w_full()
-      .max_h(168)
-      .overflow_y_scrollbar()
-      .py(4)
-      .border_t(1)
-      .border_color(withAlpha(accent, "44") ?? t.border)
-      .bg(t.surface ?? t.background)
-      .children(openComments.map((comment) => this.renderReviewCommentCard(comment, null, t)));
-  }
-
-  renderCodePane(t, codeTheme, { showSavedStrip = true } = {}) {
+  renderCodePane(t, codeTheme) {
     const repoPath = this.repoPathFor(this.file);
     const openComments = this.reviewDrafts().filter((c) => c.path === repoPath);
     const activeComposer = this.reviewComposer && this.reviewComposer.path === repoPath
       ? this.reviewComposer
       : null;
     const accent = t.accent ?? "#3b82f6";
+    const totalLines = Math.max(1, this.liveText ? this.liveText.split("\n").length : 1);
 
     let selectionLines = null;
     if (this.code) {
@@ -4377,13 +4379,29 @@ export default class Files extends View {
                 ]
               : null,
             accent,
+            inline_comments: openComments.map((comment) => {
+              const start = Math.max(1, Number(comment.start_line) || 1);
+              const end = Math.max(start, Number(comment.end_line) || start);
+              const editing = Boolean(activeComposer?.editingId && activeComposer.editingId === comment.id);
+              const outdated = end > totalLines;
+              return {
+                id: String(comment.id),
+                line: Math.min(totalLines, end),
+                header: `${comment.path} · ${formatLineTag(comment)}`,
+                hint: editing
+                  ? tr("Editing below…", "正在下方编辑…")
+                  : tr("Click to edit / delete", "点击编辑或删除"),
+                body: String(comment.body ?? ""),
+                editing,
+                outdated,
+                outdated_label: tr("Line moved", "行已变动"),
+              };
+            }),
           },
         })
           .size_full()
           .bg(codeTheme.colors.background)
       : div().p(12).text_color(t.dim).child(tr("Preparing editor…", "正在准备编辑器…"));
-
-    const savedStrip = showSavedStrip ? this.renderCodeCommentsStrip(openComments, t) : null;
 
     return v_flex()
       .id("files-code-view")
@@ -4432,8 +4450,7 @@ export default class Files extends View {
                 .child(tr(`+ Note · ${selLabel}`, `+ 批注 · ${selLabel}`)),
             ),
           ),
-      )
-      .when(Boolean(savedStrip), (el) => el.child(savedStrip));
+      );
   }
 
   renderFileBody(t, kind, mdMode) {
@@ -4482,7 +4499,7 @@ export default class Files extends View {
                 .min_h(0)
                 .border_r(1)
                 .border_color(t.border)
-                .child(this.renderCodePane(t, codeTheme, { showSavedStrip: false })),
+                .child(this.renderCodePane(t, codeTheme)),
             ),
         )
         .child(
@@ -4499,7 +4516,7 @@ export default class Files extends View {
         );
     }
 
-    return this.renderCodePane(t, codeTheme, { showSavedStrip: true });
+    return this.renderCodePane(t, codeTheme);
   }
 
   render(cx) {

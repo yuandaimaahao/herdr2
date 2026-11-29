@@ -347,14 +347,29 @@ impl Model {
                     || n.terminal().is_some_and(|a| self.status(a).is_some())
             };
             if p.tabs.iter().flat_map(|c| c.root.panes()).any(|n| is_agent_pane(&n)) {
-                if !p.folder.is_empty() && !is_home_like_folder(&p.folder, home, p.machine.is_some()) {
+                let agent_folders: Vec<String> = p
+                    .tabs
+                    .iter()
+                    .flat_map(|c| c.root.panes())
+                    .filter(|n| is_agent_pane(&n))
+                    .filter_map(folder_of)
+                    .filter(|f| !f.is_empty())
+                    .collect();
+                let sp_folder_non_home =
+                    !p.folder.is_empty() && !is_home_like_folder(&p.folder, home, p.machine.is_some());
+                let sp_folder_matches_agent = sp_folder_non_home
+                    && (agent_folders.is_empty()
+                        || agent_folders
+                            .iter()
+                            .any(|f| crate::window::path_matches_root(f, &p.folder, true)));
+                if sp_folder_matches_agent {
                     p.folder.clone()
                 } else {
-                    p.tabs
+                    agent_folders
                         .iter()
-                        .flat_map(|c| c.root.panes())
-                        .filter(|n| is_agent_pane(&n))
-                        .find_map(folder_of)
+                        .find(|f| !is_home_like_folder(f, home, p.machine.is_some()))
+                        .or_else(|| agent_folders.first())
+                        .cloned()
                         .unwrap_or_else(|| p.folder.clone())
                 }
             } else {
@@ -1147,13 +1162,19 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         })
         .collect();
     let all: Vec<String> = p.tabs.iter().flat_map(|c| any_addresses(&c.root)).collect();
+    let effective_folder = m
+        .locked_space_folders
+        .get(&p.id)
+        .filter(|s| !s.is_empty())
+        .map(String::as_str)
+        .unwrap_or(p.folder.as_str());
     json!({
         "id": p.id,
         "index": index + 1,
         "name": m.space_name(p, home),
         "named": !p.name.is_empty(),
         "locked": m.locked_space_folders.contains_key(&p.id),
-        "folder": p.folder,
+        "folder": effective_folder,
         "machine": p.machine,
         "branch": branch,
         "active": m.active.as_deref() == Some(&p.id),
@@ -1865,5 +1886,29 @@ mod tests {
         assert_eq!(m.space_of("p-left").unwrap().id, "sp-a");
         assert_eq!(m.space_of("p-right").unwrap().id, "sp-b");
         assert_eq!(m.space("sp-b").unwrap().tabs.len(), 2);
+    }
+
+    #[test]
+    fn space_name_ignores_stale_initial_folder_when_no_agent_runs_there() {
+        let mut m = Model::default();
+        m.add_space("sp-lineage", "", "/home/me/Project/herdr2", Tab::new("tb-1", "", "p-t8", "t8"));
+        m.add_tab("sp-lineage", Tab::new("tb-2", "", "p-t11", "t11"));
+        m.add_tab("sp-lineage", Tab::new("tb-3", "", "p-t1d", "t1d"));
+        m.set_word("t8", Some("done".into()), Some("antigravity".into()), true);
+        m.set_word("t11", Some("done".into()), Some("antigravity".into()), true);
+        m.pane_folders.insert("p-t8".into(), "/home/me/MyWork/lineageos".into());
+        m.pane_folders.insert("p-t11".into(), "/home/me/MyWork/lineageos".into());
+        m.pane_folders.insert("p-t1d".into(), "/home/me/MyWork/lineageos".into());
+
+        // Even before locked_space_folders is populated, space_name must follow the agents'
+        // real folder instead of stale inherited p.folder.
+        assert_eq!(m.space_name(m.space("sp-lineage").unwrap(), "/home/me"), "lineageos");
+
+        // Once locked, space_json exposes the locked folder even if p.folder hasn't synced yet.
+        m.locked_space_folders.insert("sp-lineage".into(), "/home/me/MyWork/lineageos".into());
+        let sj = space_json(&m, m.space("sp-lineage").unwrap(), 0, None, "/home/me");
+        assert_eq!(sj["name"], json!("lineageos"));
+        assert_eq!(sj["folder"], json!("/home/me/MyWork/lineageos"));
+        assert_eq!(sj["locked"], json!(true));
     }
 }

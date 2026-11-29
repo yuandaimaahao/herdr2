@@ -15,6 +15,8 @@ pub(super) struct LastLayout {
     pub(super) visible_range: Range<usize>,
     pub(super) visible_buffer_lines: Vec<usize>,
     pub(super) visible_line_byte_offsets: Vec<usize>,
+    pub(super) visible_after_heights: Vec<Pixels>,
+    pub(super) zone_breaks: Rc<Vec<(usize, Pixels)>>,
     pub(super) visible_top: Pixels,
     pub(super) visible_range_offset: Range<usize>,
     pub(super) lines: Rc<Vec<LineLayout>>,
@@ -44,5 +46,21 @@ impl LastLayout {
             TextAlign::Center => (self.content_width - line_width).half().max(px(0.)),
             TextAlign::Right => (self.content_width - line_width).max(px(0.)),
         }
+    }
+
+    pub(crate) fn display_row_y(&self, display_row: usize) -> Pixels {
+        let mut extra = px(0.);
+        for &(after_row, h) in self.zone_breaks.iter() {
+            if after_row <= display_row {
+                extra += h;
+            } else {
+                break;
+            }
+        }
+        self.line_height * display_row + extra
+    }
+
+    pub(crate) fn total_zone_height(&self) -> Pixels {
+        self.zone_breaks.iter().fold(px(0.), |acc, &(_, h)| acc + h)
     }
 }

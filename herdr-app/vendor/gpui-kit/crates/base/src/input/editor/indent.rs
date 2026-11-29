@@ -122,10 +122,11 @@ impl<M: InputModeKind> TextElement<M> {
         let mut offset_y = last_layout.visible_top;
         let mut last_indents = vec![];
 
-        for (&buffer_line, line_layout) in last_layout
+        for (vi, (&buffer_line, line_layout)) in last_layout
             .visible_buffer_lines
             .iter()
             .zip(last_layout.lines.iter())
+            .enumerate()
         {
             let line = state.text.slice_line(buffer_line);
             let mut current_indents = vec![];
@@ -153,7 +154,12 @@ impl<M: InputModeKind> TextElement<M> {
                 current_indents = last_indents.clone();
             }
 
-            offset_y += line_layout.wrapped_lines.len() * line_height;
+            offset_y += line_layout.wrapped_lines.len() * line_height
+                + last_layout
+                    .visible_after_heights
+                    .get(vi)
+                    .copied()
+                    .unwrap_or(px(0.));
             last_indents = current_indents;
         }
 

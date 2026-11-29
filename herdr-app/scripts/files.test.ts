@@ -722,11 +722,14 @@ test("Files unifies code editing with gutter annotations and provides left-code/
   expect(source).not.toContain("files-review-lines");
   expect(source).not.toContain("files-edit-mode");
   expect(source).not.toContain("files-add-comment");
+  expect(source).not.toContain("files-code-comments");
   expect(source).toContain('"files-md-split"');
   expect(source).toContain('h_resizable("files-md-split-pane")');
   expect(source).toContain('.id("files-md-split-left")');
   expect(source).toContain('.id("files-md-split-right")');
   expect(source).toContain('state.on("gutter_click"');
+  expect(source).toContain('state.on("annotation_click"');
+  expect(source).toContain("inline_comments:");
 
   // Verify live edit line-shifting keeps file annotations anchored accurately
   const initial = "line1\nline2\nline3\nline4";

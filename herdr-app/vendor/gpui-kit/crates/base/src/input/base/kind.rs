@@ -354,6 +354,20 @@ impl InputModeKind for TextareaMode {
 // `EditorMode`'s implementation lives with the editor code, next to the
 // language features it dispatches to.
 
+/// Inline comment card rendered immediately beneath its anchor buffer line inside a code editor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorInlineComment {
+    pub id: String,
+    /// 1-based buffer line (`max(start_line, end_line)`) directly above this card.
+    pub line: usize,
+    pub header: String,
+    pub hint: String,
+    pub body: String,
+    pub editing: bool,
+    pub outdated: bool,
+    pub outdated_label: String,
+}
+
 /// Gutter line-annotation markers and line highlights for a code editor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorLineAnnotations {
@@ -364,6 +378,8 @@ pub struct EditorLineAnnotations {
     pub active_range: Option<(usize, usize)>,
     /// Accent color for gutter markers and line highlights.
     pub accent: Option<gpui::Hsla>,
+    /// Inline comment cards rendered as view zones directly below their target lines.
+    pub inline_comments: Vec<EditorInlineComment>,
 }
 
 impl EditorLineAnnotations {

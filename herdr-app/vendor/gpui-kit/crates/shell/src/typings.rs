@@ -3111,6 +3111,7 @@ const BASE: &str = r#"  /** A row. */
     readonly secondary?: boolean;
     readonly shift?: boolean;
     readonly line?: number;
+    readonly id?: string;
   }
 
   /** The OTP event payload is currently empty; read the value from the state. */
@@ -3239,16 +3240,27 @@ const BASE: &str = r#"  /** A row. */
     set_selected_range(range: InputRange): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click", handler: (event: InputEvent, cx: Context) => void): boolean;
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click" | "annotation_click", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Moves the keyboard onto the editor. */
     focus(): void;
     release(): boolean;
+  }
+  export interface EditorInlineCommentOptions {
+    id: string;
+    line: number;
+    header: string;
+    hint?: string;
+    body: string;
+    editing?: boolean;
+    outdated?: boolean;
+    outdated_label?: string;
   }
   export interface EditorLineAnnotationsOptions {
     enabled?: boolean;
     commented_ranges?: [number, number][];
     active_range?: [number, number] | null;
     accent?: string | null;
+    inline_comments?: EditorInlineCommentOptions[];
   }
   export const EditorState: {
     new: (options?: {
