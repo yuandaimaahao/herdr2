@@ -77,6 +77,8 @@ pub struct TargetCheckpoints {
     pub active_turn_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn_num: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_session_turn: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pre_turn_refs: BTreeMap<u64, String>,
     #[serde(default)]
@@ -1038,6 +1040,21 @@ pub async fn capture_target_checkpoint_with_session_turn(
     };
 
     let Some(repo) = probe_repo(Path::new(&cwd)) else {
+        if ckpt_turn > 0 {
+            let mut st = core.lock();
+            let mut tc = core.target_checkpoints(&mut st, &addr);
+            if tc.active_turn_num.is_none() || tc.active_turn_num == Some(ckpt_turn) {
+                let had = tc.active_turn_num.is_some()
+                    || tc.active_turn_prompt.is_some()
+                    || tc.active_session_turn.is_some();
+                tc.active_turn_num = None;
+                tc.active_turn_prompt = None;
+                tc.active_session_turn = None;
+                if had {
+                    core.save_target_checkpoints(&mut st, tc);
+                }
+            }
+        }
         return Ok(None);
     };
 
@@ -1084,9 +1101,10 @@ pub async fn capture_target_checkpoint_with_session_turn(
 
         let prompt_final = if ckpt_turn > 0 {
             let p = effective_prompt.or_else(|| tc.active_turn_prompt.clone());
-            tc.active_turn_prompt = None;
-            if tc.active_turn_num == Some(ckpt_turn) {
+            if tc.active_turn_num.is_none() || tc.active_turn_num == Some(ckpt_turn) {
+                tc.active_turn_prompt = None;
                 tc.active_turn_num = None;
+                tc.active_session_turn = None;
             }
             p
         } else {
@@ -1351,6 +1369,21 @@ pub async fn capture_noop_target_checkpoint(
     };
 
     let Some(repo) = probe_repo(Path::new(&cwd)) else {
+        if turn > 0 {
+            let mut st = core.lock();
+            let mut tc = core.target_checkpoints(&mut st, &addr);
+            if tc.active_turn_num.is_none() || tc.active_turn_num == Some(turn) {
+                let had = tc.active_turn_num.is_some()
+                    || tc.active_turn_prompt.is_some()
+                    || tc.active_session_turn.is_some();
+                tc.active_turn_num = None;
+                tc.active_turn_prompt = None;
+                tc.active_session_turn = None;
+                if had {
+                    core.save_target_checkpoints(&mut st, tc);
+                }
+            }
+        }
         return Ok(None);
     };
 
@@ -1391,9 +1424,10 @@ pub async fn capture_noop_target_checkpoint(
 
     let prompt_final = if turn > 0 {
         let p = effective_prompt.or_else(|| tc.active_turn_prompt.clone());
-        tc.active_turn_prompt = None;
-        if tc.active_turn_num == Some(turn) {
+        if tc.active_turn_num.is_none() || tc.active_turn_num == Some(turn) {
+            tc.active_turn_prompt = None;
             tc.active_turn_num = None;
+            tc.active_session_turn = None;
         }
         p
     } else {

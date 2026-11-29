@@ -300,6 +300,76 @@ export function buildFileDisplayItems(fileRows, visibleComments, activeComposer)
   return { items, sizes };
 }
 
+/**
+ * Shifts saved line-range comments on `repoPath` when lines are inserted or deleted above/within them
+ * during live editing in the unified code/Markdown editor.
+ */
+export function shiftCommentsForTextEdit(prevText, nextText, comments, repoPath) {
+  if (!Array.isArray(comments) || comments.length === 0 || !repoPath) {
+    return { comments, changed: false, shiftLineRange: null };
+  }
+  const oldStr = String(prevText ?? "").replace(/\r\n/g, "\n");
+  const newStr = String(nextText ?? "").replace(/\r\n/g, "\n");
+  if (oldStr === newStr) {
+    return { comments, changed: false, shiftLineRange: null };
+  }
+  const oldLines = oldStr.split("\n");
+  const newLines = newStr.split("\n");
+  const delta = newLines.length - oldLines.length;
+  if (delta === 0) {
+    return { comments, changed: false, shiftLineRange: null };
+  }
+
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const editStartLine = prefix + 1;
+  const editOldEndLine = Math.max(prefix, oldLines.length - suffix);
+  const maxNewLine = Math.max(1, newLines.length);
+
+  const shiftLineRange = (startLine, endLine) => {
+    let s = Math.max(1, Number(startLine) || 1);
+    let e = Math.max(s, Number(endLine) || s);
+    if (s > editOldEndLine) {
+      s = Math.max(1, Math.min(maxNewLine, s + delta));
+      e = Math.max(s, Math.min(maxNewLine, e + delta));
+    } else if (s <= editStartLine && e > editOldEndLine) {
+      s = Math.min(maxNewLine, s);
+      e = Math.max(s, Math.min(maxNewLine, e + delta));
+    } else {
+      s = Math.min(maxNewLine, s);
+      e = Math.max(s, Math.min(maxNewLine, e));
+    }
+    return { startLine: s, endLine: e };
+  };
+
+  let changed = false;
+  const updated = comments.map((c) => {
+    if (!c || c.path !== repoPath || (c.side && c.side !== "file")) return c;
+    const origStart = Math.max(1, Number(c.start_line) || 1);
+    const origEnd = Math.max(origStart, Number(c.end_line) || origStart);
+    const { startLine, endLine } = shiftLineRange(origStart, origEnd);
+    if (startLine === origStart && endLine === origEnd) return c;
+    changed = true;
+    const nextItem = { ...c, start_line: startLine };
+    if (endLine > startLine) nextItem.end_line = endLine;
+    else delete nextItem.end_line;
+    return nextItem;
+  });
+
+  return { comments: changed ? updated : comments, changed, shiftLineRange };
+}
+
 function machineOfAddress(addr) {
   if (typeof addr !== "string") return null;
   const slash = addr.indexOf("/");

@@ -32,6 +32,21 @@ pub(in crate::materialize) fn editor(
     // HERDR: GPUI needs a concrete font family, not CSS's generic "monospace".
     let typography = &gpui_base::Theme::global(cx).tokens.typography;
     let (font_family, font_size) = runtime.entities().editor_font(handle);
+    let annotations_spec = runtime.entities().editor_line_annotations(handle);
+    let line_annotations = match annotations_spec {
+        Some(spec) if spec.enabled => gpui_base::input::EditorLineAnnotations {
+            enabled: true,
+            commented_ranges: spec.commented_ranges,
+            active_range: spec.active_range,
+            accent: spec
+                .accent
+                .and_then(|hex| crate::value::Bridged::Str(hex).as_color().ok()),
+        },
+        _ => gpui_base::input::EditorLineAnnotations::default(),
+    };
+    state.update(cx, |s, _| {
+        s.set_line_annotations(line_annotations);
+    });
     let font_family = font_family
         .map(Into::into)
         .unwrap_or_else(|| typography.mono.clone());

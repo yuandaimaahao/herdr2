@@ -1803,7 +1803,7 @@ pub async fn handle_checkpoint_hook(
             let prompt = payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
 
             if phase == Some("pre") {
-                let (needs_baseline, handoff) = {
+                let pre_tpath = {
                     let mut st = core.lock();
                     if zcode {
                         // What a rollback left for this session goes in with its next prompt. A note
@@ -1818,6 +1818,71 @@ pub async fn handle_checkpoint_hook(
                         }
                     }
                     reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, source, sid.as_deref());
+                    let tc = core.target_checkpoints(&mut st, &addr);
+                    if zcode {
+                        None
+                    } else {
+                        tpath
+                            .clone()
+                            .or(tc.cli_transcript_path)
+                            .or_else(|| {
+                                sid.as_deref()
+                                    .or(tc.cli_session_id.as_deref())
+                                    .and_then(|s| find_claude_session_file(&cwd, s))
+                                    .map(|p| p.to_string_lossy().to_string())
+                            })
+                    }
+                };
+                let (cur_sturn, _) = match pre_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+                    Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("claude", &p))
+                        .await
+                        .unwrap_or((None, None)),
+                    None => (None, None),
+                };
+
+                let flush_prev = {
+                    let mut st = core.lock();
+                    let mut tc = core.target_checkpoints(&mut st, &addr);
+                    let unclosed = tc.active_turn_num.and_then(|prev_turn| {
+                        let sturn_advanced = match (tc.active_session_turn, cur_sturn) {
+                            (Some(prev_s), Some(cur_s)) => cur_s > prev_s,
+                            _ => false,
+                        };
+                        let prompt_changed = tc.active_turn_prompt.is_some();
+                        (sturn_advanced || prompt_changed).then(|| {
+                            let prev_s = tc.active_session_turn.take();
+                            let prev_p = tc.active_turn_prompt.take();
+                            tc.active_turn_num = None;
+                            let needs_base = !tc.checkpoints.iter().any(|c| c.turn == 0);
+                            (prev_turn, prev_s, prev_p, needs_base)
+                        })
+                    });
+                    if unclosed.is_some() {
+                        core.save_target_checkpoints(&mut st, tc);
+                    }
+                    unclosed
+                };
+                if let Some((prev_turn, prev_s, prev_p, needs_base)) = flush_prev {
+                    if needs_base {
+                        let _ =
+                            capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
+                                .await;
+                    }
+                    let _ = capture_target_checkpoint_with_session_turn(
+                        core,
+                        TargetKey::Terminal(id),
+                        Some(prev_turn),
+                        prev_s,
+                        prev_p,
+                        None,
+                        false,
+                        false,
+                    )
+                    .await;
+                }
+
+                let (needs_baseline, handoff) = {
+                    let mut st = core.lock();
                     let fg_pid = terminal_cli_fg_pid(&st, id);
                     let mut tc = core.target_checkpoints(&mut st, &addr);
                     tc.cli_kind = Some(source.into());
@@ -1827,16 +1892,18 @@ pub async fn handle_checkpoint_hook(
                     if let Some(s) = sid {
                         tc.cli_session_id = Some(s);
                     }
-                    if let Some(p) = tpath {
+                    if let Some(p) = tpath.or(pre_tpath) {
                         tc.cli_transcript_path = Some(p);
                     }
                     if let Some(ref pr) = prompt {
                         tc.active_turn_prompt = Some(pr.clone());
                     }
+                    if let Some(s) = cur_sturn {
+                        tc.active_session_turn = Some(s);
+                    }
                     if tc.active_turn_num.is_none() {
                         let max_turn = tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
-                        let t_turn = st.pty_reg.terminals.get(&id).map_or(0, |t| t.turn);
-                        tc.active_turn_num = Some((t_turn + 1).max(max_turn + 1));
+                        tc.active_turn_num = Some(max_turn + 1);
                     }
                     let handoff = zcode.then(|| tc.pending_handoff.take()).flatten();
                     if handoff.is_some() {
@@ -1863,7 +1930,7 @@ pub async fn handle_checkpoint_hook(
                     });
                 }
             } else if phase == Some("post") {
-                let (turn_num, prompt_val, resolved_tpath) = {
+                let (turn_num, prev_active_sturn, prompt_val, resolved_tpath) = {
                     let mut st = core.lock();
                     reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, source, sid.as_deref());
                     let fg_pid = terminal_cli_fg_pid(&st, id);
@@ -1882,6 +1949,7 @@ pub async fn handle_checkpoint_hook(
                         .active_turn_num
                         .take()
                         .unwrap_or_else(|| tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1);
+                    let prev_sturn = tc.active_session_turn.take();
                     let pr = tc.active_turn_prompt.take();
                     if !zcode
                         && tc.cli_transcript_path.is_none()
@@ -1892,7 +1960,7 @@ pub async fn handle_checkpoint_hook(
                     }
                     let resolved_tpath = tc.cli_transcript_path.clone();
                     core.save_target_checkpoints(&mut st, tc);
-                    (turn_num, pr, resolved_tpath)
+                    (turn_num, prev_sturn, pr, resolved_tpath)
                 };
                 let (session_turn, parsed_prompt) =
                     match resolved_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
@@ -1901,14 +1969,22 @@ pub async fn handle_checkpoint_hook(
                             .unwrap_or((None, None)),
                         None => (None, None),
                     };
+                let final_prompt = if prev_active_sturn.is_some()
+                    && session_turn.is_some()
+                    && prev_active_sturn != session_turn
+                {
+                    prompt.or(parsed_prompt).or(prompt_val)
+                } else {
+                    prompt.or(prompt_val).or(parsed_prompt)
+                };
                 let _ = capture_target_checkpoint_with_session_turn(
                     core,
                     TargetKey::Terminal(id),
                     Some(turn_num),
                     session_turn,
-                    prompt_val.or(parsed_prompt),
+                    final_prompt,
                     None,
-                    true,
+                    false,
                     false,
                 )
                 .await;
@@ -1968,11 +2044,10 @@ pub async fn handle_checkpoint_hook(
                     tc.cli_transcript_path = Some(found.to_string_lossy().to_string());
                 }
                 let needs_baseline = !tc.checkpoints.iter().any(|c| c.turn == 0);
-                let t_turn = st.pty_reg.terminals.get(&id).map_or(0, |t| t.turn);
                 let turn_num = tc.active_turn_num.take().unwrap_or_else(|| {
-                    let max_ckpt = tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
-                    (t_turn + 1).max(max_ckpt + 1)
+                    tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1
                 });
+                tc.active_session_turn = None;
                 let effective_prompt = turn_prompt.or_else(|| tc.active_turn_prompt.take());
                 let resolved_tpath = tc.cli_transcript_path.clone();
                 core.save_target_checkpoints(&mut st, tc);
@@ -2059,9 +2134,86 @@ pub async fn handle_checkpoint_hook(
                     json!({})
                 }
                 "PreInvocation" => {
-                    let needs_baseline = {
+                    let pre_tpath = {
                         let mut st = core.lock();
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "agy", cid.as_deref());
+                        let tc = core.target_checkpoints(&mut st, &addr);
+                        tpath
+                            .clone()
+                            .or(tc.cli_transcript_path)
+                            .or_else(|| {
+                                cid.as_deref()
+                                    .or(tc.cli_session_id.as_deref())
+                                    .and_then(find_agy_transcript_by_cid)
+                                    .map(|p| p.to_string_lossy().to_string())
+                            })
+                    };
+                    let (cur_sturn, cur_tprompt) =
+                        match pre_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+                            Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("agy", &p))
+                                .await
+                                .unwrap_or((None, None)),
+                            None => (None, None),
+                        };
+                    let incoming_prompt = user_input.clone().or(cur_tprompt);
+
+                    // If an earlier user turn remained unclosed (e.g. a background command kept `fullyIdle == false`
+                    // or a follow-up message was queued mid-turn) and a new user turn has now started, snapshot the
+                    // previous turn before the model executes the new turn's tools.
+                    let flush_prev = {
+                        let mut st = core.lock();
+                        let mut tc = core.target_checkpoints(&mut st, &addr);
+                        let unclosed = tc.active_turn_num.and_then(|prev_turn| {
+                            let sturn_advanced = match (tc.active_session_turn, cur_sturn) {
+                                (Some(prev_s), Some(cur_s)) => cur_s > prev_s,
+                                _ => false,
+                            };
+                            let prompt_advanced = (tc.active_session_turn.is_none() || cur_sturn.is_none())
+                                && match (tc.active_turn_prompt.as_deref(), incoming_prompt.as_deref()) {
+                                    (Some(prev_p), Some(new_p)) => prev_p != new_p,
+                                    _ => false,
+                                };
+                            (sturn_advanced || prompt_advanced).then(|| {
+                                let prev_s = tc.active_session_turn.take();
+                                let prev_p = tc.active_turn_prompt.take();
+                                tc.active_turn_num = None;
+                                let needs_base = !tc.checkpoints.iter().any(|c| c.turn == 0);
+                                (prev_turn, prev_s, prev_p, needs_base)
+                            })
+                        });
+                        if unclosed.is_some() {
+                            core.save_target_checkpoints(&mut st, tc);
+                        }
+                        unclosed
+                    };
+                    if let Some((prev_turn, prev_s, prev_p, needs_base)) = flush_prev {
+                        if needs_base {
+                            let _ = capture_target_checkpoint(
+                                core,
+                                TargetKey::Terminal(id),
+                                Some(0),
+                                None,
+                                None,
+                                true,
+                                false,
+                            )
+                            .await;
+                        }
+                        let _ = capture_target_checkpoint_with_session_turn(
+                            core,
+                            TargetKey::Terminal(id),
+                            Some(prev_turn),
+                            prev_s,
+                            prev_p,
+                            None,
+                            false,
+                            false,
+                        )
+                        .await;
+                    }
+
+                    let needs_baseline = {
+                        let mut st = core.lock();
                         let fg_pid = terminal_cli_fg_pid(&st, id);
                         let mut tc = core.target_checkpoints(&mut st, &addr);
                         tc.cli_kind = Some("agy".into());
@@ -2071,20 +2223,37 @@ pub async fn handle_checkpoint_hook(
                         if let Some(ref c) = cid {
                             tc.cli_session_id = Some(c.clone());
                         }
-                        if let Some(ref p) = tpath {
-                            tc.cli_transcript_path = Some(p.clone());
-                        } else if let Some(ref c) = tc.cli_session_id
-                            && let Some(found) = find_agy_transcript_by_cid(c)
+                        if let Some(p) = tpath.or(pre_tpath) {
+                            tc.cli_transcript_path = Some(p);
+                        }
+                        let existing_same_sturn = cur_sturn.filter(|&s| s > 0).and_then(|s| {
+                            tc.checkpoints
+                                .iter()
+                                .rev()
+                                .find(|c| c.turn > 0 && !c.is_manual_bookmark())
+                                .filter(|c| c.session_turn == Some(s))
+                                .map(|c| c.turn)
+                        });
+                        if tc.active_turn_num.is_none()
+                            || (tc.active_turn_prompt.is_none()
+                                && tc.active_session_turn.is_none()
+                                && existing_same_sturn.is_some())
                         {
-                            tc.cli_transcript_path = Some(found.to_string_lossy().to_string());
-                        }
-                        if tc.active_turn_num.is_none() {
-                            let max_turn = tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
-                            let t_turn = st.pty_reg.terminals.get(&id).map_or(0, |t| t.turn);
-                            tc.active_turn_num = Some((t_turn + 1).max(max_turn + 1));
-                        }
-                        if tc.active_turn_prompt.is_none() && user_input.is_some() {
-                            tc.active_turn_prompt = user_input;
+                            let next_turn = existing_same_sturn.unwrap_or_else(|| {
+                                tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1
+                            });
+                            tc.active_turn_num = Some(next_turn);
+                            tc.active_session_turn = cur_sturn;
+                            if incoming_prompt.is_some() {
+                                tc.active_turn_prompt = incoming_prompt;
+                            }
+                        } else {
+                            if tc.active_session_turn.is_none() && cur_sturn.is_some() {
+                                tc.active_session_turn = cur_sturn;
+                            }
+                            if tc.active_turn_prompt.is_none() && incoming_prompt.is_some() {
+                                tc.active_turn_prompt = incoming_prompt;
+                            }
                         }
                         let needs = !tc.checkpoints.iter().any(|c| c.turn == 0);
                         core.save_target_checkpoints(&mut st, tc);
@@ -2099,13 +2268,32 @@ pub async fn handle_checkpoint_hook(
                 }
                 "Stop" => {
                     let fully_idle = payload.get("fullyIdle").and_then(Value::as_bool);
-                    let continuation_active = payload.get("continuationActive").and_then(Value::as_bool);
-                    if fully_idle == Some(false) || continuation_active == Some(true) {
+                    if fully_idle == Some(false) {
                         return json!({});
                     }
-                    let (turn_num, prompt_val, resolved_tpath) = {
+                    let pre_stop_tpath = {
                         let mut st = core.lock();
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "agy", cid.as_deref());
+                        let tc = core.target_checkpoints(&mut st, &addr);
+                        tpath
+                            .clone()
+                            .or(tc.cli_transcript_path)
+                            .or_else(|| {
+                                cid.as_deref()
+                                    .or(tc.cli_session_id.as_deref())
+                                    .and_then(find_agy_transcript_by_cid)
+                                    .map(|p| p.to_string_lossy().to_string())
+                            })
+                    };
+                    let (session_turn, parsed_prompt) =
+                        match pre_stop_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
+                            Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("agy", &p))
+                                .await
+                                .unwrap_or((None, None)),
+                            None => (None, None),
+                        };
+                    let (turn_num, prev_active_sturn, saved_prompt, needs_baseline) = {
+                        let mut st = core.lock();
                         let fg_pid = terminal_cli_fg_pid(&st, id);
                         let mut tc = core.target_checkpoints(&mut st, &addr);
                         tc.cli_kind = Some("agy".into());
@@ -2115,38 +2303,49 @@ pub async fn handle_checkpoint_hook(
                         if let Some(ref c) = cid {
                             tc.cli_session_id = Some(c.clone());
                         }
-                        if let Some(ref p) = tpath {
-                            tc.cli_transcript_path = Some(p.clone());
-                        } else if tc.cli_transcript_path.is_none()
-                            && let Some(ref c) = tc.cli_session_id
-                            && let Some(found) = find_agy_transcript_by_cid(c)
-                        {
-                            tc.cli_transcript_path = Some(found.to_string_lossy().to_string());
+                        if let Some(p) = tpath.or(pre_stop_tpath) {
+                            tc.cli_transcript_path = Some(p);
                         }
+                        let existing_same_sturn = session_turn.filter(|&s| s > 0).and_then(|s| {
+                            tc.checkpoints
+                                .iter()
+                                .rev()
+                                .find(|c| c.turn > 0 && !c.is_manual_bookmark())
+                                .filter(|c| c.session_turn == Some(s))
+                                .map(|c| c.turn)
+                        });
                         let turn_num = tc
                             .active_turn_num
                             .take()
+                            .or(existing_same_sturn)
                             .unwrap_or_else(|| tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1);
-                        let pr = tc.active_turn_prompt.take().or(user_input);
-                        let resolved_tpath = tc.cli_transcript_path.clone();
+                        let prev_sturn = tc.active_session_turn.take();
+                        let pr = tc.active_turn_prompt.take();
+                        let needs_base = !tc.checkpoints.iter().any(|c| c.turn == 0);
                         core.save_target_checkpoints(&mut st, tc);
-                        (turn_num, pr, resolved_tpath)
+                        (turn_num, prev_sturn, pr, needs_base)
                     };
-                    let (session_turn, parsed_prompt) =
-                        match resolved_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
-                            Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("agy", &p))
-                                .await
-                                .unwrap_or((None, None)),
-                            None => (None, None),
-                        };
+                    if needs_baseline {
+                        let _ =
+                            capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
+                                .await;
+                    }
+                    let final_prompt = if prev_active_sturn.is_some()
+                        && session_turn.is_some()
+                        && prev_active_sturn != session_turn
+                    {
+                        user_input.or(parsed_prompt).or(saved_prompt)
+                    } else {
+                        user_input.or(saved_prompt).or(parsed_prompt)
+                    };
                     let _ = capture_target_checkpoint_with_session_turn(
                         core,
                         TargetKey::Terminal(id),
                         Some(turn_num),
                         session_turn,
-                        prompt_val.or(parsed_prompt),
+                        final_prompt,
                         None,
-                        true,
+                        false,
                         false,
                     )
                     .await;
@@ -2171,14 +2370,17 @@ pub fn on_pty_status_transition(core: &Core, st: &mut crate::runtime::State, id:
     if !t.is_live() {
         return;
     }
-    let entered_working = t.status.as_ref().is_some_and(|s| s.state == "working") && change.status;
-    if !entered_working && !change.turn_ended {
+    let state_now = t.status.as_ref().map(|s| s.state.as_str());
+    let entered_working = state_now == Some("working") && change.status;
+    // Pausing on `blocked` (e.g. `ask_question` or tool approval) is mid-turn, not a finished turn.
+    let turn_completed = change.turn_ended && state_now != Some("blocked");
+    if !entered_working && !turn_completed {
         return;
     }
     let _ = core.jobs.send(crate::notes::Job::PtyCheckpoint {
         id,
         entered_working,
-        turn_ended: change.turn_ended,
+        turn_ended: turn_completed,
         turn: t.turn,
     });
 }
@@ -2257,7 +2459,7 @@ pub async fn process_pty_checkpoint_job(
         }
         let max_ckpt_turn = tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
         if entered_working && tc.active_turn_num.is_none() {
-            tc.active_turn_num = Some((t.turn + 1).max(max_ckpt_turn + 1));
+            tc.active_turn_num = Some(max_ckpt_turn + 1);
         }
         let hook_already_done = turn_ended
             && tc.active_turn_num.is_none()
@@ -2267,7 +2469,7 @@ pub async fn process_pty_checkpoint_job(
                     .checkpoints
                     .last()
                     .is_some_and(|c| c.turn > 0 && c.ts_ms.saturating_add(5_000) >= crate::runtime::now_ms()));
-        let expected_turn = tc.active_turn_num.unwrap_or_else(|| reported_turn.max(max_ckpt_turn + 1)).max(1);
+        let expected_turn = tc.active_turn_num.unwrap_or(max_ckpt_turn + 1).max(1);
         let needs_baseline = !tc.checkpoints.iter().any(|c| c.turn == 0);
         // For clean (non-resumed) CLI sessions, defer transcript discovery until `turn_ended` so we
         // never race ahead of the new session's JSONL creation and accidentally bind an older session.
@@ -3665,5 +3867,155 @@ mod tests {
         assert!(!notify.contains('\\'), "rollback codex notify must not contain backslashes: {notify}");
         assert!(notify.contains("D:/Users/alice/AppData/Local/Programs/h2/h2.exe"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_hooks_number_contiguously_after_late_git_init_and_split_followup_when_not_fully_idle() {
+        let root =
+            crate::test_tmp().join(format!("h2-agy-split-{}-{}", std::process::id(), crate::platform::random_hex()));
+        let repo = root.join("aps");
+        std::fs::create_dir_all(&repo).unwrap();
+        let tpath = root.join("transcript_full.jsonl");
+
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.join("state"),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core =
+            Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+        let id = {
+            let mut st = core.lock();
+            let id = st
+                .pty_reg
+                .create(
+                    crate::terminals::NewTerminal {
+                        argv: vec!["agy".into()],
+                        cwd: repo.to_string_lossy().to_string(),
+                        cols: 80,
+                        rows: 24,
+                        ..Default::default()
+                    },
+                    1,
+                )
+                .unwrap();
+            // Simulate 18 prior status transitions (7 non-Git turns + 11 ask_question `blocked` pauses).
+            st.pty_reg.terminals.get_mut(&id).unwrap().turn = 18;
+            id
+        };
+        let addr = crate::terminals::address(id);
+        let cid = "0e992a84-857f-48df-8ef1-08848c4acb4e";
+
+        let append_user = |text: &str| {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&tpath).unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "type": "USER_INPUT",
+                    "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"),
+                    "created_at": "2026-11-28T15:47:11Z"
+                })
+            )
+            .unwrap();
+        };
+        for i in 1..=7 {
+            append_user(&format!("design turn {i}"));
+        }
+
+        // User turn #8 starts, initializes Git mid-turn, edits m1.rs, and pauses Stop with fullyIdle=false.
+        append_user("开始执行 Milestone 1");
+        let out_init = std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out_init.status.success());
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(handle_checkpoint_hook(
+            &core,
+            id,
+            "agy",
+            None,
+            Some("PreInvocation"),
+            &json!({
+                "conversationId": cid,
+                "transcriptPath": tpath.to_string_lossy(),
+                "lastUserInput": "开始执行 Milestone 1"
+            }),
+        ));
+        std::fs::write(repo.join("m1.rs"), "pub fn m1() {}\n").unwrap();
+
+        // Background command still running -> Stop reports fullyIdle: false (no premature close).
+        rt.block_on(handle_checkpoint_hook(
+            &core,
+            id,
+            "agy",
+            None,
+            Some("Stop"),
+            &json!({
+                "conversationId": cid,
+                "transcriptPath": tpath.to_string_lossy(),
+                "lastUserInput": "开始执行 Milestone 1",
+                "fullyIdle": false
+            }),
+        ));
+
+        // User sends follow-up turn #9 while background command was running -> PreInvocation must
+        // flush turn #8 as T1 (not T19!) with its own prompt & files, then open T2 for turn #9.
+        append_user("完成后，编译安装到本机");
+        rt.block_on(handle_checkpoint_hook(
+            &core,
+            id,
+            "agy",
+            None,
+            Some("PreInvocation"),
+            &json!({
+                "conversationId": cid,
+                "transcriptPath": tpath.to_string_lossy(),
+                "lastUserInput": "完成后，编译安装到本机"
+            }),
+        ));
+        std::fs::write(repo.join("install.sh"), "#!/bin/sh\necho ok\n").unwrap();
+
+        // Final Stop (even with continuationActive: true as in /goal) closes T2 cleanly.
+        rt.block_on(handle_checkpoint_hook(
+            &core,
+            id,
+            "agy",
+            None,
+            Some("Stop"),
+            &json!({
+                "conversationId": cid,
+                "transcriptPath": tpath.to_string_lossy(),
+                "lastUserInput": "完成后，编译安装到本机",
+                "fullyIdle": true,
+                "continuationActive": true
+            }),
+        ));
+
+        let tc = {
+            let mut st = core.lock();
+            core.target_checkpoints(&mut st, &addr)
+        };
+        let turns: Vec<u64> = tc.checkpoints.iter().map(|c| c.turn).collect();
+        assert_eq!(turns, vec![0, 1, 2], "checkpoints must be contiguous 0..2 instead of jumping to T19: {tc:?}");
+
+        let t1 = &tc.checkpoints[1];
+        assert_eq!(t1.session_turn, Some(8));
+        assert_eq!(t1.prompt.as_deref(), Some("开始执行 Milestone 1"));
+        assert_eq!(t1.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["m1.rs"]);
+
+        let t2 = &tc.checkpoints[2];
+        assert_eq!(t2.session_turn, Some(9));
+        assert_eq!(t2.prompt.as_deref(), Some("完成后，编译安装到本机"));
+        assert_eq!(t2.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["install.sh"]);
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

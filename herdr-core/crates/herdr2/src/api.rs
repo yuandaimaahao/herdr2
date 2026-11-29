@@ -2197,6 +2197,7 @@ async fn checkpoint_list(core: Ctx<'_>, p: CheckpointListParams) -> Result<Check
     let isolation = repo.as_ref().map(|r| crate::checkpoint_safety::evaluate_isolation(&addr, r, &live_snapshot));
     Ok(CheckpointListResult {
         target: addr,
+        cwd: (!cwd.is_empty()).then_some(cwd),
         repo_root: tc.repo_root.or_else(|| repo.map(|r| r.toplevel.to_string_lossy().to_string())),
         cli_kind: tc.cli_kind,
         isolation,

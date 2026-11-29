@@ -5380,8 +5380,12 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
         "file tree must appear to the right of Markdown viewer: {tree_open}"
     );
     assert!(
-        !tree_open.contains("files-md-split"),
-        "Split mode button must be removed: {tree_open}"
+        tree_open.contains("files-md-split"),
+        "Split mode button must render for Markdown files: {tree_open}"
+    );
+    assert!(
+        !tree_open.contains("files-add-comment"),
+        "Separate review mode button must be merged away: {tree_open}"
     );
     assert!(
         !tree_open.contains("files-wrap"),
@@ -5390,6 +5394,69 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
     assert!(
         !tree_open.contains("files-open-tab"),
         "Open in Tab button must be removed: {tree_open}"
+    );
+
+    // 1b. Markdown Split mode renders source editor on the left and live preview on the right.
+    let calls_split = Rc::new(RefCell::new(Calls::default()));
+    calls_split
+        .borrow_mut()
+        .files
+        .insert("/fixture/project/README.md".into(), initial_md.into());
+    let policy_split = Policy::new()
+        .with_storage_path(staged.0.join("store-files-split.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(
+            fixture(
+                true,
+                json!({ "file": "README.md" }),
+                updates("current", "current"),
+            ),
+            calls_split.clone(),
+        ))
+        .unwrap();
+    let split_dir = staged.wrapper("mods/files", "this.setMdMode('split', cx);");
+    let runtime_split = ShellRuntime::new_isolated().unwrap();
+    let win_split = cx.add_window(|_, _| Empty);
+    let mut sess_split = win_split
+        .update(cx, |_, window, cx| {
+            let mut session =
+                DescriptionSession::load(runtime_split, split_dir, policy_split, window, cx)
+                    .unwrap();
+            let _ = session.describe(window, cx).unwrap();
+            session
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let tree_split = win_split
+        .update(cx, |_, window, cx| sess_split.describe(window, cx).unwrap())
+        .unwrap();
+    win_split
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    for expected in [
+        "files-md-split-pane",
+        "files-md-split-left",
+        "files-code-view",
+        "Editor #",
+        "files-md-split-right",
+        "files-md-view",
+        "files-md-block-0",
+    ] {
+        assert!(
+            tree_split.contains(expected),
+            "Markdown split view missing {expected}: {tree_split}"
+        );
+    }
+    let left_pos = tree_split.find("files-md-split-left").unwrap();
+    let right_pos = tree_split.find("files-md-split-right").unwrap();
+    assert!(
+        left_pos < right_pos,
+        "Markdown split view must place source editor on the left and preview on the right: {tree_split}"
     );
 
     // 2. Collapsible file tree hides treeSidebar while keeping Markdown preview & toggle button.
@@ -6982,8 +7049,12 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
     )
     .unwrap();
     assert!(
-        files_tree.contains("files-add-comment"),
-        "files toolbar comment button must render: {files_tree}"
+        files_tree.contains("files-toolbar-comment-count"),
+        "files toolbar comment count badge must render: {files_tree}"
+    );
+    assert!(
+        !files_tree.contains("files-add-comment"),
+        "separate review mode pill must be merged away: {files_tree}"
     );
     assert!(
         files_tree.contains("Add fallback note"),
@@ -6998,18 +7069,18 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
         "files shared review bar must render: {files_tree}"
     );
 
-    // 4) Files mod in Line-Comment mode: measured `list` with wrapped lines + inline comment + docked composer + real GPUI draw().
+    // 4) Files mod unified Editor + Line-Comment mode: syntax editor + gutter annotations + saved comments strip + docked composer + real GPUI draw().
     let files_review_setup = r#"
         this.repoRoot = this.root;
         this.file = 'src/main.rs';
         this.selectedFile = 'src/main.rs';
         this.loadingFile = false;
         this.fileError = null;
-        this.reviewMode = true;
-        this.liveText = 'fn main() {\n    let x = "a very long string literal that must wrap according to panel width in files review mode";\n    println!("{x}");\n}';
+        this.liveText = 'fn main() {\n    let x = "a very long string literal that must wrap according to panel width in files editor mode";\n    println!("{x}");\n}';
         this.diskText = this.liveText;
         this.setReviewDrafts([{ id: 'fr1', path: 'src/main.rs', side: 'file', start_line: 2, end_line: 3, body: 'Extract helper' }]);
         this.reviewComposer = { path: 'src/main.rs', startRowIdx: 1, endRowIdx: 2, startLine: 2, endLine: 3, blockIndex: null, editingId: null };
+        this.rebuildEditor();
     "#;
     let files_review_tree = describe_with_values(
         cx,
@@ -7020,24 +7091,26 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
     )
     .unwrap();
     assert!(
-        files_review_tree.contains("list \"files-review-lines\" ×5 :on_item_click"),
-        "expected measured list with 4 file lines + 1 inline comment: {files_review_tree}"
+        files_review_tree.contains("files-code-view") && files_review_tree.contains("Editor #"),
+        "expected unified code editor in files view: {files_review_tree}"
     );
     assert!(
-        !files_review_tree.contains("files-review-x"),
-        "files review should wrap to container width without horizontal overflow wrapper: {files_review_tree}"
+        !files_review_tree.contains("files-edit-mode")
+            && !files_review_tree.contains("files-add-comment"),
+        "separate Edit / Note mode pills must be merged into unified editor: {files_review_tree}"
     );
     assert!(
-        files_review_tree.contains("files-edit-mode"),
-        "expected Edit mode toggle in code toolbar: {files_review_tree}"
+        files_review_tree.contains("files-code-comments")
+            && files_review_tree.contains("Extract helper"),
+        "expected saved file comments strip in unified code editor: {files_review_tree}"
     );
     assert!(
         files_review_tree.contains("files-review-composer"),
-        "expected docked composer in files review mode: {files_review_tree}"
+        "expected docked composer in unified code editor: {files_review_tree}"
     );
     assert!(
         files_review_tree.contains("files-review-bar"),
-        "expected review bar in files review mode: {files_review_tree}"
+        "expected review bar in unified code editor: {files_review_tree}"
     );
 
     let rt_files_rev = ShellRuntime::new_isolated().unwrap();
@@ -7304,7 +7377,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
     vis_ckpt.update(|window, _| window.remove_window());
     cx.run_until_parked();
 
-    // 3) Files review mode: same real-layout wrapping proof in a 300px panel.
+    // 3) Files unified editor gutter annotation: same real-layout wrapping proof in a 300px panel.
     let files_rev_setup = format!(
         r#"
         this.refresh = () => {{}};
@@ -7314,9 +7387,9 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
         this.selectedFile = 'src/long.rs';
         this.loadingFile = false;
         this.fileError = null;
-        this.reviewMode = true;
         this.liveText = 'let s = "{long_token}";\nlet short_line = 2;';
         this.diskText = this.liveText;
+        this.rebuildEditor();
     "#
     );
     let calls_f = Rc::new(RefCell::new(Calls::default()));
@@ -7350,9 +7423,9 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
     let mut vis_frev = VisualTestContext::from_window(win_frev.into(), cx);
     vis_frev.update(|window, cx| window.draw(cx).clear(cx));
     vis_frev.run_until_parked();
-    // Toolbar(36) -> row 0 (L1) starts at y=36; clicking at y=96 is 60px below top of L1,
-    // which ONLY hits L1 if line 1 wrapped across multiple visual rows!
-    vis_frev.simulate_click(point(px(120.), px(96.)), Modifiers::default());
+    // Toolbar(36) -> row 0 (L1) starts at y=36; clicking in the left annotation gutter (x=14)
+    // at y=96 is 60px below top of L1, which ONLY hits L1 if line 1 wrapped across multiple visual rows!
+    vis_frev.simulate_click(point(px(14.), px(96.)), Modifiers::default());
     vis_frev.run_until_parked();
     vis_frev.update(|window, cx| window.draw(cx).clear(cx));
     let frev_tree = vis_frev.update(|_, cx| {
@@ -7364,7 +7437,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
     });
     assert!(
         frev_tree.contains("src/long.rs · L1\""),
-        "expected wrapped source line 1 in Files review mode to span past y=96 (hitting L1, not L2): {frev_tree}"
+        "expected wrapped source line 1 gutter in unified Files editor to span past y=96 (hitting L1, not L2): {frev_tree}"
     );
     vis_frev.update(|window, _| window.remove_window());
     cx.run_until_parked();
@@ -8201,6 +8274,198 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
     assert_eq!(args["line"], json!(42));
     assert_eq!(args["end_line"], json!(48));
     assert_eq!(args["cwd"], json!("/fixture/project"));
+}
+
+#[gpui::test]
+fn file_link_right_click_opens_file_menu_and_local_files_offer_external_actions(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1. Right-clicking a file link in peek opens the "file" context menu (and never jumps externally).
+    let calls_peek = Rc::new(RefCell::new(Calls::default()));
+    let mut peek_values = fixture(
+        true,
+        json!({ "terminal": "a1", "acp": true }),
+        updates("current", "current"),
+    );
+    peek_values.insert(
+        "terminals".into(),
+        json!([{ "address": "a1", "acp": true, "state": "live", "cwd": "/fixture/project", "status": "idle" }]),
+    );
+    let peek_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-peek-rclick.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(peek_values, calls_peek.clone()))
+        .unwrap();
+    let peek_rt = ShellRuntime::new_isolated().unwrap();
+    let peek_root = staged.wrapper(
+        "mods/peek",
+        r#"
+            this.handleMarkdownLinkClick("herdr-file://src/window.rs:42-48", { button: "right", ctrl: false, meta: false, shift: false, alt: false }, cx);
+        "#,
+    );
+    let w1 = cx.add_window(|_, _| Empty);
+    w1.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(peek_rt, peek_root, peek_policy, window, cx).unwrap();
+        let _ = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let effects = calls_peek.borrow().effects.clone();
+    assert!(
+        !effects.iter().any(|(name, _)| name == "run"),
+        "right-clicking a file link must not immediately run open/external commands: {effects:?}"
+    );
+    let overlay_call = effects
+        .iter()
+        .find(|(name, _)| name == "openOverlay")
+        .expect("right-clicking a file link should open the file context menu");
+    let spec = &overlay_call.1[0];
+    assert_eq!(spec["mod"], json!("menu"));
+    assert_eq!(spec["props"]["tab"], json!("file"));
+    assert_eq!(spec["props"]["target"]["fromLink"], json!(true));
+    assert_eq!(spec["props"]["target"]["path"], json!("src/window.rs"));
+    assert_eq!(spec["props"]["target"]["absolutePath"], json!("/fixture/project/src/window.rs"));
+    assert_eq!(spec["props"]["target"]["relativePath"], json!("src/window.rs"));
+    assert_eq!(spec["props"]["target"]["line"], json!(42));
+    assert_eq!(spec["props"]["target"]["endLine"], json!(48));
+
+    // 2. Local file context menu offers internal open, external default app, file manager reveal, and copy actions.
+    let mut local_menu_values = fixture(
+        true,
+        json!({
+            "overlay": "menu",
+            "tab": "file",
+            "target": {
+                "path": "src/window.rs",
+                "absolutePath": "/fixture/project/src/window.rs",
+                "relativePath": "src/window.rs",
+                "cwd": "/fixture/project",
+                "fromLink": true,
+            }
+        }),
+        updates("current", "current"),
+    );
+    let local_menu_tree =
+        describe_with_values(cx, &staged, "mods/menu", local_menu_values.clone(), None).unwrap();
+    for expected in [
+        "Open in Files panel",
+        "Open with default app",
+        "Reveal in file manager",
+        "Copy absolute path",
+        "Copy relative path",
+    ] {
+        assert!(
+            local_menu_tree.contains(expected),
+            "local file menu missing {expected:?}: {local_menu_tree}"
+        );
+    }
+
+    // 3. Remote file context menu omits local-only external open / file manager actions.
+    local_menu_values.insert(
+        "props".into(),
+        json!({
+            "overlay": "menu",
+            "tab": "file",
+            "target": {
+                "path": "src/window.rs",
+                "absolutePath": "/srv/project/src/window.rs",
+                "relativePath": "src/window.rs",
+                "on": "devbox",
+                "cwd": "/srv/project",
+                "fromLink": true,
+            }
+        }),
+    );
+    let remote_menu_tree =
+        describe_with_values(cx, &staged, "mods/menu", local_menu_values, None).unwrap();
+    assert!(remote_menu_tree.contains("Open in Files panel"), "{remote_menu_tree}");
+    assert!(remote_menu_tree.contains("Copy absolute path"), "{remote_menu_tree}");
+    assert!(!remote_menu_tree.contains("Open with default app"), "{remote_menu_tree}");
+    assert!(!remote_menu_tree.contains("Reveal in file manager"), "{remote_menu_tree}");
+
+    // 4. Files toolbar exposes local external open and reveal buttons for a local file.
+    let mut files_values = fixture(true, json!({}), updates("current", "current"));
+    files_values.insert("spaces".into(), json!([{ "id": "s1", "name": "proj", "folder": "/fixture/project", "active": true }]));
+    let files_calls = Rc::new(RefCell::new(Calls::default()));
+    {
+        let mut c = files_calls.borrow_mut();
+        c.files.insert("/fixture/project/README.md".into(), "# Hello\n".into());
+    }
+    let files_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-toolbar.json"))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(files_values, files_calls))
+        .unwrap();
+    let files_rt = ShellRuntime::new_isolated().unwrap();
+    let files_root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/fixture/project";
+            this.on = null;
+            this.file = "README.md";
+            this.liveText = "# Hello\n";
+            this.loadingFile = false;
+            this.fileError = null;
+        "##,
+    );
+    let mut files_tree = String::new();
+    let w2 = cx.add_window(|_, _| Empty);
+    w2.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(files_rt, files_root, files_policy, window, cx).unwrap();
+        files_tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(files_tree.contains("files-reveal"), "toolbar missing reveal button: {files_tree}");
+    assert!(files_tree.contains("files-open-external"), "toolbar missing external open button: {files_tree}");
+    assert!(files_tree.contains("mods/files/external-link.svg"), "toolbar missing external-link icon: {files_tree}");
+
+    // 5. ACP permission item renders cleanly in zh-CN and omits empty trailing shortcut nodes.
+    let mut perm_menu_values = fixture(
+        true,
+        json!({
+            "overlay": "menu",
+            "tab": "pane",
+            "target": { "pane": "p1", "terminal": "a1" }
+        }),
+        updates("current", "current"),
+    );
+    perm_menu_values.insert("settings".into(), json!({ "language": "zh-CN" }));
+    perm_menu_values.insert(
+        "terminals".into(),
+        json!([{
+            "address": "a1",
+            "acp": true,
+            "agent": "claude",
+            "state": "live",
+            "mode": "bypassPermissions",
+            "status": "idle",
+            "cwd": "/fixture/project",
+            "labels": {}
+        }]),
+    );
+    perm_menu_values.insert(
+        "panes".into(),
+        json!([{ "pane": "p1", "tab": "t1", "terminal": "a1", "acp": true, "status": "idle", "focused": true }]),
+    );
+    let perm_tree =
+        describe_with_values(cx, &staged, "mods/menu", perm_menu_values, None).unwrap();
+    assert!(
+        perm_tree.contains("✓ dangerously-skip-permissions（恢复默认）"),
+        "zh-CN bypass permission label should render in full: {perm_tree}"
+    );
 }
 
 #[gpui::test]
@@ -11448,4 +11713,195 @@ fn peek_renders_mermaid_diagrams_in_acp_and_cli_chat_view(cx: &mut TestAppContex
             "{mode_label} toggled mermaid block must hide diagram body: {src_tree}"
         );
     }
+}
+
+#[gpui::test]
+fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1) Source file unified editor: gutter click + Shift+Click range, selection `+ Note` pill,
+    //    and automatic comment line-number shifting when lines are inserted above.
+    let src_setup = r#"
+        this.refresh = () => {};
+        this.pollOpenFile = () => {};
+        this.repoRoot = this.root;
+        this.file = 'src/app.rs';
+        this.selectedFile = 'src/app.rs';
+        this.loadingFile = false;
+        this.fileError = null;
+        this.liveText = 'fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}';
+        this.diskText = this.liveText;
+        this.rebuildEditor();
+    "#;
+    let calls_src = Rc::new(RefCell::new(Calls::default()));
+    calls_src
+        .borrow_mut()
+        .shared
+        .insert("files.treeOpen".into(), json!(false));
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-unified-src.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(
+                fixture(true, json!({}), updates("current", "current")),
+                calls_src.clone(),
+            ))
+            .unwrap(),
+    );
+    let rt_src = ShellRuntime::new_isolated().unwrap();
+    let src_wrapped = staged.wrapper("mods/files", src_setup);
+    let win_src =
+        cx.add_window(|window, cx| RootedView(rt_src.try_load(&src_wrapped, window, cx).unwrap()));
+    let view_src: gpui::Entity<gpui_shell::ScriptView> = win_src
+        .read_with(cx, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        })
+        .unwrap();
+    let mut vis_src = VisualTestContext::from_window(win_src.into(), cx);
+    vis_src.update(|window, cx| window.draw(cx).clear(cx));
+    vis_src.run_until_parked();
+
+    // Click line 2 in gutter (toolbar=36px, line 1 ~ y=45, line 2 ~ y=66), then Shift+Click line 3 (~ y=86).
+    vis_src.simulate_click(point(px(14.), px(66.)), Modifiers::default());
+    vis_src.run_until_parked();
+    vis_src.update(|window, cx| window.draw(cx).clear(cx));
+    vis_src.simulate_click(
+        point(px(14.), px(86.)),
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    vis_src.run_until_parked();
+    vis_src.update(|window, cx| window.draw(cx).clear(cx));
+
+    let range_tree = vis_src.update(|_, cx| {
+        view_src
+            .read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(
+        range_tree.contains("src/app.rs · L2–L3\""),
+        "expected gutter click + Shift+click to select L2–L3 in unified editor: {range_tree}"
+    );
+    vis_src.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+
+    // Verify selection floating `+ Note` pill and live-edit line shifting via script state.
+    let shift_tree = describe_with_values(
+        cx,
+        &staged,
+        "mods/files",
+        fixture(true, json!({}), updates("current", "current")),
+        Some(
+            r#"
+            this.repoRoot = this.root;
+            this.file = 'src/app.rs';
+            this.selectedFile = 'src/app.rs';
+            this.loadingFile = false;
+            this.fileError = null;
+            this.liveText = 'fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}';
+            this.diskText = this.liveText;
+            this.setReviewDrafts([{ id: 's1', path: 'src/app.rs', side: 'file', start_line: 2, end_line: 3, body: 'Keep synced' }]);
+            this.rebuildEditor();
+            this.shiftAnnotationsAfterEdit(this.liveText, '// header 1\n// header 2\n' + this.liveText);
+            this.liveText = '// header 1\n// header 2\n' + this.liveText;
+            this.code.set_value(this.liveText);
+            this.code.set_selected_range({ start: 0, end: 20 });
+        "#,
+        ),
+    )
+    .unwrap();
+    assert!(
+        shift_tree.contains("src/app.rs · L4–L5"),
+        "inserting 2 lines above must shift saved comment from L2–L3 to L4–L5: {shift_tree}"
+    );
+    assert!(
+        shift_tree.contains("files-code-sel-cmt-btn") && shift_tree.contains("L1–L2"),
+        "non-empty selection in unified editor must show floating + Note pill: {shift_tree}"
+    );
+
+    // 2) Markdown Split mode: bidirectional live sync between Left source editor and Right preview.
+    let calls_split_sync = Rc::new(RefCell::new(Calls::default()));
+    let policy_split_sync = Policy::new()
+        .with_storage_path(staged.0.join("store-split-sync.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(
+            fixture(true, json!({}), updates("current", "current")),
+            calls_split_sync,
+        ))
+        .unwrap();
+    let split_sync_dir = staged.wrapper(
+        "mods/files",
+        r#"
+        this.repoRoot = this.root;
+        this.file = 'docs/guide.md';
+        this.selectedFile = 'docs/guide.md';
+        this.loadingFile = false;
+        this.fileError = null;
+        this.liveText = '# Guide\n\n- [ ] Ship split view';
+        this.diskText = this.liveText;
+        this.doc = {
+            leading: '',
+            defs: '',
+            blocks: [
+                { raw: '# Guide', gapAfter: '\n\n', kind: 'heading', lang: '', headingLevel: 1, tasks: [] },
+                { raw: '- [ ] Ship split view', gapAfter: '', kind: 'list', lang: '', headingLevel: 0, tasks: [{ lineIndex: 0, checked: false, label: 'Ship split view' }] },
+            ],
+        };
+        this.setMdMode('split', cx);
+        this.toggleTask(1, 0, cx);
+        if (!this.code.value().includes('- [x] Ship split view')) {
+            throw new Error('Expected right preview task toggle to sync into left source editor, got: ' + this.code.value());
+        }
+        this.code.set_selected_range({ start: 0, end: 7 });
+        this.code.replace('# Updated Title');
+    "#,
+    );
+    let rt_split_sync = ShellRuntime::new_isolated().unwrap();
+    let win_split_sync = cx.add_window(|_, _| Empty);
+    let mut sess_split_sync = win_split_sync
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(
+                rt_split_sync,
+                split_sync_dir,
+                policy_split_sync,
+                window,
+                cx,
+            )
+            .unwrap();
+            let _ = session.describe(window, cx).unwrap();
+            session
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let split_sync_tree = win_split_sync
+        .update(cx, |_, window, cx| {
+            sess_split_sync.describe(window, cx).unwrap()
+        })
+        .unwrap();
+    win_split_sync
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        split_sync_tree.contains("files-md-split-left")
+            && split_sync_tree.contains("files-md-split-right")
+            && split_sync_tree.contains("Updated Title")
+            && split_sync_tree.contains("- [x] Ship split view"),
+        "Markdown split mode must keep left source editor and right preview synchronized: {split_sync_tree}"
+    );
 }

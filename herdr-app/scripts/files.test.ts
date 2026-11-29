@@ -715,12 +715,31 @@ test("Files Mermaid SVG renderer supports all major diagram types across light a
   expect(renderMermaidSvg("unknownDiagram\n  A --> B", { theme: darkTheme }).ok).toBe(false);
 });
 
-test("Files source code editor and line-review list wrap lines to panel width", () => {
+test("Files unifies code editing with gutter annotations and provides left-code/right-preview Markdown split", async () => {
+  const { shiftCommentsForTextEdit } = await import("../defaults/mods/files/review_model.js");
+
   expect(source).toContain("softWrap() {\n    return true;\n  }");
-  expect(source).toContain('list(\n            "files-review-lines"');
-  expect(source).not.toContain("v_virtual_list");
-  expect(source).not.toContain("files-review-x");
-  expect(source).toContain(".whitespace_normal().child(row.text)");
+  expect(source).not.toContain("files-review-lines");
+  expect(source).not.toContain("files-edit-mode");
+  expect(source).not.toContain("files-add-comment");
+  expect(source).toContain('"files-md-split"');
+  expect(source).toContain('h_resizable("files-md-split-pane")');
+  expect(source).toContain('.id("files-md-split-left")');
+  expect(source).toContain('.id("files-md-split-right")');
+  expect(source).toContain('state.on("gutter_click"');
+
+  // Verify live edit line-shifting keeps file annotations anchored accurately
+  const initial = "line1\nline2\nline3\nline4";
+  const insertedAbove = "headerA\nheaderB\nline1\nline2\nline3\nline4";
+  const drafts = [
+    { id: "c1", path: "src/lib.rs", side: "file", start_line: 2, end_line: 3, body: "check range" },
+    { id: "c2", path: "other.rs", side: "file", start_line: 2, body: "untouched" },
+  ];
+  const res = shiftCommentsForTextEdit(initial, insertedAbove, drafts, "src/lib.rs");
+  expect(res.changed).toBe(true);
+  expect(res.comments[0].start_line).toBe(4);
+  expect(res.comments[0].end_line).toBe(5);
+  expect(res.comments[1].start_line).toBe(2);
 });
 
 test("Files formats absolute paths across POSIX and Windows roots and opens path context menu on right-click", async () => {
@@ -781,13 +800,16 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
   const closedOverlays: string[] = [];
   const notifications: any[] = [];
   const copied: string[] = [];
+  const ranCommands: any[] = [];
   const menuValues = {
     View: class {},
     div: el,
     svg: el,
     v_flex: el,
     h_flex: el,
-    run() {},
+    run(cmd: string, args: any) {
+      ranCommands.push([cmd, args]);
+    },
     props: () => currentProps,
     closeOverlay: (id: string) => closedOverlays.push(id),
     openOverlay() {},
@@ -811,12 +833,20 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
   const treeZh = view.render();
   const mi0 = findById(treeZh, "mi-0");
   const mi1 = findById(treeZh, "mi-1");
-  expect(collectTexts(mi0)).toContain("复制绝对路径");
-  expect(collectTexts(mi1)).toContain("复制相对路径");
+  const mi2 = findById(treeZh, "mi-2");
+  const mi3 = findById(treeZh, "mi-3");
+  expect(collectTexts(mi0)).toContain("用默认应用打开");
+  expect(collectTexts(mi1)).toContain("在文件管理器中显示");
+  expect(collectTexts(mi2)).toContain("复制绝对路径");
+  expect(collectTexts(mi3)).toContain("复制相对路径");
 
-  // Click copy absolute path
-  mi0.calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
+  // Click open external & copy absolute path
+  mi0.calls.on_click[0]({}, {});
   expect(closedOverlays).toEqual(["ov-file"]);
+  expect(ranCommands).toEqual([["files.open_external", { path: "/home/user/repo/src/main.rs" }]]);
+
+  mi2.calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
+  expect(closedOverlays).toEqual(["ov-file", "ov-file"]);
   expect(copied).toEqual(["/home/user/repo/src/main.rs"]);
   expect(notifications).toEqual([{ title: "已复制绝对路径", body: "/home/user/repo/src/main.rs", level: "info" }]);
 
@@ -830,21 +860,23 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
     target: { absolutePath: "/home/user/repo/src/utils", relativePath: "src/utils", dir: true },
   };
   const treeEn = view.render();
-  expect(collectTexts(findById(treeEn, "mi-0"))).toContain("Copy absolute path");
-  expect(collectTexts(findById(treeEn, "mi-1"))).toContain("Copy relative path");
-  findById(treeEn, "mi-1").calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
+  expect(collectTexts(findById(treeEn, "mi-0"))).toContain("Open in file manager");
+  expect(collectTexts(findById(treeEn, "mi-1"))).toContain("Copy absolute path");
+  expect(collectTexts(findById(treeEn, "mi-2"))).toContain("Copy relative path");
+  findById(treeEn, "mi-2").calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
   expect(copied).toEqual(["src/utils"]);
   expect(notifications).toEqual([{ title: "Copied relative path", body: "src/utils", level: "info" }]);
 
-  // Root folder header (empty relativePath): only absolute path item is shown
+  // Root folder header (empty relativePath): reveal + absolute path items are shown
   currentProps = {
     overlay: "ov-root",
     tab: "file",
     target: { absolutePath: "/home/user/repo", relativePath: "", dir: true },
   };
   const treeRoot = view.render();
-  expect(findById(treeRoot, "mi-0")).not.toBeNull();
-  expect(findById(treeRoot, "mi-1")).toBeNull();
+  expect(collectTexts(findById(treeRoot, "mi-0"))).toContain("Open in file manager");
+  expect(collectTexts(findById(treeRoot, "mi-1"))).toContain("Copy absolute path");
+  expect(findById(treeRoot, "mi-2")).toBeNull();
 
   // Verify files/main.js wires right-click on both file/folder rows and root header
   expect(source).toContain('on_mouse_down("right", (e, cx) => {\n          stopMouse(e, cx);\n          this.openPathMenu(path, entry.dir);');

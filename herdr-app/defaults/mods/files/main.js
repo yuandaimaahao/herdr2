@@ -1,6 +1,6 @@
 // A side-by-side collapsible file browser for the focused pane's folder, with Typora-style live Markdown editing, image rendering, and IDE-themed code viewing.
-import { View, div, svg, list } from "gpui-kit";
-import { v_flex, h_flex, h_resizable, resizable_panel, Editor, EditorState, Input, InputState, TextareaState, Textarea, Popup, Scrollbar, ScrollHandle, TextView } from "gpui-base";
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, h_resizable, resizable_panel, Editor, EditorState, Input, InputState, TextareaState, Textarea, Popup, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, readTextFile, readImageDataUrl, writeTextFile, watchFolder, theme, settings, window, layout, run, props, shared, setShared, nextCommand, checking, notify, openOverlay } from "herdr";
 import { detectFileKind, CODE_THEMES, MD_THEMES, resolveCodeTheme, resolveMdTheme, resolveRelativeFileLink, resolveRelativeAssetPath } from "./themes.js";
 import {
@@ -12,7 +12,7 @@ import {
   mapCommentsToMarkdownBlocks,
   buildFileRows,
   buildFileSelectionRange,
-  buildFileDisplayItems,
+  shiftCommentsForTextEdit,
   resolveTargetCandidates,
   makeDraftScopeKey,
   readScopeDrafts,
@@ -311,7 +311,6 @@ export default class Files extends View {
         this.saveReviewComposer(cx, false);
       }
     });
-    this.reviewMode = false;
     this.reviewComposer = null;
     this.reviewAnchorRowIdx = null;
     this.reviewAnchorBlockIdx = null;
@@ -319,7 +318,6 @@ export default class Files extends View {
     this._reviewRows = [];
     this._reviewRowsText = null;
     this._reviewRowsPath = null;
-    this._reviewNumWidth = 30;
     this.reviewTargetOverride = null;
     this.reviewTargetPopupOpen = false;
     this.reviewSteerMode = false;
@@ -384,110 +382,47 @@ export default class Files extends View {
     cx.notify();
   }
 
-  ensurePanelRoom() {
+  ensurePanelRoom(forSplit = false) {
     try {
       const p = props?.();
       if (p?.tab) return;
       const panel = findLayoutNode(layout(), "panel");
-      if (panel && !panel.hidden && (panel.size?.px ?? 0) < 520) {
-        run("layout.resize", { id: "panel", px: 640 });
+      const minPx = forSplit ? 740 : 520;
+      const targetPx = forSplit ? 840 : 640;
+      if (panel && !panel.hidden && (panel.size?.px ?? 0) < minPx) {
+        run("layout.resize", { id: "panel", px: targetPx });
       }
     } catch {}
   }
 
   mdMode() {
     const mode = readSetting("files.mdMode", "preview");
-    return mode === "code" ? "code" : "preview";
+    return mode === "code" || mode === "split" ? mode : "preview";
   }
 
   setMdMode(mode, cx) {
-    const next = mode === "code" ? "code" : "preview";
-    this.reviewMode = false;
+    const next = mode === "code" || mode === "split" ? mode : "preview";
     this.reviewAnchorRowIdx = null;
-    if (next === "code") {
+    if (next === "code" || next === "split") {
       this.commitActiveInlineEdit(cx, false);
     }
     setShared("files.mdMode", next);
     this.themeMenuOpen = false;
+    if (next === "split" && this.file && !checking()) {
+      this.ensurePanelRoom(true);
+    }
     if (next === "preview") {
       this.code?.release();
       this.code = null;
       this.editorSig = null;
       this.doc = parseMarkdownBlocks(this.liveText);
       if (this.on) this.prefetchRemoteImages(cx);
+    } else if (next === "split") {
+      this.applyMarkdownDoc(this.liveText, cx, this.doc?.blocks?.length ? this.doc : null, { preserveRenderLimit: true });
+      if (this.on) this.prefetchRemoteImages(cx);
+      if (this.file) this.rebuildEditor();
     } else if (this.file) {
       this.rebuildEditor();
-    }
-    cx.notify();
-  }
-
-  setReviewMode(enabled, cx, openAtSelection = false) {
-    const next = Boolean(enabled);
-    if (!next) {
-      if (!this.reviewMode) return;
-      this.reviewMode = false;
-      this.reviewAnchorRowIdx = null;
-      this.reviewComposer = null;
-      this.commentTyping = false;
-      this.commentInput.set_value("");
-      if (this.file) {
-        const kind = detectFileKind(this.file);
-        if (!kind.isImage && (!kind.isMarkdown || this.mdMode() === "code")) {
-          this.rebuildEditor();
-        }
-      }
-      cx.notify();
-      return;
-    }
-
-    if (!this.file || this.loadingFile || this.fileError) return;
-    const kind = detectFileKind(this.file);
-    if (kind.isImage) return;
-
-    let selectedLines = null;
-    let hasExplicitSelection = false;
-    if (this.code) {
-      try {
-        const range = this.code.selected_range();
-        if (range) {
-          hasExplicitSelection = Math.abs((range.end ?? 0) - (range.start ?? 0)) > 0;
-          if (hasExplicitSelection || openAtSelection) {
-            selectedLines = selectionToLines(this.liveText, range);
-          }
-        }
-      } catch {}
-    } else if (kind.isMarkdown && this.mdMode() === "preview") {
-      this.commitActiveInlineEdit(cx, false);
-      if (openAtSelection) {
-        const ranges = computeMarkdownBlockRanges(this.doc);
-        const target = ranges[this.editingBlock ?? 0] ?? ranges[0];
-        if (target) selectedLines = { startLine: target.startLine, endLine: target.endLine };
-      }
-    }
-
-    this.reviewMode = true;
-    this.themeMenuOpen = false;
-    this.code?.release();
-    this.code = null;
-    this.editorSig = null;
-
-    if (selectedLines && (hasExplicitSelection || openAtSelection)) {
-      const fileRows = this.getFileRows();
-      const startRowIdx = Math.max(0, Math.min(fileRows.length - 1, selectedLines.startLine - 1));
-      const endRowIdx = Math.max(startRowIdx, Math.min(fileRows.length - 1, selectedLines.endLine - 1));
-      const range = buildFileSelectionRange(fileRows, startRowIdx, endRowIdx);
-      if (range) {
-        this.reviewAnchorRowIdx = startRowIdx;
-        this.reviewComposer = {
-          ...range,
-          blockIndex: null,
-          editingId: null,
-          existingSnippet: null,
-        };
-        this.reviewError = null;
-        this.commentInput.set_value("");
-        this.commentInput.focus();
-      }
     }
     cx.notify();
   }
@@ -663,11 +598,48 @@ export default class Files extends View {
   }
 
   activeEditorStyle(kind, appTheme) {
-    if (kind.isMarkdown) {
+    if (kind.isMarkdown && this.mdMode() !== "code") {
       const md = resolveMdTheme(this.mdThemeId(), appTheme);
       return resolveCodeTheme(md.editorThemeId, appTheme);
     }
     return resolveCodeTheme(this.codeThemeId(), appTheme);
+  }
+
+  syncCodeFromLiveText() {
+    if (!this.code) return;
+    try {
+      if (this.code.value() !== this.liveText) {
+        this.suppressCodeChange = true;
+        try { this.code.set_value(this.liveText); }
+        finally { this.suppressCodeChange = false; }
+      }
+    } catch {}
+  }
+
+  shiftAnnotationsAfterEdit(prevText, nextText) {
+    if (!this.file || prevText === nextText) return;
+    const repoPath = this.repoPathFor(this.file);
+    if (!repoPath) return;
+    const currentDrafts = this.reviewDrafts();
+    const { comments: shifted, changed, shiftLineRange } = shiftCommentsForTextEdit(
+      prevText,
+      nextText,
+      currentDrafts,
+      repoPath,
+    );
+    if (changed) {
+      this.setReviewDrafts(shifted);
+    }
+    if (shiftLineRange && this.reviewComposer && this.reviewComposer.path === repoPath) {
+      const nextRange = shiftLineRange(this.reviewComposer.startLine, this.reviewComposer.endLine);
+      this.reviewComposer = {
+        ...this.reviewComposer,
+        startLine: nextRange.startLine,
+        endLine: nextRange.endLine,
+        startRowIdx: Math.max(0, nextRange.startLine - 1),
+        endRowIdx: Math.max(0, nextRange.endLine - 1),
+      };
+    }
   }
 
   cancelAutoSave() {
@@ -787,12 +759,22 @@ export default class Files extends View {
     });
   }
 
-  applyMarkdownDoc(text, cx, existingDoc = null) {
+  applyMarkdownDoc(text, cx, existingDoc = null, { preserveRenderLimit = false } = {}) {
+    const prevTotal = this.doc?.blocks?.length ?? 0;
+    const prevLimit = this.mdRenderLimit ?? INITIAL_MD_BLOCKS;
     this.doc = existingDoc ?? parseMarkdownBlocks(text);
     const total = this.doc.blocks.length;
     if (checking() || total <= INITIAL_MD_BLOCKS) {
       this.cancelMdPump();
       this.mdRenderLimit = total;
+      return;
+    }
+    if (preserveRenderLimit && prevLimit > INITIAL_MD_BLOCKS) {
+      this.mdRenderLimit = prevLimit >= prevTotal
+        ? total
+        : Math.max(INITIAL_MD_BLOCKS, Math.min(total, prevLimit));
+      if (this.mdRenderLimit < total && cx) this.pumpMarkdownBlocks(cx);
+      else this.cancelMdPump();
       return;
     }
     this.mdRenderLimit = INITIAL_MD_BLOCKS;
@@ -943,7 +925,8 @@ export default class Files extends View {
       return;
     }
     const kind = detectFileKind(this.file);
-    if (kind.isImage || this.reviewMode || (kind.isMarkdown && this.mdMode() === "preview")) {
+    const mdMode = this.mdMode();
+    if (kind.isImage || (kind.isMarkdown && mdMode === "preview")) {
       this.code?.release();
       this.code = null;
       this.editorSig = null;
@@ -987,15 +970,32 @@ export default class Files extends View {
       colors: codeTheme.colors,
       syntax: codeTheme.syntax,
     });
+    state.on("focus", (_event, cx) => {
+      if (this.code !== state) return;
+      if (this.isEditingInline()) {
+        this.commitActiveInlineEdit(cx, false);
+        cx.notify();
+      }
+    });
     if (!readonly) {
       state.on("change", (_event, cx) => {
         if (this.suppressCodeChange || this.code !== state || !this.file) return;
+        const prevText = this.liveText;
         this.liveText = state.value();
+        this.shiftAnnotationsAfterEdit(prevText, this.liveText);
         this.markDirty(cx);
-        if (detectFileKind(this.file).isMarkdown) this.applyMarkdownDoc(this.liveText, cx);
+        if (detectFileKind(this.file).isMarkdown) {
+          this.applyMarkdownDoc(this.liveText, cx, null, { preserveRenderLimit: true });
+        }
         cx.notify();
       });
     }
+    try {
+      state.on("gutter_click", (event, cx) => {
+        if (this.code !== state) return;
+        this.handleEditorGutterClick(event, cx);
+      });
+    } catch {}
     this.code = state;
     this.editorSig = sig;
     this.applyPendingLineJump();
@@ -1055,7 +1055,6 @@ export default class Files extends View {
     }
     if (targetPath === this.file && prevOn === (reqOn ?? null) && !this.fileError && !this.loadingFile) {
       this.themeMenuOpen = false;
-      if (line && this.reviewMode) this.reviewMode = false;
       if (cx && this.treeOpen() && !isAbsolutePath(targetPath)) this.expandParents(targetPath, cx);
       if (line) {
         if (!this.code) this.rebuildEditor();
@@ -1215,6 +1214,7 @@ export default class Files extends View {
     this.codeLangInput = null;
     this.editingCodeLang = null;
     this.liveText = serializeMarkdownBlocks(this.doc);
+    this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
     if (notifyView) cx.notify();
@@ -1260,6 +1260,7 @@ export default class Files extends View {
       }
     }
     this.liveText = serializeMarkdownBlocks(this.doc);
+    this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
     const nextCount = this.doc?.blocks?.length ?? 0;
@@ -1332,6 +1333,7 @@ export default class Files extends View {
     this.cellInput = null;
     this.editingCell = null;
     this.liveText = serializeMarkdownBlocks(this.doc);
+    this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
     if (this.on) this.prefetchRemoteImages(cx);
@@ -1389,6 +1391,7 @@ export default class Files extends View {
     const nextFocus = mutateFn(table);
     block.raw = serializeMarkdownTable(table);
     this.liveText = serializeMarkdownBlocks(this.doc);
+    this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
     if (nextFocus) {
@@ -1436,6 +1439,7 @@ export default class Files extends View {
     if (!block) return;
     block.raw = toggleMarkdownTask(block.raw, lineIndex);
     this.liveText = serializeMarkdownBlocks(this.doc);
+    this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
     if (this.mdRenderLimit != null && blockIndex >= this.mdRenderLimit) {
@@ -1936,28 +1940,125 @@ export default class Files extends View {
     this._reviewRowsText = this.liveText;
     this._reviewRowsPath = repoPath;
     this._reviewRows = buildFileRows(this.liveText, repoPath);
-    const numCols = Math.max(3, String(this._reviewRows.length).length);
-    this._reviewNumWidth = Math.max(30, numCols * 8 + 6);
     return this._reviewRows;
+  }
+
+  openCommentForLineRange(startLine, endLine, cx, { anchorLine = null } = {}) {
+    if (!this.file || this.loadingFile || this.fileError) return;
+    const fileRows = this.getFileRows();
+    if (!fileRows.length) return;
+    const startIdx = Math.max(0, Math.min(fileRows.length - 1, (Number(startLine) || 1) - 1));
+    const endIdx = Math.max(startIdx, Math.min(fileRows.length - 1, (Number(endLine) || startLine || 1) - 1));
+    const range = buildFileSelectionRange(fileRows, startIdx, endIdx);
+    if (!range) return;
+    this.reviewAnchorRowIdx = anchorLine != null
+      ? Math.max(0, Math.min(fileRows.length - 1, anchorLine - 1))
+      : startIdx;
+    this.reviewAnchorBlockIdx = null;
+    this.reviewComposer = {
+      ...range,
+      blockIndex: null,
+      editingId: null,
+      existingSnippet: null,
+    };
+    this.reviewError = null;
+    this.commentInput.set_value("");
+    this.commentInput.focus();
+    cx.notify();
   }
 
   openCommentForSelection(cx) {
     if (!this.file || this.loadingFile || this.fileError) return;
     const kind = detectFileKind(this.file);
     if (kind.isImage) return;
-    this.setReviewMode(true, cx, true);
+
+    if (this.code) {
+      let selectedLines = { startLine: 1, endLine: 1 };
+      try {
+        const range = this.code.selected_range();
+        if (range) selectedLines = selectionToLines(this.liveText, range);
+      } catch {}
+      this.openCommentForLineRange(selectedLines.startLine, selectedLines.endLine, cx);
+      return;
+    }
+
+    if (kind.isMarkdown) {
+      this.commitActiveInlineEdit(cx, false);
+      const ranges = computeMarkdownBlockRanges(this.doc);
+      const targetIdx = this.hoveredMdBlock ?? this.editingBlock ?? 0;
+      const target = ranges[targetIdx] ?? ranges[0];
+      if (target) {
+        this.openCommentForMarkdownBlock(target.index ?? 0, target.startLine, target.endLine, null, cx);
+      }
+    }
   }
 
-  clickReviewRow(row, e, cx) {
-    if (!row?.commentable) return;
+  handleEditorGutterClick(event, cx) {
+    if (!this.file || this.loadingFile || this.fileError) return;
     const fileRows = this.getFileRows();
-    const shift = Boolean(e?.modifiers?.shift || e?.shift);
-    const anchor = shift && this.reviewAnchorRowIdx != null ? this.reviewAnchorRowIdx : row.rowIndex;
-    const range = buildFileSelectionRange(fileRows, anchor, row.rowIndex);
-    if (!range) return;
+    if (!fileRows.length) return;
+    const clickedLine = Math.max(1, Math.min(fileRows.length, Number(event?.line) || 1));
+    const clickedIdx = clickedLine - 1;
+    const shift = Boolean(event?.shift);
+    const repoPath = this.repoPathFor(this.file);
 
+    if (shift && this.reviewAnchorRowIdx != null) {
+      const range = buildFileSelectionRange(fileRows, this.reviewAnchorRowIdx, clickedIdx);
+      if (!range) return;
+      const preserveText = Boolean(this.reviewComposer);
+      this.reviewComposer = {
+        ...range,
+        blockIndex: null,
+        editingId: preserveText ? (this.reviewComposer?.editingId ?? null) : null,
+        existingSnippet: preserveText ? (this.reviewComposer?.existingSnippet ?? null) : null,
+      };
+      if (!preserveText) this.commentInput.set_value("");
+      this.reviewError = null;
+      this.commentInput.focus();
+      cx.notify();
+      return;
+    }
+
+    // If user dragged a multi-line selection in the editor and clicked `+` inside it, annotate that selection.
+    if (this.code) {
+      try {
+        const sel = this.code.selected_range();
+        if (sel && Math.abs((sel.end ?? 0) - (sel.start ?? 0)) > 0) {
+          const selLines = selectionToLines(this.liveText, sel);
+          if (
+            selLines.endLine > selLines.startLine &&
+            clickedLine >= selLines.startLine &&
+            clickedLine <= selLines.endLine
+          ) {
+            this.openCommentForLineRange(selLines.startLine, selLines.endLine, cx, { anchorLine: selLines.startLine });
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    // Clicking `●` on an already-commented line opens/toggles that saved comment.
+    const existing = this.reviewDrafts().find((c) => {
+      if (c.path !== repoPath) return false;
+      const s = Number(c.start_line) || 1;
+      const e = Math.max(s, Number(c.end_line) || s);
+      return clickedLine >= s && clickedLine <= e;
+    });
+    if (existing) {
+      if (
+        this.reviewComposer?.editingId === existing.id &&
+        String(this.commentInput.value() ?? "").trim() === String(existing.body ?? "").trim()
+      ) {
+        this.closeReviewComposer(cx);
+      } else {
+        this.editReviewComment(existing, null, cx);
+      }
+      return;
+    }
+
+    const range = buildFileSelectionRange(fileRows, clickedIdx, clickedIdx);
+    if (!range) return;
     if (
-      !shift &&
       this.reviewComposer &&
       !this.reviewComposer.editingId &&
       this.reviewComposer.startRowIdx === range.startRowIdx &&
@@ -1968,41 +2069,18 @@ export default class Files extends View {
       return;
     }
 
-    this.reviewAnchorRowIdx = shift && this.reviewAnchorRowIdx != null ? this.reviewAnchorRowIdx : row.rowIndex;
-    const preserveText = Boolean(shift && this.reviewComposer);
+    this.reviewAnchorRowIdx = clickedIdx;
+    this.reviewAnchorBlockIdx = null;
     this.reviewComposer = {
       ...range,
       blockIndex: null,
-      editingId: preserveText ? (this.reviewComposer?.editingId ?? null) : null,
-      existingSnippet: preserveText ? (this.reviewComposer?.existingSnippet ?? null) : null,
+      editingId: null,
+      existingSnippet: null,
     };
-    if (!preserveText) this.commentInput.set_value("");
+    this.commentInput.set_value("");
     this.reviewError = null;
     this.commentInput.focus();
     cx.notify();
-  }
-
-  handleReviewVirtualItemClick(itemKey, cx) {
-    if (typeof itemKey !== "string") return;
-    if (itemKey.startsWith("r-")) {
-      const idx = Number(itemKey.slice(2));
-      const row = Number.isFinite(idx) ? this.getFileRows()[idx] : null;
-      if (row?.commentable) {
-        this.clickReviewRow(row, { shift: Boolean(this.lastShift) }, cx);
-      }
-      return;
-    }
-    if (itemKey.startsWith("c-orphan-")) {
-      const id = itemKey.slice("c-orphan-".length);
-      const comment = this.reviewDrafts().find((c) => c.id === id);
-      if (comment) this.editReviewComment(comment, null, cx);
-      return;
-    }
-    if (itemKey.startsWith("c-")) {
-      const id = itemKey.slice(2);
-      const comment = this.reviewDrafts().find((c) => c.id === id);
-      if (comment) this.editReviewComment(comment, null, cx);
-    }
   }
 
   openCommentForMarkdownBlock(blockIndex, startLine, endLine, e, cx) {
@@ -2067,6 +2145,12 @@ export default class Files extends View {
       existingSnippet: comment.snippet || null,
     };
     this.reviewError = null;
+    if (this.code && comment.path === this.repoPathFor(this.file)) {
+      try {
+        const range = linesToSelectionRange(this.liveText, startLine, endLine);
+        this.code.set_selected_range(range);
+      } catch {}
+    }
     this.commentInput.set_value(comment.body || "");
     this.commentInput.focus();
     cx.notify();
@@ -2191,57 +2275,6 @@ export default class Files extends View {
     cx.notify();
   }
 
-  renderReviewCodeRow(row, t, selectedRange, commentedSet) {
-    const inSel = Boolean(
-      selectedRange &&
-      row.file === selectedRange.path &&
-      row.lineNumber >= selectedRange.startLine &&
-      row.lineNumber <= selectedRange.endLine,
-    );
-    const hasComment = commentedSet.has(row.rowIndex);
-    const accent = t.accent ?? "#3b82f6";
-    const rowBg = inSel ? (withAlpha(accent, "24") ?? t.selected) : null;
-
-    return h_flex()
-      .w_full()
-      .min_w(0)
-      .min_h(20)
-      .pr(14)
-      .gap(6)
-      .items_start()
-      .when(Boolean(rowBg), (e) => e.bg(rowBg))
-      .when(row.commentable, (e) => e.cursor_pointer().hover((s) => s.bg(withAlpha(accent, "18") ?? t.hover)))
-      .child(
-        div()
-          .w(3)
-          .self_stretch()
-          .flex_none()
-          .when(inSel || hasComment, (e) => e.bg(accent)),
-      )
-      .child(
-        div()
-          .w(14)
-          .flex_none()
-          .py(1)
-          .line_height("18px")
-          .text_center()
-          .text_size(11)
-          .text_color(inSel || hasComment ? accent : t.dim)
-          .child(row.commentable ? (hasComment ? "●" : "+") : ""),
-      )
-      .child(
-        div()
-          .w(this._reviewNumWidth ?? 30)
-          .flex_none()
-          .py(1)
-          .line_height("18px")
-          .text_right()
-          .text_color(inSel ? t.foreground : t.dim)
-          .child(String(row.lineNumber)),
-      )
-      .child(div().flex_1().min_w(0).py(1).line_height("18px").whitespace_normal().child(row.text));
-  }
-
   renderSavedComment(item, t) {
     const { comment, outdated, editing } = item;
     const accent = t.accent ?? "#3b82f6";
@@ -2363,9 +2396,9 @@ export default class Files extends View {
               .text_size(10)
               .text_color(t.dim)
               .child(
-                this.reviewMode
-                  ? tr("Shift+Click a line to extend range", "Shift+点击代码行可扩展行区间")
-                  : tr("Shift+Click a block to extend range", "Shift+点击段落可扩展区间"),
+                composer.blockIndex != null
+                  ? tr("Shift+Click a block to extend range", "Shift+点击段落可扩展区间")
+                  : tr("Shift+Click gutter line to extend range", "Shift+点击行号栏可扩展行区间"),
               ),
           ),
       )
@@ -2629,17 +2662,26 @@ export default class Files extends View {
       );
   }
 
-  openPathMenu(relPath, isDir = false) {
-    const absolutePath = formatAbsolutePath(this.root, relPath);
-    const relativePath = String(relPath ?? "").replace(/^[/\\]+/, "");
+  openPathMenu(relPath, isDir = false, machine = this.on) {
+    const raw = String(relPath ?? "");
+    const absInput = isAbsolutePath(raw) || raw === "~";
+    const absolutePath = absInput ? raw : formatAbsolutePath(this.root, raw);
+    const relativePath = absInput ? "" : raw.replace(/^[/\\]+/, "");
     if (!absolutePath && !relativePath) return;
     openOverlay({
       mod: "menu",
       kind: "popup",
-      width: 210,
+      width: 240,
       props: {
         tab: "file",
-        target: { absolutePath, relativePath, dir: Boolean(isDir) },
+        target: {
+          path: absolutePath || relativePath,
+          absolutePath,
+          relativePath,
+          dir: Boolean(isDir),
+          on: machine ?? null,
+          cwd: this.root || null,
+        },
       },
     });
   }
@@ -2755,7 +2797,7 @@ export default class Files extends View {
           .on_click((_e, cx) => {
             setShared(useMd ? "files.mdTheme" : "files.codeTheme", item.id);
             this.themeMenuOpen = false;
-            if (!useMd || mdMode === "code") this.rebuildEditor();
+            if (!useMd || mdMode === "code" || mdMode === "split") this.rebuildEditor();
             if (useMd && this.editingBlock !== null) {
               const idx = this.editingBlock;
               const wasCode = this.editingMode === "code";
@@ -2782,16 +2824,17 @@ export default class Files extends View {
     const copied = Date.now() < this.copiedUntil;
     const recentlySaved = !this.dirty && !this.saving && Date.now() < this.savedUntil;
     const mono = settings()?.font_family;
-    const mark = this.file ? this.marks[resolveDiskPath(this.file, this.root)] : null;
+    const diskPath = this.file ? resolveDiskPath(this.file, this.root) : "";
+    const fileMachine = this.activeFileOn();
+    const isLocalFile = Boolean(diskPath && !fileMachine);
+    const mark = this.file ? this.marks[diskPath] : null;
     const isExternalFile = Boolean(this.file && isAbsolutePath(this.file));
     const fileName = this.file ? this.file.split(/[\\/]/).pop() : "";
     const externalDir = isExternalFile ? this.file.slice(0, Math.max(0, this.file.lastIndexOf("/"))) : "";
     const openFileCommentCount = this.file
       ? this.reviewDrafts().filter((c) => c.path === this.repoPathFor(this.file)).length
       : 0;
-    const reviewBtnLabel = openFileCommentCount > 0
-      ? tr(`Note (${openFileCommentCount})`, `批注 (${openFileCommentCount})`)
-      : tr("Note", "批注");
+    const accent = t.accent ?? "#3b82f6";
 
     return h_flex()
       .id("files-toolbar")
@@ -2813,7 +2856,14 @@ export default class Files extends View {
               .font_semibold()
               .text_size(12.5)
               .text_color(t.foreground)
-              .when(Boolean(this.file), el => el.tooltip(resolveDiskPath(this.file, this.root)))
+              .when(Boolean(this.file), el =>
+                el
+                  .tooltip(diskPath)
+                  .on_mouse_down("right", (e, cx) => {
+                    stopMouse(e, cx);
+                    this.openPathMenu(this.file, false, fileMachine);
+                  }),
+              )
               .child(fileName),
           )
           .when(isExternalFile && Boolean(externalDir), el =>
@@ -2840,6 +2890,20 @@ export default class Files extends View {
             .text_size(10).text_color(t.muted).child(kind.label))
           .when(!this.loadingFile && !this.fileError && !kind.isImage, el =>
             el.child(div().text_size(11).text_color(t.dim).flex_none().child(lineText)))
+          .when(openFileCommentCount > 0, el =>
+            el.child(
+              div()
+                .id("files-toolbar-comment-count")
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(withAlpha(accent, "20") ?? t.background)
+                .text_size(10)
+                .font_semibold()
+                .text_color(accent)
+                .flex_none()
+                .child(tr(`${openFileCommentCount} note${openFileCommentCount === 1 ? "" : "s"}`, `${openFileCommentCount} 批注`)),
+            ))
           .when(this.saving || this.dirty || recentlySaved, el =>
             el.child(
               div()
@@ -2860,25 +2924,14 @@ export default class Files extends View {
       .child(
         h_flex().gap(4).items_center().flex_none()
           .when(kind.isMarkdown, el => el
-            .child(this.pillButton("files-md-preview", tr("Preview", "预览"), !this.reviewMode && mdMode === "preview", t, (_e, cx) => this.setMdMode("preview", cx)))
-            .child(this.pillButton("files-md-code", tr("Code", "源码"), !this.reviewMode && mdMode === "code", t, (_e, cx) => this.setMdMode("code", cx)))
-          )
-          .when(!kind.isMarkdown && !kind.isImage && !this.loadingFile && !this.fileError, el => el
-            .child(this.pillButton("files-edit-mode", tr("Edit", "编辑"), !this.reviewMode, t, (_e, cx) => this.setReviewMode(false, cx)))
-          )
-          .when(!kind.isImage && !this.loadingFile && !this.fileError, el =>
-            el.child(this.pillButton(
-              "files-add-comment",
-              reviewBtnLabel,
-              Boolean(this.reviewMode),
-              t,
-              (_e, cx) => this.setReviewMode(true, cx, false),
-            ))
+            .child(this.pillButton("files-md-preview", tr("Preview", "预览"), mdMode === "preview", t, (_e, cx) => this.setMdMode("preview", cx)))
+            .child(this.pillButton("files-md-code", tr("Code", "源码"), mdMode === "code", t, (_e, cx) => this.setMdMode("code", cx)))
+            .child(this.pillButton("files-md-split", tr("Split", "分栏"), mdMode === "split", t, (_e, cx) => this.setMdMode("split", cx)))
           )
           .when(!kind.isImage && this.dirty && !this.truncated, el =>
             el.child(this.pillButton("files-save", this.saving ? tr("Saving…", "保存中…") : tr("Save", "保存"), true, t, (_e, cx) => this.saveFile(cx)))
           )
-          .when(!kind.isImage && !this.reviewMode, el => el.child(
+          .when(!kind.isImage, el => el.child(
             h_flex()
               .id("files-theme-btn")
               .px(7)
@@ -2907,6 +2960,25 @@ export default class Files extends View {
                 if (Date.now() >= this.copiedUntil) cx.notify();
               });
             }))
+          )
+          .when(isLocalFile, el =>
+            el
+              .child(this.iconButton(
+                "files-reveal",
+                "mods/workspace-chrome/folder.svg",
+                false,
+                tr("Reveal in file manager", "在文件管理器中显示"),
+                t,
+                () => run("files.reveal", { path: diskPath, ...(this.root ? { cwd: this.root } : {}) }),
+              ))
+              .child(this.iconButton(
+                "files-open-external",
+                "mods/files/external-link.svg",
+                false,
+                tr("Open with default app", "用默认应用打开"),
+                t,
+                () => run("files.open_external", { path: diskPath, ...(this.root ? { cwd: this.root } : {}) }),
+              )),
           )
           .child(this.iconButton(
             "files-toggle-tree",
@@ -3943,7 +4015,7 @@ export default class Files extends View {
       );
   }
 
-  renderMarkdownPreview(t, mdTheme) {
+  renderMarkdownPreview(t, mdTheme, { inSplit = false } = {}) {
     const fullDiskFile = resolveDiskPath(this.file, this.root);
     const baseDir = fullDiskFile.includes("/")
       ? fullDiskFile.slice(0, fullDiskFile.lastIndexOf("/"))
@@ -3955,7 +4027,8 @@ export default class Files extends View {
       root_dir: activeOn ? undefined : (isAbsolutePath(this.file) ? baseDir : this.root),
       allow_data_images: true,
     };
-    const editable = !this.truncated;
+    const canMutate = !this.truncated;
+    const editable = canMutate && !inSplit;
     const blocks = this.doc?.blocks ?? [];
     const blockHover = mdTheme.light ? "#00000008" : "#ffffff0a";
     const editorBg = mdTheme.background;
@@ -3971,7 +4044,14 @@ export default class Files extends View {
     const pushBlockWithAnnotations = (idx, el, cmtTop = 2) => {
       const range = blockRanges[idx] ?? { startLine: 1, endLine: 1 };
       const blockComments = commentsByBlock.get(idx) ?? [];
-      const composerHere = Boolean(this.reviewComposer && this.reviewComposer.path === repoPath && this.reviewComposer.blockIndex === idx);
+      const composerHere = Boolean(
+        this.reviewComposer &&
+        this.reviewComposer.path === repoPath &&
+        (this.reviewComposer.blockIndex === idx ||
+          (this.reviewComposer.blockIndex == null &&
+            this.reviewComposer.startLine <= range.endLine &&
+            this.reviewComposer.endLine >= range.startLine)),
+      );
       const isHovered = this.hoveredMdBlock === idx;
       const showBtn = isHovered || composerHere || blockComments.length > 0;
       const lineLabel = range.endLine > range.startLine ? `L${range.startLine}–L${range.endLine}` : `L${range.startLine}`;
@@ -4146,7 +4226,7 @@ export default class Files extends View {
             .scrollable(false)
             .on_link_click((url, cx) => this.openLink(url, cx))
         )
-        .when(editable && block.tasks.length > 0, el =>
+        .when(canMutate && block.tasks.length > 0, el =>
           el.child(
             h_flex()
               .flex_wrap()
@@ -4232,6 +4312,130 @@ export default class Files extends View {
       ));
   }
 
+  renderCodeCommentsStrip(openComments, t) {
+    if (!openComments.length) return null;
+    const accent = t.accent ?? "#3b82f6";
+    return v_flex()
+      .id("files-code-comments")
+      .flex_none()
+      .w_full()
+      .max_h(168)
+      .overflow_y_scrollbar()
+      .py(4)
+      .border_t(1)
+      .border_color(withAlpha(accent, "44") ?? t.border)
+      .bg(t.surface ?? t.background)
+      .children(openComments.map((comment) => this.renderReviewCommentCard(comment, null, t)));
+  }
+
+  renderCodePane(t, codeTheme, { showSavedStrip = true } = {}) {
+    const repoPath = this.repoPathFor(this.file);
+    const openComments = this.reviewDrafts().filter((c) => c.path === repoPath);
+    const activeComposer = this.reviewComposer && this.reviewComposer.path === repoPath
+      ? this.reviewComposer
+      : null;
+    const accent = t.accent ?? "#3b82f6";
+
+    let selectionLines = null;
+    if (this.code) {
+      try {
+        const sel = this.code.selected_range();
+        if (sel && Math.abs((sel.end ?? 0) - (sel.start ?? 0)) > 0) {
+          selectionLines = selectionToLines(this.liveText, sel);
+        }
+      } catch {}
+    }
+    const selectionMatchesComposer = Boolean(
+      selectionLines &&
+      activeComposer &&
+      !activeComposer.editingId &&
+      activeComposer.startLine === selectionLines.startLine &&
+      activeComposer.endLine === selectionLines.endLine,
+    );
+    const selLabel = selectionLines
+      ? (selectionLines.endLine > selectionLines.startLine
+          ? `L${selectionLines.startLine}–L${selectionLines.endLine}`
+          : `L${selectionLines.startLine}`)
+      : "";
+
+    const editorElement = this.code
+      ? Editor.new(this.code, {
+          line_annotations: {
+            enabled: true,
+            commented_ranges: openComments.map((c) => {
+              const s = Math.max(1, Number(c.start_line) || 1);
+              const e = Math.max(s, Number(c.end_line) || s);
+              return [s, e];
+            }),
+            active_range: activeComposer
+              ? [
+                  Math.max(1, Number(activeComposer.startLine) || 1),
+                  Math.max(
+                    Math.max(1, Number(activeComposer.startLine) || 1),
+                    Number(activeComposer.endLine) || 1,
+                  ),
+                ]
+              : null,
+            accent,
+          },
+        })
+          .size_full()
+          .bg(codeTheme.colors.background)
+      : div().p(12).text_color(t.dim).child(tr("Preparing editor…", "正在准备编辑器…"));
+
+    const savedStrip = showSavedStrip ? this.renderCodeCommentsStrip(openComments, t) : null;
+
+    return v_flex()
+      .id("files-code-view")
+      .flex_1()
+      .w_full()
+      .min_w(0)
+      .min_h(0)
+      .overflow_hidden()
+      .bg(codeTheme.colors.background)
+      .on_mouse_up("left", (_e, cx) => cx.notify())
+      .on_key_up((_e, cx) => cx.notify())
+      .child(
+        div()
+          .flex_1()
+          .w_full()
+          .min_w(0)
+          .min_h(0)
+          .relative()
+          .overflow_hidden()
+          .child(editorElement)
+          .when(Boolean(selectionLines && !selectionMatchesComposer), (wrap) =>
+            wrap.child(
+              h_flex()
+                .id("files-code-sel-cmt-btn")
+                .absolute()
+                .top(8)
+                .right(18)
+                .px(8)
+                .py(3)
+                .gap(4)
+                .items_center()
+                .rounded(6)
+                .bg(t.popover ?? t.raised)
+                .border_1()
+                .border_color(accent)
+                .text_size(11)
+                .font_medium()
+                .text_color(accent)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_mouse_down("left", stopMouse)
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.openCommentForSelection(cx);
+                })
+                .child(tr(`+ Note · ${selLabel}`, `+ 批注 · ${selLabel}`)),
+            ),
+          ),
+      )
+      .when(Boolean(savedStrip), (el) => el.child(savedStrip));
+  }
+
   renderFileBody(t, kind, mdMode) {
     if (this.loadingFile || this.fileError) {
       return div().flex_1().min_h(0).p(14).text_color(t.dim)
@@ -4258,68 +4462,44 @@ export default class Files extends View {
         );
     }
 
-    if (this.reviewMode) {
-      const repoPath = this.repoPathFor(this.file);
-      const fileRows = this.getFileRows();
-      const openComments = this.reviewDrafts().filter((c) => c.path === repoPath);
-      const activeComposer = this.reviewComposer && this.reviewComposer.path === repoPath ? this.reviewComposer : null;
-      const { items } = buildFileDisplayItems(fileRows, openComments, activeComposer);
-      const commentedSet = new Set();
-      let lastCodeRowIdx = null;
-      for (const item of items) {
-        if (item.type === "code") lastCodeRowIdx = item.row.rowIndex;
-        else if (item.type === "comment" && !item.outdated && lastCodeRowIdx != null) commentedSet.add(lastCodeRowIdx);
-      }
-
-      return div()
-        .id("files-review-view")
-        .flex_1()
-        .w_full()
-        .min_w(0)
-        .min_h(0)
-        .relative()
-        .overflow_hidden()
-        .bg(t.background)
-        .font_family(settings().font_family ?? "JetBrains Mono")
-        .text_size(11)
-        .on_mouse_down("left", (e) => { this.lastShift = Boolean(e?.modifiers?.shift); })
-        .child(
-          list(
-            "files-review-lines",
-            items.length,
-            (i) => items[i]?.key ?? String(i),
-            (i) => {
-              const item = items[i];
-              if (!item) return div().h(0);
-              if (item.type === "comment") return this.renderSavedComment(item, t);
-              return this.renderReviewCodeRow(item.row, t, activeComposer, commentedSet);
-            },
-          ).on_item_click((itemKey, cx) => this.handleReviewVirtualItemClick(itemKey, cx)).size_full(),
-        )
-        .child(Scrollbar.vertical("files-review-lines").viewport_from_layout().absolute().inset_0());
-    }
-
     if (kind.isMarkdown && mdMode === "preview") {
-      return this.renderMarkdownPreview(t, mdTheme);
+      return this.renderMarkdownPreview(t, mdTheme, { inSplit: false });
     }
 
-    return v_flex()
-      .id("files-code-view")
-      .flex_1()
-      .w_full()
-      .min_w(0)
-      .min_h(0)
-      .overflow_hidden()
-      .bg(codeTheme.colors.background)
-      .child(
-        div()
-          .flex_1()
-          .w_full()
-          .min_w(0)
-          .min_h(0)
-          .overflow_hidden()
-          .child(this.code ? Editor.new(this.code).size_full().bg(codeTheme.colors.background) : div().p(12).text_color(t.dim).child(tr("Preparing editor…", "正在准备编辑器…"))),
-      );
+    if (kind.isMarkdown && mdMode === "split") {
+      return h_resizable("files-md-split-pane")
+        .flex_1()
+        .min_h(0)
+        .w_full()
+        .child(
+          resizable_panel()
+            .size_range(180, 2400)
+            .child(
+              v_flex()
+                .id("files-md-split-left")
+                .size_full()
+                .min_w(0)
+                .min_h(0)
+                .border_r(1)
+                .border_color(t.border)
+                .child(this.renderCodePane(t, codeTheme, { showSavedStrip: false })),
+            ),
+        )
+        .child(
+          resizable_panel()
+            .size_range(180, 2400)
+            .child(
+              v_flex()
+                .id("files-md-split-right")
+                .size_full()
+                .min_w(0)
+                .min_h(0)
+                .child(this.renderMarkdownPreview(t, mdTheme, { inSplit: true })),
+            ),
+        );
+    }
+
+    return this.renderCodePane(t, codeTheme, { showSavedStrip: true });
   }
 
   render(cx) {
@@ -4341,7 +4521,13 @@ export default class Files extends View {
     }
     const kind = this.file ? detectFileKind(this.file) : null;
     const mdMode = this.mdMode();
-    if (this.file && !this.fileError && !this.loadingFile && !kind.isImage && !this.reviewMode && (!kind.isMarkdown || mdMode === "code")) {
+    if (
+      this.file &&
+      !this.fileError &&
+      !this.loadingFile &&
+      !kind.isImage &&
+      (!kind.isMarkdown || mdMode === "code" || mdMode === "split")
+    ) {
       const codeTheme = this.activeEditorStyle(kind, t);
       const readonly = Boolean(this.truncated);
       const softWrap = kind.isMarkdown ? true : this.softWrap();
@@ -4413,7 +4599,7 @@ export default class Files extends View {
           .min_w(0)
           .min_h(0)
           .child(this.renderToolbar(t, kind, mdMode, treeOpen))
-          .when(this.themeMenuOpen && !kind.isImage && !this.reviewMode, panel => panel.child(this.renderThemePicker(t, kind, mdMode)))
+          .when(this.themeMenuOpen && !kind.isImage, panel => panel.child(this.renderThemePicker(t, kind, mdMode)))
           .child(this.renderFileBody(t, kind, mdMode))
           .when(Boolean(activeDockedComposer), panel => panel.child(this.renderReviewComposerCard(activeDockedComposer, t)))
           .when(allDrafts.length > 0 || Boolean(this.reviewError), panel => panel.child(this.renderReviewBar(t, allDrafts)))

@@ -3110,6 +3110,7 @@ const BASE: &str = r#"  /** A row. */
   export interface InputEvent {
     readonly secondary?: boolean;
     readonly shift?: boolean;
+    readonly line?: number;
   }
 
   /** The OTP event payload is currently empty; read the value from the state. */
@@ -3238,10 +3239,16 @@ const BASE: &str = r#"  /** A row. */
     set_selected_range(range: InputRange): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Moves the keyboard onto the editor. */
     focus(): void;
     release(): boolean;
+  }
+  export interface EditorLineAnnotationsOptions {
+    enabled?: boolean;
+    commented_ranges?: [number, number][];
+    active_range?: [number, number] | null;
+    accent?: string | null;
   }
   export const EditorState: {
     new: (options?: {
@@ -3278,7 +3285,9 @@ const BASE: &str = r#"  /** A row. */
       };
     }) => EditorState;
   };
-  export const Editor: { new: (state: EditorState) => NativeElement };
+  export const Editor: {
+    new: (state: EditorState, options?: { line_annotations?: EditorLineAnnotationsOptions | null }) => NativeElement;
+  };
 
   /** One thumb, or the two ends of a range. */
   export type SliderValue = number | [number, number];

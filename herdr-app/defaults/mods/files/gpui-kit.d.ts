@@ -21355,6 +21355,14 @@ declare module "gpui-base" {
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** Current GPUI scroll offset in logical pixels (negative values mean scrolled right/down). */
+    offset(): { x: number; y: number };
+    /** Maximum positive overflow extent in logical pixels along each axis. */
+    max_offset(): { x: number; y: number };
+    /** Set the GPUI scroll offset in logical pixels (negative values scroll right/down). */
+    set_offset(x: number, y: number): void;
+    /** Adjust the GPUI scroll offset by `(dx, dy)` in logical pixels. */
+    scroll_by(dx: number, dy: number): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -21392,6 +21400,7 @@ declare module "gpui-base" {
   export interface InputEvent {
     readonly secondary?: boolean;
     readonly shift?: boolean;
+    readonly line?: number;
   }
 
   /** The OTP event payload is currently empty; read the value from the state. */
@@ -21494,6 +21503,10 @@ declare module "gpui-base" {
     set_auto_grow(min_rows: number, max_rows: number): void;
     /** Wraps long lines instead of scrolling sideways. Default is on. */
     set_soft_wrap(wrap: boolean): void;
+    /** HERDR: Treats plain Enter as submit without inserting a newline; Shift+Enter still inserts a newline. */
+    set_submit_on_enter(submit: boolean): void;
+    /** HERDR: Intercepts completion-conflicting keys (`tab`, `enter`, `up`, `down`, `escape`) before built-in editing. Return `true` to consume. */
+    set_before_key(handler: ((event: { key: string; modifiers: { shift: boolean; control: boolean; alt: boolean; platform: boolean; secondary?: boolean } }, cx: Context) => boolean) | null): boolean;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     release(): boolean;
@@ -21516,10 +21529,16 @@ declare module "gpui-base" {
     set_selected_range(range: InputRange): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Moves the keyboard onto the editor. */
     focus(): void;
     release(): boolean;
+  }
+  export interface EditorLineAnnotationsOptions {
+    enabled?: boolean;
+    commented_ranges?: [number, number][];
+    active_range?: [number, number] | null;
+    accent?: string | null;
   }
   export const EditorState: {
     new: (options?: {
@@ -21556,7 +21575,9 @@ declare module "gpui-base" {
       };
     }) => EditorState;
   };
-  export const Editor: { new: (state: EditorState) => NativeElement };
+  export const Editor: {
+    new: (state: EditorState, options?: { line_annotations?: EditorLineAnnotationsOptions | null }) => NativeElement;
+  };
 
   /** One thumb, or the two ends of a range. */
   export type SliderValue = number | [number, number];
@@ -22303,9 +22324,10 @@ declare module "herdr" {
    *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
   export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
 
-  /** Runs `hc` / `h2` with the given arguments. Add "--json" for machine output. */
-  export function hc(args: string[]): Promise<ExecResult>;
-  export function h2(args: string[]): Promise<ExecResult>;
+  /** Runs `hc` / `h2` with the given arguments. Add "--json" for machine output.
+   *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes). */
+  export function hc(args: string[], options?: { timeout?: number }): Promise<ExecResult>;
+  export function h2(args: string[], options?: { timeout?: number }): Promise<ExecResult>;
 
   /** The user's home directory. */
   export function home(): string;
@@ -22328,13 +22350,33 @@ declare module "herdr" {
 
   /** The agents people can start from a menu (entries with `run` in programs.json), most picked
    *  first, and whether each is installed: asked of the shell agents start in (on another machine,
-   *  `on`, its login/interactive shell when supported), at most once a minute per machine.
+   *  `on`, its login/interactive shell when supported), at most once a minute per machine unless
+   *  `refresh: true` is passed to force a fresh scan.
    *  Rejects if the check fails; failed checks are not cached. Start one with its `run` as `argv`. */
-  export function knownAgents(options?: { on?: string | null }): Promise<(Program & { run: string[]; installed: boolean })[]>;
+  export function knownAgents(options?: { on?: string | null; refresh?: boolean }): Promise<(Program & { run: string[]; installed: boolean })[]>;
 
   /** Opens the system's folder picker (this machine). Resolves with the chosen folder, or null
    *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
   export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
+
+  export interface DraftAttachment {
+    kind: "image" | "resource";
+    /** Absolute local path suitable for `h2 send --image` / `--resource`. */
+    path: string;
+    /** App-home relative path for `image()` thumbnails (present for images). */
+    preview?: string | null;
+    name: string;
+    mimeType: string;
+    bytes: number;
+  }
+  export type DraftAttachmentResult = DraftAttachment | { error: string };
+
+  /** Reads an image or copied file paths from the system clipboard and prepares attachment descriptors. */
+  export function pasteClipboardAttachments(): DraftAttachmentResult[];
+  /** Validates local file paths (e.g. from `.on_drop`) into image/resource attachment descriptors (up to 8, <= 8 MiB each). */
+  export function prepareAttachments(paths: string[]): DraftAttachmentResult[];
+  /** Opens the system's file picker and returns prepared image/resource attachment descriptors. */
+  export function pickAttachments(options?: { prompt?: string; multiple?: boolean }): Promise<DraftAttachmentResult[]>;
 
   /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
    *  file (absolute, or relative to ~/.config/herdr-app). */
@@ -22347,9 +22389,10 @@ declare module "herdr" {
    * the call returns; terminal.keep/park finish in the background and toast on failure.
    * A rename without a name is asked for;
    * "" gives the space or tab Herdr's automatic name again. The main ones:
-   * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
+   * Spaces: space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
    *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
-   * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
+   * Tabs: tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?} (argv: an agent, task: its first message)
+   *   or {name?, space?, folder?, acp: true, agent, task?, model?, effort?, focus?} (an ACP agent tab)
    *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
    *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
    *   tab.next, tab.prev.
@@ -22415,6 +22458,10 @@ declare module "herdr" {
     changed_at: number | null;
     /** Since when an agent in it has been working, or null. */
     working_since: number | null;
+    /** Active or most recent completed run duration of an agent in it (ms), or null. */
+    work_ms?: number | null;
+    /** Cumulative active execution duration across agents in it (ms). */
+    total_work_ms?: number;
   }
 
   export interface SpaceInfo {
@@ -22481,6 +22528,14 @@ declare module "herdr" {
     program: Program;
     /** The terminal's title. */
     title: string;
+    /** True when mounted as a structured ACP session. */
+    acp?: boolean;
+    /** Epoch ms when the current active working run began, or null. */
+    working_since?: number | null;
+    /** Active or most recent completed run duration (ms), or null. */
+    work_ms?: number | null;
+    /** Cumulative active execution duration across runs (ms). */
+    total_work_ms?: number;
     /** Higher = changed more recently. */
     seq: number;
     /** Pinned with `terminal.pin`, on any Herdr client. */
@@ -22523,8 +22578,16 @@ declare module "herdr" {
     zoomed: boolean;
     /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
     movable: boolean;
+    /** True when mounted as a structured ACP session. */
+    acp?: boolean;
     /** True when a non-ACP terminal pane is currently displayed in structured ACP-style (`peek`) view. */
     structured?: boolean;
+    /** Epoch ms when the current active working run began, or null. */
+    working_since?: number | null;
+    /** Active or most recent completed run duration (ms), or null. */
+    work_ms?: number | null;
+    /** Cumulative active execution duration across runs (ms). */
+    total_work_ms?: number;
     /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
     scroll?: PaneScroll | null;
   }
@@ -22592,6 +22655,8 @@ declare module "herdr" {
     maximized: boolean;
     fullscreen: boolean;
     active: boolean;
+    /** Installed local shell IDs on Windows (e.g. "powershell", "pwsh", "git-bash", "cmd"). */
+    shells?: string[];
   };
 
   /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
@@ -22638,44 +22703,18 @@ declare module "herdr" {
    *  `checks`: anything is checked at all (not in a build from source); `checking`: looking now
    *  (`app.check_updates` starts a look). */
   export function updates(): {
-    app: { version: string; ready: string | null; updates: boolean };
-    notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
-    core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
+    app: { version: string; ready: string | null; updates: boolean; needs_elevation?: boolean };
+    ui?: { version: string; app_version: string; ready: string | null; ready_notes: string | null; applying: boolean; mode: string; error: string | null; last_applied_at: number | null; active_override: boolean };
+    core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null; can_update?: boolean; needs_elevation?: boolean };
+    machines?: { name: string; target: string; version: string | null; state: string; raw_state: string; why: string | null; ready: string | null; needs_update: boolean; unreachable: boolean; updating: boolean; error: string | null }[];
+    updating?: boolean;
+    available?: { kind: string; version: string; notes: string | null; restart: boolean; needs_elevation?: boolean; items?: Record<string, unknown>[] } | null;
     checked: number | null;
     checks: boolean;
     checking: boolean;
+    releases_url?: string | null;
+    dev_defaults?: string | null;
   };
-
-  /** Record only spotlight versions actually shown expanded, never collapsed headlines. */
-  export function presentUpdateNotes(versions: string[]): null;
-
-  /** Anonymous usage data (one report per day, never terminal content). `enabled`: collecting now;
-   *  `setting`: settings.json's `telemetry`; `off_because`: an env var that turns it off for this run
-   *  (DO_NOT_TRACK, HERDR_TELEMETRY, CI); `sends`: false for a build from source (it never sends).
-   *  `draft`: today's report so far; `queued`: finished days waiting to go, exactly as they'll be
-   *  sent; `last_sent`: the last one the server took (`at`: unix seconds). Null until it starts. */
-  export function telemetry(): {
-    enabled: boolean;
-    setting: boolean;
-    off_because: string | null;
-    sends: boolean;
-    endpoint: string;
-    draft: Record<string, unknown> | null;
-    queued: Record<string, unknown>[];
-    last_sent: { at: number; report: Record<string, unknown> } | null;
-  } | null;
-
-  /** The explicit feedback draft. Sending is restricted to the app-owned feedback frame. */
-  export function feedbackPreview(message: string, email: string, images?: number): { body: import("gpui-kit").HostValue; available: boolean };
-  /** The clipboard's image, kept for the form (`path` for `image()`); null when it holds none. Frame-only. */
-  export function feedbackPasteImage(): { path: string } | { error: string } | null;
-  /** Picks image files (at most 3), each kept like a pasted one. Frame-only. */
-  export function feedbackPickImages(): Promise<({ path: string } | { error: string })[]>;
-  /** Attaches dropped image paths (at most 3), using the picker's conversion and limits. Frame-only. */
-  export function feedbackAttachImages(paths: string[]): ({ path: string } | { error: string })[];
-  /** Drops the form's kept screenshots. Frame-only. */
-  export function feedbackClearImages(): null;
-  export function sendFeedback(body: import("gpui-kit").HostValue, images?: string[]): Promise<string | null>;
 
   /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
    *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the

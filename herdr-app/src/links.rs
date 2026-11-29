@@ -657,6 +657,57 @@ pub fn open(target: &Target) {
     open_system(arg);
 }
 
+/// Reveals a local file or folder in the system file manager (Explorer / Finder / desktop opener).
+pub fn reveal(path: &Path) {
+    if path.is_dir() {
+        open_system(path.as_os_str());
+        return;
+    }
+    reveal_system(path);
+}
+
+#[cfg(windows)]
+fn reveal_system(path: &Path) {
+    use std::os::windows::process::CommandExt;
+
+    let raw = path.to_string_lossy().replace('/', "\\");
+    if raw.contains('\0') || raw.contains('"') {
+        tracing::warn!("cannot reveal path containing NUL or quote");
+        return;
+    }
+    let spawned = std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{raw}\""))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => tracing::warn!("cannot run explorer.exe /select: {e}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_system(path: &Path) {
+    let spawned = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => tracing::warn!("cannot run open -R: {e}"),
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn reveal_system(path: &Path) {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
+    open_system(dir.as_os_str());
+}
+
 #[cfg(windows)]
 fn open_system(arg: &std::ffi::OsStr) {
     use std::os::windows::ffi::OsStrExt;

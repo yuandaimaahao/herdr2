@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.34
+
+- **Files**: Merge standalone Annotation view into the syntax-highlighted source editor via inline gutter markers and line-range highlights (`gpui-kit` Editor), and add side-by-side Markdown split view (source left, live preview right); keep clicked file links opening inside Herdr2 with right-click / toolbar actions (`files.open_external`, `files.reveal`) for system default apps and file managers.
+- **Checkpoints**: Preserve independent turn snapshots and prompt tracking across queued follow-ups while background commands run, report explicit non-Git workspace diagnostics in `checkpoint.list` / `h2 checkpoint ls` and the checkpoints mod, and display original user prompts alongside AI milestone labels with `#session_turn` badges and pre-repo explanations.
+- **UI & Menus**: Widen ACP permission context menus to 340px and omit empty shortcut spacers so long permission labels stay readable without truncation.
+
 ## v2.0.33
 
 #### 中文

@@ -15,9 +15,12 @@ const {
   normalizeVisibleCheckpoints,
   isManualCheckpointBookmark,
   isCurrentCheckpoint,
+  formatCheckpointDisplay,
   formatCheckpointTooltip,
+  computePreRepoGapNotice,
+  formatNonGitWorkspaceNotice,
 } = new Function(
-  `const tr = (en, _zh) => en; ${helpersSource}; return { diffRows, parseUnifiedPatchLines, normalizeVisibleCheckpoints, isManualCheckpointBookmark, isCurrentCheckpoint, formatCheckpointTooltip };`,
+  `const tr = (en, _zh) => en; ${helpersSource}; return { diffRows, parseUnifiedPatchLines, normalizeVisibleCheckpoints, isManualCheckpointBookmark, isCurrentCheckpoint, formatCheckpointDisplay, formatCheckpointTooltip, computePreRepoGapNotice, formatNonGitWorkspaceNotice };`,
 )();
 
 test("parseUnifiedPatchLines extracts multi-file checkpoint hunks cleanly for diffRows", () => {
@@ -141,4 +144,36 @@ test("Checkpoints diff renders git-style '-' for removed lines and '+' for added
   expect(source).toContain('const sign = isDel ? "-" : isAdd ? "+" : "";');
   expect(source).toContain(".text_color(signColor)\n          .child(sign)");
   expect(source).not.toContain('row.commentable ? (hasComment ? "●" : "+") : ""');
+});
+
+test("formatCheckpointDisplay keeps user prompt primary with AI summary subtitle, and gap/non-git notices explain missing turns", () => {
+  const aiTurn = {
+    turn: 19,
+    session_turn: 9,
+    prompt: "一并存到 docs/ 下，接着按计划开始执行 Milestone 1",
+    label: "初始化工作区并落地文档",
+    label_source: "ai",
+  };
+  const disp = formatCheckpointDisplay(aiTurn, 19);
+  expect(disp.primary).toBe("一并存到 docs/ 下，接着按计划开始执行 Milestone 1");
+  expect(disp.secondary).toBe("初始化工作区并落地文档");
+  expect(disp.isAiLabel).toBe(true);
+  expect(disp.sessionTurn).toBe(9);
+
+  const tip = formatCheckpointTooltip(aiTurn, 19);
+  expect(tip).toContain("一并存到 docs/ 下，接着按计划开始执行 Milestone 1");
+  expect(tip).toContain("初始化工作区并落地文档");
+  expect(tip).toContain("#9");
+
+  // Pre-Git gap notice explains both legacy offset turns (T0 -> T19) and contiguous late-init turns (T0 -> T1 with session_turn 8).
+  expect(computePreRepoGapNotice([{ turn: 0 }, aiTurn])).toContain("T1–T18 (first 8 conversation turns)");
+  expect(computePreRepoGapNotice([{ turn: 0 }, { turn: 1, session_turn: 8, prompt: "M1" }])).toContain(
+    "First 7 conversation turn(s) ran before Git repo initialization",
+  );
+  expect(computePreRepoGapNotice([{ turn: 0 }, { turn: 1, session_turn: 1, prompt: "M1" }])).toBeNull();
+
+  // Non-Git workspace notice includes cwd and does not synthesize a fake T0 row.
+  expect(normalizeVisibleCheckpoints([], false)).toEqual([]);
+  expect(formatNonGitWorkspaceNotice("/home/user/temp")).toContain("/home/user/temp");
+  expect(formatNonGitWorkspaceNotice("/home/user/temp")).toContain("not a Git repository");
 });
