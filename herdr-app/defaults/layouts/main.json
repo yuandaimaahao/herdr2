@@ -190,6 +190,13 @@
                       }
                     },
                     {
+                      "id": "cron",
+                      "type": "block",
+                      "content": {
+                        "mod": "cron"
+                      }
+                    },
+                    {
                       "id": "side-chat",
                       "type": "block",
                       "content": {

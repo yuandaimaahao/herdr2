@@ -1,0 +1,997 @@
+//! Scheduled tasks (cron) runtime for Herdr2: schedules and dispatches headless
+//! ACP agents (`a*`) and interactive PTY CLI agents (`t*`) on cron, interval,
+//! natural daily/weekly, or one-shot schedules.
+
+pub mod runner;
+pub mod schedule;
+pub mod store;
+pub mod types;
+
+use crate::cron::runner::{assemble_prompt, execute_job};
+use crate::cron::schedule::{
+    MAX_GRACE_MINUTES, TimeZone, compute_grace_secs, compute_next_run_ms, format_iso_ms, normalize_timezone,
+    parse_iso_timestamp_ms, parse_schedule,
+};
+use crate::cron::store::{CronStore, generate_id, make_preview};
+use crate::cron::types::*;
+use crate::rpc::RpcError;
+use crate::runtime::{Core, now_ms};
+use serde_json::json;
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{Notify, Semaphore, watch};
+
+const DEFAULT_MAX_PARALLEL_JOBS: usize = 4;
+const HEARTBEAT_POLL_SECS: u64 = 15;
+
+struct ActiveRun {
+    run_id: String,
+    target: Option<String>,
+    cancel_tx: watch::Sender<Option<String>>,
+}
+
+struct CronInner {
+    store: CronStore,
+    active: HashMap<String, ActiveRun>,
+    last_tick_at_ms: Option<u64>,
+}
+
+/// Core-owned cron scheduler and persistent job/run store.
+pub struct CronRuntime {
+    inner: Mutex<CronInner>,
+    wake: Notify,
+    stop: Notify,
+    running: AtomicBool,
+    event_seq: AtomicU64,
+    max_parallel: usize,
+    semaphore: Arc<Semaphore>,
+}
+
+impl CronRuntime {
+    pub fn open(state_dir: &Path, config_path: &Path) -> io::Result<Arc<Self>> {
+        let now = now_ms();
+        let store = CronStore::open(state_dir, now)?;
+        let max_parallel = crate::config::load(config_path)
+            .ok()
+            .and_then(|c| c.cron_max_parallel)
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_MAX_PARALLEL_JOBS);
+        Ok(Arc::new(Self {
+            inner: Mutex::new(CronInner { store, active: HashMap::new(), last_tick_at_ms: None }),
+            wake: Notify::new(),
+            stop: Notify::new(),
+            running: AtomicBool::new(false),
+            event_seq: AtomicU64::new(0),
+            max_parallel,
+            semaphore: Arc::new(Semaphore::new(max_parallel)),
+        }))
+    }
+
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        self.stop.notify_waiters();
+        // Signal any active runs to cancel cleanly on daemon stop.
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        for act in inner.active.values() {
+            let _ = act.cancel_tx.send(Some("daemon stopping".into()));
+        }
+    }
+
+    fn notify_change(&self, core: &Core) {
+        self.wake.notify_one();
+        let ver = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut st = core.lock();
+        core.doc_event(&mut st, "herdr.cron", json!({"name": "herdr.cron", "version": ver}), None);
+    }
+
+    fn decorate(job: &CronJob, active: &HashMap<String, ActiveRun>) -> CronJob {
+        let mut out = job.clone();
+        if let Some(act) = active.get(&job.id) {
+            out.running = true;
+            out.active_run_id = Some(act.run_id.clone());
+            out.active_target = act.target.clone();
+        } else {
+            out.running = false;
+            out.active_run_id = None;
+            out.active_target = None;
+        }
+        out
+    }
+
+    pub fn list(&self, all: bool) -> CronListResult {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let jobs = inner
+            .store
+            .jobs
+            .iter()
+            .filter(|j| all || j.is_runnable() || inner.active.contains_key(&j.id))
+            .map(|j| Self::decorate(j, &inner.active))
+            .collect();
+        CronListResult {
+            jobs,
+            running_count: inner.active.len(),
+            scheduler_running: self.running.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn get(&self, job_ref: &str) -> Result<CronJob, RpcError> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let idx = inner.store.resolve_index(job_ref)?;
+        Ok(Self::decorate(&inner.store.jobs[idx], &inner.active))
+    }
+
+    pub fn status(&self) -> CronStatusResult {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let total_jobs = inner.store.jobs.len();
+        let enabled_jobs = inner.store.jobs.iter().filter(|j| j.is_runnable()).count();
+        let paused_jobs = inner.store.jobs.iter().filter(|j| j.state == CronJobState::Paused).count();
+        let next = inner
+            .store
+            .jobs
+            .iter()
+            .filter(|j| j.is_runnable())
+            .filter_map(|j| j.next_run_at_ms.map(|ms| (ms, j)))
+            .min_by_key(|(ms, _)| *ms);
+        let (next_due_at_ms, next_due_at, next_due_job) = match next {
+            Some((ms, j)) => (Some(ms), j.next_run_at.clone(), Some(j.name.clone())),
+            None => (None, None, None),
+        };
+        CronStatusResult {
+            scheduler_running: self.running.load(Ordering::Relaxed),
+            total_jobs,
+            enabled_jobs,
+            paused_jobs,
+            running_jobs: inner.active.len(),
+            max_parallel_jobs: self.max_parallel,
+            last_tick_at_ms: inner.last_tick_at_ms,
+            last_tick_at: inner.last_tick_at_ms.map(|ms| format_iso_ms(ms, &TimeZone::Local)),
+            next_due_at_ms,
+            next_due_at,
+            next_due_job,
+        }
+    }
+
+    pub fn create(&self, core: &Core, p: CronCreateParams) -> Result<CronJob, RpcError> {
+        let now = now_ms();
+        let tz_name = normalize_timezone(p.timezone.as_deref())?;
+        let tz = TimeZone::parse(tz_name.as_deref())?;
+        let schedule = parse_schedule(&p.schedule, now, &tz)?;
+
+        if let Some(g) = p.grace_minutes
+            && g > MAX_GRACE_MINUTES
+        {
+            return Err(RpcError::invalid_params(format!("grace_minutes must be 0..={MAX_GRACE_MINUTES}")));
+        }
+        if p.paused_reason.is_some() && !p.paused {
+            return Err(RpcError::invalid_params("paused_reason requires paused=true"));
+        }
+
+        let agent = clean_opt(p.agent);
+        let line = clean_opt(p.line);
+        let target = clean_opt(p.target);
+        let cwd = validate_cwd(clean_opt(p.cwd))?;
+
+        validate_execution_target(p.kind, agent.as_deref(), &p.argv, line.as_deref(), target.as_deref())?;
+
+        let repeat_times = match schedule.kind {
+            CronScheduleKind::Once => Some(1),
+            _ => p.repeat.filter(|&r| r > 0),
+        };
+        let catch_up = p.catch_up.unwrap_or_else(|| schedule.is_recurring());
+        let id = generate_id("c");
+        let name =
+            clean_opt(p.name).unwrap_or_else(|| derive_job_name(&p.prompt, agent.as_deref(), line.as_deref(), &id));
+
+        let (enabled, state, paused_at_ms, paused_reason, next_run_at_ms) = if p.paused {
+            (false, CronJobState::Paused, Some(now), clean_opt(p.paused_reason), None)
+        } else {
+            let next_ms = compute_next_run_ms(&schedule, now, &tz).ok_or_else(|| {
+                RpcError::invalid_params("schedule has no upcoming run time (one-shot timestamp is in the past)")
+            })?;
+            (true, CronJobState::Scheduled, None, None, Some(next_ms))
+        };
+
+        let job = CronJob {
+            id,
+            name,
+            schedule,
+            timezone: tz_name,
+            repeat_times,
+            repeat_completed: 0,
+            grace_minutes: p.grace_minutes,
+            catch_up,
+            kind: p.kind,
+            agent,
+            argv: p.argv,
+            line,
+            prompt: p.prompt,
+            cwd,
+            model: clean_opt(p.model),
+            effort: clean_opt(p.effort),
+            mode: clean_opt(p.mode),
+            permissions: p.permissions,
+            system_prompt: clean_opt(p.system_prompt),
+            no_mcp: p.no_mcp,
+            env: p.env,
+            labels: p.labels,
+            target,
+            keep_session: p.keep_session,
+            reuse_session: p.reuse_session,
+            continuity: p.continuity,
+            context_from: p.context_from.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            timeout_secs: p.timeout_secs,
+            enabled,
+            state,
+            paused_at_ms,
+            paused_reason,
+            created_at_ms: now,
+            updated_at_ms: now,
+            next_run_at_ms,
+            next_run_at: next_run_at_ms.map(|ms| format_iso_ms(ms, &tz)),
+            last_run_at_ms: None,
+            last_run_at: None,
+            last_status: None,
+            last_run_id: None,
+            last_error: None,
+            last_output_path: None,
+            last_output_preview: None,
+            warm_target: None,
+            running: false,
+            active_run_id: None,
+            active_target: None,
+        };
+
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.store.jobs.push(job.clone());
+            inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+        }
+        self.notify_change(core);
+        Ok(job)
+    }
+
+    pub fn edit(&self, core: &Core, p: CronEditParams) -> Result<CronJob, RpcError> {
+        let now = now_ms();
+        if let Some(g) = p.grace_minutes
+            && g > MAX_GRACE_MINUTES
+        {
+            return Err(RpcError::invalid_params(format!("grace_minutes must be 0..={MAX_GRACE_MINUTES}")));
+        }
+
+        let updated = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let mut job = inner.store.jobs[idx].clone();
+            let mut schedule_changed = false;
+
+            if let Some(tz_raw) = p.timezone {
+                let next_tz = normalize_timezone(Some(&tz_raw))?;
+                if next_tz != job.timezone {
+                    job.timezone = next_tz;
+                    schedule_changed = true;
+                }
+            }
+            let tz = TimeZone::parse(job.timezone.as_deref())?;
+
+            if let Some(sched_raw) = p.schedule {
+                job.schedule = parse_schedule(&sched_raw, now, &tz)?;
+                if job.schedule.kind == CronScheduleKind::Once {
+                    job.repeat_times = Some(1);
+                }
+                schedule_changed = true;
+            }
+            if let Some(prompt) = p.prompt {
+                job.prompt = prompt;
+            }
+            if let Some(name) = p.name {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    job.name = trimmed.to_string();
+                }
+            }
+            if let Some(kind) = p.kind {
+                job.kind = kind;
+            }
+            if let Some(agent) = p.agent {
+                job.agent = clean_opt(Some(agent));
+            }
+            if let Some(argv) = p.argv {
+                job.argv = argv;
+            }
+            if let Some(line) = p.line {
+                job.line = clean_opt(Some(line));
+            }
+            if let Some(cwd) = p.cwd {
+                job.cwd = validate_cwd(clean_opt(Some(cwd)))?;
+            }
+            if let Some(model) = p.model {
+                job.model = clean_opt(Some(model));
+            }
+            if let Some(effort) = p.effort {
+                job.effort = clean_opt(Some(effort));
+            }
+            if let Some(mode) = p.mode {
+                job.mode = clean_opt(Some(mode));
+            }
+            if let Some(perms) = p.permissions {
+                job.permissions = Some(perms);
+            }
+            if let Some(sp) = p.system_prompt {
+                job.system_prompt = clean_opt(Some(sp));
+            }
+            if let Some(no_mcp) = p.no_mcp {
+                job.no_mcp = no_mcp;
+            }
+            if let Some(env) = p.env {
+                job.env = env;
+            }
+            if let Some(labels) = p.labels {
+                job.labels = labels;
+            }
+            if let Some(target) = p.target {
+                job.target = clean_opt(Some(target));
+            }
+            if let Some(keep) = p.keep_session {
+                job.keep_session = keep;
+            }
+            if let Some(reuse) = p.reuse_session {
+                job.reuse_session = reuse;
+                if !reuse {
+                    job.warm_target = None;
+                }
+            }
+            if let Some(cont) = p.continuity {
+                job.continuity = cont;
+            }
+            if let Some(ctx) = p.context_from {
+                job.context_from = ctx.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            }
+            if let Some(rep) = p.repeat {
+                job.repeat_times = (rep > 0).then_some(rep);
+            }
+            if let Some(g) = p.grace_minutes {
+                job.grace_minutes = Some(g);
+            }
+            if let Some(cu) = p.catch_up {
+                job.catch_up = cu;
+            }
+            if let Some(to) = p.timeout_secs {
+                job.timeout_secs = Some(to);
+            }
+
+            validate_execution_target(
+                job.kind,
+                job.agent.as_deref(),
+                &job.argv,
+                job.line.as_deref(),
+                job.target.as_deref(),
+            )?;
+
+            if schedule_changed && job.is_runnable() {
+                let next_ms = compute_next_run_ms(&job.schedule, now, &tz)
+                    .ok_or_else(|| RpcError::invalid_params("updated schedule has no upcoming run time"))?;
+                job.next_run_at_ms = Some(next_ms);
+                job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+            }
+            job.updated_at_ms = now;
+            let decorated = Self::decorate(&job, &inner.active);
+            inner.store.jobs[idx] = job;
+            inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+            decorated
+        };
+
+        self.notify_change(core);
+        Ok(updated)
+    }
+
+    pub fn pause(&self, core: &Core, p: CronPauseParams) -> Result<CronJob, RpcError> {
+        let now = now_ms();
+        let updated = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let job = &mut inner.store.jobs[idx];
+            job.enabled = false;
+            job.state = CronJobState::Paused;
+            job.paused_at_ms = Some(now);
+            job.paused_reason = clean_opt(p.reason);
+            job.next_run_at_ms = None;
+            job.next_run_at = None;
+            job.updated_at_ms = now;
+            let job_snap = job.clone();
+            let decorated = Self::decorate(&job_snap, &inner.active);
+            inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+            decorated
+        };
+        self.notify_change(core);
+        Ok(updated)
+    }
+
+    pub fn resume(&self, core: &Core, p: CronResumeParams) -> Result<CronJob, RpcError> {
+        let now = now_ms();
+        let updated = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let job = &mut inner.store.jobs[idx];
+            let tz = TimeZone::parse(job.timezone.as_deref())?;
+
+            let next_ms = if p.run_now {
+                now
+            } else if let Some(at) = p.at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                parse_iso_timestamp_ms(at, &tz)?
+            } else {
+                compute_next_run_ms(&job.schedule, now, &tz).ok_or_else(|| {
+                    RpcError::invalid_params("cannot compute next run for this job; pass --at <ISO> or --run-now")
+                })?
+            };
+
+            job.enabled = true;
+            job.state = CronJobState::Scheduled;
+            job.paused_at_ms = None;
+            job.paused_reason = None;
+            job.next_run_at_ms = Some(next_ms);
+            job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+            job.updated_at_ms = now;
+            let job_snap = job.clone();
+            let decorated = Self::decorate(&job_snap, &inner.active);
+            inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+            decorated
+        };
+        self.notify_change(core);
+        Ok(updated)
+    }
+
+    pub fn cancel(&self, core: &Core, p: CronCancelParams) -> Result<CronCancelResult, RpcError> {
+        let res = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let job_id = inner.store.jobs[idx].id.clone();
+            if let Some(act) = inner.active.get(&job_id) {
+                let reason = clean_opt(p.reason).unwrap_or_else(|| "cancelled by operator".into());
+                let _ = act.cancel_tx.send(Some(reason));
+                CronCancelResult {
+                    cancelled: true,
+                    job_id,
+                    run_id: Some(act.run_id.clone()),
+                    target: act.target.clone(),
+                }
+            } else {
+                CronCancelResult { cancelled: false, job_id, run_id: None, target: None }
+            }
+        };
+        if res.cancelled {
+            self.notify_change(core);
+        }
+        Ok(res)
+    }
+
+    pub fn remove(&self, core: &Core, p: CronRemoveParams) -> Result<CronRemoveResult, RpcError> {
+        let now = now_ms();
+        let (removed, name) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let job = inner.store.jobs.remove(idx);
+            if let Some(act) = inner.active.get(&job.id) {
+                let _ = act.cancel_tx.send(Some("job removed while running".into()));
+            }
+            inner.store.remove_job_outputs(&job.id);
+            inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+            (job.id, job.name)
+        };
+        self.notify_change(core);
+        Ok(CronRemoveResult { removed, name })
+    }
+
+    pub fn runs(&self, p: CronRunsParams) -> Result<CronRunsResult, RpcError> {
+        let limit = p.limit.unwrap_or(20).clamp(1, 500);
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let filter_id = match p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(r) => Some(inner.store.jobs[inner.store.resolve_index(r)?].id.clone()),
+            None => None,
+        };
+        let runs: Vec<CronRunRecord> = inner
+            .store
+            .runs
+            .iter()
+            .rev()
+            .filter(|r| filter_id.as_deref().is_none_or(|id| r.job_id == id))
+            .take(limit)
+            .cloned()
+            .collect();
+        Ok(CronRunsResult { runs })
+    }
+
+    pub fn read_output(&self, p: CronOutputParams) -> Result<CronOutputResult, RpcError> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let run = if let Some(run_id) = p.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            inner
+                .store
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.run_id == run_id || r.run_id.starts_with(run_id))
+                .cloned()
+                .ok_or_else(|| RpcError::new("not_found", format!("no cron run {run_id:?}"), "see `h2 cron runs`"))?
+        } else if let Some(job_ref) = p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = inner.store.resolve_index(job_ref)?;
+            let job_id = inner.store.jobs[idx].id.clone();
+            inner.store.runs.iter().rev().find(|r| r.job_id == job_id && r.output_path.is_some()).cloned().ok_or_else(
+                || {
+                    RpcError::new(
+                        "not_found",
+                        format!("no archived output yet for job {job_ref:?}"),
+                        "run the job first",
+                    )
+                },
+            )?
+        } else {
+            return Err(RpcError::invalid_params("give either `run_id` or `job`"));
+        };
+
+        let path = run
+            .output_path
+            .clone()
+            .ok_or_else(|| RpcError::new("not_found", format!("run {} has no archived output file", run.run_id), ""))?;
+        let content = std::fs::read_to_string(&path)
+            .map_err(|e| RpcError::new("not_found", format!("cannot read output {}: {e}", path), ""))?;
+        Ok(CronOutputResult {
+            run_id: run.run_id,
+            job_id: run.job_id,
+            job_name: run.job_name,
+            status: run.status,
+            path,
+            content,
+        })
+    }
+
+    /// Manually trigger a job now (supports synchronous `wait: true` or background dispatch).
+    pub async fn run_manual(self: &Arc<Self>, core: &Arc<Core>, p: CronRunParams) -> Result<CronRunResult, RpcError> {
+        let extra = clean_opt(p.prompt);
+        let (job_snapshot, run_record, handle) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let job = inner.store.jobs[idx].clone();
+            if inner.active.contains_key(&job.id) {
+                return Err(RpcError::new(
+                    "busy",
+                    format!("scheduled job {} ({}) is already running", job.name, job.id),
+                    "wait for it or cancel with `h2 cron cancel`",
+                ));
+            }
+            let now = now_ms();
+            let (run_rec, handle) =
+                self.spawn_execution_locked(&mut inner, core, job.clone(), CronTrigger::Manual, None, now, extra)?;
+            let decorated = Self::decorate(&inner.store.jobs[idx], &inner.active);
+            (decorated, run_rec, handle)
+        };
+        self.notify_change(core);
+
+        if p.wait {
+            let (final_run, output) =
+                handle.await.map_err(|e| RpcError::internal(format!("cron task panicked: {e}")))?;
+            let final_job = self.get(&job_snapshot.id).unwrap_or(job_snapshot);
+            Ok(CronRunResult { job: final_job, run: final_run, output: Some(output) })
+        } else {
+            Ok(CronRunResult { job: job_snapshot, run: run_record, output: None })
+        }
+    }
+
+    /// Evaluate all due jobs once (called by the background ticker or explicitly via `cron.tick`).
+    pub async fn tick(self: &Arc<Self>, core: &Arc<Core>, wait: bool) -> Result<CronTickResult, RpcError> {
+        let now = now_ms();
+        let mut dispatched = Vec::new();
+        let mut missed = Vec::new();
+        let mut runs = Vec::new();
+        let mut handles = Vec::new();
+        let mut changed = false;
+
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.last_tick_at_ms = Some(now);
+            let job_ids: Vec<String> = inner.store.jobs.iter().map(|j| j.id.clone()).collect();
+
+            for job_id in job_ids {
+                let Some(idx) = inner.store.jobs.iter().position(|j| j.id == job_id) else {
+                    continue;
+                };
+                if !inner.store.jobs[idx].is_runnable() {
+                    continue;
+                }
+                let Some(due_ms) = inner.store.jobs[idx].next_run_at_ms else {
+                    continue;
+                };
+                if due_ms > now {
+                    continue;
+                }
+                if inner.active.contains_key(&job_id) {
+                    continue;
+                }
+
+                let job = inner.store.jobs[idx].clone();
+                let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
+                let lateness_secs = now.saturating_sub(due_ms) / 1000;
+                let grace_secs = compute_grace_secs(&job.schedule, job.grace_minutes, now, &tz);
+
+                // Determine whether this due occurrence fires on-time, catches up, or is skipped as missed.
+                let decision = if lateness_secs <= grace_secs {
+                    TickDecision::Fire(CronTrigger::Scheduled)
+                } else if !job.schedule.is_recurring() {
+                    TickDecision::MissedOneShot
+                } else if job.catch_up && job.grace_minutes != Some(0) {
+                    TickDecision::Fire(CronTrigger::CatchUp)
+                } else {
+                    TickDecision::SkipMissedRecurring
+                };
+
+                // At-most-once: advance `next_run_at` BEFORE dispatching so a mid-run crash never re-fires.
+                match decision {
+                    TickDecision::MissedOneShot => {
+                        let rec = make_missed_record(&job, due_ms, now, &tz, "one-shot missed beyond grace window");
+                        inner.store.runs.push(rec.clone());
+                        let j = &mut inner.store.jobs[idx];
+                        j.enabled = false;
+                        j.state = CronJobState::Completed;
+                        j.next_run_at_ms = None;
+                        j.next_run_at = None;
+                        j.last_status = Some(CronRunStatus::Missed);
+                        j.last_run_id = Some(rec.run_id.clone());
+                        j.updated_at_ms = now;
+                        missed.push(job_id.clone());
+                        runs.push(rec);
+                        changed = true;
+                    }
+                    TickDecision::SkipMissedRecurring => {
+                        let rec = make_missed_record(&job, due_ms, now, &tz, "skipped overdue run past grace window");
+                        inner.store.runs.push(rec.clone());
+                        let next_ms = compute_next_run_ms(&job.schedule, now, &tz);
+                        let j = &mut inner.store.jobs[idx];
+                        j.next_run_at_ms = next_ms;
+                        j.next_run_at = next_ms.map(|ms| format_iso_ms(ms, &tz));
+                        j.last_status = Some(CronRunStatus::Missed);
+                        j.last_run_id = Some(rec.run_id.clone());
+                        j.updated_at_ms = now;
+                        if next_ms.is_none() {
+                            j.state = CronJobState::Error;
+                        }
+                        missed.push(job_id.clone());
+                        runs.push(rec);
+                        changed = true;
+                    }
+                    TickDecision::Fire(trigger) => {
+                        // Advance schedule before spawning!
+                        {
+                            let j = &mut inner.store.jobs[idx];
+                            if j.schedule.is_recurring() {
+                                let next_ms = compute_next_run_ms(&j.schedule, now, &tz);
+                                j.next_run_at_ms = next_ms;
+                                j.next_run_at = next_ms.map(|ms| format_iso_ms(ms, &tz));
+                            } else {
+                                j.enabled = false;
+                                j.state = CronJobState::Completed;
+                                j.next_run_at_ms = None;
+                                j.next_run_at = None;
+                            }
+                            j.updated_at_ms = now;
+                        }
+                        let (rec, handle) =
+                            self.spawn_execution_locked(&mut inner, core, job, trigger, Some(due_ms), now, None)?;
+                        dispatched.push(job_id.clone());
+                        runs.push(rec);
+                        handles.push(handle);
+                        changed = true;
+                    }
+                }
+            }
+
+            if changed {
+                let _ = inner.store.save_jobs(now);
+                let _ = inner.store.save_runs();
+            }
+        }
+
+        if changed {
+            self.notify_change(core);
+        }
+
+        if wait && !handles.is_empty() {
+            let mut completed_runs = Vec::new();
+            for h in handles {
+                if let Ok((rec, _)) = h.await {
+                    completed_runs.push(rec);
+                }
+            }
+            // Replace initial running records with final records for dispatched runs.
+            let mut final_runs: Vec<CronRunRecord> =
+                runs.into_iter().filter(|r| r.status == CronRunStatus::Missed).collect();
+            final_runs.extend(completed_runs);
+            return Ok(CronTickResult { dispatched, missed, runs: final_runs });
+        }
+
+        Ok(CronTickResult { dispatched, missed, runs })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_execution_locked(
+        self: &Arc<Self>,
+        inner: &mut CronInner,
+        core: &Arc<Core>,
+        job: CronJob,
+        trigger: CronTrigger,
+        scheduled_at_ms: Option<u64>,
+        started_ms: u64,
+        extra_prompt: Option<String>,
+    ) -> Result<(CronRunRecord, tokio::task::JoinHandle<(CronRunRecord, String)>), RpcError> {
+        let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
+        let run_id = generate_id("r");
+
+        // Gather optional continuity / context_from inputs while holding store lock.
+        let continuity_body =
+            if job.continuity { inner.store.read_latest_output_body(&job.id).map(|(_, body)| body) } else { None };
+        let upstream_contexts: Vec<(String, String)> = job
+            .context_from
+            .iter()
+            .filter(|r| r.as_str() != job.id.as_str())
+            .filter_map(|r| inner.store.read_latest_output_body(r))
+            .collect();
+
+        let prompt = assemble_prompt(
+            &job,
+            started_ms,
+            &tz,
+            continuity_body.as_deref(),
+            &upstream_contexts,
+            extra_prompt.as_deref(),
+        );
+
+        let initial_record = CronRunRecord {
+            run_id: run_id.clone(),
+            job_id: job.id.clone(),
+            job_name: job.name.clone(),
+            trigger,
+            status: CronRunStatus::Running,
+            kind: job.kind,
+            agent: job.agent.clone().or_else(|| job.argv.first().cloned()),
+            target: job.target.clone(),
+            scheduled_at_ms,
+            started_at_ms: started_ms,
+            started_at: format_iso_ms(started_ms, &tz),
+            finished_at_ms: None,
+            finished_at: None,
+            duration_ms: None,
+            exit_reason: None,
+            error: None,
+            output_path: None,
+            output_preview: None,
+        };
+
+        let (cancel_tx, cancel_rx) = watch::channel(None);
+        inner
+            .active
+            .insert(job.id.clone(), ActiveRun { run_id: run_id.clone(), target: job.target.clone(), cancel_tx });
+        inner.store.runs.push(initial_record.clone());
+        let _ = inner.store.save_runs();
+
+        let this = Arc::clone(self);
+        let core_bg = Arc::clone(core);
+        let sem = Arc::clone(&self.semaphore);
+        let job_id_bg = job.id.clone();
+        let run_id_bg = run_id.clone();
+        let mut record_bg = initial_record.clone();
+
+        let handle = tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            let this_target = Arc::clone(&this);
+            let core_target = Arc::clone(&core_bg);
+            let job_id_target = job_id_bg.clone();
+            let run_id_target = run_id_bg.clone();
+            let on_target: runner::TargetHook = Box::new(move |addr: String| {
+                {
+                    let mut guard = this_target.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(act) = guard.active.get_mut(&job_id_target) {
+                        act.target = Some(addr.clone());
+                    }
+                    if let Some(r) = guard.store.runs.iter_mut().rev().find(|r| r.run_id == run_id_target) {
+                        r.target = Some(addr);
+                    }
+                }
+                this_target.notify_change(&core_target);
+            });
+
+            let outcome = execute_job(&core_bg, &job, &run_id_bg, &prompt, cancel_rx, on_target).await;
+            let fin_ms = now_ms();
+            let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
+
+            record_bg.status = outcome.status;
+            record_bg.target = outcome.target.or(record_bg.target);
+            record_bg.finished_at_ms = Some(fin_ms);
+            record_bg.finished_at = Some(format_iso_ms(fin_ms, &tz));
+            record_bg.duration_ms = Some(fin_ms.saturating_sub(record_bg.started_at_ms));
+            record_bg.exit_reason = outcome.exit_reason;
+            record_bg.error = outcome.error;
+            record_bg.output_preview = make_preview(&outcome.output);
+
+            {
+                let mut guard = this.inner.lock().unwrap_or_else(|p| p.into_inner());
+                guard.active.remove(&job_id_bg);
+
+                if let Ok(path) = guard.store.write_run_output(&job, &record_bg, &outcome.output) {
+                    record_bg.output_path = Some(path.display().to_string());
+                }
+
+                if let Some(existing) = guard.store.runs.iter_mut().rev().find(|r| r.run_id == run_id_bg) {
+                    *existing = record_bg.clone();
+                } else {
+                    guard.store.runs.push(record_bg.clone());
+                }
+
+                if let Some(j) = guard.store.jobs.iter_mut().find(|j| j.id == job_id_bg) {
+                    j.last_run_at_ms = Some(fin_ms);
+                    j.last_run_at = record_bg.finished_at.clone();
+                    j.last_status = Some(record_bg.status);
+                    j.last_run_id = Some(record_bg.run_id.clone());
+                    j.last_error = record_bg.error.clone();
+                    if record_bg.output_path.is_some() {
+                        j.last_output_path = record_bg.output_path.clone();
+                    }
+                    if record_bg.output_preview.is_some() {
+                        j.last_output_preview = record_bg.output_preview.clone();
+                    }
+                    if j.reuse_session {
+                        j.warm_target = outcome.warm_target;
+                    }
+                    if trigger != CronTrigger::Manual && record_bg.status == CronRunStatus::Completed {
+                        j.repeat_completed = j.repeat_completed.saturating_add(1);
+                        if let Some(limit) = j.repeat_times
+                            && j.repeat_completed >= limit
+                        {
+                            j.enabled = false;
+                            j.state = CronJobState::Completed;
+                            j.next_run_at_ms = None;
+                            j.next_run_at = None;
+                        }
+                    }
+                    j.updated_at_ms = fin_ms;
+                }
+
+                let _ = guard.store.save_jobs(fin_ms);
+                let _ = guard.store.save_runs();
+            }
+
+            this.notify_change(&core_bg);
+            (record_bg, outcome.output)
+        });
+
+        Ok((initial_record, handle))
+    }
+
+    fn next_sleep_duration(&self) -> Duration {
+        let now = now_ms();
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let earliest = inner
+            .store
+            .jobs
+            .iter()
+            .filter(|j| j.is_runnable() && !inner.active.contains_key(&j.id))
+            .filter_map(|j| j.next_run_at_ms)
+            .min();
+        match earliest {
+            Some(due) if due <= now => Duration::from_millis(25),
+            Some(due) => Duration::from_millis((due - now).min(HEARTBEAT_POLL_SECS * 1000)),
+            None => Duration::from_secs(HEARTBEAT_POLL_SECS),
+        }
+    }
+}
+
+enum TickDecision {
+    Fire(CronTrigger),
+    SkipMissedRecurring,
+    MissedOneShot,
+}
+
+fn make_missed_record(job: &CronJob, scheduled_ms: u64, now: u64, tz: &TimeZone, reason: &str) -> CronRunRecord {
+    let iso = format_iso_ms(now, tz);
+    CronRunRecord {
+        run_id: generate_id("r"),
+        job_id: job.id.clone(),
+        job_name: job.name.clone(),
+        trigger: CronTrigger::Scheduled,
+        status: CronRunStatus::Missed,
+        kind: job.kind,
+        agent: job.agent.clone().or_else(|| job.argv.first().cloned()),
+        target: job.target.clone(),
+        scheduled_at_ms: Some(scheduled_ms),
+        started_at_ms: now,
+        started_at: iso.clone(),
+        finished_at_ms: Some(now),
+        finished_at: Some(iso),
+        duration_ms: Some(0),
+        exit_reason: Some("missed".into()),
+        error: Some(reason.to_string()),
+        output_path: None,
+        output_preview: None,
+    }
+}
+
+fn clean_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn validate_cwd(cwd: Option<String>) -> Result<Option<String>, RpcError> {
+    let Some(raw) = cwd else { return Ok(None) };
+    let path = Path::new(&raw);
+    if !path.is_dir() {
+        return Err(RpcError::invalid_params(format!("cron cwd does not exist or is not a directory: {raw:?}")));
+    }
+    Ok(Some(raw))
+}
+
+fn validate_execution_target(
+    kind: CronAgentKind,
+    agent: Option<&str>,
+    argv: &[String],
+    line: Option<&str>,
+    target: Option<&str>,
+) -> Result<(), RpcError> {
+    match kind {
+        CronAgentKind::Acp => {
+            if line.is_some() {
+                return Err(RpcError::invalid_params("--line is only valid for --kind cli"));
+            }
+            if agent.is_none() && argv.is_empty() && target.is_none() {
+                return Err(RpcError::invalid_params(
+                    "ACP scheduled job requires --agent <preset>, --argv, or --target <a*>",
+                ));
+            }
+        }
+        CronAgentKind::Cli => {
+            if agent.is_none() && argv.is_empty() && line.is_none() && target.is_none() {
+                return Err(RpcError::invalid_params(
+                    "CLI scheduled job requires --agent <preset>, --argv, --line, or --target <t*>",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn derive_job_name(prompt: &str, agent: Option<&str>, line: Option<&str>, id: &str) -> String {
+    let src = prompt.lines().map(str::trim).find(|l| !l.is_empty()).or(line).or(agent).unwrap_or(id);
+    let trimmed: String = src.chars().take(48).collect();
+    if trimmed.is_empty() { id.to_string() } else { trimmed }
+}
+
+/// Start the daemon's background event-driven cron scheduler loop.
+pub fn start_background(core: &Arc<Core>) {
+    let core = Arc::clone(core);
+    let cron = Arc::clone(&core.cron);
+    if cron.running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        // Brief grace delay so kept sessions/adapters finish initial boot before firing due jobs.
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            _ = cron.wake.notified() => {}
+            _ = cron.stop.notified() => {
+                cron.running.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
+        loop {
+            if core.lock().stopping {
+                break;
+            }
+            let _ = cron.tick(&core, false).await;
+            let wait_for = cron.next_sleep_duration();
+            tokio::select! {
+                _ = tokio::time::sleep(wait_for) => {}
+                _ = cron.wake.notified() => {}
+                _ = cron.stop.notified() => break,
+            }
+        }
+        cron.running.store(false, Ordering::SeqCst);
+    });
+}

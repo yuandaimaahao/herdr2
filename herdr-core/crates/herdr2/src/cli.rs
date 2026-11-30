@@ -14,6 +14,7 @@ use std::io::{IsTerminal, Read};
 
 mod adapter;
 mod checkpoint;
+mod cron;
 mod file;
 mod machine;
 mod output;
@@ -265,6 +266,8 @@ enum Cmd {
     Checkpoint(checkpoint::CheckpointCli),
     /// Inspect historical CLI agent sessions for a workspace and generate full-access resume commands (`ls`, `read`).
     Session(session::SessionCli),
+    /// Schedule recurring or one-shot tasks for ACP or CLI agents (`ls`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `rm`, `runs`, `output`, `status`).
+    Cron(cron::CronCli),
     /// Swap this h2 for another build and restart core.
     Update {
         /// A herdr2 binary to use (default: download the latest release).
@@ -780,6 +783,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         },
         Cmd::Checkpoint(p) => checkpoint::execute(&paths, p)?,
         Cmd::Session(p) => session::execute(&paths, p)?,
+        Cmd::Cron(p) => cron::execute(&paths, p)?,
         Cmd::Wait(mut p) => {
             if p.children.is_none() {
                 p.agent = Some(target(p.agent)?);

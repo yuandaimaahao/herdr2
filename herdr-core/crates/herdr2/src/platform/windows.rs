@@ -1513,6 +1513,32 @@ pub mod console {
     }
 }
 
+/// Local UTC offset in seconds at the given Unix timestamp (east positive, e.g. +28800 for UTC+8).
+pub fn local_utc_offset_secs(epoch_secs: i64) -> i32 {
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    // Windows FILETIME epoch is 1601-01-01; Unix epoch 1970-01-01 is 11644473600s later.
+    const UNIX_TO_WIN_SECS: i64 = 11_644_473_600;
+    let Some(win_secs) = epoch_secs.checked_add(UNIX_TO_WIN_SECS).filter(|&s| s >= 0) else {
+        return 0;
+    };
+    let ticks = (win_secs as u64).saturating_mul(10_000_000);
+    let utc_ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    unsafe {
+        let mut utc_st: SYSTEMTIME = zeroed();
+        let mut local_st: SYSTEMTIME = zeroed();
+        let mut local_ft: FILETIME = zeroed();
+        if FileTimeToSystemTime(&utc_ft, &mut utc_st) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &utc_st, &mut local_st) == 0
+            || SystemTimeToFileTime(&local_st, &mut local_ft) == 0
+        {
+            return 0;
+        }
+        let local_ticks = ((local_ft.dwHighDateTime as u64) << 32) | (local_ft.dwLowDateTime as u64);
+        let diff_secs = (local_ticks as i128 - ticks as i128) / 10_000_000;
+        diff_secs.clamp(-86_400, 86_400) as i32
+    }
+}
+
 #[cfg(test)]
 mod quote_tests {
     use super::*;

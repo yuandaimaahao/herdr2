@@ -108,6 +108,7 @@ Use the `h2` CLI directly together with your host's shell / background command r
 - `h2 server start|stop|status|restart`, `h2 update`, `h2 connect`, `h2 schema`: manage daemon, self-updates, stdio JSON-RPC bridge, and OpenRPC schema.
 - `h2 adapter status|install|update [--all|--detected] [--on <machine>]`: inspect, auto-install, or update managed ACP adapters (`claude`, `codex`, `pi`, `glm`) from the official ACP Registry into `~/.local/share/herdr2/adapters/`.
 - `h2 checkpoint ls|snap|diff|rollback <target>`: inspect hidden Git ref snapshots (`refs/herdr2/checkpoints/<session>/<addr>/<turn>`), view pure authored turn diffs (`--from`/`--to`), or roll back conversation + files (`--to <turn> [--no-files] [--confirm]`).
+- `h2 cron ls|create|edit|pause|resume|run|cancel|rm|runs|output|status|tick`: schedule recurring (`30m`, `every 2h`, `weekdays at 9am`, `0 9 * * *`) or one-shot (`in 15m`, ISO-8601) tasks targeting headless ACP agents (`--kind acp --agent claude`) or interactive PTY CLI agents (`--kind cli --agent codex` / `--line`); supports `--keep-session`, `--reuse-session`, `--target <a*|t*>`, `--continuity`, `--context-from`, `--timezone`, `--grace-minutes`, `--repeat`, `--timeout`, and archived Markdown run outputs. Also exposed as the `h2_cron` MCP tool (mutations disabled inside cron runs).
 
 ## Persistence, recovery, and safety rules
 

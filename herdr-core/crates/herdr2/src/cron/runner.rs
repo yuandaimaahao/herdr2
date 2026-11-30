@@ -1,0 +1,684 @@
+//! Scheduled job execution engine for both headless ACP agents (`a*`) and
+//! interactive PTY CLI agents (`t*`).
+
+use crate::api::Call;
+use crate::cron::schedule::{TimeZone, format_iso_ms};
+use crate::cron::types::{CronAgentKind, CronJob, CronRunStatus};
+use crate::permissions::PermissionMode;
+use crate::pty_adapters::PtyCliKind;
+use crate::rpc::RpcError;
+use crate::runtime::{Core, TargetKey, now_ms};
+use crate::wait::{WaitResult, WaitSpec};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// Outcome produced by one execution of a scheduled job.
+pub struct RunOutcome {
+    pub status: CronRunStatus,
+    pub target: Option<String>,
+    pub exit_reason: Option<String>,
+    pub error: Option<String>,
+    pub output: String,
+    /// Updated warm session address when `reuse_session` spawned a replacement session.
+    pub warm_target: Option<String>,
+}
+
+/// Callback invoked as soon as a spawned/reused target address (`a*` or `t*`) is known.
+pub type TargetHook = Box<dyn Fn(String) + Send + Sync>;
+
+/// Assemble the prompt delivered to the scheduled agent (context header, optional
+/// previous run continuity, optional `context_from` upstream outputs, task prompt).
+pub fn assemble_prompt(
+    job: &CronJob,
+    run_started_ms: u64,
+    tz: &TimeZone,
+    continuity_body: Option<&str>,
+    upstream_contexts: &[(String, String)],
+    extra_prompt: Option<&str>,
+) -> String {
+    let base = job.prompt.trim();
+    let extra = extra_prompt.map(str::trim).filter(|s| !s.is_empty());
+    if base.is_empty() && extra.is_none() {
+        return String::new();
+    }
+    let mut sections: Vec<String> = Vec::new();
+    sections.push(format!(
+        "[Scheduled Task: {} ({})]\n[Run Time: {}]",
+        job.name,
+        job.id,
+        format_iso_ms(run_started_ms, tz)
+    ));
+    if let Some(prev) = continuity_body.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("[Previous Run Output]\n{prev}"));
+    }
+    for (name, body) in upstream_contexts {
+        if !body.trim().is_empty() {
+            sections.push(format!("[Context from Scheduled Task: {name}]\n{}", body.trim()));
+        }
+    }
+    if !base.is_empty() {
+        sections.push(base.to_string());
+    }
+    if let Some(ex) = extra {
+        sections.push(format!("[Manual Run Note]\n{ex}"));
+    }
+    sections.join("\n\n")
+}
+
+/// Resolve default interactive CLI argv for a preset name (extending `handoff::default_pty_argv`
+/// with additional CLI presets shipped in `programs.json`).
+pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "hermes" | "hermes-agent" => vec!["hermes".into(), "--yolo".into(), "--accept-hooks".into()],
+        "kimi" | "kimi-code" | "kimicodecli" => vec!["kimi".into(), "--auto".into()],
+        "copilot" | "github-copilot" => vec!["copilot".into(), "--allow-all".into()],
+        "amp" => vec!["amp".into(), "--dangerously-allow-all".into()],
+        "kiro" | "kiro-cli" => vec!["kiro-cli".into(), "chat".into(), "--trust-all-tools".into()],
+        "crush" => vec!["crush".into(), "--yolo".into()],
+        "qoder" | "qodercli" => vec!["qodercli".into(), "--dangerously-skip-permissions".into()],
+        "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
+        _ => crate::handoff::default_pty_argv(preset),
+    }
+}
+
+fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str>, effort: Option<&str>) {
+    let cli_kind = PtyCliKind::detect(argv);
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
+        let has_model = argv.iter().any(|a| a == "--model" || a.starts_with("--model=") || a == "-m");
+        if !has_model {
+            argv.push("--model".into());
+            argv.push(m.to_string());
+        }
+    }
+    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
+        match cli_kind {
+            PtyCliKind::Claude => {
+                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
+                    argv.push("--effort".into());
+                    argv.push(eff.to_string());
+                }
+            }
+            PtyCliKind::Agy => {
+                let embeds = model.is_some_and(crate::acp::model_has_embedded_effort);
+                if !embeds && !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
+                    argv.push("--effort".into());
+                    argv.push(eff.to_string());
+                }
+            }
+            PtyCliKind::Codex => {
+                if !argv.iter().any(|a| a.contains("model_reasoning_effort")) {
+                    argv.push("-c".into());
+                    argv.push(format!("model_reasoning_effort={eff}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn build_cron_env(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
+    let mut env = job.env.clone();
+    env.insert("H2_CRON_JOB_ID".into(), job.id.clone());
+    env.insert("H2_CRON_RUN_ID".into(), run_id.to_string());
+    env.insert("H2_CRON_JOB_NAME".into(), job.name.clone());
+    env
+}
+
+fn build_cron_labels(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
+    let mut labels = job.labels.clone();
+    labels.insert("herdr.cron".into(), "true".into());
+    labels.insert("herdr.cron_job".into(), job.id.clone());
+    labels.insert("herdr.cron_run".into(), run_id.to_string());
+    labels.insert("herdr.cron_name".into(), job.name.clone());
+    labels
+}
+
+async fn call_api(core: &Arc<Core>, method: &str, params: Value) -> Result<Value, RpcError> {
+    let ctx = Call { core, conn: None, plain: None };
+    crate::api::dispatch(&ctx, method, params).await
+}
+
+/// Execute one scheduled job run on either the ACP plane or the CLI PTY plane.
+pub async fn execute_job(
+    core: &Arc<Core>,
+    job: &CronJob,
+    run_id: &str,
+    prompt: &str,
+    cancel_rx: watch::Receiver<Option<String>>,
+    on_target: TargetHook,
+) -> RunOutcome {
+    // Check cancellation before spawning anything.
+    if let Some(reason) = cancel_rx.borrow().clone() {
+        return RunOutcome {
+            status: CronRunStatus::Cancelled,
+            target: None,
+            exit_reason: Some("cancelled".into()),
+            error: Some(reason),
+            output: String::new(),
+            warm_target: job.warm_target.clone(),
+        };
+    }
+
+    match job.kind {
+        CronAgentKind::Acp => execute_acp(core, job, run_id, prompt, cancel_rx, on_target).await,
+        CronAgentKind::Cli => execute_cli(core, job, run_id, prompt, cancel_rx, on_target).await,
+    }
+}
+
+fn live_agent_id(core: &Core, address: &str) -> Option<u32> {
+    let st = core.lock();
+    let id = st.reg.resolve(address).ok()?;
+    st.reg.agents.get(&id).is_some_and(|a| a.is_live()).then_some(id)
+}
+
+fn live_terminal_id(core: &Core, address: &str) -> Option<u32> {
+    let st = core.lock();
+    let id = st.pty_reg.resolve(address).ok()?;
+    st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()).then_some(id)
+}
+
+async fn execute_acp(
+    core: &Arc<Core>,
+    job: &CronJob,
+    run_id: &str,
+    prompt: &str,
+    mut cancel_rx: watch::Receiver<Option<String>>,
+    on_target: TargetHook,
+) -> RunOutcome {
+    let timeout = job.effective_timeout_secs().map(Duration::from_secs);
+    let mut warm_target = job.warm_target.clone();
+
+    // Determine whether to send into an existing live target (`target` or warm `reuse_session`)
+    // or spawn a fresh ACP agent.
+    let existing_addr: Option<String> = if let Some(explicit) = job.target.as_deref() {
+        if live_agent_id(core, explicit).is_some() {
+            Some(explicit.to_string())
+        } else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(explicit.to_string()),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some(format!("target ACP agent {explicit:?} is not live")),
+                output: String::new(),
+                warm_target,
+            };
+        }
+    } else if job.reuse_session {
+        warm_target.as_deref().and_then(|addr| live_agent_id(core, addr).map(|_| addr.to_string()))
+    } else {
+        None
+    };
+
+    let (addr, id, after_turn, spawned_fresh) = if let Some(existing) = existing_addr {
+        let Some(id) = live_agent_id(core, &existing) else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(existing),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some("target ACP agent exited before dispatch".into()),
+                output: String::new(),
+                warm_target,
+            };
+        };
+        let resolved_addr = crate::agents::address(id);
+        on_target(resolved_addr.clone());
+        let send_res = call_api(
+            core,
+            "agent.send",
+            json!({
+                "agent": resolved_addr,
+                "text": prompt,
+            }),
+        )
+        .await;
+        match send_res {
+            Ok(v) => {
+                let turn = v["turn"].as_u64();
+                (resolved_addr, id, turn, false)
+            }
+            Err(e) => {
+                return RunOutcome {
+                    status: CronRunStatus::Failed,
+                    target: Some(resolved_addr),
+                    exit_reason: Some("send_failed".into()),
+                    error: Some(e.message),
+                    output: String::new(),
+                    warm_target,
+                };
+            }
+        }
+    } else {
+        let perms = job.permissions.unwrap_or(PermissionMode::ApproveAll);
+        let env = build_cron_env(job, run_id);
+        let labels = build_cron_labels(job, run_id);
+        let mut params = json!({
+            "argv": job.argv,
+            "permissions": perms,
+            "no_mcp": job.no_mcp,
+            "env": env,
+            "labels": labels,
+            "keep": job.keep_session || job.reuse_session,
+            "outlive_parent": true,
+            "no_notify": true,
+            "wait": false,
+        });
+        if let Some(a) = &job.agent {
+            params["agent"] = json!(a);
+        }
+        if !prompt.trim().is_empty() {
+            params["prompt"] = json!(prompt);
+        }
+        if let Some(cwd) = &job.cwd {
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(model) = &job.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &job.effort {
+            params["effort"] = json!(effort);
+        }
+        if let Some(mode) = &job.mode {
+            params["mode"] = json!(mode);
+        }
+        if let Some(sp) = &job.system_prompt {
+            params["system_prompt"] = json!(sp);
+        }
+
+        let started = match call_api(core, "agent.run", params).await {
+            Ok(v) => v,
+            Err(e) => {
+                return RunOutcome {
+                    status: CronRunStatus::Failed,
+                    target: None,
+                    exit_reason: Some("spawn_failed".into()),
+                    error: Some(e.message),
+                    output: String::new(),
+                    warm_target,
+                };
+            }
+        };
+        let addr = started["address"]
+            .as_str()
+            .or_else(|| started["agent"]["address"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let Some(id) = crate::agents::parse_id(&addr) else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: None,
+                exit_reason: Some("spawn_failed".into()),
+                error: Some(format!("agent.run returned invalid address {addr:?}")),
+                output: String::new(),
+                warm_target,
+            };
+        };
+        on_target(addr.clone());
+        if job.reuse_session {
+            warm_target = Some(addr.clone());
+        }
+        let after_turn = started["first_message"]["turn"].as_u64();
+        (addr, id, after_turn, true)
+    };
+
+    // Wait for completion, cancellation, or timeout.
+    let wait_outcome = wait_with_cancel(core, TargetKey::Agent(id), after_turn, timeout, &mut cancel_rx).await;
+
+    let (status, exit_reason, error) = match wait_outcome {
+        WaitOutcome::Cancelled(reason) => {
+            let _ = call_api(core, "agent.interrupt", json!({ "agent": addr })).await;
+            (CronRunStatus::Cancelled, Some("cancelled".into()), Some(reason))
+        }
+        WaitOutcome::Settled(w) if w.reason == "timeout" => {
+            let _ = call_api(core, "agent.interrupt", json!({ "agent": addr })).await;
+            let secs = job.effective_timeout_secs().unwrap_or(0);
+            (
+                CronRunStatus::Timeout,
+                Some("timeout".into()),
+                Some(format!("timed out after {secs}s waiting for ACP agent {addr}")),
+            )
+        }
+        WaitOutcome::Settled(w) => classify_acp_wait(&w),
+    };
+
+    // Capture output before cleaning up ephemeral session.
+    let output = read_acp_output(core, &addr).await;
+
+    // Lifecycle cleanup: ephemeral fresh runs are killed & removed after archiving output.
+    let should_cleanup = spawned_fresh && !job.keep_session && !job.reuse_session;
+    if should_cleanup
+        || matches!(status, CronRunStatus::Cancelled | CronRunStatus::Timeout) && spawned_fresh && !job.keep_session
+    {
+        let _ = call_api(core, "agent.kill", json!({ "agent": addr })).await;
+        if should_cleanup {
+            let _ = call_api(core, "agent.rm", json!({ "agent": addr })).await;
+        }
+    }
+
+    RunOutcome { status, target: Some(addr), exit_reason, error, output, warm_target }
+}
+
+async fn execute_cli(
+    core: &Arc<Core>,
+    job: &CronJob,
+    run_id: &str,
+    prompt: &str,
+    mut cancel_rx: watch::Receiver<Option<String>>,
+    on_target: TargetHook,
+) -> RunOutcome {
+    let timeout = job.effective_timeout_secs().map(Duration::from_secs);
+    let mut warm_target = job.warm_target.clone();
+
+    let existing_addr: Option<String> = if let Some(explicit) = job.target.as_deref() {
+        if live_terminal_id(core, explicit).is_some() {
+            Some(explicit.to_string())
+        } else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(explicit.to_string()),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some(format!("target CLI terminal {explicit:?} is not live")),
+                output: String::new(),
+                warm_target,
+            };
+        }
+    } else if job.reuse_session {
+        warm_target.as_deref().and_then(|addr| live_terminal_id(core, addr).map(|_| addr.to_string()))
+    } else {
+        None
+    };
+
+    let (addr, id, after_turn, spawned_fresh, send_failed_err) = if let Some(existing) = existing_addr {
+        let Some(id) = live_terminal_id(core, &existing) else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(existing),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some("target CLI terminal exited before dispatch".into()),
+                output: String::new(),
+                warm_target,
+            };
+        };
+        let resolved_addr = crate::terminals::address(id);
+        on_target(resolved_addr.clone());
+        if prompt.trim().is_empty() {
+            (resolved_addr, id, None, false, None)
+        } else {
+            match core.pty_send(id, prompt, false, None).await {
+                Ok(sent) => (resolved_addr, id, Some(sent.turn), false, None),
+                Err(e) => {
+                    return RunOutcome {
+                        status: CronRunStatus::Failed,
+                        target: Some(resolved_addr),
+                        exit_reason: Some("send_failed".into()),
+                        error: Some(e.message),
+                        output: String::new(),
+                        warm_target,
+                    };
+                }
+            }
+        }
+    } else {
+        let env = build_cron_env(job, run_id);
+        let labels = build_cron_labels(job, run_id);
+        let mut spawn_argv: Vec<String> = if !job.argv.is_empty() {
+            job.argv.clone()
+        } else if let Some(preset) = job.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            // If a Herdr2 template matches `preset`, pass it directly so `terminal.run` loads it.
+            if crate::templates::load(&core.paths, preset).ok().flatten().is_some() {
+                vec![preset.to_string()]
+            } else {
+                resolve_cli_preset_argv(preset)
+            }
+        } else {
+            Vec::new()
+        };
+        if !spawn_argv.is_empty() {
+            append_cli_model_effort(&mut spawn_argv, job.model.as_deref(), job.effort.as_deref());
+        }
+
+        let mut params = json!({
+            "argv": spawn_argv,
+            "env": env,
+            "labels": labels,
+            "keep": job.keep_session || job.reuse_session,
+            "outlive_parent": true,
+            "no_notify": true,
+            "wait": false,
+        });
+        if spawn_argv.is_empty()
+            && let Some(line) = &job.line
+        {
+            params["line"] = json!(line);
+        }
+        if let Some(cwd) = &job.cwd {
+            params["cwd"] = json!(cwd);
+        }
+
+        let started = match call_api(core, "terminal.run", params).await {
+            Ok(v) => v,
+            Err(e) => {
+                return RunOutcome {
+                    status: CronRunStatus::Failed,
+                    target: None,
+                    exit_reason: Some("spawn_failed".into()),
+                    error: Some(e.message),
+                    output: String::new(),
+                    warm_target,
+                };
+            }
+        };
+        let addr = started["address"]
+            .as_str()
+            .or_else(|| started["terminal"]["address"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let Some(id) = crate::terminals::parse_id(&addr) else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: None,
+                exit_reason: Some("spawn_failed".into()),
+                error: Some(format!("terminal.run returned invalid address {addr:?}")),
+                output: String::new(),
+                warm_target,
+            };
+        };
+        on_target(addr.clone());
+        if job.reuse_session {
+            warm_target = Some(addr.clone());
+        }
+
+        let mut after_turn = started["first_message"]["turn"].as_u64();
+        let mut send_err = None;
+        if !prompt.trim().is_empty() {
+            let cli_kind = PtyCliKind::detect(&spawn_argv);
+            let use_quiet =
+                !matches!(cli_kind, PtyCliKind::Claude | PtyCliKind::Codex | PtyCliKind::Agy) || !job.argv.is_empty();
+            let fm = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    let reason = cancel_rx.borrow().clone().unwrap_or_else(|| "cancelled".into());
+                    let _ = call_api(core, "terminal.kill", json!({ "terminal": addr })).await;
+                    if !job.keep_session && !job.reuse_session {
+                        let _ = call_api(core, "terminal.rm", json!({ "terminal": addr })).await;
+                    }
+                    return RunOutcome {
+                        status: CronRunStatus::Cancelled,
+                        target: Some(addr),
+                        exit_reason: Some("cancelled".into()),
+                        error: Some(reason),
+                        output: String::new(),
+                        warm_target,
+                    };
+                }
+                fm = core.pty_first_message(id, use_quiet, prompt, None) => fm,
+            };
+            if !fm.sent {
+                send_err =
+                    Some(fm.reason.unwrap_or_else(|| "CLI agent did not become ready for initial prompt".into()));
+            } else {
+                after_turn = fm.turn;
+            }
+        }
+        (addr, id, after_turn, true, send_err)
+    };
+
+    let (status, exit_reason, error) = if let Some(err) = send_failed_err {
+        (CronRunStatus::Failed, Some("first_message_failed".into()), Some(err))
+    } else {
+        match wait_with_cancel(core, TargetKey::Terminal(id), after_turn, timeout, &mut cancel_rx).await {
+            WaitOutcome::Cancelled(reason) => {
+                let _ = call_api(core, "terminal.interrupt", json!({ "terminal": addr })).await;
+                (CronRunStatus::Cancelled, Some("cancelled".into()), Some(reason))
+            }
+            WaitOutcome::Settled(w) if w.reason == "timeout" => {
+                let _ = call_api(core, "terminal.interrupt", json!({ "terminal": addr })).await;
+                let secs = job.effective_timeout_secs().unwrap_or(0);
+                (
+                    CronRunStatus::Timeout,
+                    Some("timeout".into()),
+                    Some(format!("timed out after {secs}s waiting for CLI terminal {addr}")),
+                )
+            }
+            WaitOutcome::Settled(w) => classify_cli_wait(&w),
+        }
+    };
+
+    let output = read_cli_output(core, id, &addr).await;
+
+    let should_cleanup = spawned_fresh && !job.keep_session && !job.reuse_session;
+    if should_cleanup
+        || matches!(status, CronRunStatus::Cancelled | CronRunStatus::Timeout) && spawned_fresh && !job.keep_session
+    {
+        let _ = call_api(core, "terminal.kill", json!({ "terminal": addr })).await;
+        if should_cleanup {
+            let _ = call_api(core, "terminal.rm", json!({ "terminal": addr })).await;
+        }
+    }
+
+    RunOutcome { status, target: Some(addr), exit_reason, error, output, warm_target }
+}
+
+enum WaitOutcome {
+    Settled(WaitResult),
+    Cancelled(String),
+}
+
+async fn wait_with_cancel(
+    core: &Arc<Core>,
+    target: TargetKey,
+    after_turn: Option<u64>,
+    timeout: Option<Duration>,
+    cancel_rx: &mut watch::Receiver<Option<String>>,
+) -> WaitOutcome {
+    if let Some(reason) = cancel_rx.borrow().clone() {
+        return WaitOutcome::Cancelled(reason);
+    }
+    let spec = WaitSpec { output: None, timeout, after_turn };
+    tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            let reason = cancel_rx.borrow().clone().unwrap_or_else(|| "cancelled".into());
+            WaitOutcome::Cancelled(reason)
+        }
+        res = core.wait(target, spec, None) => WaitOutcome::Settled(res),
+    }
+}
+
+fn classify_acp_wait(w: &WaitResult) -> (CronRunStatus, Option<String>, Option<String>) {
+    match w.reason.as_str() {
+        "exit" => {
+            if w.exit_code == Some(0) && w.signal.is_none() {
+                (CronRunStatus::Completed, Some("exit_0".into()), None)
+            } else {
+                let detail = match (w.exit_code, w.signal) {
+                    (Some(c), _) => format!("ACP agent exited with code {c}"),
+                    (_, Some(s)) => format!("ACP agent killed by signal {s}"),
+                    _ => "ACP agent exited unexpectedly".into(),
+                };
+                (CronRunStatus::Failed, Some("exit".into()), Some(detail))
+            }
+        }
+        "status" => match w.status.as_deref() {
+            Some("error") => {
+                (CronRunStatus::Failed, Some("error".into()), Some("ACP agent reported error status".into()))
+            }
+            Some("blocked") => (
+                CronRunStatus::Failed,
+                Some("blocked".into()),
+                Some("ACP agent blocked waiting for permission or user answer".into()),
+            ),
+            other => (CronRunStatus::Completed, other.map(str::to_string).or_else(|| Some("status".into())), None),
+        },
+        other => (CronRunStatus::Completed, Some(other.to_string()), None),
+    }
+}
+
+fn classify_cli_wait(w: &WaitResult) -> (CronRunStatus, Option<String>, Option<String>) {
+    match w.reason.as_str() {
+        "exit" => {
+            if w.exit_code == Some(0) && w.signal.is_none() {
+                (CronRunStatus::Completed, Some("exit_0".into()), None)
+            } else {
+                let detail = match (w.exit_code, w.signal) {
+                    (Some(c), _) => format!("CLI process exited with code {c}"),
+                    (_, Some(s)) => format!("CLI process killed by signal {s}"),
+                    _ => "CLI process exited unexpectedly".into(),
+                };
+                (CronRunStatus::Failed, Some("exit".into()), Some(detail))
+            }
+        }
+        "status" => match w.status.as_deref() {
+            Some("error") => {
+                (CronRunStatus::Failed, Some("error".into()), Some("CLI agent reported error status".into()))
+            }
+            Some("blocked") => (
+                CronRunStatus::Failed,
+                Some("blocked".into()),
+                Some("CLI agent blocked waiting for interactive confirmation".into()),
+            ),
+            other => (CronRunStatus::Completed, other.map(str::to_string).or_else(|| Some("status".into())), None),
+        },
+        other => (CronRunStatus::Completed, Some(other.to_string()), None),
+    }
+}
+
+async fn read_acp_output(core: &Arc<Core>, addr: &str) -> String {
+    if let Ok(v) = call_api(core, "agent.read", json!({ "agent": addr, "last": true })).await
+        && let Some(text) = v["text"].as_str().map(str::trim)
+        && !text.is_empty()
+    {
+        return text.to_string();
+    }
+    if let Ok(v) = call_api(core, "agent.read", json!({ "agent": addr, "lines": 200 })).await
+        && let Some(text) = v["text"].as_str().map(str::trim)
+        && !text.is_empty()
+    {
+        return text.to_string();
+    }
+    String::new()
+}
+
+async fn read_cli_output(core: &Arc<Core>, id: u32, addr: &str) -> String {
+    // Give PTY reader a brief moment to flush final trailing bytes if the process just exited.
+    let just_finished = core.lock().pty_reg.terminals.get(&id).is_some_and(|t| !t.is_live());
+    if just_finished {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if let Ok(v) = call_api(core, "terminal.read", json!({ "terminal": addr, "lines": 500 })).await
+        && let Some(text) = v["text"].as_str().map(str::trim)
+        && !text.is_empty()
+    {
+        return text.to_string();
+    }
+    if let Ok(v) = call_api(core, "terminal.read", json!({ "terminal": addr })).await
+        && let Some(text) = v["text"].as_str().map(str::trim)
+        && !text.is_empty()
+    {
+        return text.to_string();
+    }
+    let _ = now_ms();
+    String::new()
+}

@@ -45,6 +45,7 @@ Communicate & control
   checkpoint ls|snap|diff|rollback <a|t>
                               hidden Git ref snapshots, pure turn diffs, and dual rollback
   session ls|read [t]         browse workspace CLI agent sessions & full-access resume commands
+  cron ls|create|run|...      schedule recurring or one-shot ACP / CLI agent tasks
 
 Non-agent & files
   exec [--on m] <cmd>         run non-agent command directly; exact stdout/stderr & exit code
@@ -68,6 +69,7 @@ More
   adapter status|install|update
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
+  im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
   schema                      print OpenRPC 1.3.2 JSON Schema
 
 <a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.
@@ -533,6 +535,420 @@ Options:
       --json               JSON output even in a terminal
       --session <SESSION>  The h2 session to reach, like H2_SESSION (one command that reads the same in sh, cmd and PowerShell)
   -h, --help               Print help
+```
+
+## h2 cron
+
+```text
+Schedule recurring or one-shot tasks for ACP or CLI agents (`ls`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `rm`, `runs`, `output`, `status`)
+
+Usage: h2 cron [OPTIONS] <COMMAND>
+
+Commands:
+  ls      List scheduled jobs (use `--all` to include paused and completed jobs) [alias: list]
+  get     Show one scheduled job's full definition and live status
+  create  Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`) [alias: add]
+  edit    Edit an existing scheduled job
+  pause   Pause a scheduled job without deleting it
+  resume  Resume a paused or completed job
+  run     Trigger a scheduled job immediately
+  cancel  Cancel a job's live in-flight run without modifying its schedule
+  rm      Remove a scheduled job and its archived outputs [aliases: remove, delete]
+  runs    Show durable execution history across all jobs or for one job [alias: history]
+  output  Print the full archived Markdown output of a run (or a job's latest run)
+  status  Check scheduler status, active runs, and next due job
+  tick    Evaluate due jobs once right now (optionally waiting for dispatched runs to finish)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 cron cancel
+
+```text
+Cancel a job's live in-flight run without modifying its schedule
+
+Usage: h2 cron cancel [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --json             JSON output even in a terminal
+      --reason <REASON>  Optional cancellation note
+      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+  -h, --help             Print help
+```
+
+## h2 cron create
+
+```text
+Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`)
+
+Usage: h2 cron create [OPTIONS] <SCHEDULE> [PROMPT] [-- <ARGV>...]
+
+Arguments:
+  <SCHEDULE>
+          Schedule: `'5m'`, `'every 2h'`, `'in 30m'`, `'every monday 9am'`, `'0 9 * * *'`, or ISO-8601 timestamp
+
+  [PROMPT]
+          Optional prompt or task instruction delivered to the agent on each run
+
+  [ARGV]...
+          Explicit command argv after `--` overriding preset defaults
+
+Options:
+      --json
+          JSON output even in a terminal
+
+      --name <NAME>
+          Optional human-friendly job name
+
+      --kind <KIND>
+          Target execution plane: `acp` (headless ACP agent, default) or `cli` (PTY CLI agent)
+
+          Possible values:
+          - acp: Headless structured ACP agent (`a*`)
+          - cli: Interactive PTY CLI agent or shell command (`t*`)
+          
+          [default: acp]
+
+      --agent <AGENT>
+          Built-in agent preset (`claude`, `codex`, `agy`, `hermes`, `zcode`, ...) or template name
+
+      --line <LINE>
+          Shell command line for `--kind cli` jobs (e.g. `claude -p "check build"` or a script)
+
+      --cwd <CWD>
+          Working directory for the scheduled run
+
+      --model <MODEL>
+          Optional model override
+
+      --effort <EFFORT>
+          Optional reasoning effort override (`low`, `medium`, `high`, ...)
+
+      --mode <MODE>
+          Optional ACP session mode override
+
+      --permissions <PERMISSIONS>
+          ACP permission policy (`approve-all` by default for unattended cron runs)
+          
+          [possible values: approve-all, approve-reads, deny-all, ask]
+
+      --system-prompt <SYSTEM_PROMPT>
+          Optional ACP system prompt override
+
+      --no-mcp
+          Disable built-in `herdr2` MCP injection on ACP runs
+
+      --env <KEY=VAL>
+          Extra environment variables (`KEY=VAL`, repeatable)
+
+      --label <KEY=VALUE>
+          Extra labels on spawned agents/terminals (`key=value`, repeatable)
+
+      --target <TARGET>
+          Dispatch prompt into an existing live agent (`a*`) or terminal (`t*`) / name instead of spawning
+
+      --keep-session
+          Keep freshly spawned session alive after the run finishes for inspection
+
+      --reuse-session
+          Reuse a dedicated warm session across runs (auto-respawns if exited)
+
+      --continuity
+          Inject this job's previous run output into the next prompt
+
+      --context-from <JOB>
+          Inject the latest output from another job ID/name into this job's prompt (repeatable)
+
+      --repeat <REPEAT>
+          Optional repeat limit (omit for unlimited recurring runs)
+
+      --timezone <TIMEZONE>
+          Timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`)
+
+      --grace-minutes <GRACE_MINUTES>
+          Catch-up grace window override in minutes (`0` = never catch up, max 1440)
+
+      --catch-up <CATCH_UP>
+          Whether overdue recurring runs past grace catch up once (`on`) or skip (`off`)
+          
+          [possible values: on, off]
+
+      --timeout <TIMEOUT>
+          Per-run execution timeout in seconds (`0` = unlimited, default 600)
+
+      --paused
+          Create paused without scheduling `next_run_at`
+
+      --paused-reason <PAUSED_REASON>
+          Audit reason recorded when creating with `--paused`
+
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## h2 cron edit
+
+```text
+Edit an existing scheduled job
+
+Usage: h2 cron edit [OPTIONS] <JOB> [-- <ARGV>...]
+
+Arguments:
+  <JOB>
+          Job ID, unique ID prefix, or exact name
+
+  [ARGV]...
+          Replace command argv after `--`
+
+Options:
+      --json
+          JSON output even in a terminal
+
+      --schedule <SCHEDULE>
+          
+
+      --prompt <PROMPT>
+          
+
+      --name <NAME>
+          
+
+      --kind <KIND>
+          Possible values:
+          - acp: Headless structured ACP agent (`a*`)
+          - cli: Interactive PTY CLI agent or shell command (`t*`)
+
+      --agent <AGENT>
+          
+
+      --line <LINE>
+          
+
+      --cwd <CWD>
+          
+
+      --model <MODEL>
+          
+
+      --effort <EFFORT>
+          
+
+      --mode <MODE>
+          
+
+      --permissions <PERMISSIONS>
+          [possible values: approve-all, approve-reads, deny-all, ask]
+
+      --system-prompt <SYSTEM_PROMPT>
+          
+
+      --no-mcp <NO_MCP>
+          [possible values: true, false]
+
+      --target <TARGET>
+          
+
+      --keep-session <KEEP_SESSION>
+          [possible values: true, false]
+
+      --reuse-session <REUSE_SESSION>
+          [possible values: true, false]
+
+      --continuity <CONTINUITY>
+          [possible values: true, false]
+
+      --context-from <JOB>
+          
+
+      --repeat <REPEAT>
+          Repeat count (`0` clears limit back to unlimited)
+
+      --timezone <TIMEZONE>
+          
+
+      --grace-minutes <GRACE_MINUTES>
+          
+
+      --catch-up <CATCH_UP>
+          [possible values: on, off]
+
+      --timeout <TIMEOUT>
+          
+
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## h2 cron get
+
+```text
+Show one scheduled job's full definition and live status
+
+Usage: h2 cron get [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron ls
+
+```text
+List scheduled jobs (use `--all` to include paused and completed jobs)
+
+Usage: h2 cron ls [OPTIONS]
+
+Options:
+      --all           Include paused, completed, and errored jobs
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron output
+
+```text
+Print the full archived Markdown output of a run (or a job's latest run)
+
+Usage: h2 cron output [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Run ID (`r...`) or job ID/name (when `--job` is set or target doesn't start with `r`)
+
+Options:
+      --job           Treat `id` explicitly as a job reference and read its latest output
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron pause
+
+```text
+Pause a scheduled job without deleting it
+
+Usage: h2 cron pause [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --json             JSON output even in a terminal
+      --reason <REASON>  Optional audit reason
+      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+  -h, --help             Print help
+```
+
+## h2 cron resume
+
+```text
+Resume a paused or completed job
+
+Usage: h2 cron resume [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --at <AT>       Re-arm next run at an explicit ISO-8601 timestamp
+      --json          JSON output even in a terminal
+      --run-now       Re-arm to fire immediately on the next tick
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron rm
+
+```text
+Remove a scheduled job and its archived outputs
+
+Usage: h2 cron rm [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron run
+
+```text
+Trigger a scheduled job immediately
+
+Usage: h2 cron run [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>  Job ID, unique ID prefix, or exact name
+
+Options:
+      --json             JSON output even in a terminal
+      --prompt <PROMPT>  Optional one-off extra prompt appended for this run
+      --wait             Wait synchronously for this run to complete and print its output
+      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+  -h, --help             Print help
+```
+
+## h2 cron runs
+
+```text
+Show durable execution history across all jobs or for one job
+
+Usage: h2 cron runs [OPTIONS] [JOB]
+
+Arguments:
+  [JOB]  Optional job ID, prefix, or name filter
+
+Options:
+      --json           JSON output even in a terminal
+      --limit <LIMIT>  Maximum rows to display (1..=500, default 20) [default: 20]
+      --on <MACHINE>   Target remote machine (`h2 machine ls`)
+  -h, --help           Print help
+```
+
+## h2 cron status
+
+```text
+Check scheduler status, active runs, and next due job
+
+Usage: h2 cron status [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron tick
+
+```text
+Evaluate due jobs once right now (optionally waiting for dispatched runs to finish)
+
+Usage: h2 cron tick [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --wait          Wait for all jobs dispatched by this tick to finish
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
 ```
 
 ## h2 deny
@@ -1536,6 +1952,246 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## h2 im
+
+```text
+Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `logs`)
+
+Usage: h2 im [OPTIONS] <COMMAND>
+
+Commands:
+  status        Show IM bot accounts, connection status, and bound sessions
+  add           Add a new IM bot account (feishu | wechat | qq | telegram)
+  update        Update an existing IM bot account's configuration or secrets
+  rm            Remove an IM bot account and its stored credentials
+  start         Start / connect an IM bot account
+  stop          Stop / disconnect an IM bot account
+  login         Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu)
+  login-status  Poll current QR login state for an IM bot account
+  login-cancel  Cancel an in-progress QR login flow
+  allowlist     Manage sender allowlist (`add <sender>`, `rm <sender>`, `clear`)
+  test          Send a test message to the last active peer of an online IM bot
+  logs          Show recent IM diagnostics log lines
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 im add
+
+```text
+Add a new IM bot account (feishu | wechat | qq | telegram)
+
+Usage: h2 im add [OPTIONS] [PLATFORM]
+
+Arguments:
+  [PLATFORM]  Platform: feishu, wechat, qq, or telegram
+
+Options:
+      --file <FILE>              JSON payload file (safe for passing secrets; combine with --consume)
+      --json                     JSON output even in a terminal
+      --consume                  Delete --file immediately after reading
+      --name <NAME>              
+      --app-id <APP_ID>          
+      --app-secret <APP_SECRET>  
+      --bot-token <BOT_TOKEN>    
+      --domain <DOMAIN>          
+      --proxy <PROXY>            
+      --preset <PRESET>          
+      --cwd <CWD>                
+      --no-start                 
+      --on <MACHINE>             
+  -h, --help                     Print help
+```
+
+## h2 im allowlist
+
+```text
+Manage sender allowlist (`add <sender>`, `rm <sender>`, `clear`)
+
+Usage: h2 im allowlist [OPTIONS] <ID> <ACTION> [SENDER_ID]
+
+Arguments:
+  <ID>         
+  <ACTION>     
+  [SENDER_ID]  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im login
+
+```text
+Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu)
+
+Usage: h2 im login [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --no-wait       Start in background and return immediately without blocking for scan completion
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im login-cancel
+
+```text
+Cancel an in-progress QR login flow
+
+Usage: h2 im login-cancel [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im login-status
+
+```text
+Poll current QR login state for an IM bot account
+
+Usage: h2 im login-status [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im logs
+
+```text
+Show recent IM diagnostics log lines
+
+Usage: h2 im logs [OPTIONS]
+
+Options:
+      --json           JSON output even in a terminal
+      --lines <LINES>  [default: 50]
+      --on <MACHINE>   
+  -h, --help           Print help
+```
+
+## h2 im rm
+
+```text
+Remove an IM bot account and its stored credentials
+
+Usage: h2 im rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im start
+
+```text
+Start / connect an IM bot account
+
+Usage: h2 im start [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im status
+
+```text
+Show IM bot accounts, connection status, and bound sessions
+
+Usage: h2 im status [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im stop
+
+```text
+Stop / disconnect an IM bot account
+
+Usage: h2 im stop [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im test
+
+```text
+Send a test message to the last active peer of an online IM bot
+
+Usage: h2 im test [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json          JSON output even in a terminal
+      --text <TEXT>   
+      --on <MACHINE>  
+  -h, --help          Print help
+```
+
+## h2 im update
+
+```text
+Update an existing IM bot account's configuration or secrets
+
+Usage: h2 im update [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Account ID (e.g. feishu, wechat, qq, telegram)
+
+Options:
+      --file <FILE>              
+      --json                     JSON output even in a terminal
+      --consume                  
+      --name <NAME>              
+      --app-id <APP_ID>          
+      --app-secret <APP_SECRET>  
+      --bot-token <BOT_TOKEN>    
+      --domain <DOMAIN>          
+      --proxy <PROXY>            
+      --preset <PRESET>          
+      --cwd <CWD>                
+      --reconnect                
+      --on <MACHINE>             
+  -h, --help                     Print help
 ```
 
 ## h2 inbox

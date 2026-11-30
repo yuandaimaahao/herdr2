@@ -27,6 +27,7 @@ pub const FEATURES: &[&str] = &[
     "drove",
     "ai",
     "multimodal",
+    "cron",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Agent and terminal identity variables stripped unless explicitly passed by a caller.
@@ -340,6 +341,45 @@ methods! { Ctx<'_>;
     "adapter.config.set" => adapter_config_set, AdapterConfigSetParams => crate::acp::adapters::AdapterStatusResult,
         "Update ACP adapter and runtime defaults (auto_install_adapters, acp_registry_url, default_permissions, inject_mcp) in config.toml.",
         errors ["invalid_params", "machine_unknown", "unavailable", "config"];
+    "cron.list" => cron_list, crate::cron::types::CronListParams => crate::cron::types::CronListResult,
+        "List scheduled jobs (include paused/completed with `all`).",
+        errors ["machine_unknown", "unavailable"];
+    "cron.get" => cron_get, crate::cron::types::CronGetParams => crate::cron::types::CronJob,
+        "Show one scheduled job's full definition and live status.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.create" => cron_create, crate::cron::types::CronCreateParams => crate::cron::types::CronJob,
+        "Create a scheduled job targeting an ACP agent (`acp`) or PTY CLI agent (`cli`).",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
+    "cron.edit" => cron_edit, crate::cron::types::CronEditParams => crate::cron::types::CronJob,
+        "Edit an existing scheduled job's schedule, prompt, agent, or lifecycle options.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.pause" => cron_pause, crate::cron::types::CronPauseParams => crate::cron::types::CronJob,
+        "Pause a scheduled job without deleting it.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.resume" => cron_resume, crate::cron::types::CronResumeParams => crate::cron::types::CronJob,
+        "Resume a paused or completed scheduled job (`at` or `run_now` optional).",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.run" => cron_run, crate::cron::types::CronRunParams => crate::cron::types::CronRunResult,
+        "Trigger a scheduled job immediately (optionally `wait: true` for completion and output).",
+        errors ["not_found", "busy", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.cancel" => cron_cancel, crate::cron::types::CronCancelParams => crate::cron::types::CronCancelResult,
+        "Stop a scheduled job's active in-flight run without modifying its schedule.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.rm" => cron_rm, crate::cron::types::CronRemoveParams => crate::cron::types::CronRemoveResult,
+        "Remove a scheduled job and its archived outputs.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.runs" => cron_runs, crate::cron::types::CronRunsParams => crate::cron::types::CronRunsResult,
+        "List durable execution history across all jobs or filtered by one job.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.output" => cron_output, crate::cron::types::CronOutputParams => crate::cron::types::CronOutputResult,
+        "Read the full archived Markdown output of a scheduled run or a job's latest run.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.status" => cron_status, crate::cron::types::CronStatusParams => crate::cron::types::CronStatusResult,
+        "Inspect background cron scheduler liveness, active runs, and next due job.",
+        errors ["machine_unknown", "unavailable"];
+    "cron.tick" => cron_tick, crate::cron::types::CronTickParams => crate::cron::types::CronTickResult,
+        "Evaluate due scheduled jobs immediately (optionally waiting for dispatched runs to finish).",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];
@@ -2506,4 +2546,56 @@ async fn session_read(
     .await
     .map_err(|e| RpcError::internal(format!("session.read task panicked: {e}")))?
     .map_err(|msg| RpcError::new("not_found", msg, ""))
+}
+
+async fn cron_list(core: Ctx<'_>, p: crate::cron::types::CronListParams) -> Result<crate::cron::types::CronListResult, RpcError> {
+    Ok(core.cron.list(p.all))
+}
+
+async fn cron_get(core: Ctx<'_>, p: crate::cron::types::CronGetParams) -> Result<crate::cron::types::CronJob, RpcError> {
+    core.cron.get(&p.job)
+}
+
+async fn cron_create(core: Ctx<'_>, p: crate::cron::types::CronCreateParams) -> Result<crate::cron::types::CronJob, RpcError> {
+    core.cron.create(core, p)
+}
+
+async fn cron_edit(core: Ctx<'_>, p: crate::cron::types::CronEditParams) -> Result<crate::cron::types::CronJob, RpcError> {
+    core.cron.edit(core, p)
+}
+
+async fn cron_pause(core: Ctx<'_>, p: crate::cron::types::CronPauseParams) -> Result<crate::cron::types::CronJob, RpcError> {
+    core.cron.pause(core, p)
+}
+
+async fn cron_resume(core: Ctx<'_>, p: crate::cron::types::CronResumeParams) -> Result<crate::cron::types::CronJob, RpcError> {
+    core.cron.resume(core, p)
+}
+
+async fn cron_run(core: Ctx<'_>, p: crate::cron::types::CronRunParams) -> Result<crate::cron::types::CronRunResult, RpcError> {
+    core.cron.run_manual(core.core, p).await
+}
+
+async fn cron_cancel(core: Ctx<'_>, p: crate::cron::types::CronCancelParams) -> Result<crate::cron::types::CronCancelResult, RpcError> {
+    core.cron.cancel(core, p)
+}
+
+async fn cron_rm(core: Ctx<'_>, p: crate::cron::types::CronRemoveParams) -> Result<crate::cron::types::CronRemoveResult, RpcError> {
+    core.cron.remove(core, p)
+}
+
+async fn cron_runs(core: Ctx<'_>, p: crate::cron::types::CronRunsParams) -> Result<crate::cron::types::CronRunsResult, RpcError> {
+    core.cron.runs(p)
+}
+
+async fn cron_output(core: Ctx<'_>, p: crate::cron::types::CronOutputParams) -> Result<crate::cron::types::CronOutputResult, RpcError> {
+    core.cron.read_output(p)
+}
+
+async fn cron_status(core: Ctx<'_>, _: crate::cron::types::CronStatusParams) -> Result<crate::cron::types::CronStatusResult, RpcError> {
+    Ok(core.cron.status())
+}
+
+async fn cron_tick(core: Ctx<'_>, p: crate::cron::types::CronTickParams) -> Result<crate::cron::types::CronTickResult, RpcError> {
+    core.cron.tick(core.core, p.wait).await
 }

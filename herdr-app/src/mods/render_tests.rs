@@ -823,6 +823,21 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                         "stderr": ""
                     }))
                 }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("cron")) => {
+                    let sub = first.as_array().and_then(|arr| arr.get(1)).and_then(Value::as_str).unwrap_or("");
+                    let payload = match sub {
+                        "ls" | "list" => json!({"jobs": [], "running_count": 0, "scheduler_running": true}),
+                        "status" => json!({"scheduler_running": true, "total_jobs": 0, "enabled_jobs": 0, "paused_jobs": 0, "running_jobs": 0, "max_parallel_jobs": 4}),
+                        "runs" => json!({"runs": []}),
+                        "output" => json!({"run_id": "r1", "job_id": "c1", "job_name": "job", "status": "completed", "path": "/tmp/out.md", "content": ""}),
+                        _ => json!({}),
+                    };
+                    Some(json!({
+                        "code": 0,
+                        "stdout": serde_json::to_string(&payload).unwrap(),
+                        "stderr": ""
+                    }))
+                }
                 "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("session") && arr.get(1).and_then(Value::as_str) == Some("ls")) => {
                     Some(json!({
                         "code": 0,
@@ -1268,6 +1283,50 @@ fn sessions_panel_and_context_menu_describe_cleanly(cx: &mut TestAppContext) {
         "{menu_tree}"
     );
     assert!(menu_tree.contains("Copy session ID"), "{menu_tree}");
+}
+
+#[gpui::test]
+fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.jobs = [{ id: 'c1234567', name: 'Morning CI Brief', kind: 'acp', agent: 'claude', \
+             state: 'scheduled', enabled: true, running: false, schedule: { kind: 'cron', display: '0 9 * * *' }, \
+             next_run_at: '2026-12-01T09:00:00+08:00', last_status: 'completed', prompt: 'Summarize CI' }]; \
+             this.selectedJobId = 'c1234567'; \
+             this.runs = [{ run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', \
+             target: 'a1', started_at: '2026-11-30T09:00:00+08:00', duration_ms: 4200, output_preview: 'All green' }]; \
+             this.selectedRunId = 'r1111111'; \
+             this.outputContent = '# Scheduled Run\\nAll checks passed';",
+        ),
+    )
+    .unwrap();
+    assert!(tree.contains("cron-panel"), "{tree}");
+    assert!(tree.contains("Morning CI Brief"), "{tree}");
+    assert!(tree.contains("ACP:claude"), "{tree}");
+    assert!(tree.contains("cron-runs-pane"), "{tree}");
+    assert!(tree.contains("cron-output-viewer"), "{tree}");
+
+    let form_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some("this.formOpen = true;"),
+    )
+    .unwrap();
+    assert!(form_tree.contains("cron-form"), "{form_tree}");
+    assert!(form_tree.contains("cron-kind-acp"), "{form_tree}");
+    assert!(form_tree.contains("cron-kind-cli"), "{form_tree}");
 }
 
 /// A mod's localStorage write lands on the executor; one that lands after the

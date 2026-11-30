@@ -940,3 +940,13 @@ pub mod console {
         (n > 0).then(|| buf[..n as usize].to_vec())
     }
 }
+
+/// Local UTC offset in seconds at the given Unix timestamp (east positive, e.g. +28800 for UTC+8).
+pub fn local_utc_offset_secs(epoch_secs: i64) -> i32 {
+    let t = epoch_secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i32
+}

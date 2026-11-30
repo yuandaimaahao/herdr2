@@ -54,6 +54,8 @@ pub struct Config {
     /// Custom ACP agent preset commands overriding or extending built-in presets.
     #[serde(default)]
     pub agents: BTreeMap<String, Vec<String>>,
+    /// Maximum concurrent scheduled cron jobs executing in parallel (default 4).
+    pub cron_max_parallel: Option<usize>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {

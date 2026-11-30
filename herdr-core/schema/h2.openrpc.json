@@ -2478,6 +2478,773 @@
         ],
         "type": "object"
       },
+      "CronAgentKind": {
+        "description": "Which execution plane a scheduled task drives.",
+        "oneOf": [
+          {
+            "const": "acp",
+            "description": "Headless structured ACP agent (`a*`).",
+            "type": "string"
+          },
+          {
+            "const": "cli",
+            "description": "Interactive PTY CLI agent or shell command (`t*`).",
+            "type": "string"
+          }
+        ]
+      },
+      "CronCancelResult": {
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cancelled",
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "CronJob": {
+        "description": "Persistent scheduled job definition + scheduler state.",
+        "properties": {
+          "active_run_id": {
+            "description": "Live runtime indicator: active run ID while in flight.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active_target": {
+            "description": "Live runtime indicator: active agent (`a*`) or terminal (`t*`) while in flight.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "description": "Built-in agent preset (e.g. `claude`, `codex`, `agy`, `hermes`, `zcode`) or template name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "argv": {
+            "description": "Explicit command argv overriding preset defaults.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "catch_up": {
+            "default": true,
+            "description": "Whether overdue recurring runs past the grace window catch up once (`true`) or skip (`false`).",
+            "type": "boolean"
+          },
+          "context_from": {
+            "description": "Inject the latest output from other job IDs/names into this job's prompt.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "continuity": {
+            "default": false,
+            "description": "Inject this job's previous run output into the next run's prompt.",
+            "type": "boolean"
+          },
+          "created_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cwd": {
+            "description": "Working directory for the scheduled agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "description": "Optional reasoning effort override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": true,
+            "description": "Authoritative runnable switch.",
+            "type": "boolean"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra environment variables passed to the scheduled agent.",
+            "type": "object"
+          },
+          "grace_minutes": {
+            "description": "Per-job catch-up grace window override in minutes (`0` = never catch up).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable short job identifier (e.g. `c1a2b3d4`).",
+            "type": "string"
+          },
+          "keep_session": {
+            "default": false,
+            "description": "Keep freshly spawned session alive after run finishes instead of auto-cleaning it up.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CronAgentKind",
+            "default": "acp",
+            "description": "Target execution plane: `acp` (headless ACP agent) or `cli` (PTY CLI agent)."
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra labels applied to spawned agents/terminals.",
+            "type": "object"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_output_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_output_preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_run_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronRunStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line": {
+            "description": "Shell command line for `cli` jobs when neither `agent` nor `argv` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Optional ACP session mode override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Optional model override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Human-friendly job name.",
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "no_mcp": {
+            "default": false,
+            "description": "Disable built-in `herdr2` MCP injection on ACP runs.",
+            "type": "boolean"
+          },
+          "paused_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "paused_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PermissionMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional ACP permission policy (defaults to `approve-all` for unattended cron runs)."
+          },
+          "prompt": {
+            "default": "",
+            "description": "Task prompt sent to the scheduled agent on each run.",
+            "type": "string"
+          },
+          "repeat_completed": {
+            "default": 0,
+            "description": "Completed scheduled runs counted toward `repeat_times`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeat_times": {
+            "description": "Optional repeat limit (absent = run forever for recurring jobs, 1 for one-shots).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reuse_session": {
+            "default": false,
+            "description": "Maintain and reuse a dedicated warm session across runs (auto-respawns if exited).",
+            "type": "boolean"
+          },
+          "running": {
+            "default": false,
+            "description": "Live runtime indicator: whether an execution attempt is currently in flight.",
+            "type": "boolean"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/CronSchedule",
+            "description": "Parsed schedule definition."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CronJobState",
+            "default": "scheduled",
+            "description": "Operator-facing job state (`scheduled`, `paused`, `completed`, `error`)."
+          },
+          "system_prompt": {
+            "description": "Optional ACP system prompt override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Existing live agent (`a*`) or terminal (`t*`) / name to dispatch into instead of spawning.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout_secs": {
+            "description": "Per-run execution timeout in seconds (`0` = unlimited; omitted = 600s).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "timezone": {
+            "description": "Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warm_target": {
+            "description": "Address of the dedicated warm session when `reuse_session` is enabled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "schedule",
+          "created_at_ms",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "CronJobState": {
+        "description": "Lifecycle state of a scheduled job.",
+        "enum": [
+          "scheduled",
+          "paused",
+          "completed",
+          "error"
+        ],
+        "type": "string"
+      },
+      "CronListResult": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/CronJob"
+            },
+            "type": "array"
+          },
+          "running_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scheduler_running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "jobs",
+          "running_count",
+          "scheduler_running"
+        ],
+        "type": "object"
+      },
+      "CronOutputResult": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "job_name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CronRunStatus"
+          }
+        },
+        "required": [
+          "run_id",
+          "job_id",
+          "job_name",
+          "status",
+          "path",
+          "content"
+        ],
+        "type": "object"
+      },
+      "CronRemoveResult": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "removed",
+          "name"
+        ],
+        "type": "object"
+      },
+      "CronRunRecord": {
+        "description": "Durable audit record of one scheduled or manual run attempt.",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "job_name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CronAgentKind"
+          },
+          "output_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "output_preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "scheduled_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CronRunStatus"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/CronTrigger"
+          }
+        },
+        "required": [
+          "run_id",
+          "job_id",
+          "job_name",
+          "trigger",
+          "status",
+          "kind",
+          "started_at_ms",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "CronRunResult": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/CronJob"
+          },
+          "output": {
+            "description": "Full captured output when `wait: true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "$ref": "#/components/schemas/CronRunRecord"
+          }
+        },
+        "required": [
+          "job",
+          "run"
+        ],
+        "type": "object"
+      },
+      "CronRunStatus": {
+        "description": "Terminal or active status of one scheduled execution attempt.",
+        "enum": [
+          "running",
+          "completed",
+          "failed",
+          "cancelled",
+          "timeout",
+          "missed"
+        ],
+        "type": "string"
+      },
+      "CronRunsResult": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/CronRunRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "CronSchedule": {
+        "description": "Parsed schedule specification persisted on a job.",
+        "properties": {
+          "display": {
+            "description": "Human-readable original or canonical schedule label.",
+            "type": "string"
+          },
+          "every_secs": {
+            "description": "Interval period in seconds (when `kind == \"interval\"`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expr": {
+            "description": "Canonical 5-field cron expression (when `kind == \"cron\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CronScheduleKind",
+            "description": "Schedule category: `once`, `interval`, or `cron`."
+          },
+          "run_at": {
+            "description": "Formatted ISO-8601 one-shot timestamp (when `kind == \"once\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_at_ms": {
+            "description": "One-shot fire epoch time in milliseconds (when `kind == \"once\"`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "display"
+        ],
+        "type": "object"
+      },
+      "CronScheduleKind": {
+        "description": "Schedule kind stored inside a `CronSchedule`.",
+        "enum": [
+          "once",
+          "interval",
+          "cron"
+        ],
+        "type": "string"
+      },
+      "CronStatusResult": {
+        "properties": {
+          "enabled_jobs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_tick_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_tick_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_parallel_jobs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_due_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_due_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "next_due_job": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paused_jobs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running_jobs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scheduler_running": {
+            "type": "boolean"
+          },
+          "total_jobs": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scheduler_running",
+          "total_jobs",
+          "enabled_jobs",
+          "paused_jobs",
+          "running_jobs",
+          "max_parallel_jobs"
+        ],
+        "type": "object"
+      },
+      "CronTickResult": {
+        "properties": {
+          "dispatched": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/CronRunRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dispatched",
+          "missed",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "CronTrigger": {
+        "description": "How an execution attempt was initiated.",
+        "enum": [
+          "scheduled",
+          "manual",
+          "catch_up"
+        ],
+        "type": "string"
+      },
       "DaemonAiStatus": {
         "properties": {
           "availableModels": {
@@ -14389,6 +15156,1526 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/AdapterStatusResult"
+        }
+      }
+    },
+    {
+      "description": "List scheduled jobs (include paused/completed with `all`).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Include paused, completed, and errored jobs.",
+          "name": "all",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Include paused, completed, and errored jobs.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronListResult"
+        }
+      }
+    },
+    {
+      "description": "Show one scheduled job's full definition and live status.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.get",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID, unique ID prefix, or exact job name.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronJob"
+        }
+      }
+    },
+    {
+      "description": "Create a scheduled job targeting an ACP agent (`acp`) or PTY CLI agent (`cli`).",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.create",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Built-in agent preset (e.g. `claude`, `codex`, `agy`, `hermes`, `zcode`) or template name.",
+          "name": "agent",
+          "required": false,
+          "schema": {
+            "description": "Built-in agent preset (e.g. `claude`, `codex`, `agy`, `hermes`, `zcode`) or template name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Explicit command argv overriding preset defaults.",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Explicit command argv overriding preset defaults.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Whether overdue recurring runs past grace catch up once (`true`) or skip (`false`).",
+          "name": "catch_up",
+          "required": false,
+          "schema": {
+            "description": "Whether overdue recurring runs past grace catch up once (`true`) or skip (`false`).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Inject the latest output from other job IDs or names into this job's prompt.",
+          "name": "context_from",
+          "required": false,
+          "schema": {
+            "description": "Inject the latest output from other job IDs or names into this job's prompt.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Inject this job's previous run output into the next prompt.",
+          "name": "continuity",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Inject this job's previous run output into the next prompt.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Working directory for the scheduled run.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Working directory for the scheduled run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional reasoning effort override.",
+          "name": "effort",
+          "required": false,
+          "schema": {
+            "description": "Optional reasoning effort override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Extra environment variables (`KEY=VAL`).",
+          "name": "env",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra environment variables (`KEY=VAL`).",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Catch-up grace window override in minutes (`0` = never catch up; max 1440).",
+          "name": "grace_minutes",
+          "required": false,
+          "schema": {
+            "description": "Catch-up grace window override in minutes (`0` = never catch up; max 1440).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Keep freshly spawned session alive after the run finishes.",
+          "name": "keep_session",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Keep freshly spawned session alive after the run finishes.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target execution plane: `acp` (default, headless ACP agent) or `cli` (PTY CLI agent).",
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/CronAgentKind",
+            "default": "acp",
+            "description": "Target execution plane: `acp` (default, headless ACP agent) or `cli` (PTY CLI agent)."
+          }
+        },
+        {
+          "description": "Extra labels (`key=value`).",
+          "name": "labels",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Extra labels (`key=value`).",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Shell command line for `cli` jobs when neither `agent` nor `argv` is set.",
+          "name": "line",
+          "required": false,
+          "schema": {
+            "description": "Shell command line for `cli` jobs when neither `agent` nor `argv` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional ACP session mode override.",
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "description": "Optional ACP session mode override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional model override.",
+          "name": "model",
+          "required": false,
+          "schema": {
+            "description": "Optional model override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional human-friendly job name.",
+          "name": "name",
+          "required": false,
+          "schema": {
+            "description": "Optional human-friendly job name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Disable built-in `herdr2` MCP injection on ACP runs.",
+          "name": "no_mcp",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Disable built-in `herdr2` MCP injection on ACP runs.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Create in paused state without arming `next_run_at`.",
+          "name": "paused",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Create in paused state without arming `next_run_at`.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Optional audit reason when creating with `paused: true`.",
+          "name": "paused_reason",
+          "required": false,
+          "schema": {
+            "description": "Optional audit reason when creating with `paused: true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional ACP permission policy (`approve-all` by default for unattended cron runs).",
+          "name": "permissions",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PermissionMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional ACP permission policy (`approve-all` by default for unattended cron runs)."
+          }
+        },
+        {
+          "description": "Prompt or task instruction delivered to the scheduled agent.",
+          "name": "prompt",
+          "required": false,
+          "schema": {
+            "default": "",
+            "description": "Prompt or task instruction delivered to the scheduled agent.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Optional repeat limit (omit for unlimited recurring runs).",
+          "name": "repeat",
+          "required": false,
+          "schema": {
+            "description": "Optional repeat limit (omit for unlimited recurring runs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Reuse a dedicated warm session across runs (auto-respawns if exited).",
+          "name": "reuse_session",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Reuse a dedicated warm session across runs (auto-respawns if exited).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Schedule expression: `'5m'`, `'every 2h'`, `'in 30m'`, `'every monday 9am'`, `'0 9 * * *'`, or ISO-8601 timestamp.",
+          "name": "schedule",
+          "required": true,
+          "schema": {
+            "description": "Schedule expression: `'5m'`, `'every 2h'`, `'in 30m'`, `'every monday 9am'`, `'0 9 * * *'`, or ISO-8601 timestamp.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Optional ACP system prompt override.",
+          "name": "system_prompt",
+          "required": false,
+          "schema": {
+            "description": "Optional ACP system prompt override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch into an existing live agent (`a*`) or terminal (`t*`) / name instead of spawning.",
+          "name": "target",
+          "required": false,
+          "schema": {
+            "description": "Dispatch into an existing live agent (`a*`) or terminal (`t*`) / name instead of spawning.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Per-run execution timeout in seconds (`0` = unlimited; default 600).",
+          "name": "timeout_secs",
+          "required": false,
+          "schema": {
+            "description": "Per-run execution timeout in seconds (`0` = unlimited; default 600).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).",
+          "name": "timezone",
+          "required": false,
+          "schema": {
+            "description": "Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronJob"
+        }
+      }
+    },
+    {
+      "description": "Edit an existing scheduled job's schedule, prompt, agent, or lifecycle options.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.edit",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Set agent preset (pass empty string `\"\"` to clear).",
+          "name": "agent",
+          "required": false,
+          "schema": {
+            "description": "Set agent preset (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Replace command argv (pass empty list with `clear_argv` or non-empty list to override).",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Replace command argv (pass empty list with `clear_argv` or non-empty list to override).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "catch_up",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "context_from",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "continuity",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set working directory (pass empty string `\"\"` to clear).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Set working directory (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set reasoning effort override (pass empty string `\"\"` to clear).",
+          "name": "effort",
+          "required": false,
+          "schema": {
+            "description": "Set reasoning effort override (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "env",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set grace window override in minutes (pass negative value via JSON or omit; `0` = never catch up).",
+          "name": "grace_minutes",
+          "required": false,
+          "schema": {
+            "description": "Set grace window override in minutes (pass negative value via JSON or omit; `0` = never catch up).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Job ID, unique ID prefix, or exact job name.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "keep_session",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronAgentKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "labels",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set CLI shell line (pass empty string `\"\"` to clear).",
+          "name": "line",
+          "required": false,
+          "schema": {
+            "description": "Set CLI shell line (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set ACP session mode (pass empty string `\"\"` to clear).",
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "description": "Set ACP session mode (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set model override (pass empty string `\"\"` to clear).",
+          "name": "model",
+          "required": false,
+          "schema": {
+            "description": "Set model override (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "no_mcp",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "permissions",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PermissionMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prompt",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set repeat count (`0` clears the limit back to unlimited).",
+          "name": "repeat",
+          "required": false,
+          "schema": {
+            "description": "Set repeat count (`0` clears the limit back to unlimited).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reuse_session",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "schedule",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set ACP system prompt (pass empty string `\"\"` to clear).",
+          "name": "system_prompt",
+          "required": false,
+          "schema": {
+            "description": "Set ACP system prompt (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set persistent target address (pass empty string `\"\"` to clear).",
+          "name": "target",
+          "required": false,
+          "schema": {
+            "description": "Set persistent target address (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "timeout_secs",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set timezone (pass empty string `\"\"` to clear back to local).",
+          "name": "timezone",
+          "required": false,
+          "schema": {
+            "description": "Set timezone (pass empty string `\"\"` to clear back to local).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronJob"
+        }
+      }
+    },
+    {
+      "description": "Pause a scheduled job without deleting it.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.pause",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID, unique ID prefix, or exact job name.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional audit reason recorded on the paused job.",
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "description": "Optional audit reason recorded on the paused job.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronJob"
+        }
+      }
+    },
+    {
+      "description": "Resume a paused or completed scheduled job (`at` or `run_now` optional).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.resume",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Optional ISO-8601 timestamp to re-arm the next run at.",
+          "name": "at",
+          "required": false,
+          "schema": {
+            "description": "Optional ISO-8601 timestamp to re-arm the next run at.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Job ID, unique ID prefix, or exact job name.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Re-arm to fire immediately on the next tick.",
+          "name": "run_now",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Re-arm to fire immediately on the next tick.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronJob"
+        }
+      }
+    },
+    {
+      "description": "Trigger a scheduled job immediately (optionally `wait: true` for completion and output).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.run",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID, unique ID prefix, or exact job name.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional one-off extra prompt appended for this manual run.",
+          "name": "prompt",
+          "required": false,
+          "schema": {
+            "description": "Optional one-off extra prompt appended for this manual run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Wait synchronously for this manual run to finish and return the completed run record.",
+          "name": "wait",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Wait synchronously for this manual run to finish and return the completed run record.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunResult"
+        }
+      }
+    },
+    {
+      "description": "Stop a scheduled job's active in-flight run without modifying its schedule.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.cancel",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID, unique ID prefix, or exact job name whose live run to stop.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name whose live run to stop.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional note recorded on the cancelled run.",
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "description": "Optional note recorded on the cancelled run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronCancelResult"
+        }
+      }
+    },
+    {
+      "description": "Remove a scheduled job and its archived outputs.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.rm",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID, unique ID prefix, or exact job name to delete.",
+          "name": "job",
+          "required": true,
+          "schema": {
+            "description": "Job ID, unique ID prefix, or exact job name to delete.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRemoveResult"
+        }
+      }
+    },
+    {
+      "description": "List durable execution history across all jobs or filtered by one job.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.runs",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Optional job ID, unique prefix, or name filter.",
+          "name": "job",
+          "required": false,
+          "schema": {
+            "description": "Optional job ID, unique prefix, or name filter.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Maximum rows to return (1..=500, default 20).",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "Maximum rows to return (1..=500, default 20).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunsResult"
+        }
+      }
+    },
+    {
+      "description": "Read the full archived Markdown output of a scheduled run or a job's latest run.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.output",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Job ID/name to read the latest archived output for (when `run_id` is omitted).",
+          "name": "job",
+          "required": false,
+          "schema": {
+            "description": "Job ID/name to read the latest archived output for (when `run_id` is omitted).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Specific run ID to inspect.",
+          "name": "run_id",
+          "required": false,
+          "schema": {
+            "description": "Specific run ID to inspect.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronOutputResult"
+        }
+      }
+    },
+    {
+      "description": "Inspect background cron scheduler liveness, active runs, and next due job.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.status",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronStatusResult"
+        }
+      }
+    },
+    {
+      "description": "Evaluate due scheduled jobs immediately (optionally waiting for dispatched runs to finish).",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.tick",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Wait for every job dispatched by this tick to finish before returning.",
+          "name": "wait",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Wait for every job dispatched by this tick to finish before returning.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronTickResult"
         }
       }
     },

@@ -109,6 +109,9 @@ function resolveEnabledPanels(defaultIds) {
   if (!shared("workspace.panels_has_sessions") && !out.includes("sessions")) {
     out.push("sessions");
   }
+  if (!shared("workspace.panels_has_cron") && !out.includes("cron")) {
+    out.push("cron");
+  }
   if (!shared("workspace.panels_has_side_chat") && !out.includes("side-chat")) {
     out.push("side-chat");
   }
@@ -944,7 +947,7 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = resolveEnabledPanels(["files", "changes", "checkpoints", "sessions", "side-chat"]);
+    const enabled = resolveEnabledPanels(["files", "changes", "checkpoints", "sessions", "cron", "side-chat"]);
     const hasCliAgent = activeTabSupportsCliSessions(space);
     const hasSideChats = focusedMainSideChatCount() > 0;
     const effectiveEnabled = enabled.filter(
@@ -1104,6 +1107,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", tr("Changes", "变更"), "mods/changes/changes.svg")))
       .when(enabled.includes("checkpoints"), el => el.child(panelButton("checkpoints", tr("Checkpoints", "快照"), "mods/checkpoints/checkpoints.svg")))
       .when(enabled.includes("sessions") && hasCliAgent, el => el.child(panelButton("sessions", tr("Sessions", "会话"), "mods/sessions/sessions.svg")))
+      .when(enabled.includes("cron"), el => el.child(panelButton("cron", tr("Cron", "定时任务"), "mods/cron/cron.svg")))
       .when(enabled.includes("side-chat") && hasSideChats, el => el.child(panelButton("side-chat", tr("Side Chat", "旁路"), "mods/peek/messages-square.svg")))
       .when(Boolean(updateBtn), el => el.child(updateBtn))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

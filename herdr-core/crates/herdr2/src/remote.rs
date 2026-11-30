@@ -1110,6 +1110,19 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "ai.polish_prompt"
             | "session.list"
             | "session.read"
+            | "cron.list"
+            | "cron.get"
+            | "cron.create"
+            | "cron.edit"
+            | "cron.pause"
+            | "cron.resume"
+            | "cron.run"
+            | "cron.cancel"
+            | "cron.rm"
+            | "cron.runs"
+            | "cron.output"
+            | "cron.status"
+            | "cron.tick"
     ) && !((method == "ai.polish_prompt" || method == "session.list" || method == "session.read")
         && params["on"].is_null())
     {

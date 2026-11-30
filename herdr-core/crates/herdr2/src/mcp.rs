@@ -248,6 +248,37 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             }
             ("agent.answer", Value::Object(obj))
         }
+        "h2_cron" => {
+            let mut obj = args.as_object().cloned().unwrap_or_default();
+            let action = obj.remove("action").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let in_cron = std::env::var_os("H2_CRON_JOB_ID").is_some_and(|v| !v.is_empty());
+            if in_cron && matches!(action.as_str(), "create" | "edit" | "run" | "resume") {
+                return tool_error(
+                    "cron mutation/trigger actions are disabled inside scheduled cron runs to prevent runaway recursion"
+                        .into(),
+                );
+            }
+            let method = match action.as_str() {
+                "list" | "ls" => "cron.list",
+                "get" => "cron.get",
+                "create" | "add" => "cron.create",
+                "edit" | "update" => "cron.edit",
+                "pause" => "cron.pause",
+                "resume" => "cron.resume",
+                "run" => "cron.run",
+                "cancel" => "cron.cancel",
+                "remove" | "rm" | "delete" => "cron.rm",
+                "runs" | "history" => "cron.runs",
+                "output" => "cron.output",
+                "status" => "cron.status",
+                other => {
+                    return tool_error(format!(
+                        "unknown h2_cron action {other:?} (use list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status)"
+                    ));
+                }
+            };
+            (method, Value::Object(obj))
+        }
         other => {
             return tool_error(format!("unknown tool {other:?}"));
         }
@@ -738,8 +769,56 @@ fn tool_definitions() -> Value {
                     "cancel": { "type": "boolean" }
                 }
             }
-        }
+        },
+        cron_tool_definition()
     ])
+}
+
+fn cron_tool_definition() -> Value {
+    let props = json!({
+        "action": {
+            "type": "string",
+            "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "output", "status"]
+        },
+        "job": { "type": "string", "description": "Job ID, unique prefix, or name (for get/edit/pause/resume/run/cancel/remove/runs/output)" },
+        "schedule": { "type": "string", "description": "Schedule: '30m', 'every 2h', 'in 15m', 'every monday 9am', '0 9 * * *', or ISO-8601 timestamp" },
+        "prompt": { "type": "string", "description": "Task prompt delivered to the scheduled agent" },
+        "name": { "type": "string" },
+        "kind": { "type": "string", "enum": ["acp", "cli"], "description": "Execution plane: acp (default) or cli" },
+        "agent": { "type": "string", "description": "Preset (claude, codex, agy, hermes, zcode, ...) or template name" },
+        "argv": { "type": "array", "items": { "type": "string" } },
+        "line": { "type": "string", "description": "Shell command line for kind=cli" },
+        "cwd": { "type": "string" },
+        "model": { "type": "string" },
+        "effort": { "type": "string" },
+        "target": { "type": "string", "description": "Existing live agent (a*) or terminal (t*) to dispatch into" },
+        "keep_session": { "type": "boolean" },
+        "reuse_session": { "type": "boolean" },
+        "continuity": { "type": "boolean" },
+        "context_from": { "type": "array", "items": { "type": "string" } },
+        "repeat": { "type": "integer" },
+        "timezone": { "type": "string" },
+        "grace_minutes": { "type": "integer" },
+        "catch_up": { "type": "boolean" },
+        "timeout_secs": { "type": "integer" },
+        "paused": { "type": "boolean" },
+        "run_now": { "type": "boolean" },
+        "wait": { "type": "boolean" },
+        "all": { "type": "boolean" },
+        "run_id": { "type": "string" },
+        "limit": { "type": "integer" },
+        "reason": { "type": "string" },
+        "on": { "type": "string" }
+    });
+    json!({
+        "name": "h2_cron",
+        "description": "Manage scheduled recurring or one-shot tasks for ACP (`acp`) or CLI (`cli`) agents: list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": props
+        }
+    })
 }
 
 #[cfg(test)]
@@ -768,9 +847,10 @@ mod tests {
         let (_, json_part) = text.split_once("\r\n\r\n").unwrap();
         let list: Value = serde_json::from_str(json_part).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         assert!(tools.iter().any(|t| t["name"] == "h2_handoff"));
         assert!(tools.iter().any(|t| t["name"] == "h2_answer"));
+        assert!(tools.iter().any(|t| t["name"] == "h2_cron"));
     }
 
     #[test]

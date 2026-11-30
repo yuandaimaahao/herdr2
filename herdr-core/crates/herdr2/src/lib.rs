@@ -10,6 +10,7 @@ pub mod cli;
 pub mod cli_sessions;
 pub mod client;
 pub mod config;
+pub mod cron;
 pub mod drove;
 pub mod events;
 pub mod exec;

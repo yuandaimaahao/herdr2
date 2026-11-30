@@ -77,6 +77,7 @@ pub struct Core {
     pub(crate) image_due: Notify,
     pub ai: Arc<crate::ai::AiRuntime>,
     pub drove: Arc<crate::drove::DroveRuntime>,
+    pub cron: Arc<crate::cron::CronRuntime>,
     pub adapters: Arc<crate::acp::adapters::AdapterManager>,
     pub warm_pool: Arc<crate::acp::warm_pool::WarmPool>,
     registry_writer: RegistryWriter,
@@ -239,6 +240,7 @@ impl Core {
         let peers = read_state(&paths.state.join("peers.json"))?;
         let ai = crate::ai::AiRuntime::open(&paths)?;
         let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
+        let cron = crate::cron::CronRuntime::open(&paths.state, &paths.config)?;
         let warm_pool = Arc::new(crate::acp::warm_pool::WarmPool::new(paths.state.clone()));
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
@@ -262,6 +264,7 @@ impl Core {
             image_due: Notify::new(),
             ai,
             drove,
+            cron,
             adapters: Arc::new(crate::acp::adapters::AdapterManager::new()),
             warm_pool,
             self_ref: std::sync::OnceLock::new(),

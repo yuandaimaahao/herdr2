@@ -35,6 +35,7 @@ Communicate & control
   checkpoint ls|snap|diff|rollback <a|t>
                               hidden Git ref snapshots, pure turn diffs, and dual rollback
   session ls|read [t]         browse workspace CLI agent sessions & full-access resume commands
+  cron ls|create|run|...      schedule recurring or one-shot ACP / CLI agent tasks
 
 Non-agent & files
   exec [--on m] <cmd>         run non-agent command directly; exact stdout/stderr & exit code

@@ -85,6 +85,7 @@ pub fn serve() -> io::Result<()> {
         }
         crate::remote::start_all(&core);
         crate::drove::start_background(&core);
+        crate::cron::start_background(&core);
         crate::acp::adapters::start_background(&core);
         core.warm_pool.start_reaper();
         tokio::spawn(core.clone().save_when_due());
@@ -111,6 +112,7 @@ pub fn serve() -> io::Result<()> {
 
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
+    core.cron.shutdown();
     core.drove.shutdown();
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
         core.handover().await?;
