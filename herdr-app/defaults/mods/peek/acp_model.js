@@ -160,8 +160,13 @@ export function shortenPath(cwd, homeDir) {
 }
 
 /**
- * Splits markdown into prose segments and fenced code blocks so code blocks can
- * render inside T3 Code-style headered code cards with one-click copy.
+ * Splits markdown into prose segments, fenced code blocks, and top-level display
+ * math blocks (`$$...$$` / `\[...\]`) so code blocks render inside headered code
+ * cards and display math renders as centered vector formulas.
+ *
+ * Indented display math inside lists or blockquotes stays in prose so surrounding
+ * list numbering / blockquote structure is preserved and rendered via
+ * `rewriteInlineMathInMarkdown`.
  */
 export function splitMarkdownBlocks(markdown) {
   const src = String(markdown ?? "").replace(/\r\n/g, "\n");
@@ -175,6 +180,9 @@ export function splitMarkdownBlocks(markdown) {
   let fenceLen = 3;
   let codeLang = "";
   let codeLines = [];
+  let inMath = false;
+  let mathDelim = "$$";
+  let mathLines = [];
 
   const flushProse = () => {
     const joined = proseLines.join("\n").replace(/^\n+|\n+$/g, "");
@@ -185,26 +193,7 @@ export function splitMarkdownBlocks(markdown) {
   };
 
   for (const line of lines) {
-    if (!inCode) {
-      const open = line.match(/^(`{3,}|~{3,})(.*)$/);
-      if (open) {
-        const marker = open[1];
-        const info = (open[2] ?? "").trim();
-        // Backtick info strings cannot contain other backticks per CommonMark.
-        if (marker[0] === "`" && info.includes("`")) {
-          proseLines.push(line);
-          continue;
-        }
-        flushProse();
-        inCode = true;
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-        codeLang = info.split(/\s+/)[0] || "";
-        codeLines = [];
-        continue;
-      }
-      proseLines.push(line);
-    } else {
+    if (inCode) {
       const closeRe = fenceChar === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
       const close = line.match(closeRe);
       if (close && close[1].length >= fenceLen) {
@@ -222,7 +211,82 @@ export function splitMarkdownBlocks(markdown) {
       } else {
         codeLines.push(line);
       }
+      continue;
     }
+
+    if (inMath) {
+      const trimmed = line.trim();
+      const isClose = mathDelim === "$$"
+        ? (trimmed === "$$" || (trimmed.endsWith("$$") && !trimmed.endsWith("\\$$")))
+        : (trimmed === "\\]" || (trimmed.endsWith("\\]") && !trimmed.endsWith("\\\\]")));
+      if (isClose) {
+        const beforeClose = mathDelim === "$$"
+          ? (trimmed === "$$" ? "" : trimmed.slice(0, -2).trimEnd())
+          : (trimmed === "\\]" ? "" : trimmed.slice(0, -2).trimEnd());
+        if (beforeClose) mathLines.push(beforeClose);
+        const expr = mathLines.join("\n").trim();
+        if (expr) {
+          blocks.push({ type: "math", code: expr, closed: true });
+        }
+        inMath = false;
+        mathDelim = "$$";
+        mathLines = [];
+      } else {
+        mathLines.push(line);
+      }
+      continue;
+    }
+
+    const open = line.match(/^(`{3,}|~{3,})(.*)$/);
+    if (open) {
+      const marker = open[1];
+      const info = (open[2] ?? "").trim();
+      // Backtick info strings cannot contain other backticks per CommonMark.
+      if (marker[0] === "`" && info.includes("`")) {
+        proseLines.push(line);
+        continue;
+      }
+      flushProse();
+      inCode = true;
+      fenceChar = marker[0];
+      fenceLen = marker.length;
+      codeLang = info.split(/\s+/)[0] || "";
+      codeLines = [];
+      continue;
+    }
+
+    const singleDollar = line.match(/^\$\$(.+)\$\$\s*$/);
+    if (singleDollar && singleDollar[1].trim() && !singleDollar[1].includes("$$")) {
+      flushProse();
+      blocks.push({ type: "math", code: singleDollar[1].trim(), closed: true });
+      continue;
+    }
+    const openDollar = line.match(/^\$\$(.*)$/);
+    if (openDollar && !openDollar[1].includes("$$")) {
+      flushProse();
+      inMath = true;
+      mathDelim = "$$";
+      mathLines = [];
+      if (openDollar[1].trim()) mathLines.push(openDollar[1]);
+      continue;
+    }
+    const singleBracket = line.match(/^\\\[(.+)\\\]\s*$/);
+    if (singleBracket && singleBracket[1].trim()) {
+      flushProse();
+      blocks.push({ type: "math", code: singleBracket[1].trim(), closed: true });
+      continue;
+    }
+    const openBracket = line.match(/^\\\[(.*)$/);
+    if (openBracket && !openBracket[1].includes("\\]")) {
+      flushProse();
+      inMath = true;
+      mathDelim = "\\[";
+      mathLines = [];
+      if (openBracket[1].trim()) mathLines.push(openBracket[1]);
+      continue;
+    }
+
+    proseLines.push(line);
   }
 
   if (inCode) {
@@ -233,8 +297,517 @@ export function splitMarkdownBlocks(markdown) {
       closed: false,
     });
   }
+  if (inMath) {
+    const expr = mathLines.join("\n").trim();
+    if (expr) {
+      blocks.push({ type: "math", code: expr, closed: false });
+    }
+  }
   flushProse();
   return blocks;
+}
+
+const KNOWN_ROOT_FILE_RE = /^(?:Makefile|Dockerfile|Cargo\.(?:toml|lock)|package(?:-lock)?\.json|tsconfig\.json|README\.md|CLAUDE\.md|AGENTS\.md|SKILL\.md|justfile|\.gitignore|\.env(?:\.\w+)?)$/i;
+const LINKIFY_CACHE_MAX = 256;
+const LINKIFY_CACHE = new Map();
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const BARE_PATH_STOP_RE = /[\s\x00-\x1f\x7f<>"'`|;&=(){}[\]*?、。，；：！？「」『』【】《》（）“”‘’]/;
+const SPACE_EXTEND_STOP_RE = /[\n\r`<>[\]|;&、。；！？「」『』【】《》“”‘’]/;
+const FILE_EXT_WITH_LOC_RE = /\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?$/;
+const FILE_EXT_SCAN_RE = /\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?(?=$|[\s,.;:!?()[\]{}<>"'`、。，；：！？「」『』【】《》（）“”‘’])/g;
+
+function safePercentDecode(str) {
+  const s = String(str ?? "");
+  if (!s.includes("%")) return s;
+  return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq;
+    }
+  });
+}
+
+function encodeMarkdownLinkComponent(str, preserveValidPercent = false) {
+  const s = String(str ?? "");
+  const encodePlain = (chunk) =>
+    encodeURI(chunk).replace(/[()#?[\]'"<>\\^`{}|]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+  if (!preserveValidPercent) return encodePlain(s);
+  return s.replace(/(%[0-9A-Fa-f]{2})|([^%]+|%)/g, (_m, pct, plain) => (pct ? pct : encodePlain(plain)));
+}
+
+/**
+ * Encodes a raw file path (with optional `#L...` anchor) for use inside a
+ * Markdown link destination `herdr-file://...`.
+ */
+export function encodeFilePathForUrl(rawPath) {
+  const s = String(rawPath ?? "");
+  const hashMatch = s.match(/#L\d+(?:-L?\d+)?$/i);
+  if (hashMatch) {
+    const base = s.slice(0, hashMatch.index);
+    const anchor = hashMatch[0];
+    return `${encodeMarkdownLinkComponent(base, false)}${anchor}`;
+  }
+  return encodeMarkdownLinkComponent(s, false);
+}
+
+/**
+ * Normalizes a Markdown link destination for `file://`, `herdr-file://`, or local
+ * file paths so unencoded spaces, parentheses, or Unicode/CJK characters never
+ * break CommonMark link parsing or click resolution.
+ */
+export function normalizeFileLinkDestination(rawDest) {
+  let dest = String(rawDest ?? "").trim();
+  if (!dest) return dest;
+  const wrapped = dest.startsWith("<") && dest.endsWith(">") && dest.length > 2;
+  if (wrapped) dest = dest.slice(1, -1).trim();
+  if (!dest || /^https?:\/\//i.test(dest) || /^mailto:/i.test(dest) || dest.startsWith("#")) {
+    return rawDest;
+  }
+  const hashIdx = dest.search(/#L\d+(?:-L?\d+)?$/i);
+  const head = hashIdx >= 0 ? dest.slice(0, hashIdx) : dest;
+  const anchor = hashIdx >= 0 ? dest.slice(hashIdx) : "";
+  if (/^file:\/\//i.test(head)) {
+    const scheme = head.slice(0, "file://".length);
+    const rest = head.slice("file://".length);
+    return `${scheme}${encodeMarkdownLinkComponent(rest, true)}${anchor}`;
+  }
+  if (/^herdr-file:\/\//i.test(head)) {
+    const scheme = head.slice(0, "herdr-file://".length);
+    const rest = head.slice("herdr-file://".length);
+    return `${scheme}${encodeMarkdownLinkComponent(rest, true)}${anchor}`;
+  }
+  if (/^[A-Za-z]:[\\/]/.test(head)) {
+    return `herdr-file://${encodeMarkdownLinkComponent(head, true)}${anchor}`;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(head)) {
+    return rawDest;
+  }
+  return `${encodeMarkdownLinkComponent(head, true)}${anchor}`;
+}
+
+export function splitFileLineSuffix(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return null;
+  let line = null;
+  let endLine = null;
+  const hashMatch = s.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) {
+    s = s.slice(0, hashMatch.index);
+    line = Number(hashMatch[1]) || null;
+    endLine = hashMatch[2] ? Math.max(line ?? 1, Number(hashMatch[2]) || 0) : null;
+  } else {
+    const rangeMatch = s.match(/:(\d+)-(\d+)$/);
+    if (rangeMatch) {
+      s = s.slice(0, rangeMatch.index);
+      line = Number(rangeMatch[1]) || null;
+      endLine = Math.max(line ?? 1, Number(rangeMatch[2]) || 0);
+    } else {
+      const colMatch = s.match(/:(\d+):(\d+)$/);
+      if (colMatch) {
+        s = s.slice(0, colMatch.index);
+        line = Number(colMatch[1]) || null;
+      } else {
+        const lineMatch = s.match(/:(\d+)$/);
+        if (lineMatch) {
+          s = s.slice(0, lineMatch.index);
+          line = Number(lineMatch[1]) || null;
+        }
+      }
+    }
+  }
+  return { path: s, line: line && line > 0 ? line : null, endLine: endLine && endLine > 0 ? endLine : null };
+}
+
+export function looksLikeFilePath(raw, opts = {}) {
+  const parsed = splitFileLineSuffix(raw);
+  if (!parsed || !parsed.path) return false;
+  const p = parsed.path;
+  const allowSpaces = Boolean(opts.quoted || opts.allowSpaces);
+  if (p.length > 512) return false;
+  if (/[\x00-\x1f\x7f<>"'`|;&={}[\]*?]/.test(p)) return false;
+  if (!allowSpaces && /[\s()]/.test(p)) return false;
+  if (allowSpaces && /[\t\r\n]/.test(p)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(p)) return false;
+  if (p.startsWith("//") || p === "/" || p === "./" || p === "../" || p === "~/") return false;
+  const hasSpaces = p.includes(" ");
+  if (hasSpaces && /\s--?[A-Za-z]/.test(p)) return false;
+  if (/^[A-Za-z]:[\\/]/.test(p)) {
+    return p.length > 3 && (!hasSpaces || /\.[a-zA-Z0-9]{1,10}$/.test(p));
+  }
+  if (/^(?:\/|~\/|\.\/|\.\.\/)/.test(p)) {
+    if (p.startsWith("/")) {
+      const segs = p.split("/").filter(Boolean);
+      const last = segs[segs.length - 1] ?? "";
+      if (hasSpaces) {
+        return segs.length >= 2 && /\.[a-zA-Z0-9]{1,10}$/.test(last);
+      }
+      return segs.length >= 2 && (last.includes(".") || segs.length >= 3);
+    }
+    return p.length > 2 && (!hasSpaces || /\.[a-zA-Z0-9]{1,10}$/.test(p));
+  }
+  if (p.includes("/") || p.includes("\\")) {
+    const segs = p.split(/[\\/]/).filter(Boolean);
+    if (segs.length < 2) return false;
+    const last = segs[segs.length - 1];
+    return /\.[a-zA-Z0-9]{1,10}$/.test(last) || (!hasSpaces && KNOWN_ROOT_FILE_RE.test(last));
+  }
+  if (hasSpaces) return false;
+  return KNOWN_ROOT_FILE_RE.test(p) || (Boolean(parsed.line) && /^[^\s/\\<>:"'`|;&=(){}[\]*?]+\.[a-zA-Z0-9]{1,8}$/.test(p));
+}
+
+function tryMatchMarkdownLink(line, start) {
+  let i = start;
+  const isImage = line[i] === "!";
+  if (isImage) i++;
+  if (line[i] !== "[") return null;
+  let j = i + 1;
+  let bracketDepth = 1;
+  while (j < line.length) {
+    if (line[j] === "\\" && j + 1 < line.length) {
+      j += 2;
+      continue;
+    }
+    if (line[j] === "[") bracketDepth++;
+    else if (line[j] === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+    }
+    j++;
+  }
+  if (bracketDepth !== 0 || line[j + 1] !== "(") return null;
+  const label = line.slice(i + 1, j);
+  const destSlice = line.slice(j + 2);
+  const isWinDest = /^(?:<?[A-Za-z]:\\|<?\\\\|<?file:\/\/\/?[A-Za-z]:\\)/i.test(destSlice);
+  let k = j + 2;
+  let parenDepth = 1;
+  while (k < line.length) {
+    if (!isWinDest && line[k] === "\\" && k + 1 < line.length) {
+      k += 2;
+      continue;
+    }
+    if (line[k] === "(") parenDepth++;
+    else if (line[k] === ")") {
+      parenDepth--;
+      if (parenDepth === 0) {
+        const dest = line.slice(j + 2, k);
+        return { isImage, label, dest, end: k + 1 };
+      }
+    }
+    k++;
+  }
+  return null;
+}
+
+function tryExtendSpacedPath(line, start, initialEnd, isRooted) {
+  const initial = line.slice(start, initialEnd);
+  if (!isRooted || FILE_EXT_WITH_LOC_RE.test(initial)) return initialEnd;
+  const lastSeg = initial.slice(initial.lastIndexOf("/") + 1);
+  const startsLine = start === 0 || /^\s+$/.test(line.slice(0, start));
+  if (!NON_ASCII_RE.test(lastSeg) && !startsLine) return initialEnd;
+
+  // Scan forward on the same line without crossing another path starter or prose break.
+  let limit = initialEnd;
+  while (limit < line.length) {
+    const ch = line[limit];
+    if (SPACE_EXTEND_STOP_RE.test(ch)) break;
+    if (
+      ch === " " &&
+      /^ (?:\/|~\/|\.\.?\/|https?:\/\/|file:\/\/|[A-Za-z]:[\\/])/.test(line.slice(limit))
+    ) {
+      break;
+    }
+    limit++;
+  }
+  const windowStr = line.slice(initialEnd, limit);
+  if (!windowStr) return initialEnd;
+  FILE_EXT_SCAN_RE.lastIndex = 0;
+  const hit = FILE_EXT_SCAN_RE.exec(windowStr);
+  if (!hit) return initialEnd;
+  return initialEnd + hit.index + hit[0].length;
+}
+
+function linkifyLine(line) {
+  let out = "";
+  let i = 0;
+  const len = line.length;
+
+  while (i < len) {
+    const ch = line[i];
+
+    // 1. Inline code span `...`
+    if (ch === "`") {
+      let ticks = 0;
+      while (i + ticks < len && line[i + ticks] === "`") ticks++;
+      const marker = "`".repeat(ticks);
+      const close = line.indexOf(marker, i + ticks);
+      if (close >= 0) {
+        const full = line.slice(i, close + ticks);
+        if (ticks === 1) {
+          const inner = line.slice(i + 1, close).trim();
+          if (looksLikeFilePath(inner, { quoted: true })) {
+            out += `[\`${inner}\`](herdr-file://${encodeFilePathForUrl(inner)})`;
+            i = close + ticks;
+            continue;
+          }
+        }
+        out += full;
+        i = close + ticks;
+        continue;
+      }
+      out += marker;
+      i += ticks;
+      continue;
+    }
+
+    // 2. HTML tag <...> (e.g. inline math <img ... /> or <br />)
+    if (ch === "<" && /^<\/?[a-zA-Z]/.test(line.slice(i))) {
+      const close = line.indexOf(">", i + 1);
+      if (close >= 0) {
+        out += line.slice(i, close + 1);
+        i = close + 1;
+        continue;
+      }
+    }
+
+    // 3. Inline/display math spans ($...$, $$...$$, \(...\), \[...\]) — skip untouched
+    if (ch === "\\" && (line[i + 1] === "(" || line[i + 1] === "[")) {
+      const closeToken = line[i + 1] === "(" ? "\\)" : "\\]";
+      const close = line.indexOf(closeToken, i + 2);
+      if (close >= 0) {
+        out += line.slice(i, close + 2);
+        i = close + 2;
+        continue;
+      }
+    }
+    if (ch === "$" && (i === 0 || line[i - 1] !== "\\")) {
+      if (line[i + 1] === "$") {
+        const close = line.indexOf("$$", i + 2);
+        if (close >= 0) {
+          out += line.slice(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      } else if (line[i + 1] && !/\s/.test(line[i + 1])) {
+        let j = i + 1;
+        let found = -1;
+        while (j < len) {
+          if (line[j] === "`" && line[j - 1] !== "\\") break;
+          if (line[j] === "$" && line[j - 1] !== "\\") {
+            if (line[j + 1] === "$") break;
+            if (j > i + 1 && !/\s/.test(line[j - 1]) && !(line[j + 1] && /[0-9]/.test(line[j + 1]))) {
+              found = j;
+            }
+            break;
+          }
+          j++;
+        }
+        if (found > i + 1) {
+          out += line.slice(i, found + 1);
+          i = found + 1;
+          continue;
+        }
+      }
+    }
+
+    // 4. Existing Markdown link / image `[label](dest)` or `![alt](dest)`
+    if (ch === "[" || (ch === "!" && line[i + 1] === "[")) {
+      const mdLink = tryMatchMarkdownLink(line, i);
+      if (mdLink) {
+        if (mdLink.isImage) {
+          out += line.slice(i, mdLink.end);
+        } else {
+          const destTrimmed = mdLink.dest.trim();
+          const titleSplit = destTrimmed.match(/^(\S+)(\s+(?:"[^"]*"|'[^']*'))$/);
+          const rawTarget = titleSplit ? titleSplit[1] : destTrimmed;
+          const titlePart = titleSplit ? titleSplit[2] : "";
+          const normDest = normalizeFileLinkDestination(rawTarget);
+          out += `[${mdLink.label}](${normDest}${titlePart})`;
+        }
+        i = mdLink.end;
+        continue;
+      }
+    }
+
+    // 5. Bare `http(s)://` URL — keep untouched
+    if ((ch === "h" || ch === "H") && /^https?:\/\//i.test(line.slice(i))) {
+      let j = i;
+      while (j < len && !/[\s)<>]/.test(line[j])) j++;
+      out += line.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // 6. Bare `file://` URL — turn into a properly encoded clickable markdown link
+    if ((ch === "f" || ch === "F") && /^file:\/\//i.test(line.slice(i))) {
+      const prev = i > 0 ? line[i - 1] : "";
+      if (!prev || !/[A-Za-z0-9_:@/]/.test(prev)) {
+        let j = i + "file://".length;
+        while (j < len && !BARE_PATH_STOP_RE.test(line[j])) j++;
+        j = tryExtendSpacedPath(line, i, j, true);
+        const rawMatch = line.slice(i, j);
+        const clean = rawMatch.replace(/[.,;:]+$/, "");
+        const trailing = rawMatch.slice(clean.length);
+        if (clean.length > "file://".length + 1) {
+          out += `[${clean}](${normalizeFileLinkDestination(clean)})${trailing}`;
+          i = j;
+          continue;
+        }
+      }
+    }
+
+    // 7. Bare file paths (POSIX rooted, tilde, relative `./`/`../`, Windows drive, or `dir/file.ext`)
+    const prev = i > 0 ? line[i - 1] : "";
+    const canStartBare = !prev || !/[A-Za-z0-9_:@/]/.test(prev);
+    if (canStartBare) {
+      const slice = line.slice(i);
+      const isWinDrive = /^[A-Za-z]:[\\/]/.test(slice);
+      const isRooted = isWinDrive || /^(?:~\/|\.\.?\/|\/(?!\/))/.test(slice);
+      let candidateEnd = -1;
+      if (isRooted) {
+        let j = i;
+        while (j < len && !BARE_PATH_STOP_RE.test(line[j])) j++;
+        j = tryExtendSpacedPath(line, i, j, true);
+        if (j > i + 1) candidateEnd = j;
+      } else if (!BARE_PATH_STOP_RE.test(ch) && ch !== "/" && ch !== "\\") {
+        // Potential relative path `dir/sub/file.ext` (must contain `/` and not be a scheme).
+        let j = i;
+        let hasSlash = false;
+        while (j < len && !BARE_PATH_STOP_RE.test(line[j])) {
+          if (line[j] === "/") hasSlash = true;
+          j++;
+        }
+        if (hasSlash && j > i + 2) {
+          candidateEnd = j;
+        }
+      }
+
+      if (candidateEnd > i) {
+        const rawMatch = line.slice(i, candidateEnd);
+        const clean = rawMatch.replace(/[.,;:]+$/, "");
+        const trailing = rawMatch.slice(clean.length);
+        if (looksLikeFilePath(clean, { allowSpaces: true })) {
+          out += `[${clean}](herdr-file://${encodeFilePathForUrl(clean)})${trailing}`;
+          i = candidateEnd;
+          continue;
+        }
+        // Avoid re-scanning inside the same non-path token.
+        out += rawMatch;
+        i = candidateEnd;
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+/**
+ * Linkifies bare and inline-code file paths (including Unicode/Chinese paths and
+ * space-containing file names) and normalizes `file://` Markdown links so GPUI
+ * `TextView.markdown` renders and opens them reliably.
+ */
+export function linkifyFilePaths(text) {
+  if (!text || typeof text !== "string") return "";
+  if (text.length > 65536) return text;
+  const cached = LINKIFY_CACHE.get(text);
+  if (cached !== undefined) return cached;
+  const lines = text.split("\n");
+  let inFence = false;
+  let fenceChar = "";
+  const out = lines
+    .map((line) => {
+      const trimmed = line.trimStart();
+      if (/^(`{3,}|~{3,})/.test(trimmed)) {
+        const ch = trimmed[0];
+        if (!inFence) {
+          inFence = true;
+          fenceChar = ch;
+        } else if (ch === fenceChar) {
+          inFence = false;
+          fenceChar = "";
+        }
+        return line;
+      }
+      if (inFence) return line;
+      return linkifyLine(line);
+    })
+    .join("\n");
+  if (LINKIFY_CACHE.size >= LINKIFY_CACHE_MAX) {
+    LINKIFY_CACHE.clear();
+  }
+  LINKIFY_CACHE.set(text, out);
+  return out;
+}
+
+export function resolveLinkPaths(filePath, cwd) {
+  const raw = String(filePath ?? "").trim();
+  const base = String(cwd ?? "").trim();
+  const isAbs = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\") || raw.startsWith("~/");
+  if (isAbs) {
+    let relativePath = "";
+    if (base) {
+      const normBase = base.replace(/\\/g, "/").replace(/\/+$/, "");
+      const normRaw = raw.replace(/\\/g, "/");
+      const winDrive = /^[A-Za-z]:\//.test(normBase) && /^[A-Za-z]:\//.test(normRaw);
+      const prefix = `${normBase}/`;
+      const matches = winDrive
+        ? normRaw.toLowerCase().startsWith(prefix.toLowerCase())
+        : normRaw.startsWith(prefix);
+      if (matches) {
+        relativePath = normRaw.slice(prefix.length);
+      }
+    }
+    return { absolutePath: raw, relativePath };
+  }
+  const cleanRel = raw.replace(/^\.[\\/]+/, "").replace(/^[/\\]+/, "");
+  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+  const normalizedRel = sep === "\\" ? cleanRel.replace(/\//g, "\\") : cleanRel;
+  const absolutePath = base ? `${base.replace(/[/\\]+$/, "")}${sep}${normalizedRel}` : "";
+  return { absolutePath, relativePath: cleanRel || raw };
+}
+
+export function parseClickableFileLink(rawUrl) {
+  const url = String(rawUrl ?? "").trim();
+  if (!url || /^https?:\/\//i.test(url) || /^mailto:/i.test(url)) return null;
+  let rest = url;
+  let isFileUri = false;
+  if (url.startsWith("herdr-file://")) {
+    rest = url.slice("herdr-file://".length);
+  } else if (url.startsWith("file://")) {
+    isFileUri = true;
+    rest = url.slice("file://".length);
+    if (rest.startsWith("localhost/")) rest = rest.slice("localhost".length);
+  } else if (/^[A-Za-z]:[\\/]/.test(url)) {
+    rest = url;
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(url)) {
+    return null;
+  }
+
+  let line = null;
+  let endLine = null;
+  const hashMatch = rest.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) {
+    rest = rest.slice(0, hashMatch.index);
+    line = Number(hashMatch[1]) || null;
+    endLine = hashMatch[2] ? Math.max(line ?? 1, Number(hashMatch[2]) || 0) : null;
+  }
+
+  let decoded = safePercentDecode(rest);
+  if (isFileUri && /^\/[A-Za-z]:[\\/]/.test(decoded)) {
+    decoded = decoded.slice(1);
+  }
+
+  if (line !== null) {
+    const clean = decoded.trim();
+    return clean ? { path: clean, line, endLine } : null;
+  }
+  const parsed = splitFileLineSuffix(decoded);
+  if (!parsed || !parsed.path) return null;
+  return parsed;
 }
 
 /**

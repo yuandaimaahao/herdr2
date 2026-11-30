@@ -171,6 +171,16 @@ pub const COMMANDS: &[Command] = &[
         &[req("path"), opt("on"), opt("cwd")],
         "Reveal a local file or folder in the operating system's file manager (Explorer / Finder / default file manager).",
     ),
+    cmd(
+        "files.new_file",
+        &[opt("parent"), opt("name"), opt("on"), opt("cwd")],
+        "Create a new file in the Files panel (prompts inline if name is omitted).",
+    ),
+    cmd(
+        "files.new_folder",
+        &[opt("parent"), opt("name"), opt("on"), opt("cwd")],
+        "Create a new folder in the Files panel (prompts inline if name is omitted).",
+    ),
     cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),

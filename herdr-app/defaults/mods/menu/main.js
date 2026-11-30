@@ -220,7 +220,18 @@ function items(p, git) {
         path: openPath,
         ...(tg.cwd ? { cwd: tg.cwd } : {}),
       };
+      const createArgs = {
+        parent: String(tg.createParent ?? ""),
+        ...(tg.on ? { on: tg.on } : {}),
+        ...(tg.cwd ? { cwd: tg.cwd } : {}),
+      };
       return [
+        ...(tg.inFilesTree
+          ? [
+              [tr("New file", "新建文件"), "files.new_file", createArgs],
+              [tr("New folder", "新建文件夹"), "files.new_folder", createArgs],
+            ]
+          : []),
         ...(tg.fromLink && openArgs.path
           ? [[tr("Open in Files panel", "在文件面板中打开"), "files.open", openArgs]]
           : []),
@@ -236,8 +247,12 @@ function items(p, git) {
               localArgs,
             ]]
           : []),
-        ...(abs ? [[tr("Copy absolute path", "复制绝对路径"), "clipboard.copy", { text: abs, notice: tr("Copied absolute path", "已复制绝对路径") }]] : []),
-        ...(rel ? [[tr("Copy relative path", "复制相对路径"), "clipboard.copy", { text: rel, notice: tr("Copied relative path", "已复制相对路径") }]] : []),
+        ...(abs
+          ? [[tr("Copy absolute path", "复制绝对路径"), "clipboard.copy", { text: abs, notice: tr("Copied absolute path", "已复制绝对路径") }]]
+          : rawPath
+            ? [[tr("Copy path", "复制路径"), "clipboard.copy", { text: rawPath, notice: tr("Copied path", "已复制路径") }]]
+            : []),
+        ...(rel && rel !== abs ? [[tr("Copy relative path", "复制相对路径"), "clipboard.copy", { text: rel, notice: tr("Copied relative path", "已复制相对路径") }]] : []),
       ];
     }
     case "session": {
@@ -281,6 +296,12 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
+  if (command === "files.new_file") {
+    return "mods/files/file-plus.svg";
+  }
+  if (command === "files.new_folder") {
+    return "mods/files/folder-plus.svg";
+  }
   if (command === "files.open") {
     return "mods/workspace-chrome/file-text.svg";
   }
@@ -397,6 +418,7 @@ export default class Menu extends View {
                 it[1].endsWith(".close")
                 || (it[1] === "terminal.keep" && list[i - 1][1] === "agent.rename")
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
+                || ((it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))
                 || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))
                 || it[1] === "terminal.pin"

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
+use gpui::{HighlightStyle, Hsla, Rems, SharedString, StyleRefinement, rems};
 
 use crate::ColorTokens;
 
@@ -29,6 +29,7 @@ pub struct TextViewStyle {
     /// [`Self::on_text_color`] sets it, to let a table on an inverted surface
     /// show that surface.
     table_background: Option<Hsla>,
+    link_tooltip_hint: Option<SharedString>,
     is_dark: bool,
 }
 
@@ -48,6 +49,7 @@ impl PartialEq for TextViewStyle {
             && self.table_cell == other.table_cell
             && self.inline_code == other.inline_code
             && self.table_background == other.table_background
+            && self.link_tooltip_hint == other.link_tooltip_hint
             && self.is_dark == other.is_dark
     }
 }
@@ -91,6 +93,7 @@ impl TextViewStyle {
                 ..Default::default()
             },
             table_background: None,
+            link_tooltip_hint: None,
             is_dark,
         }
     }
@@ -202,6 +205,17 @@ impl TextViewStyle {
     pub fn with_dark(mut self, is_dark: bool) -> Self {
         self.is_dark = is_dark;
         self
+    }
+
+    /// Sets an optional secondary hint shown in file-link hover tooltips.
+    pub fn with_link_tooltip_hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.link_tooltip_hint = Some(hint.into());
+        self
+    }
+
+    /// Optional secondary hint shown in file-link hover tooltips.
+    pub fn link_tooltip_hint(&self) -> Option<&SharedString> {
+        self.link_tooltip_hint.as_ref()
     }
 
     /// The default body-text color.

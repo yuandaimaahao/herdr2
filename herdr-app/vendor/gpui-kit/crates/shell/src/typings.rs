@@ -2465,6 +2465,7 @@ const BASE: &str = r#"  /** A row. */
     base_dir?: string;
     root_dir?: string;
     allow_data_images?: boolean;
+    link_tooltip_hint?: string;
   }
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */

@@ -243,6 +243,56 @@ async function directory(path, on) {
   return out;
 }
 
+function parentDirOf(relPath) {
+  const s = String(relPath ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const i = s.lastIndexOf("/");
+  return i > 0 ? s.slice(0, i) : "";
+}
+
+function normalizeCreateInputName(rawName) {
+  const cleaned = String(rawName ?? "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!cleaned || cleaned.includes("\0")) return null;
+  const parts = cleaned.split("/").filter(Boolean);
+  if (!parts.length || parts.some(p => p === "." || p === "..")) return null;
+  return parts.join("/");
+}
+
+function formatCreateError(err) {
+  const raw = String(err?.message ?? err ?? "").trim();
+  if (/changed outside Herdr|changed while saving|Already exists|File already exists|File exists|EEXIST|Is a directory|EISDIR|os error 17|os error 80|os error 183/i.test(raw)) {
+    return tr("A file or folder with that name already exists", "同名文件或文件夹已存在");
+  }
+  return raw || tr("Could not create item", "创建失败");
+}
+
+async function createDirectory(path, on) {
+  const windowsMkdir = async () => {
+    const r = await exec(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) if (Test-Path -LiteralPath $p) { throw 'Already exists' }; New-Item -ItemType Directory -Path $p -Force -ErrorAction Stop | Out-Null } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'",
+      ],
+      { on },
+    );
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot create folder").trim());
+  };
+  if (!on && window()?.platform === "windows") return windowsMkdir();
+  const script = 'if [ -e "$1" ] || [ -L "$1" ]; then echo "Already exists" >&2; exit 2; fi; mkdir -p -- "$1"';
+  let r;
+  try {
+    r = await exec("sh", ["-c", script, "files-mkdir", path], { on });
+  } catch (e) {
+    if (on && String(e).includes("cannot start sh: program not found")) return windowsMkdir();
+    throw e;
+  }
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot create folder").trim());
+}
+
 export default class Files extends View {
   init(_props, cx) {
     let initialProps = null;
@@ -279,9 +329,16 @@ export default class Files extends View {
     this.mermaidPanAnchor = null;
     this.lastMermaidStageBounds = null;
     this.selectedFile = null;
+    this.selectedTreePath = null;
+    this.selectedTreeDir = false;
+    this.hoveredTreePath = null;
+    this.creating = null;
+    this.createInput = null;
     this.showSeq = 0;
     this.lastHandledOpenSeq = 0;
     this.pendingOpenTask = false;
+    this.lastHandledCreateSeq = 0;
+    this.pendingCreateTask = false;
     this.lastExternalOpenAt = 0;
     this.pendingJumpLine = null;
     this.pendingJumpEndLine = null;
@@ -354,6 +411,14 @@ export default class Files extends View {
     } else {
       this.consumeOpenRequest(cx);
     }
+    if (initialProps?.create && typeof initialProps.create === "object") {
+      let currentCreateSeq = 0;
+      try { currentCreateSeq = Number(shared("files.create_request")?.seq ?? 0) || 0; } catch {}
+      if (currentCreateSeq > this.lastHandledCreateSeq) this.lastHandledCreateSeq = currentCreateSeq;
+      this.openCreateRequest(initialProps.create, cx);
+    } else {
+      this.consumeCreateRequest(cx);
+    }
     if (!checking() && typeof nextCommand === "function") {
       cx.spawn(async cx => {
         for (;;) {
@@ -361,6 +426,8 @@ export default class Files extends View {
             const cmd = await nextCommand();
             if (cmd === "open_request") {
               this.consumeOpenRequest(cx);
+            } else if (cmd === "create_request") {
+              this.consumeCreateRequest(cx);
             }
           } catch {
             break;
@@ -485,6 +552,10 @@ export default class Files extends View {
         });
       }
       const saved = this.saved.get(next);
+      this.cancelCreate();
+      this.selectedTreePath = null;
+      this.selectedTreeDir = false;
+      this.hoveredTreePath = null;
       this.context = { key: next, cwd, on, space }; this.root = cwd; this.repoRoot = null; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.reviewComposer = null; this.reviewTargetPopupOpen = false; this.reviewError = null; this.watched = null; this.error = null; this.limited = false;
       this.loading = false;
@@ -912,6 +983,7 @@ export default class Files extends View {
     this.cancelAutoSave();
     this.cancelLoadingTimer();
     this.cancelMdPump();
+    this.cancelCreate();
     this.code?.release();
     this.code = null;
     this.releaseInlineEditors();
@@ -1081,6 +1153,227 @@ export default class Files extends View {
       return;
     }
     this.show(targetPath, cx);
+  }
+
+  targetCreateFolder() {
+    if (this.selectedTreePath !== null && this.selectedTreePath !== undefined) {
+      return this.selectedTreeDir ? this.selectedTreePath : parentDirOf(this.selectedTreePath);
+    }
+    if (this.file && !isAbsolutePath(this.file)) {
+      return parentDirOf(this.file);
+    }
+    return "";
+  }
+
+  targetRevealInfo() {
+    if (this.selectedTreePath) {
+      return { relPath: this.selectedTreePath, isDir: Boolean(this.selectedTreeDir) };
+    }
+    if (this.selectedTreePath === "" && this.selectedTreeDir) {
+      return { relPath: "", isDir: true };
+    }
+    if (this.file) {
+      return { relPath: this.file, isDir: false };
+    }
+    return { relPath: "", isDir: true };
+  }
+
+  revealPath(relPath = "") {
+    if ((!this.root && !isAbsolutePath(relPath)) || this.on) return;
+    const raw = String(relPath ?? "");
+    const diskPath = raw ? resolveDiskPath(raw, this.root) : this.root;
+    if (!diskPath) return;
+    run("files.reveal", { path: diskPath, ...(this.root ? { cwd: this.root } : {}) });
+  }
+
+  expandFolderChain(folderPath, cx) {
+    const clean = String(folderPath ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean || !this.context) return;
+    const parts = clean.split("/").filter(Boolean);
+    let prefix = "";
+    const context = this.context;
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      this.folders.add(prefix);
+      if (!this.entries.has(prefix) && !this.pending.has(prefix) && cx) {
+        const dirPath = prefix;
+        this.pending.add(dirPath);
+        cx.spawn(async cx => {
+          try { await this.loadFolder(dirPath, context); }
+          catch {}
+          finally { if (this.context === context) this.pending.delete(dirPath); cx.notify(); }
+        });
+      }
+    }
+  }
+
+  hasPendingCreateRequest() {
+    let req = null;
+    try { req = shared("files.create_request"); } catch {}
+    if (!req || typeof req !== "object") return false;
+    const seq = Number(req.seq ?? 0);
+    return Boolean(seq && seq > this.lastHandledCreateSeq);
+  }
+
+  consumeCreateRequest(cx) {
+    let req = null;
+    try { req = shared("files.create_request"); } catch {}
+    if (!req || typeof req !== "object") return;
+    const seq = Number(req.seq ?? 0);
+    if (!seq || seq <= this.lastHandledCreateSeq) return;
+    this.lastHandledCreateSeq = seq;
+    this.openCreateRequest(req, cx);
+  }
+
+  openCreateRequest(req, cx) {
+    const kind = req?.kind === "folder" ? "folder" : "file";
+    const reqCwd = req?.cwd ? String(req.cwd) : null;
+    if (!this.root && reqCwd) this.root = reqCwd;
+    if (!this.root) return;
+    let parentRel;
+    if (req?.parent !== null && req?.parent !== undefined) {
+      const rawParent = String(req.parent).trim();
+      const rel = isAbsolutePath(rawParent) ? relativizeToRoot(rawParent, this.root) : rawParent;
+      parentRel = isAbsolutePath(rel) ? "" : rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    } else {
+      parentRel = this.targetCreateFolder();
+    }
+    const explicitName = typeof req?.name === "string" ? req.name.trim() : "";
+    if (explicitName) {
+      this.createEntry(kind, parentRel, explicitName, cx);
+      return;
+    }
+    this.startCreate(kind, parentRel, cx);
+  }
+
+  cancelCreate(cx = null) {
+    this.createInput?.release();
+    this.createInput = null;
+    this.creating = null;
+    if (cx) cx.notify();
+  }
+
+  startCreate(kind, parentRel = this.targetCreateFolder(), cx) {
+    if (!this.root || !cx) return;
+    const cleanKind = kind === "folder" ? "folder" : "file";
+    const cleanParent = String(parentRel ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (this.file && !this.treeOpen()) {
+      this.setTreeOpen(true, cx);
+    }
+    this.createInput?.release();
+    this.createInput = null;
+    if (cleanParent) {
+      this.expandFolderChain(cleanParent, cx);
+    }
+    const input = InputState.new({
+      value: "",
+      placeholder: cleanKind === "folder" ? tr("folder-name", "输入文件夹名") : tr("file-name.txt", "输入文件名"),
+    });
+    this.creating = { kind: cleanKind, parentRel: cleanParent, busy: false, error: null };
+    this.createInput = input;
+    input.on("change", (_event, cx) => {
+      if (this.createInput !== input || !this.creating) return;
+      if (this.creating.error) {
+        this.creating.error = null;
+        cx.notify();
+      }
+    });
+    input.on("submit", (_event, cx) => {
+      if (this.createInput !== input) return;
+      this.commitCreate(cx);
+    });
+    input.focus();
+    if (!checking()) {
+      cx.timer.after(40, () => {
+        if (this.createInput === input) input.focus();
+      });
+    }
+    cx.notify();
+  }
+
+  commitCreate(cx) {
+    if (!this.creating || this.creating.busy || !this.createInput) return;
+    const rawName = this.createInput.value();
+    this.createEntry(this.creating.kind, this.creating.parentRel, rawName, cx);
+  }
+
+  createEntry(kind, parentRel, rawName, cx) {
+    if (!this.root) return;
+    const cleanKind = kind === "folder" ? "folder" : "file";
+    const cleanParent = String(parentRel ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const cleanName = normalizeCreateInputName(rawName);
+    if (!cleanName) {
+      if (this.creating) {
+        this.creating.error = String(rawName ?? "").trim()
+          ? tr("Invalid name", "名称不合法")
+          : tr("Name cannot be empty", "名称不能为空");
+        this.createInput?.focus?.();
+        cx?.notify?.();
+      }
+      return;
+    }
+    const relPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
+    const directSeg = cleanName.includes("/") ? null : cleanName;
+    if (directSeg && (this.entries.get(cleanParent) ?? []).some(e => e.name === directSeg)) {
+      const msg = tr("A file or folder with that name already exists", "同名文件或文件夹已存在");
+      if (this.creating) {
+        this.creating.error = msg;
+        this.createInput?.focus?.();
+        cx?.notify?.();
+      } else {
+        notify({ title: tr("Could not create item", "创建失败"), body: msg, level: "error" });
+      }
+      return;
+    }
+    const diskPath = formatAbsolutePath(this.root, relPath);
+    const context = this.context;
+    const on = this.on;
+    if (this.creating) {
+      this.creating.busy = true;
+      this.creating.error = null;
+      cx?.notify?.();
+    }
+    if (checking()) return;
+    cx.spawn(async cx => {
+      try {
+        if (cleanKind === "folder") {
+          await createDirectory(diskPath, on);
+        } else {
+          await writeTextFile(diskPath, "", null, { on });
+        }
+        if (!this.current(context)) return;
+        this.cancelCreate();
+        this.expandParents(relPath, cx);
+        const reloadParent = parentDirOf(relPath);
+        await this.loadFolder(reloadParent, context).catch(() => {});
+        if (!this.current(context)) return;
+        if (cleanKind === "folder") {
+          this.folders.add(relPath);
+          if (!this.entries.has(relPath)) this.entries.set(relPath, []);
+          this.selectedTreePath = relPath;
+          this.selectedTreeDir = true;
+          this.refresh(cx);
+          cx.notify();
+        } else {
+          this.selectedTreePath = relPath;
+          this.selectedTreeDir = false;
+          this.fileOnOverride = null;
+          this.show(relPath, cx);
+          this.refresh(cx);
+        }
+      } catch (e) {
+        if (!this.current(context)) return;
+        const msg = formatCreateError(e);
+        if (this.creating) {
+          this.creating.busy = false;
+          this.creating.error = msg;
+          this.createInput?.focus?.();
+          cx.notify();
+        } else {
+          notify({ title: tr("Could not create item", "创建失败"), body: msg, level: "error" });
+        }
+      }
+    });
   }
 
   setBlockCursor(state, text, placement = "end") {
@@ -1691,6 +1984,7 @@ export default class Files extends View {
       this.cancelLoadingTimer();
       this.cancelMdPump();
       this.selectedFile = null;
+      if (!this.selectedTreeDir) this.selectedTreePath = null;
       this.themeMenuOpen = false;
       this.reviewComposer = null;
       this.reviewAnchorRowIdx = null;
@@ -1751,6 +2045,10 @@ export default class Files extends View {
     this.cancelLoadingTimer();
     this.cancelMdPump();
     this.selectedFile = path;
+    if (!isAbsolutePath(path)) {
+      this.selectedTreePath = path;
+      this.selectedTreeDir = false;
+    }
     this.themeMenuOpen = false;
     const wasShowingFile = Boolean(this.file);
     if (!wasShowingFile && this.treeOpen() && !checking()) this.ensurePanelRoom();
@@ -2679,12 +2977,13 @@ export default class Files extends View {
       );
   }
 
-  openPathMenu(relPath, isDir = false, machine = this.on) {
+  openPathMenu(relPath, isDir = false, machine = this.on, { inFilesTree = false } = {}) {
     const raw = String(relPath ?? "");
     const absInput = isAbsolutePath(raw) || raw === "~";
     const absolutePath = absInput ? raw : formatAbsolutePath(this.root, raw);
     const relativePath = absInput ? "" : raw.replace(/^[/\\]+/, "");
     if (!absolutePath && !relativePath) return;
+    const createParent = isDir ? relativePath : parentDirOf(relativePath);
     openOverlay({
       mod: "menu",
       kind: "popup",
@@ -2696,6 +2995,8 @@ export default class Files extends View {
           absolutePath,
           relativePath,
           dir: Boolean(isDir),
+          inFilesTree: Boolean(inFilesTree && this.root),
+          createParent,
           on: machine ?? null,
           cwd: this.root || null,
         },
@@ -2703,27 +3004,150 @@ export default class Files extends View {
     });
   }
 
+  renderCreateRow(depth, t) {
+    const c = this.creating;
+    if (!c || !this.createInput) return null;
+    const accent = t.accent ?? "#3b82f6";
+    return v_flex()
+      .id("files-create-row")
+      .w_full()
+      .flex_none()
+      .pl(6 + depth * 15)
+      .pr(6)
+      .py(2)
+      .gap(3)
+      .on_mouse_down("left", stopMouse)
+      .on_mouse_down_out((_e, cx) => {
+        if (!c.busy && !String(this.createInput?.value?.() ?? "").trim()) {
+          this.cancelCreate(cx);
+        }
+      })
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          cx.stop_propagation();
+          this.cancelCreate(cx);
+        }
+      })
+      .child(
+        h_flex()
+          .h(26)
+          .w_full()
+          .gap(5)
+          .items_center()
+          .child(div().w(12).flex_none())
+          .child(svg(`mods/files/${c.kind === "folder" ? "folder" : "file"}.svg`).size(13).flex_none().text_color(accent))
+          .child(
+            div()
+              .id("files-create-input")
+              .flex_1()
+              .min_w(60)
+              .h(22)
+              .px(6)
+              .flex()
+              .items_center()
+              .rounded(4)
+              .bg(t.background)
+              .border_1()
+              .border_color(c.error ? (t.ansi1 ?? "#ef4444") : accent)
+              .child(
+                Input.new(this.createInput)
+                  .w_full()
+                  .h(18)
+                  .text_size(12)
+                  .text_color(t.foreground),
+              ),
+          )
+          .child(
+            div()
+              .id("files-create-confirm")
+              .w(18)
+              .h(18)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_size(11)
+              .text_color(t.muted)
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(tr("Create (Enter)", "确认创建 (Enter)"))
+              .on_click((_e, cx) => this.commitCreate(cx))
+              .child("✓"),
+          )
+          .child(
+            div()
+              .id("files-create-cancel")
+              .w(18)
+              .h(18)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_size(11)
+              .text_color(t.dim)
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(tr("Cancel (Esc)", "取消 (Esc)"))
+              .on_click((_e, cx) => this.cancelCreate(cx))
+              .child("×"),
+          ),
+      )
+      .when(Boolean(c.error), el =>
+        el.child(
+          div()
+            .id("files-create-error")
+            .pl(17)
+            .text_size(10.5)
+            .text_color(t.ansi1 ?? "#ef4444")
+            .whitespace_normal()
+            .child(c.error),
+        ),
+      );
+  }
+
   rows(prefix, depth, out, t, commentCountByPath = null) {
     if (out.length >= TOTAL || depth > 40) return out;
     const accent = t.accent ?? "#3b82f6";
+    if (this.creating && this.creating.parentRel === prefix) {
+      const createRow = this.renderCreateRow(depth, t);
+      if (createRow) out.push(createRow);
+    }
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const open = this.folders.has(path);
-      const selected = !entry.dir && (this.selectedFile ?? this.file) === path;
+      const selected = entry.dir
+        ? (this.selectedTreeDir && this.selectedTreePath === path)
+        : ((this.selectedFile ?? this.file) === path);
+      const hovered = this.hoveredTreePath === path;
       const mark = this.marks[`${this.root}/${path}`];
       const cCount = !entry.dir && commentCountByPath ? (commentCountByPath.get(this.repoPathFor(path)) ?? 0) : 0;
       out.push(h_flex().id(`file-${path}`).h(26).flex_none().pl(6 + depth * 15).pr(6).gap(6).items_center().rounded(6).cursor_pointer()
         .bg(selected ? (t.selected ?? t.raised) : "#00000000")
         .hover(s => s.bg(selected ? (t.selected ?? t.raised) : t.hover))
+        .on_hover((on, cx) => {
+          const next = on ? path : (this.hoveredTreePath === path ? null : this.hoveredTreePath);
+          if (next !== this.hoveredTreePath) {
+            this.hoveredTreePath = next;
+            cx.notify();
+          }
+        })
         .on_mouse_down("right", (e, cx) => {
           stopMouse(e, cx);
-          this.openPathMenu(path, entry.dir);
+          this.selectedTreePath = path;
+          this.selectedTreeDir = Boolean(entry.dir);
+          this.openPathMenu(path, entry.dir, this.on, { inFilesTree: true });
         })
         .on_click((_e, cx) => {
           if (entry.dir) {
+            this.selectedTreePath = path;
+            this.selectedTreeDir = true;
             this.toggle(path, cx);
           } else {
+            this.selectedTreePath = path;
+            this.selectedTreeDir = false;
             this.fileOnOverride = null;
             this.show(path, cx);
           }
@@ -2732,7 +3156,30 @@ export default class Files extends View {
         .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(13).flex_none().text_color(selected ? t.foreground : t.muted))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(selected ? t.foreground : t.muted).child(entry.name))
         .when(cCount > 0, el => el.child(div().px(4).py(1).rounded(4).bg(withAlpha(accent, "22") ?? t.raised).text_size(9.5).font_semibold().text_color(accent).child(String(cCount))))
-        .when(Boolean(mark), el => el.child(div().text_size(10.5).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+        .when(Boolean(mark), el => el.child(div().text_size(10.5).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)))
+        .when(!this.on && hovered, el =>
+          el.child(
+            div()
+              .id(`file-reveal-${path}`)
+              .w(18)
+              .h(18)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_color(t.dim)
+              .hover(s => s.bg(t.raised ?? t.hover).text_color(t.foreground))
+              .tooltip(entry.dir ? tr("Open in file manager", "在文件管理器中打开") : tr("Reveal in file manager", "在文件管理器中显示"))
+              .on_mouse_down("left", stopMouse)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.revealPath(path);
+              })
+              .child(svg("mods/files/folder-open.svg").size(12)),
+          ),
+        ));
       if (entry.dir && open) this.rows(path, depth + 1, out, t, commentCountByPath);
     }
     return out;
@@ -4529,6 +4976,14 @@ export default class Files extends View {
         this.consumeOpenRequest(cx);
       });
     }
+    if (this.hasPendingCreateRequest() && !this.pendingCreateTask) {
+      this.pendingCreateTask = true;
+      cx.spawn(async cx => {
+        await Promise.resolve();
+        this.pendingCreateTask = false;
+        this.consumeCreateRequest(cx);
+      });
+    }
     this.syncLastReviewResult();
     const t = theme();
     const allDrafts = this.reviewDrafts();
@@ -4563,6 +5018,7 @@ export default class Files extends View {
     const treeOpen = this.treeOpen();
     const treeVisible = !this.file || treeOpen;
     const rootName = this.root?.split(/[\\/]/).filter(Boolean).pop() ?? tr("Files", "文件");
+    const revealTarget = this.targetRevealInfo();
 
     const treeSidebar = treeVisible ? v_flex()
       .size_full()
@@ -4575,23 +5031,51 @@ export default class Files extends View {
           .h(36)
           .flex_none()
           .px(10)
-          .gap(6)
+          .gap(4)
           .items_center()
           .justify_between()
           .border_b(1)
           .border_color(t.border)
           .child(
             h_flex().id("files-root-header").gap(6).items_center().min_w(0).flex_1()
-              .when(Boolean(this.root), el => el.on_mouse_down("right", (e, cx) => {
-                stopMouse(e, cx);
-                this.openPathMenu("", true);
-              }))
+              .when(Boolean(this.root), el =>
+                el
+                  .cursor_pointer()
+                  .on_click((_e, cx) => {
+                    this.selectedTreePath = "";
+                    this.selectedTreeDir = true;
+                    cx.notify();
+                  })
+                  .on_mouse_down("right", (e, cx) => {
+                    stopMouse(e, cx);
+                    this.selectedTreePath = "";
+                    this.selectedTreeDir = true;
+                    this.openPathMenu("", true, this.on, { inFilesTree: true });
+                  }),
+              )
               .child(svg("mods/files/folder.svg").size(13).flex_none().text_color(t.muted))
               .child(div().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(rootName))
           )
-          .when(Boolean(this.file), el => el.child(
-            this.iconButton("files-collapse-tree", "mods/files/panel-right.svg", false, tr("Collapse file tree", "收起文件目录"), t, (_e, cx) => this.setTreeOpen(false, cx))
-          ))
+          .child(
+            h_flex().gap(2).items_center().flex_none()
+              .when(Boolean(this.root), el => el
+                .child(this.iconButton("files-new-file", "mods/files/file-plus.svg", Boolean(this.creating?.kind === "file"), tr("New file", "新建文件"), t, (_e, cx) => this.startCreate("file", this.targetCreateFolder(), cx)))
+                .child(this.iconButton("files-new-folder", "mods/files/folder-plus.svg", Boolean(this.creating?.kind === "folder"), tr("New folder", "新建文件夹"), t, (_e, cx) => this.startCreate("folder", this.targetCreateFolder(), cx)))
+                .when(!this.on, btn => btn.child(
+                  this.iconButton(
+                    "files-tree-reveal",
+                    "mods/files/folder-open.svg",
+                    false,
+                    revealTarget.isDir ? tr("Open folder in file manager", "在文件管理器中打开文件夹") : tr("Reveal file in file manager", "在文件管理器中显示文件"),
+                    t,
+                    () => this.revealPath(revealTarget.relPath),
+                  ),
+                ))
+              )
+              .when(Boolean(this.file), el => el.child(
+                this.iconButton("files-collapse-tree", "mods/files/panel-right.svg", false, tr("Collapse file tree", "收起文件目录"), t, (_e, cx) => this.setTreeOpen(false, cx))
+              )),
+          )
       )
       .child(
         v_flex()
@@ -4600,8 +5084,14 @@ export default class Files extends View {
           .min_h(0)
           .overflow_y_scrollbar()
           .p(6)
+          .when(Boolean(this.root), el => el.on_mouse_down("right", (e, cx) => {
+            stopMouse(e, cx);
+            this.selectedTreePath = "";
+            this.selectedTreeDir = true;
+            this.openPathMenu("", true, this.on, { inFilesTree: true });
+          }))
           .children(this.rows("", 0, [], t, commentCountByPath))
-          .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? tr("Loading files…", "正在加载文件…") : this.root ? tr("No files", "暂无文件") : tr("No folder", "无工作目录")))))
+          .when(Boolean(this.error) || (!this.entries.get("")?.length && !this.creating), el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? tr("Loading files…", "正在加载文件…") : this.root ? tr("No files", "暂无文件") : tr("No folder", "无工作目录")))))
           .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child(tr("File list limited to 500 entries per folder and 5,000 total", "文件列表限制为每目录最多 500 项，总计 5,000 项"))))
       ) : null;
 
@@ -4662,7 +5152,10 @@ export default class Files extends View {
           cx.stop_propagation();
           this.openCommentForSelection(cx);
         } else if (e.key === "escape") {
-          if (this.reviewTargetPopupOpen) {
+          if (this.creating) {
+            this.cancelCreate(cx);
+            cx.stop_propagation();
+          } else if (this.reviewTargetPopupOpen) {
             this.reviewTargetPopupOpen = false;
             cx.stop_propagation();
             cx.notify();

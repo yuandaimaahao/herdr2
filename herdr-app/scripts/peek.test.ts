@@ -39,11 +39,19 @@ import {
   normalizePendingQuestion,
   createQuestionDraft,
   buildQuestionSubmission,
+  linkifyFilePaths,
+  parseClickableFileLink,
+  looksLikeFilePath,
+  resolveLinkPaths,
 } from "../defaults/mods/peek/acp_model.js";
 import {
   renderMermaidSvg,
   detectMermaidKind,
 } from "../defaults/mods/peek/mermaid_svg.js";
+import {
+  renderMathSvg,
+  rewriteInlineMathInMarkdown,
+} from "../defaults/mods/peek/math_svg.js";
 
 describe("parseUserEnvelope", () => {
   test("strips <h2 from=...> wrapper and preserves multi-line UTF-8 body", () => {
@@ -1479,5 +1487,181 @@ describe("ACP question card model and spinner suppression", () => {
     expect(chatSub.text).toContain("远程穿透内网与控制");
     expect(chatSub.text).toContain("Cloudflare");
     expect(formatAskingTitle("Short question?")).toBe('Asking "Short question?"');
+  });
+});
+
+describe("peek Chinese/Unicode file path linkification and decoding", () => {
+  test("preserves and normalizes Markdown file:// links with Chinese paths, spaces, and line ranges", () => {
+    const raw =
+      "结合项目文档（[02-核心机制.md](file:///home/u/docs/final/理论/02-核心机制.md)、[07-生命周期·形态模型.md](file:///home/u/docs/final/理论/07-生命周期·形态模型.md#L75-L137)、[易懂版](file:///home/u/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md)）";
+    const linked = linkifyFilePaths(raw);
+    expect(linked).toContain("[02-核心机制.md](file:///home/u/docs/final/%E7%90%86%E8%AE%BA/02-%E6%A0%B8%E5%BF%83%E6%9C%BA%E5%88%B6.md)");
+    expect(linked).toContain("[07-生命周期·形态模型.md](file:///home/u/docs/final/%E7%90%86%E8%AE%BA/07-%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F%C2%B7%E5%BD%A2%E6%80%81%E6%A8%A1%E5%9E%8B.md#L75-L137)");
+    expect(linked).toContain("[易懂版](file:///home/u/docs/%E8%8D%A3%E8%80%80%203D%20");
+
+    const urls = [...linked.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]);
+    expect(urls).toHaveLength(3);
+    expect(parseClickableFileLink(urls[0])).toEqual({
+      path: "/home/u/docs/final/理论/02-核心机制.md",
+      line: null,
+      endLine: null,
+    });
+    expect(parseClickableFileLink(urls[1])).toEqual({
+      path: "/home/u/docs/final/理论/07-生命周期·形态模型.md",
+      line: 75,
+      endLine: 137,
+    });
+    expect(parseClickableFileLink(urls[2])).toEqual({
+      path: "/home/u/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md",
+      line: null,
+      endLine: null,
+    });
+  });
+
+  test("linkifies bare and backticked Chinese paths (with or without spaces) without truncating at CJK characters", () => {
+    const spaced =
+      "/home/u/Project/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md 4.3 节中";
+    const linkedSpaced = linkifyFilePaths(spaced);
+    expect(linkedSpaced).toContain(
+      "[/home/u/Project/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md](herdr-file://",
+    );
+    expect(linkedSpaced.endsWith(" 4.3 节中")).toBe(true);
+    const spacedUrl = linkedSpaced.match(/\]\(([^)]+)\)/)![1];
+    expect(parseClickableFileLink(spacedUrl)).toEqual({
+      path: "/home/u/Project/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md",
+      line: null,
+      endLine: null,
+    });
+
+    const rel = "参考 docs/final/理论/07-生命周期·形态模型.md#L75-L137 和 docs/final/理论/09-形态参数·B约束落地.md:15-72。";
+    const linkedRel = linkifyFilePaths(rel);
+    expect(linkedRel).toContain("[docs/final/理论/07-生命周期·形态模型.md#L75-L137](herdr-file://");
+    expect(linkedRel).toContain("[docs/final/理论/09-形态参数·B约束落地.md:15-72](herdr-file://");
+    expect(linkedRel.endsWith("。")).toBe(true);
+
+    const quoted = "查看 `02-核心机制.md:12` 或 `docs/测试 (v2)/说明 #1.md`";
+    const linkedQuoted = linkifyFilePaths(quoted);
+    const qUrls = [...linkedQuoted.matchAll(/\]\(([^)]+)\)/g)].map((m) => parseClickableFileLink(m[1]));
+    expect(qUrls).toEqual([
+      { path: "02-核心机制.md", line: 12, endLine: null },
+      { path: "docs/测试 (v2)/说明 #1.md", line: null, endLine: null },
+    ]);
+
+    const bareFileUri = "file:///home/u/docs/final/理论/02-核心机制.md#L10-L20";
+    const linkedFileUri = linkifyFilePaths(bareFileUri);
+    expect(linkedFileUri.startsWith("[file:///home/u/docs/final/理论/02-核心机制.md#L10-L20](file:///")).toBe(true);
+
+    // Non-path Chinese slash phrases and English prose after directory paths must not over-match.
+    expect(linkifyFilePaths("雪花/雨滴/星空 和 出现/消失")).toBe("雪花/雨滴/星空 和 出现/消失");
+    expect(linkifyFilePaths("in /home/u/repo/src we edited main.rs")).toBe(
+      "in [/home/u/repo/src](herdr-file:///home/u/repo/src) we edited main.rs",
+    );
+    expect(looksLikeFilePath("docs/final/理论/02-核心机制.md")).toBe(true);
+    expect(looksLikeFilePath("02-核心机制.md:12")).toBe(true);
+  });
+
+  test("handles Windows drive links in Markdown tables and bare paths without misclassifying drive letters as URL schemes", () => {
+    const tableMd = [
+      "| 文件 | 路径 | 状态 |",
+      "|---|---|---|",
+      "| 临时原始记录 | [原始工作记录.txt](D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\原始工作记录.txt) | 本次新建 |",
+      "| 目录存档 | [diff-git提交记录.txt](D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/diff-git提交记录.txt) | 新建 |",
+      "| 工作总结 | [工作内容总结.md](file:///D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/工作内容总结.md#L10-L20) | 新建 |",
+    ].join("\n");
+
+    const linked = linkifyFilePaths(tableMd);
+    const urls = [...linked.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]);
+    expect(urls).toHaveLength(3);
+    expect(urls[0].startsWith("herdr-file://D:%5Candroid%5CDocuments%5CDoc%5C")).toBe(true);
+    expect(parseClickableFileLink(urls[0])).toEqual({
+      path: "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\原始工作记录.txt",
+      line: null,
+      endLine: null,
+    });
+    expect(parseClickableFileLink(urls[1])).toEqual({
+      path: "D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/diff-git提交记录.txt",
+      line: null,
+      endLine: null,
+    });
+    expect(parseClickableFileLink(urls[2])).toEqual({
+      path: "D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/工作内容总结.md",
+      line: 10,
+      endLine: 20,
+    });
+
+    // Direct un-normalized Windows drive URLs and file:///D:\... also parse cleanly
+    expect(parseClickableFileLink("D:\\android\\Documents\\Doc\\工作总结\\工作内容总结.md")).toEqual({
+      path: "D:\\android\\Documents\\Doc\\工作总结\\工作内容总结.md",
+      line: null,
+      endLine: null,
+    });
+    expect(parseClickableFileLink("file:///D:\\android\\Documents\\Doc\\工作总结\\工作内容总结.md")).toEqual({
+      path: "D:\\android\\Documents\\Doc\\工作总结\\工作内容总结.md",
+      line: null,
+      endLine: null,
+    });
+    expect(
+      resolveLinkPaths(
+        "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md",
+        "C:\\Users\\demo",
+      ),
+    ).toEqual({
+      absolutePath: "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md",
+      relativePath: "",
+    });
+  });
+});
+
+describe("peek LaTeX math block splitting and SVG rendering", () => {
+  test("splitMarkdownBlocks extracts top-level display math while keeping indented list formulas in prose", () => {
+    const md = [
+      "3. **总覆盖率 `< 1%`**",
+      "   - **覆盖率约束公式**：",
+      "     $$f = \\frac{N^* \\cdot \\pi \\bar{r}^2}{W \\cdot H} < 1\\%$$",
+      "     其中 $N^*$ 是目标圆点数。",
+      "",
+      "$$\\frac{d\\tau_i}{dt} = \\frac{1}{T_{\\text{life}}}$$",
+      "",
+      "$$s(\\tau) = \\begin{cases}",
+      "s^{\\text{in}} + (1 - s^{\\text{in}})\\,\\dfrac{\\tau}{\\tau_{\\text{in}}} & \\tau \\in [0, \\tau_{\\text{in}}] \\quad\\text{（渐入段）} \\\\[0.8em]",
+      "1 & \\tau \\in [\\tau_{\\text{in}}, \\tau_{\\text{out}}] \\quad\\text{（稳定段）}",
+      "\\end{cases}$$",
+    ].join("\n");
+
+    const blocks = splitMarkdownBlocks(md);
+    expect(blocks.map((b: any) => b.type)).toEqual(["prose", "math", "math"]);
+    expect((blocks[0] as any).text).toContain("$$f = \\frac{N^*");
+    expect((blocks[1] as any).code).toBe("\\frac{d\\tau_i}{dt} = \\frac{1}{T_{\\text{life}}}");
+    expect((blocks[2] as any).code).toContain("\\begin{cases}");
+    expect((blocks[2] as any).closed).toBe(true);
+
+    // Top-level display math renders cleanly to SVG data URLs (including CJK \text{}).
+    const r2 = renderMathSvg((blocks[2] as any).code, { display: true, color: "#e4e4e7", fontSize: 16 });
+    expect(r2.ok).toBe(true);
+    expect(r2.svg).toContain("（渐入段）");
+    expect(r2.dataUrl.startsWith("data:image/svg+xml,")).toBe(true);
+
+    // Prose block rewrites both indented $$...$$ (display mode) and inline $...$ while preserving links.
+    const prepared = rewriteInlineMathInMarkdown(linkifyFilePaths((blocks[0] as any).text), {
+      color: "#e4e4e7",
+      fontSize: 14,
+    });
+    expect(prepared).toContain("<img src=\"data:image/svg+xml,");
+    expect(prepared).not.toContain("$$f =");
+    expect(prepared).not.toContain("$N^*$");
+  });
+
+  test("handles unclosed streaming display math and skips link destinations containing dollar signs", () => {
+    const streaming = "推导中：\n$$\n\\alpha_i(t) = \\alpha_{\\max}";
+    const blocks = splitMarkdownBlocks(streaming);
+    expect(blocks.map((b: any) => b.type)).toEqual(["prose", "math"]);
+    expect((blocks[1] as any).closed).toBe(false);
+
+    const withDollarUrl = "见 [脚本](file:///tmp/$a$/$b$.sh) 和 $\\alpha = 0.80$ 与 $5 and $10。";
+    const rewritten = rewriteInlineMathInMarkdown(withDollarUrl, { color: "#e4e4e7", fontSize: 14 });
+    expect(rewritten).toContain("[脚本](file:///tmp/$a$/$b$.sh)");
+    expect(rewritten).toContain("<img src=\"data:image/svg+xml,");
+    expect(rewritten).not.toContain("$\\alpha = 0.80$");
+    expect(rewritten).toContain("$5 and $10");
   });
 });

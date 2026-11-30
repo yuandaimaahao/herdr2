@@ -703,9 +703,60 @@ fn reveal_system(path: &Path) {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
+fn file_uri(path: &Path) -> Option<String> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let raw = abs.to_str()?;
+    let mut uri = String::from("file://");
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~') {
+            uri.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    Some(uri)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn reveal_system(path: &Path) {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
-    open_system(dir.as_os_str());
+    let path_owned = path.to_path_buf();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(path)
+        .to_path_buf();
+    std::thread::spawn(move || {
+        if let Some(uri) = file_uri(&path_owned) {
+            let arg = format!("['{uri}']");
+            let shown = std::process::Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.FileManager1",
+                    "--object-path",
+                    "/org/freedesktop/FileManager1",
+                    "--method",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    &arg,
+                    "",
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if shown {
+                return;
+            }
+        }
+        open_system(dir.as_os_str());
+    });
 }
 
 #[cfg(windows)]

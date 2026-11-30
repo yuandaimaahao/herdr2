@@ -872,6 +872,11 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))
                 }
+                "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files-mkdir")) => {
+                    let argv = a.get(1).map(from_host).unwrap_or(Value::Null);
+                    calls.borrow_mut().effects.push(("exec.mkdir".into(), vec![first.clone(), argv]));
+                    Some(json!({"code":0,"stdout":"","stderr":""}))
+                }
                 "exec"
                     if first == "git"
                         && [
@@ -8213,7 +8218,7 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
         "external dir badge missing in files toolbar: {tree}"
     );
 
-    // 2. Peek mod strictly requires Ctrl+left-click for file links and dispatches `files.open`.
+    // 2. Peek mod opens file links on both direct left-click and Ctrl+left-click (and ignores Alt/Shift-click).
     let calls_peek = Rc::new(RefCell::new(Calls::default()));
     let mut peek_values = fixture(
         true,
@@ -8237,6 +8242,7 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
     let peek_root = staged.wrapper(
         "mods/peek",
         r#"
+            this.handleMarkdownLinkClick("herdr-file://src/window.rs:42", { button: "left", ctrl: false, meta: false, shift: true, alt: false }, cx);
             this.handleMarkdownLinkClick("herdr-file://src/window.rs:42", { button: "left", ctrl: false, meta: false, shift: false, alt: false }, cx);
             this.handleMarkdownLinkClick("herdr-file://src/window.rs:42-48", { button: "left", ctrl: true, meta: false, shift: false, alt: false }, cx);
         "#,
@@ -8262,10 +8268,13 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
         .collect();
     assert_eq!(
         open_calls.len(),
-        1,
-        "only Ctrl+click should trigger files.open: {open_calls:?}"
+        2,
+        "both direct left-click and Ctrl+left-click should trigger files.open (ignoring Shift+click): {open_calls:?}"
     );
-    let args = &open_calls[0].1[1];
+    let direct_args = &open_calls[0].1[1];
+    assert_eq!(direct_args["path"], json!("src/window.rs"));
+    assert_eq!(direct_args["line"], json!(42));
+    let args = &open_calls[1].1[1];
     assert_eq!(args["path"], json!("src/window.rs"));
     assert_eq!(args["line"], json!(42));
     assert_eq!(args["end_line"], json!(48));
@@ -11985,5 +11994,523 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
             && split_sync_tree.contains("Updated Title")
             && split_sync_tree.contains("- [x] Ship split view"),
         "Markdown split mode must keep left source editor and right preview synchronized: {split_sync_tree}"
+    );
+}
+
+#[gpui::test]
+fn cli_agent_peek_renders_chinese_paths_and_latex_math_formulas(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let program = json!({"key":"agy", "name":"Antigravity", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let mut values = fixture(
+        true,
+        json!({"terminal":"t94","acp":true}),
+        updates("current", "current"),
+    );
+    values.insert(
+        "terminals".into(),
+        json!([{
+            "address":"t94",
+            "name":"GameAntimotionSickness",
+            "title":"agy",
+            "argv":["/usr/bin/zsh"],
+            "parent":null,
+            "labels":{},
+            "state":"live",
+            "status":"done",
+            "turn":1,
+            "report":{"app":"antigravity"},
+            "program":program,
+            "cwd":"/home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness"
+        }]),
+    );
+    values.insert(
+        "agents".into(),
+        json!([{
+            "address":"t94",
+            "pane":"p1",
+            "space":"s1",
+            "space_name":"Local",
+            "tab":"tab1",
+            "tab_index":1,
+            "tab_name":"t94",
+            "status":"done",
+            "app":"antigravity",
+            "program":program,
+            "title":"t94",
+            "seq":1,
+            "focused":true
+        }]),
+    );
+
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-peek-zh-math.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let rt = ShellRuntime::new_isolated().unwrap();
+    let root = staged.wrapper(
+        "mods/peek",
+        r#"
+            this.loadedOnce = true;
+            this.readHow = "transcript";
+            this.entries = [
+                {
+                    kind: "user",
+                    turn: 1,
+                    ts_ms: 1700000001000,
+                    text: "/home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md 解释下公式",
+                },
+                {
+                    kind: "assistant",
+                    turn: 1,
+                    ts_ms: 1700000002000,
+                    text: [
+                        "结合项目文档（[02-核心机制.md](file:///home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/final/理论/02-核心机制.md) 与 [07-生命周期·形态模型.md](file:///home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/final/理论/07-生命周期·形态模型.md#L75-L137)）：",
+                        "",
+                        "1. 半透明上限 $\\alpha_{\\max} = 0.80$，覆盖率约束：",
+                        "   $$f = \\frac{N^* \\cdot \\pi \\bar{r}^2}{W \\cdot H} < 1\\%$$",
+                        "",
+                        "$$s(\\tau) = \\begin{cases}",
+                        "s^{\\text{in}} + (1 - s^{\\text{in}})\\,\\dfrac{\\tau}{\\tau_{\\text{in}}} & \\tau \\in [0, \\tau_{\\text{in}}] \\quad\\text{（渐入段）} \\\\[0.8em]",
+                        "1 & \\tau \\in [\\tau_{\\text{in}}, \\tau_{\\text{out}}] \\quad\\text{（稳定段）}",
+                        "\\end{cases}$$",
+                    ].join("\n"),
+                },
+            ];
+            this.handleMarkdownLinkClick(
+                "file:///home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/final/%E7%90%86%E8%AE%BA/07-%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F%C2%B7%E5%BD%A2%E6%80%81%E6%A8%A1%E5%9E%8B.md#L75-L137",
+                { button: "left", ctrl: true, meta: false, shift: false, alt: false },
+                cx,
+            );
+        "#,
+    );
+    let win = cx.add_window(|_, _| Empty);
+    let tree = win
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(rt, root, policy, window, cx).unwrap();
+            let tree = session.describe(window, cx).unwrap();
+            window.remove_window();
+            tree
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        tree.contains("acp-math-as-1-math-1"),
+        "top-level display math block card missing: {tree}"
+    );
+    assert!(
+        tree.contains("data:image/svg+xml,"),
+        "rendered math SVG data URL missing: {tree}"
+    );
+    assert!(
+        !tree.contains("$\\alpha_{\\max}"),
+        "raw inline LaTeX leaked into rendered tree: {tree}"
+    );
+    assert!(
+        !tree.contains("$$f ="),
+        "raw indented display LaTeX leaked into rendered tree: {tree}"
+    );
+    assert!(
+        tree.contains("[02-核心机制.md](file:///home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/final/%E7%90%86%E8%AE%BA/02-%E6%A0%B8%E5%BF%83%E6%9C%BA%E5%88%B6.md)"),
+        "normalized Chinese file:// link missing: {tree}"
+    );
+    assert!(
+        tree.contains("[/home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考（易懂版）.md](herdr-file://"),
+        "bare spaced Chinese path in user message was split or unlinked: {tree}"
+    );
+
+    let open_calls: Vec<_> = calls
+        .borrow()
+        .effects
+        .iter()
+        .filter(|(name, args)| {
+            name == "run" && args.first().and_then(Value::as_str) == Some("files.open")
+        })
+        .cloned()
+        .collect();
+    assert_eq!(open_calls.len(), 1, "Ctrl+click on Chinese file link must dispatch files.open: {open_calls:?}");
+    let args = &open_calls[0].1[1];
+    assert_eq!(
+        args["path"],
+        json!("/home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/final/理论/07-生命周期·形态模型.md")
+    );
+    assert_eq!(args["line"], json!(75));
+    assert_eq!(args["end_line"], json!(137));
+}
+
+#[gpui::test]
+fn acp_peek_windows_table_links_open_on_direct_and_ctrl_click_and_copy_original_path_on_right_click(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let mut values = fixture(
+        true,
+        json!({ "terminal": "a1h", "acp": true }),
+        updates("current", "current"),
+    );
+    values.insert(
+        "terminals".into(),
+        json!([{ "address": "a1h", "acp": true, "state": "live", "cwd": "C:\\Users\\demo", "status": "idle" }]),
+    );
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-peek-win-table-links.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let rt = ShellRuntime::new_isolated().unwrap();
+    let root = staged.wrapper(
+        "mods/peek",
+        r#"
+            const winUrl = "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md";
+            this.handleMarkdownLinkClick(winUrl, { button: "left", ctrl: false, meta: false, shift: false, alt: false }, cx);
+            this.handleMarkdownLinkClick(winUrl, { button: "left", ctrl: true, meta: false, shift: false, alt: false }, cx);
+            this.handleMarkdownLinkClick(winUrl, { button: "right", ctrl: false, meta: false, shift: false, alt: false }, cx);
+        "#,
+    );
+    let win = cx.add_window(|_, _| Empty);
+    win.update(cx, |_, window, cx| {
+        let mut session = DescriptionSession::load(rt, root, policy, window, cx).unwrap();
+        let _ = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let effects = calls.borrow().effects.clone();
+    let open_calls: Vec<_> = effects
+        .iter()
+        .filter(|(name, args)| {
+            name == "run" && args.first().and_then(Value::as_str) == Some("files.open")
+        })
+        .collect();
+    assert_eq!(
+        open_calls.len(),
+        2,
+        "direct click and Ctrl+click on Windows drive link must both dispatch files.open: {open_calls:?}"
+    );
+    assert_eq!(
+        open_calls[0].1[1]["path"],
+        json!("D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md")
+    );
+
+    let overlay_call = effects
+        .iter()
+        .find(|(name, _)| name == "openOverlay")
+        .expect("right-clicking Windows file link must open file context menu");
+    let target = &overlay_call.1[0]["props"]["target"];
+    assert_eq!(
+        target["absolutePath"],
+        json!("D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md")
+    );
+
+    // Also verify the native hover tooltip formatter decodes herdr-file:// and file:///
+    // Windows Chinese paths cleanly and applies the localized hint.
+    let (primary, hint) = gpui_base::text::format_link_tooltip_text(
+        "herdr-file://D:%5Candroid%5CDocuments%5CDoc%5C%E5%B7%A5%E4%BD%9C%E6%80%BB%E7%BB%93%5Canjiemo-20261130-20261130%5C%E5%B7%A5%E4%BD%9C%E5%86%85%E5%AE%B9%E6%80%BB%E7%BB%93.md",
+        None,
+        Some("点击打开 · 右键复制路径"),
+    )
+    .expect("herdr-file Windows link produces tooltip");
+    assert_eq!(
+        primary.as_ref(),
+        "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md"
+    );
+    assert_eq!(hint.as_deref(), Some("点击打开 · 右键复制路径"));
+
+    let (file_primary, file_hint) = gpui_base::text::format_link_tooltip_text(
+        "file:///D:/android/Doc/%E5%B7%A5%E4%BD%9C%E6%80%BB%E7%BB%93/%E5%8E%9F%E5%A7%8B%E5%B7%A5%E4%BD%9C%E8%AE%B0%E5%BD%95.txt",
+        None,
+        None,
+    )
+    .expect("file:/// Windows link produces tooltip");
+    assert_eq!(file_primary.as_ref(), "D:/android/Doc/工作总结/原始工作记录.txt");
+    assert_eq!(
+        file_hint.as_deref(),
+        Some("Click to open · Right-click to copy path")
+    );
+
+    let (web_primary, web_hint) = gpui_base::text::format_link_tooltip_text(
+        "https://example.com/docs",
+        Some("Docs"),
+        Some("点击打开 · 右键复制路径"),
+    )
+    .expect("web link produces tooltip");
+    assert_eq!(web_primary.as_ref(), "Docs\nhttps://example.com/docs");
+    assert!(web_hint.is_none());
+
+    // Verify the file context menu renders Copy absolute path and Open in Files panel
+    // using the exact props emitted by peek's right-click handler.
+    let menu_calls = Rc::new(RefCell::new(Calls::default()));
+    let menu_values = fixture(
+        true,
+        overlay_call.1[0]["props"].clone(),
+        updates("current", "current"),
+    );
+    let menu_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-menu-win-file-link.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(menu_values, menu_calls.clone()))
+        .unwrap();
+    let menu_rt = ShellRuntime::new_isolated().unwrap();
+    let menu_root = staged.wrapper("mods/menu", "");
+    let mut menu_tree = String::new();
+    let menu_win = cx.add_window(|_, _| Empty);
+    menu_win
+        .update(cx, |_, window, cx| {
+            let mut session =
+                DescriptionSession::load(menu_rt, menu_root, menu_policy, window, cx).unwrap();
+            menu_tree = session.describe(window, cx).unwrap();
+            window.remove_window();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        menu_tree.contains("Copy absolute path"),
+        "file link context menu must include Copy absolute path: {menu_tree}"
+    );
+    assert!(
+        menu_tree.contains("Open in Files panel"),
+        "file link context menu must include Open in Files panel: {menu_tree}"
+    );
+}
+
+#[gpui::test]
+fn files_create_and_file_manager_reveal_actions_and_context_menu(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1. Local Files sidebar exposes New file, New folder, and Reveal in file manager buttons.
+    let mut local_values = fixture(true, json!({}), updates("current", "current"));
+    local_values.insert(
+        "spaces".into(),
+        json!([{ "id": "s1", "name": "proj", "folder": "/fixture/project", "active": true }]),
+    );
+    let local_calls = Rc::new(RefCell::new(Calls::default()));
+    let local_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-create-local.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(local_values, local_calls.clone()))
+        .unwrap();
+    let local_rt = ShellRuntime::new_isolated().unwrap();
+    let local_root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/fixture/project";
+            this.on = null;
+            this.entries.set("", [{ name: "src", dir: true }, { name: "README.md", dir: false }]);
+            this.entries.set("src", [{ name: "main.rs", dir: false }]);
+            this.folders.add("src");
+            this.selectedTreePath = "src";
+            this.selectedTreeDir = true;
+            this.revealPath("src");
+            this.revealPath("src/main.rs");
+            this.startCreate("file", "src", cx);
+        "##,
+    );
+    let mut local_tree = String::new();
+    let w1 = cx.add_window(|_, _| Empty);
+    w1.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(local_rt, local_root, local_policy, window, cx).unwrap();
+        local_tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    for expected in [
+        "files-new-file",
+        "files-new-folder",
+        "files-tree-reveal",
+        "files-create-row",
+        "files-create-input",
+        "files-create-confirm",
+        "files-create-cancel",
+    ] {
+        assert!(
+            local_tree.contains(expected),
+            "local files tree missing {expected:?}: {local_tree}"
+        );
+    }
+    let reveal_calls: Vec<_> = local_calls
+        .borrow()
+        .effects
+        .iter()
+        .filter(|(name, args)| {
+            name == "run" && args.first().and_then(Value::as_str) == Some("files.reveal")
+        })
+        .map(|(_, args)| args[1]["path"].clone())
+        .collect();
+    assert_eq!(
+        reveal_calls,
+        vec![json!("/fixture/project/src"), json!("/fixture/project/src/main.rs")]
+    );
+
+    // 2. Explicit files.create_request with name creates a new file via writeTextFile and opens it,
+    //    and folder creation invokes exec("sh", ...) for mkdir.
+    let mut create_values = fixture(true, json!({}), updates("current", "current"));
+    create_values.insert(
+        "spaces".into(),
+        json!([{ "id": "s1", "name": "proj", "folder": "/fixture/project", "active": true }]),
+    );
+    let create_calls = Rc::new(RefCell::new(Calls::default()));
+    {
+        let mut c = create_calls.borrow_mut();
+        c.shared.insert(
+            "files.create_request".into(),
+            json!({
+                "seq": 1,
+                "kind": "file",
+                "parent": "src",
+                "name": "notes.md",
+                "cwd": "/fixture/project"
+            }),
+        );
+    }
+    let create_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-create-exec.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(create_values, create_calls.clone()))
+        .unwrap();
+    let create_rt = ShellRuntime::new_isolated().unwrap();
+    let create_root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/fixture/project";
+            this.on = null;
+            this.createEntry("folder", "", "docs", cx);
+        "##,
+    );
+    let w2 = cx.add_window(|_, _| Empty);
+    w2.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(create_rt, create_root, create_policy, window, cx).unwrap();
+        let _ = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let calls_ref = create_calls.borrow();
+    assert!(
+        calls_ref
+            .writes
+            .iter()
+            .any(|(path, text, expected, _on)| path == "/fixture/project/src/notes.md" && text.is_empty() && expected.is_null()),
+        "creating a new file must call writeTextFile with expected=null: {:?}",
+        calls_ref.writes
+    );
+    assert!(
+        calls_ref.effects.iter().any(|(name, args)| {
+            name == "exec.mkdir"
+                && args.first().and_then(Value::as_str) == Some("sh")
+                && args
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.last().and_then(Value::as_str) == Some("/fixture/project/docs"))
+        }),
+        "creating a new folder must invoke mkdir script with target path: {:?}",
+        calls_ref.effects
+    );
+    drop(calls_ref);
+
+    // 3. Remote workspace keeps New file / New folder buttons and omits local-only reveal button.
+    let mut remote_values = fixture(true, json!({}), updates("current", "current"));
+    remote_values.insert(
+        "spaces".into(),
+        json!([{ "id": "s2", "name": "srv", "folder": "/srv/project", "machine": "devbox", "active": true }]),
+    );
+    let remote_calls = Rc::new(RefCell::new(Calls::default()));
+    let remote_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-create-remote.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(remote_values, remote_calls))
+        .unwrap();
+    let remote_rt = ShellRuntime::new_isolated().unwrap();
+    let remote_root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/srv/project";
+            this.on = "devbox";
+        "##,
+    );
+    let mut remote_tree = String::new();
+    let w3 = cx.add_window(|_, _| Empty);
+    w3.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(remote_rt, remote_root, remote_policy, window, cx).unwrap();
+        remote_tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(remote_tree.contains("files-new-file"), "{remote_tree}");
+    assert!(remote_tree.contains("files-new-folder"), "{remote_tree}");
+    assert!(!remote_tree.contains("files-tree-reveal"), "{remote_tree}");
+
+    // 4. Context menu for a local folder in the file tree offers New file, New folder, and Open in file manager.
+    let folder_menu_values = fixture(
+        true,
+        json!({
+            "overlay": "menu",
+            "tab": "file",
+            "target": {
+                "path": "/fixture/project/src",
+                "absolutePath": "/fixture/project/src",
+                "relativePath": "src",
+                "dir": true,
+                "inFilesTree": true,
+                "createParent": "src",
+                "cwd": "/fixture/project"
+            }
+        }),
+        updates("current", "current"),
+    );
+    let folder_menu_tree =
+        describe_with_values(cx, &staged, "mods/menu", folder_menu_values, None).unwrap();
+    for expected in [
+        "New file",
+        "New folder",
+        "Open in file manager",
+        "Copy absolute path",
+        "Copy relative path",
+    ] {
+        assert!(
+            folder_menu_tree.contains(expected),
+            "folder tree context menu missing {expected:?}: {folder_menu_tree}"
+        );
+    }
+    assert!(
+        !folder_menu_tree.contains("Open with default app"),
+        "folder menu must not offer Open with default app: {folder_menu_tree}"
     );
 }

@@ -1,7 +1,7 @@
 // Pure-JS LaTeX math parser, 2D mathematical box layout engine, and SVG renderer.
 import { escapeXml, svgToDataUrl, measureTextWidth, fmtNum } from "./svg_utils.js";
 
-const MATH_SERIF = "Georgia, 'Times New Roman', 'Noto Serif', serif";
+const MATH_SERIF = "Georgia, 'Times New Roman', 'Noto Serif', 'Noto Serif CJK SC', 'PingFang SC', 'Microsoft YaHei', serif";
 const MATH_SANS = "sans-serif";
 const MATH_MONO = "monospace";
 
@@ -1702,6 +1702,29 @@ export function findInlineMathSpans(text) {
       }
     }
 
+    // Skip markdown link/image destinations `](...)` so `$` inside URLs or paths is untouched.
+    if (s[i] === "]" && s[i + 1] === "(" && !isEscaped(s, i)) {
+      let j = i + 2;
+      let depth = 1;
+      while (j < s.length && s[j] !== "\n") {
+        if (s[j] === "\\" && j + 1 < s.length) {
+          j += 2;
+          continue;
+        }
+        if (s[j] === "(") depth++;
+        else if (s[j] === ")") {
+          depth--;
+          if (depth === 0) {
+            i = j + 1;
+            j = -1;
+            break;
+          }
+        }
+        j++;
+      }
+      if (j === -1) continue;
+    }
+
     // Inline \( ... \)
     if (s[i] === "\\" && s[i + 1] === "(" && !isEscaped(s, i)) {
       let j = i + 2;
@@ -1710,6 +1733,24 @@ export function findInlineMathSpans(text) {
           const expr = s.slice(i + 2, j).trim();
           if (expr) {
             spans.push({ start: i, end: j + 2, expr, display: false });
+          }
+          i = j + 2;
+          j = -1;
+          break;
+        }
+        j++;
+      }
+      if (j === -1) continue;
+    }
+
+    // Inline/display \[ ... \]
+    if (s[i] === "\\" && s[i + 1] === "[" && !isEscaped(s, i)) {
+      let j = i + 2;
+      while (j < s.length - 1) {
+        if (s[j] === "\\" && s[j + 1] === "]" && !isEscaped(s, j)) {
+          const expr = s.slice(i + 2, j).trim();
+          if (expr) {
+            spans.push({ start: i, end: j + 2, expr, display: true });
           }
           i = j + 2;
           j = -1;
@@ -1777,9 +1818,32 @@ export function findInlineMathSpans(text) {
   return spans;
 }
 
+function stripQuotePrefix(line, quoteDepth) {
+  let out = String(line ?? "");
+  for (let q = 0; q < quoteDepth; q++) {
+    const m = out.match(/^\s*>\s?(.*)$/);
+    if (!m) break;
+    out = m[1];
+  }
+  return out;
+}
+
+function isNonBlankProseNeighbor(line, quoteDepth) {
+  if (line === undefined || line === null) return false;
+  const inner = stripQuotePrefix(line, quoteDepth).trim();
+  if (!inner) return false;
+  if (/^(?:#{1,6}\s|[-*_]{3,}\s*$|```|~~~|\|)/.test(inner)) return false;
+  return true;
+}
+
 export function rewriteInlineMathInMarkdown(markdown, options = {}) {
   const source = String(markdown ?? "");
-  if (!source.includes("$") && !source.includes("\\(")) return source;
+  if (!source.includes("$") && !source.includes("\\(") && !source.includes("\\[")) return source;
+
+  const inlineFontSize = options.fontSize || 13.5;
+  const displayFontSize = options.displayFontSize || Math.max(inlineFontSize + 1.5, 15);
+  const color = options.color || "#1f2328";
+  const bold = Boolean(options.bold);
 
   const lines = source.split("\n");
   const out = [];
@@ -1788,7 +1852,7 @@ export function rewriteInlineMathInMarkdown(markdown, options = {}) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fence = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    const fence = line.match(/^\s{0,3}(?:>\s*)*(`{3,}|~{3,})/);
     if (fence) {
       const marker = fence[1];
       if (!fenceChar) {
@@ -1806,25 +1870,90 @@ export function rewriteInlineMathInMarkdown(markdown, options = {}) {
       continue;
     }
 
+    // Multi-line display math blocks remaining inside prose (e.g. indented in lists or blockquotes).
+    const multiDollar = line.match(/^(\s*(?:>\s*)*)\$\$(.*)$/);
+    const multiBracket = !multiDollar ? line.match(/^(\s*(?:>\s*)*)\\\[(.*)$/) : null;
+    if (multiDollar || multiBracket) {
+      const prefix = (multiDollar || multiBracket)[1];
+      const rest = (multiDollar || multiBracket)[2];
+      const isDollar = Boolean(multiDollar);
+      const closesOnSameLine = isDollar
+        ? (rest.includes("$$") && !rest.trimEnd().endsWith("\\$$"))
+        : rest.includes("\\]");
+      if (!closesOnSameLine) {
+        const quoteDepth = (prefix.match(/>/g) || []).length;
+        const bodyLines = [];
+        if (rest.trim()) bodyLines.push(rest);
+        let closeIdx = -1;
+        for (let j = i + 1; j < lines.length; j++) {
+          const inner = stripQuotePrefix(lines[j], quoteDepth);
+          if (/^\s*(`{3,}|~{3,})/.test(inner)) break;
+          const trimmed = inner.trim();
+          if (isDollar) {
+            if (trimmed === "$$" || (trimmed.endsWith("$$") && !trimmed.endsWith("\\$$"))) {
+              const beforeClose = trimmed === "$$" ? "" : trimmed.slice(0, -2).trim();
+              if (beforeClose) bodyLines.push(beforeClose);
+              closeIdx = j;
+              break;
+            }
+          } else if (trimmed === "\\]" || (trimmed.endsWith("\\]") && !trimmed.endsWith("\\\\]"))) {
+            const beforeClose = trimmed === "\\]" ? "" : trimmed.slice(0, -2).trim();
+            if (beforeClose) bodyLines.push(beforeClose);
+            closeIdx = j;
+            break;
+          }
+          bodyLines.push(inner);
+        }
+        if (closeIdx > i) {
+          const expr = bodyLines.join("\n").trim();
+          const rendered = expr
+            ? renderMathSvg(expr, { display: true, fontSize: displayFontSize, color, bold })
+            : null;
+          if (rendered?.ok && rendered.dataUrl) {
+            const alt = escapeXml(expr.slice(0, 80));
+            const leadBr = isNonBlankProseNeighbor(lines[i - 1], quoteDepth) ? "<br />" : "";
+            const trailBr = isNonBlankProseNeighbor(lines[closeIdx + 1], quoteDepth) ? "<br />" : "";
+            out.push(`${prefix}${leadBr}<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${alt}" />${trailBr}`);
+            i = closeIdx;
+            continue;
+          }
+        }
+      }
+    }
+
     const spans = findInlineMathSpans(line);
     if (spans.length === 0) {
       out.push(line);
       continue;
     }
 
+    const standaloneDisplay =
+      spans.length === 1 &&
+      spans[0].display &&
+      /^(\s*(?:>\s*)*)$/.test(line.slice(0, spans[0].start)) &&
+      /^\s*$/.test(line.slice(spans[0].end));
+
     let rebuilt = "";
     let cursor = 0;
     for (const sp of spans) {
       rebuilt += line.slice(cursor, sp.start);
       const rendered = renderMathSvg(sp.expr, {
-        display: false,
-        fontSize: options.fontSize || 13.5,
-        color: options.color || "#1f2328",
-        bold: Boolean(options.bold),
+        display: Boolean(sp.display),
+        fontSize: sp.display ? displayFontSize : inlineFontSize,
+        color,
+        bold,
       });
       if (rendered.ok && rendered.dataUrl) {
         const alt = escapeXml(sp.expr.slice(0, 80));
-        rebuilt += `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${alt}" />`;
+        if (standaloneDisplay) {
+          const prefix = line.slice(0, sp.start);
+          const quoteDepth = (prefix.match(/>/g) || []).length;
+          const leadBr = isNonBlankProseNeighbor(lines[i - 1], quoteDepth) ? "<br />" : "";
+          const trailBr = isNonBlankProseNeighbor(lines[i + 1], quoteDepth) ? "<br />" : "";
+          rebuilt += `${leadBr}<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${alt}" />${trailBr}`;
+        } else {
+          rebuilt += `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${alt}" />`;
+        }
       } else {
         rebuilt += line.slice(sp.start, sp.end);
       }

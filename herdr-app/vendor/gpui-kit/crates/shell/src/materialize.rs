@@ -1178,6 +1178,11 @@ fn materialize_component(
                         .with_table(StyleRefinement::default().bg(gpui::transparent_black()))
                         .with_table_head(table_head);
                 }
+                if let Some(hint) = theme_spec.link_tooltip_hint.as_deref()
+                    && !hint.trim().is_empty()
+                {
+                    tv_style = tv_style.with_link_tooltip_hint(hint.to_string());
+                }
                 if !theme_spec.syntax.is_empty() {
                     syntax_spec = Some(theme_spec.syntax.clone());
                 }

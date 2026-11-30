@@ -1753,6 +1753,8 @@ pub struct AppWindow {
     warmed_drove_probe: HashSet<String>,
     /// Monotonic counter for `files.open` requests routed to the Files panel.
     file_open_seq: u64,
+    /// Monotonic counter for `files.new_file` / `files.new_folder` requests routed to the Files panel.
+    file_create_seq: u64,
     listed_once: bool,
     /// Live folders by address (from the shell process).
     cwds: HashMap<String, String>,
@@ -1903,6 +1905,7 @@ impl AppWindow {
             synced_ai_language: HashMap::new(),
             warmed_drove_probe: HashSet::new(),
             file_open_seq: 0,
+            file_create_seq: 0,
             listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
@@ -12088,6 +12091,15 @@ impl AppWindow {
                 }
                 return;
             }
+            "files.new_file" | "files.new_folder" => {
+                let kind = if name == "files.new_folder" { "folder" } else { "file" };
+                let parent = Self::arg(a, "parent").map(str::trim);
+                let item_name = Self::arg(a, "name").map(str::trim).filter(|s| !s.is_empty());
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                self.request_create_in_files_panel(kind, parent, item_name, on, cwd, window, cx);
+                return;
+            }
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let Some(f) = self.folders.get(name) else { return self.fail(format!("no mod folder {name:?}")) };
@@ -12653,38 +12665,10 @@ impl AppWindow {
         }
     }
 
-    fn resolve_local_file_path(
-        &self,
-        raw_path: &str,
-        on: Option<&str>,
-        cwd: Option<&str>,
-    ) -> Result<std::path::PathBuf, String> {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            return Err("path is required".to_string());
-        }
-        let active_space = self.model.active_space();
-        let effective_on = on
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| active_space.and_then(|s| s.machine.clone()));
-        if effective_on.is_some() {
-            return Err("only local paths can be opened externally".to_string());
-        }
-        let base_cwd = cwd
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                self.focused_pane
-                    .as_deref()
-                    .and_then(|pid| self.terms.get(pid))
-                    .and_then(|t| self.cwds.get(&t.address).cloned())
-            })
-            .or_else(|| active_space.map(|s| s.folder.clone()));
-
-        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+    fn normalize_local_path(trimmed: &str, base_cwd: Option<&str>) -> std::path::PathBuf {
+        let expanded = if trimmed == "~" {
+            std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from(trimmed))
+        } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
             std::env::home_dir()
                 .map(|h| h.join(rest))
                 .unwrap_or_else(|| std::path::PathBuf::from(trimmed))
@@ -12693,7 +12677,7 @@ impl AppWindow {
         };
         let joined = if expanded.is_absolute() {
             expanded
-        } else if let Some(ref base) = base_cwd {
+        } else if let Some(base) = base_cwd {
             std::path::Path::new(base).join(expanded)
         } else {
             expanded
@@ -12708,23 +12692,10 @@ impl AppWindow {
                 other => normalized.push(other),
             }
         }
-        Ok(normalized)
+        normalized
     }
 
-    fn open_file_in_panel(
-        &mut self,
-        raw_path: &str,
-        line: Option<u32>,
-        end_line: Option<u32>,
-        on: Option<&str>,
-        cwd: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            return;
-        }
+    fn resolve_files_target_context(&self, on: Option<&str>, cwd: Option<&str>) -> (Option<String>, Option<String>) {
         let active_space = self.model.active_space();
         let effective_on = on
             .map(str::trim)
@@ -12742,59 +12713,33 @@ impl AppWindow {
                     .and_then(|t| self.cwds.get(&t.address).cloned())
             })
             .or_else(|| active_space.map(|s| s.folder.clone()));
+        (effective_on, base_cwd)
+    }
 
-        let resolved = if effective_on.is_none() {
-            let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-                std::env::home_dir()
-                    .map(|h| h.join(rest))
-                    .unwrap_or_else(|| std::path::PathBuf::from(trimmed))
-            } else {
-                std::path::PathBuf::from(trimmed)
-            };
-            let joined = if expanded.is_absolute() {
-                expanded
-            } else if let Some(ref base) = base_cwd {
-                std::path::Path::new(base).join(expanded)
-            } else {
-                expanded
-            };
-            let mut normalized = std::path::PathBuf::new();
-            for comp in joined.components() {
-                match comp {
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        normalized.pop();
-                    }
-                    other => normalized.push(other),
-                }
-            }
-            if normalized.is_dir() {
-                crate::links::open(&crate::links::Target::File(normalized));
-                return;
-            }
-            normalized.to_string_lossy().into_owned()
-        } else if trimmed.starts_with('/') || trimmed.starts_with("~/") {
-            trimmed.to_owned()
-        } else if let Some(ref base) = base_cwd {
-            format!("{}/{}", base.trim_end_matches('/'), trimmed.trim_start_matches("./"))
-        } else {
-            trimmed.to_owned()
-        };
+    fn resolve_local_file_path(
+        &self,
+        raw_path: &str,
+        on: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<std::path::PathBuf, String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err("path is required".to_string());
+        }
+        let (effective_on, base_cwd) = self.resolve_files_target_context(on, cwd);
+        if effective_on.is_some() {
+            return Err("only local paths can be opened externally".to_string());
+        }
+        Ok(Self::normalize_local_path(trimmed, base_cwd.as_deref()))
+    }
 
-        let existing_seq = mods::shared("files.open_request")
-            .and_then(|v| v.get("seq").and_then(Value::as_u64))
-            .unwrap_or(0);
-        self.file_open_seq = self.file_open_seq.max(existing_seq).wrapping_add(1).max(1);
-        mods::set_shared_ephemeral(
-            "files.open_request".to_string(),
-            json!({
-                "seq": self.file_open_seq,
-                "path": resolved,
-                "line": line,
-                "end_line": end_line,
-                "on": effective_on,
-            }),
-        );
+    fn show_files_panel_or_overlay(
+        &mut self,
+        command: &str,
+        overlay_props: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.chrome.find("files").is_some() {
             let mut layout_changed = false;
             let already_files = self.chrome.find("panel-body").is_some_and(|n| {
@@ -12817,15 +12762,15 @@ impl AppWindow {
             }
             // Wake the mounted Files mod immediately via its async nextCommand() loop.
             // If no listener accepted it, refresh only the `files` copy so its render()
-            // schedules deferred consumeOpenRequest() without refreshing every mod.
-            if !mods::send_command("files", "open_request") {
+            // schedules deferred consume*Request() without refreshing every mod.
+            if !mods::send_command("files", command) {
                 self.refresh_mod_slot("files", cx);
             }
         } else {
             let already_open = self.overlays.iter().any(|o| o.id == "files-preview")
                 && self.copies.contains_key("overlay:files-preview");
             if already_open {
-                if !mods::send_command("files", "open_request") {
+                if !mods::send_command("files", command) {
                     self.refresh_mod_slot("overlay:files-preview", cx);
                 }
             } else {
@@ -12838,18 +12783,120 @@ impl AppWindow {
                         "width": 720,
                         "height": 640,
                         "mod": "files",
-                        "props": {
-                            "file": resolved,
-                            "line": line,
-                            "end_line": end_line,
-                            "on": effective_on,
-                        }
+                        "props": overlay_props,
                     }),
                     window,
                     cx,
                 );
             }
         }
+    }
+
+    fn request_create_in_files_panel(
+        &mut self,
+        kind: &str,
+        parent: Option<&str>,
+        name: Option<&str>,
+        on: Option<&str>,
+        cwd: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (effective_on, base_cwd) = self.resolve_files_target_context(on, cwd);
+        let existing_seq = mods::shared("files.create_request")
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        self.file_create_seq = self.file_create_seq.max(existing_seq).wrapping_add(1).max(1);
+        mods::set_shared_ephemeral(
+            "files.create_request".to_string(),
+            json!({
+                "seq": self.file_create_seq,
+                "kind": kind,
+                "parent": parent,
+                "name": name,
+                "on": effective_on,
+                "cwd": base_cwd,
+            }),
+        );
+        self.show_files_panel_or_overlay(
+            "create_request",
+            json!({
+                "create": {
+                    "kind": kind,
+                    "parent": parent,
+                    "name": name,
+                    "on": effective_on,
+                    "cwd": base_cwd,
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn open_file_in_panel(
+        &mut self,
+        raw_path: &str,
+        line: Option<u32>,
+        end_line: Option<u32>,
+        on: Option<&str>,
+        cwd: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let (effective_on, base_cwd) = self.resolve_files_target_context(on, cwd);
+
+        let resolved = if effective_on.is_none() {
+            let normalized = Self::normalize_local_path(trimmed, base_cwd.as_deref());
+            if normalized.is_dir() {
+                crate::links::open(&crate::links::Target::File(normalized));
+                return;
+            }
+            normalized.to_string_lossy().into_owned()
+        } else if trimmed.starts_with('/')
+            || trimmed.starts_with("~/")
+            || trimmed == "~"
+            || (trimmed.len() >= 3
+                && trimmed.as_bytes()[0].is_ascii_alphabetic()
+                && trimmed.as_bytes()[1] == b':'
+                && matches!(trimmed.as_bytes()[2], b'/' | b'\\'))
+        {
+            trimmed.to_owned()
+        } else if let Some(ref base) = base_cwd {
+            format!("{}/{}", base.trim_end_matches('/'), trimmed.trim_start_matches("./"))
+        } else {
+            trimmed.to_owned()
+        };
+
+        let existing_seq = mods::shared("files.open_request")
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        self.file_open_seq = self.file_open_seq.max(existing_seq).wrapping_add(1).max(1);
+        mods::set_shared_ephemeral(
+            "files.open_request".to_string(),
+            json!({
+                "seq": self.file_open_seq,
+                "path": resolved,
+                "line": line,
+                "end_line": end_line,
+                "on": effective_on,
+            }),
+        );
+        self.show_files_panel_or_overlay(
+            "open_request",
+            json!({
+                "file": resolved,
+                "line": line,
+                "end_line": end_line,
+                "on": effective_on,
+            }),
+            window,
+            cx,
+        );
     }
 
     fn open_side_chat_window(&mut self, address: &str, parent: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -18772,6 +18819,97 @@ export default class SystemToast extends View {
             let t20_entry = published_agents.iter().find(|v| v["address"] == json!("t20")).expect("kernel agent published");
             assert_eq!(t20_entry["space"], json!("sp-single"));
             assert_eq!(t20_entry["space_name"], json!("kernel"));
+        });
+    }
+
+    #[test]
+    fn files_new_and_reveal_commands_route() {
+        in_own_process("files_new_and_reveal_commands_route_and_expand_tilde");
+    }
+
+    #[gpui::test]
+    fn files_new_and_reveal_commands_route_and_expand_tilde(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("files_new_and_reveal_commands_route_and_expand_tilde") {
+            return;
+        }
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "root",
+                "type": "row",
+                "children": [
+                    { "id": "main", "type": "block", "content": { "tab": "active" } },
+                    {
+                        "id": "panel",
+                        "type": "column",
+                        "hidden": true,
+                        "children": [
+                            {
+                                "id": "panel-body",
+                                "type": "stack",
+                                "active": "changes",
+                                "children": [
+                                    { "id": "changes", "type": "block", "content": { "mod": "changes" } },
+                                    { "id": "files", "type": "block", "content": { "mod": "files" } }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }),
+        );
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.spaces.clear();
+            this.model.add_space(
+                "s1",
+                "",
+                "/tmp/proj",
+                super::Tab::new("tb1", "", "p1", "t1"),
+            );
+            this.model.active = Some("s1".into());
+
+            let out_file = this.run_as(
+                "files.new_file",
+                json!({ "parent": "src", "name": "hello.txt" }),
+                true,
+                window,
+                cx,
+            );
+            assert!(out_file.get("error").is_none(), "unexpected error: {out_file}");
+            let req = crate::mods::shared("files.create_request").expect("create_request published");
+            assert_eq!(req["kind"], json!("file"));
+            assert_eq!(req["parent"], json!("src"));
+            assert_eq!(req["name"], json!("hello.txt"));
+            assert_eq!(req["cwd"], json!("/tmp/proj"));
+            assert!(!this.chrome.find("panel").unwrap().hidden);
+            assert!(matches!(
+                &this.chrome.find("panel-body").unwrap().kind,
+                crate::layout::Kind::Stack { active, .. } if active.as_deref() == Some("files")
+            ));
+
+            let out_folder = this.run_as(
+                "files.new_folder",
+                json!({ "parent": "" }),
+                true,
+                window,
+                cx,
+            );
+            assert!(out_folder.get("error").is_none(), "unexpected error: {out_folder}");
+            let req2 = crate::mods::shared("files.create_request").expect("create_request updated");
+            assert_eq!(req2["kind"], json!("folder"));
+            assert_eq!(req2["parent"], json!(""));
+            assert!(req2["name"].is_null());
+
+            let home = std::env::home_dir().expect("home dir");
+            assert_eq!(this.resolve_local_file_path("~", None, None).unwrap(), home);
+            assert_eq!(
+                this.resolve_local_file_path("~/docs/a.md", None, None).unwrap(),
+                home.join("docs/a.md")
+            );
         });
     }
 }

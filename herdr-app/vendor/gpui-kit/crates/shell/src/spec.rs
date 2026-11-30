@@ -216,6 +216,7 @@ pub(crate) struct TextViewThemeSpec {
     pub(crate) base_dir: Option<String>,
     pub(crate) root_dir: Option<String>,
     pub(crate) allow_data_images: bool,
+    pub(crate) link_tooltip_hint: Option<String>,
 }
 
 /// A document keeps the authority of the script that described it. Image

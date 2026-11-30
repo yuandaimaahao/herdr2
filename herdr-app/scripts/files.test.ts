@@ -882,6 +882,6 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
   expect(findById(treeRoot, "mi-2")).toBeNull();
 
   // Verify files/main.js wires right-click on both file/folder rows and root header
-  expect(source).toContain('on_mouse_down("right", (e, cx) => {\n          stopMouse(e, cx);\n          this.openPathMenu(path, entry.dir);');
-  expect(source).toContain('this.openPathMenu("", true);');
+  expect(source).toContain('this.openPathMenu(path, entry.dir, this.on, { inFilesTree: true });');
+  expect(source).toContain('this.openPathMenu("", true, this.on, { inFilesTree: true });');
 });

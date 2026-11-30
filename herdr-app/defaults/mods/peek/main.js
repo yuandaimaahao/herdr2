@@ -5,12 +5,49 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
-import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission } from "./acp_model.js";
+import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "./mermaid_svg.js";
+import { renderMathSvg, rewriteInlineMathInMarkdown } from "./math_svg.js";
 import { escapeXml } from "./svg_utils.js";
 
 const MAX_MERMAID_SVG_CACHE = 96;
+const MAX_MATH_SVG_CACHE = 256;
+const PREPARED_MD_CACHE_MAX = 256;
+const PREPARED_MD_CACHE = new Map();
+let _supportsLinkTooltipHint = null;
+function supportsLinkTooltipHint() {
+  if (_supportsLinkTooltipHint !== null) return _supportsLinkTooltipHint;
+  try {
+    TextView.markdown("__probe_link_tip", "", { link_tooltip_hint: "" });
+    _supportsLinkTooltipHint = true;
+  } catch {
+    _supportsLinkTooltipHint = false;
+  }
+  return _supportsLinkTooltipHint;
+}
 const isMermaidLang = (lang) => String(lang ?? "").trim().toLowerCase() === "mermaid";
+const MATH_LANGS = new Set(["math", "latex", "tex"]);
+const isMathLang = (lang) => MATH_LANGS.has(String(lang ?? "").trim().toLowerCase());
+
+function prepareMarkdownWithMath(text, color, fontSize = 14) {
+  const src = String(text ?? "");
+  if (!src) return "";
+  const fg = String(color || "#e4e4e7");
+  const key = `${fg}|${fontSize}|${src}`;
+  const cached = PREPARED_MD_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const linked = linkifyFilePaths(src);
+  const out = rewriteInlineMathInMarkdown(linked, {
+    color: fg,
+    fontSize,
+    displayFontSize: Math.max(fontSize + 1.5, 15.5),
+  });
+  if (PREPARED_MD_CACHE.size >= PREPARED_MD_CACHE_MAX) {
+    PREPARED_MD_CACHE.clear();
+  }
+  PREPARED_MD_CACHE.set(key, out);
+  return out;
+}
 
 function shortcutFor(action) {
   if (typeof keys !== "function" || !action) return "";
@@ -42,166 +79,10 @@ const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
 const DEFAULT_VISIBLE_ITEMS = 30;
 const VISIBLE_ITEMS_STEP = 30;
 const DEFAULT_VISIBLE_STEPS = 24;
-const LINKIFY_CACHE_MAX = 256;
-const LINKIFY_CACHE = new Map();
 let _frameSettings = null;
 const readSettings = () => _frameSettings ?? (typeof settings === "function" ? settings() : null);
 const isZh = () => String(readSettings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
-const KNOWN_ROOT_FILE_RE = /^(?:Makefile|Dockerfile|Cargo\.(?:toml|lock)|package(?:-lock)?\.json|tsconfig\.json|README\.md|CLAUDE\.md|AGENTS\.md|SKILL\.md|justfile|\.gitignore|\.env(?:\.\w+)?)$/i;
-
-function splitFileLineSuffix(raw) {
-  let s = String(raw ?? "").trim();
-  if (!s) return null;
-  let line = null;
-  let endLine = null;
-  const hashMatch = s.match(/#L(\d+)(?:-L?(\d+))?$/i);
-  if (hashMatch) {
-    s = s.slice(0, hashMatch.index);
-    line = Number(hashMatch[1]) || null;
-    endLine = hashMatch[2] ? Math.max(line ?? 1, Number(hashMatch[2]) || 0) : null;
-  } else {
-    const rangeMatch = s.match(/:(\d+)-(\d+)$/);
-    if (rangeMatch) {
-      s = s.slice(0, rangeMatch.index);
-      line = Number(rangeMatch[1]) || null;
-      endLine = Math.max(line ?? 1, Number(rangeMatch[2]) || 0);
-    } else {
-      const colMatch = s.match(/:(\d+):(\d+)$/);
-      if (colMatch) {
-        s = s.slice(0, colMatch.index);
-        line = Number(colMatch[1]) || null;
-      } else {
-        const lineMatch = s.match(/:(\d+)$/);
-        if (lineMatch) {
-          s = s.slice(0, lineMatch.index);
-          line = Number(lineMatch[1]) || null;
-        }
-      }
-    }
-  }
-  return { path: s, line: line && line > 0 ? line : null, endLine: endLine && endLine > 0 ? endLine : null };
-}
-
-function looksLikeFilePath(raw) {
-  const parsed = splitFileLineSuffix(raw);
-  if (!parsed || !parsed.path) return false;
-  const p = parsed.path;
-  if (p.length > 260 || /[\s<>"'`|;&=(){}[\]*?]/.test(p)) return false;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(p)) return false;
-  if (p.startsWith("//") || p === "/" || p === "./" || p === "../" || p === "~/") return false;
-  if (/^[A-Za-z]:[\\/]/.test(p)) {
-    return p.length > 3;
-  }
-  if (/^(?:\/|~\/|\.\/|\.\.\/)/.test(p)) {
-    if (p.startsWith("/")) {
-      const segs = p.split("/").filter(Boolean);
-      const last = segs[segs.length - 1] ?? "";
-      return segs.length >= 2 && (last.includes(".") || segs.length >= 3);
-    }
-    return p.length > 2;
-  }
-  if (p.includes("/") || p.includes("\\")) {
-    const segs = p.split(/[\\/]/).filter(Boolean);
-    if (segs.length < 2) return false;
-    const last = segs[segs.length - 1];
-    return /\.[a-zA-Z0-9]{1,10}$/.test(last) || KNOWN_ROOT_FILE_RE.test(last);
-  }
-  return KNOWN_ROOT_FILE_RE.test(p) || (Boolean(parsed.line) && /^[A-Za-z0-9_.-]+\.[a-zA-Z0-9]{1,8}$/.test(p));
-}
-
-function linkifyFilePaths(text) {
-  if (!text || typeof text !== "string") return "";
-  if (text.length > 65536) return text;
-  const cached = LINKIFY_CACHE.get(text);
-  if (cached !== undefined) return cached;
-  const lines = text.split("\n");
-  let inFence = false;
-  let fenceChar = "";
-  const tokenRe = /(!?\[[^\]]*\]\([^)]+\)|`[^`\n]+`|https?:\/\/[^\s)<>]+|(?:~\/|\.\.?\/|\/(?:[A-Za-z0-9._-]+\/)+|[A-Za-z0-9._-]+\/(?:[A-Za-z0-9._-]+\/)*)[A-Za-z0-9._-]+(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)/g;
-  const out = lines
-    .map((line) => {
-      const trimmed = line.trimStart();
-      if (/^(`{3,}|~{3,})/.test(trimmed)) {
-        const ch = trimmed[0];
-        if (!inFence) {
-          inFence = true;
-          fenceChar = ch;
-        } else if (ch === fenceChar) {
-          inFence = false;
-          fenceChar = "";
-        }
-        return line;
-      }
-      if (inFence) return line;
-      return line.replace(tokenRe, (match, _g, offset, full) => {
-        if (match.startsWith("[") || match.startsWith("![") || /^https?:\/\//i.test(match)) {
-          return match;
-        }
-        if (match.startsWith("`") && match.endsWith("`")) {
-          const inner = match.slice(1, -1).trim();
-          if (!looksLikeFilePath(inner)) return match;
-          return `[\`${inner}\`](herdr-file://${encodeURI(inner)})`;
-        }
-        // Avoid matching mid-identifier or after URL schemes like `foo://bar/baz.rs`.
-        const prev = offset > 0 ? full[offset - 1] : "";
-        if (prev && /[\w:@]/.test(prev)) return match;
-        const clean = match.replace(/[.,;:]+$/, "");
-        const trailing = match.slice(clean.length);
-        if (!looksLikeFilePath(clean)) return match;
-        return `[${clean}](herdr-file://${encodeURI(clean)})${trailing}`;
-      });
-    })
-    .join("\n");
-  if (LINKIFY_CACHE.size >= LINKIFY_CACHE_MAX) {
-    LINKIFY_CACHE.clear();
-  }
-  LINKIFY_CACHE.set(text, out);
-  return out;
-}
-
-function resolveLinkPaths(filePath, cwd) {
-  const raw = String(filePath ?? "").trim();
-  const base = String(cwd ?? "").trim();
-  const isAbs = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\") || raw.startsWith("~/");
-  if (isAbs) {
-    let relativePath = "";
-    if (base) {
-      const normBase = base.replace(/\\/g, "/").replace(/\/+$/, "");
-      const normRaw = raw.replace(/\\/g, "/");
-      if (normRaw.startsWith(`${normBase}/`)) {
-        relativePath = normRaw.slice(normBase.length + 1);
-      }
-    }
-    return { absolutePath: raw, relativePath };
-  }
-  const cleanRel = raw.replace(/^\.[\\/]+/, "").replace(/^[/\\]+/, "");
-  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
-  const absolutePath = base ? `${base.replace(/[/\\]+$/, "")}${sep}${cleanRel}` : "";
-  return { absolutePath, relativePath: cleanRel || raw };
-}
-
-function parseClickableFileLink(rawUrl) {
-  const url = String(rawUrl ?? "").trim();
-  if (!url || /^https?:\/\//i.test(url) || /^mailto:/i.test(url)) return null;
-  let decoded = url;
-  if (url.startsWith("herdr-file://")) {
-    const rest = url.slice("herdr-file://".length);
-    try { decoded = decodeURI(rest); } catch { decoded = rest; }
-  } else if (url.startsWith("file://")) {
-    let rest = url.slice("file://".length);
-    if (rest.startsWith("localhost/")) rest = rest.slice("localhost".length);
-    try { decoded = decodeURI(rest); } catch { decoded = rest; }
-    if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
-  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) {
-    return null;
-  } else {
-    try { decoded = decodeURI(url); } catch { decoded = url; }
-  }
-  const parsed = splitFileLineSuffix(decoded);
-  if (!parsed || !parsed.path) return null;
-  return parsed;
-}
 const statusWords = () => ({
   starting: tr("Starting…", "启动中…"),
   working: tr("Working", "运行中"),
@@ -325,6 +206,7 @@ export default class Peek extends View {
     this.mermaidSourceBlocks = {};
     this.mermaidZoom = {};
     this.mermaidSvgCache = new Map();
+    this.mathSvgCache = new Map();
     this.mermaidScrollHandles = new Map();
     this.mermaidViewportWidths = new Map();
     this.mermaidPan = null;
@@ -708,17 +590,28 @@ export default class Peek extends View {
 
   warmTailLinkify(visibleItems) {
     if (!Array.isArray(visibleItems) || visibleItems.length === 0) return;
+    let fg = "#e4e4e7";
+    try {
+      const t = typeof theme === "function" ? theme() : null;
+      if (t?.foreground) fg = t.foreground;
+    } catch {}
     const limit = Math.max(DEFAULT_VISIBLE_ITEMS, this.visibleItemLimit || DEFAULT_VISIBLE_ITEMS);
     const start = Math.max(0, visibleItems.length - limit);
     for (let i = start; i < visibleItems.length; i++) {
       const it = visibleItems[i];
       if (it?.kind === "assistant" && Array.isArray(it.blocks)) {
         for (const b of it.blocks) {
-          if (b && b.type !== "code" && b.text) linkifyFilePaths(b.text);
+          if (!b) continue;
+          if (b.type === "math" || (b.type === "code" && isMathLang(b.lang))) {
+            const latex = String(b.code ?? "").trim();
+            if (latex) this.getCachedDisplayMath(latex, fg, 16);
+          } else if (b.type !== "code" && b.text) {
+            prepareMarkdownWithMath(b.text, fg, 14);
+          }
         }
       } else if (it?.kind === "user" && it.body) {
         const body = it.body.length > 900 ? `${it.body.slice(0, 720).trimEnd()}…` : it.body;
-        linkifyFilePaths(body);
+        prepareMarkdownWithMath(body, fg, 14);
       }
     }
   }
@@ -2223,6 +2116,9 @@ export default class Peek extends View {
       heading: t.foreground,
       allow_data_images: true,
     };
+    if (supportsLinkTooltipHint()) {
+      opts.link_tooltip_hint = tr("Click to open · Right-click to copy path", "点击打开 · 右键复制路径");
+    }
     if (cwd) opts.root_dir = cwd;
     return opts;
   }
@@ -2457,12 +2353,8 @@ export default class Peek extends View {
         });
         return;
       }
-      const isMac = typeof appWindow === "function" && appWindow()?.platform === "macos";
-      const ctrlClick = isMac
-        ? (Boolean(ev?.meta) && !ev?.ctrl)
-        : (Boolean(ev?.ctrl) && !ev?.meta);
       const isLeft = !ev?.button || ev.button === "left";
-      if (!ctrlClick || !isLeft || ev?.alt || ev?.shift) return;
+      if (!isLeft || ev?.alt || ev?.shift) return;
       const args = { path: fileTarget.path };
       if (fileTarget.line) args.line = fileTarget.line;
       if (fileTarget.endLine) args.end_line = fileTarget.endLine;
@@ -2555,7 +2447,7 @@ export default class Peek extends View {
     const displayBody = showAll
       ? fullBody
       : `${(lines.length > 14 ? lines.slice(0, 12).join("\n") : fullBody.slice(0, 720)).trimEnd()}…`;
-    const isRich = displayBody.includes("\n") || displayBody.length > 72 || /[`*_#[\]|>]/.test(displayBody) || attachments.length > 0;
+    const isRich = displayBody.includes("\n") || displayBody.length > 72 || /[`*_#[\]|>$]|\\\(|\\\[/.test(displayBody) || attachments.length > 0;
     const attachmentsEl = attachments.length > 0 ? this.renderAttachments(t, attachments, item.id, mono, { isUser: true }) : null;
     const rowHoverKey = `row-u-${item.id}`;
     const hovered = Boolean(this.hoveredRows?.[rowHoverKey]);
@@ -2623,7 +2515,7 @@ export default class Peek extends View {
               .when(Boolean(displayBody), (b) =>
                 b.child(
                   (() => {
-                    const linkedUser = linkifyFilePaths(displayBody);
+                    const linkedUser = prepareMarkdownWithMath(displayBody, t.foreground, 14);
                     if (isRich || linkedUser !== displayBody) {
                       return TextView.markdown(`acp-u-${item.id}`, linkedUser, this.mdOptions(t, this.term()?.cwd))
                         .w_full()
@@ -3182,7 +3074,7 @@ export default class Peek extends View {
             .line_height("19px")
             .text_color(t.muted)
             .child(
-              TextView.markdown(`acp-th-${step.id}`, linkifyFilePaths(step.text), this.mdOptions(t, this.term()?.cwd))
+              TextView.markdown(`acp-th-${step.id}`, prepareMarkdownWithMath(step.text, t.muted, 12.5), this.mdOptions(t, this.term()?.cwd))
                 .w_full()
                 .min_w(0)
                 .selectable(true)
@@ -3660,7 +3552,7 @@ export default class Peek extends View {
             .line_height("19px")
             .text_color(t.muted)
             .child(
-              TextView.markdown(`acp-ho-md-${item.id}`, linkifyFilePaths(String(item.context_markdown)), mdOpts)
+              TextView.markdown(`acp-ho-md-${item.id}`, prepareMarkdownWithMath(String(item.context_markdown), t.foreground, 13), mdOpts)
                 .w_full()
                 .min_w(0)
                 .selectable(true)
@@ -4294,6 +4186,106 @@ export default class Peek extends View {
       });
   }
 
+  getCachedDisplayMath(latex, color, fontSize = 16) {
+    const src = String(latex ?? "").trim();
+    if (!src) return null;
+    if (!this.mathSvgCache) this.mathSvgCache = new Map();
+    const fg = String(color || "#e4e4e7");
+    const key = `${fg}|${fontSize}|${src}`;
+    const hit = this.mathSvgCache.get(key);
+    if (hit) {
+      this.mathSvgCache.delete(key);
+      this.mathSvgCache.set(key, hit);
+      return hit;
+    }
+    const rendered = renderMathSvg(src, { display: true, color: fg, fontSize });
+    if (this.mathSvgCache.size >= MAX_MATH_SVG_CACHE) {
+      const oldest = this.mathSvgCache.keys().next().value;
+      if (oldest !== undefined) this.mathSvgCache.delete(oldest);
+    }
+    this.mathSvgCache.set(key, rendered);
+    return rendered;
+  }
+
+  renderMathBlock(t, key, block, mono, mdOpts) {
+    const latex = String(block?.code ?? "").trim();
+    const rendered = latex ? this.getCachedDisplayMath(latex, t.foreground, 16) : null;
+    const isClosed = block?.closed !== false;
+    const cardBg = t.code_bg ?? t.popover ?? t.surface;
+
+    if (!rendered || !rendered.ok || !rendered.dataUrl) {
+      return v_flex()
+        .id(`acp-math-fallback-${key}`)
+        .w_full()
+        .min_w(0)
+        .rounded(9)
+        .border_1()
+        .border_color(t.border)
+        .bg(cardBg)
+        .overflow_hidden()
+        .child(
+          h_flex()
+            .h(26)
+            .pl(12)
+            .pr(6)
+            .items_center()
+            .justify_between()
+            .child(div().font_family(mono).text_size(11).text_color(t.dim).child(isClosed ? "LaTeX" : tr("LaTeX (streaming…)", "LaTeX（流式输出中…）")))
+            .child(this.copyPill(t, `math-${key}`, latex, tr("Copy", "复制"))),
+        )
+        .child(
+          div()
+            .w_full()
+            .min_w(0)
+            .px(12)
+            .py(8)
+            .font_family(mono)
+            .text_size(12)
+            .line_height("19px")
+            .text_color(t.foreground)
+            .whitespace_normal()
+            .child(latex || "$$"),
+        );
+    }
+
+    const imgMd = `<img src="${rendered.dataUrl}" width="${rendered.width}" height="${rendered.height}" alt="${escapeXml(latex.slice(0, 80))}" />`;
+    return v_flex()
+      .id(`acp-math-${key}`)
+      .w_full()
+      .min_w(0)
+      .rounded(9)
+      .border_1()
+      .border_color(withAlpha(t.border, "99"))
+      .bg(cardBg)
+      .overflow_hidden()
+      .child(
+        h_flex()
+          .id(`acp-math-scroll-${key}`)
+          .w_full()
+          .min_w(0)
+          .overflow_x_scrollbar()
+          .child(
+            h_flex()
+              .min_w_full()
+              .px(12)
+              .py(10)
+              .justify_center()
+              .child(
+                div()
+                  .w(rendered.width)
+                  .flex_none()
+                  .child(
+                    TextView.markdown(`acp-math-tv-${key}`, imgMd, mdOpts)
+                      .w(rendered.width)
+                      .text_color(t.foreground)
+                      .selectable(false)
+                      .scrollable(false),
+                  ),
+              ),
+          ),
+      );
+  }
+
   renderAssistantItem(t, item, mono) {
     const copyTurnKey = `turn-${item.id}`;
     const time = formatTime(item.ts_ms);
@@ -4302,10 +4294,16 @@ export default class Peek extends View {
     const rowHoverKey = `row-as-${item.id}`;
     const hovered = Boolean(this.hoveredRows?.[rowHoverKey]);
     const blocks = (item.blocks ?? []).map((block, bi) => {
+      if (block.type === "math") {
+        return this.renderMathBlock(t, `${item.id}-math-${bi}`, block, mono, mdOpts);
+      }
       if (block.type === "code") {
         const key = `${item.id}-code-${bi}`;
         if (isMermaidLang(block.lang)) {
           return this.renderMermaidBlock(t, key, block, mono, mdOpts);
+        }
+        if (isMathLang(block.lang)) {
+          return this.renderMathBlock(t, key, block, mono, mdOpts);
         }
         const fence = fenceFor(block.code);
         const fenced = `${fence}\n${block.code}\n${fence}`;
@@ -4405,7 +4403,7 @@ export default class Peek extends View {
         .line_height("22px")
         .text_color(t.foreground)
         .child(
-          TextView.markdown(`acp-md-${item.id}-${bi}`, linkifyFilePaths(block.text), mdOpts)
+          TextView.markdown(`acp-md-${item.id}-${bi}`, prepareMarkdownWithMath(block.text, t.foreground, 14), mdOpts)
             .w_full()
             .min_w(0)
             .selectable(true)

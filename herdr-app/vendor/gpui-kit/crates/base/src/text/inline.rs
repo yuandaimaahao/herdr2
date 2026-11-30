@@ -9,15 +9,16 @@ use std::{
 };
 
 use gpui::{
-    App, BorderStyle, Bounds, ClickEvent, CursorStyle, Edges, Element, ElementId, GlobalElementId,
-    Half, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StyledText, TextAlign, TextLayout, TextRun, TextStyle, Window, point, px, quad,
-    size,
+    AnyTooltip, AnyView, App, AppContext as _, BorderStyle, Bounds, ClickEvent, Context,
+    CursorStyle, Edges, Element, ElementId, GlobalElementId, Half, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseClickEvent,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    SharedString, Styled as _, StyledText, TextAlign, TextLayout, TextRun, TextStyle, Window, div,
+    point, px, quad, size,
 };
 
 use crate::{
-    GlobalState, TextSelection,
+    GlobalState, TextSelection, Theme, Tooltip,
     input::Selection,
     text::TextViewMultiClickKind,
     text::node::LinkMark,
@@ -269,6 +270,209 @@ struct RetainedLayout {
 
 thread_local! {
     static RETAINED_LAYOUTS: RefCell<HashMap<usize, RetainedLayout>> = RefCell::new(HashMap::new());
+    static HOVERED_LINK_TOOLTIP: RefCell<Option<HoveredLinkTooltip>> = const { RefCell::new(None) };
+}
+
+struct HoveredLinkTooltip {
+    state: Weak<Mutex<InlineState>>,
+    range: Range<usize>,
+    url: SharedString,
+    mouse_position: Point<Pixels>,
+    view: AnyView,
+}
+
+struct LinkTooltipView {
+    primary: SharedString,
+    hint: Option<SharedString>,
+}
+
+impl Render for LinkTooltipView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = Theme::global(cx).tokens;
+        let (colors, radius, spacing) = (tokens.colors, tokens.radius, tokens.spacing);
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .max_w(px(540.))
+            .child(
+                div()
+                    .text_xs()
+                    .whitespace_normal()
+                    .text_color(colors.surface_foreground)
+                    .child(self.primary.clone()),
+            );
+
+        if let Some(hint) = self.hint.as_ref() {
+            body = body.child(
+                div()
+                    .text_size(px(10.5))
+                    .whitespace_normal()
+                    .text_color(colors.muted_foreground)
+                    .child(hint.clone()),
+            );
+        }
+
+        Tooltip::new("text-link-tooltip")
+            .m(spacing.xs)
+            .px(spacing.sm)
+            .py(spacing.xxs)
+            .bg(colors.surface)
+            .text_color(colors.surface_foreground)
+            .border_1()
+            .border_color(colors.border)
+            .rounded(radius.md)
+            .shadow_sm()
+            .child(body)
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(super) fn format_link_tooltip(
+    link: &LinkMark,
+    custom_hint: Option<&SharedString>,
+) -> Option<(SharedString, Option<SharedString>)> {
+    let raw = link.url.trim();
+    let title = link
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if raw.is_empty() {
+        return title.map(|t| (SharedString::from(t.to_string()), None));
+    }
+
+    let (display, is_file) = if let Some(rest) = raw.strip_prefix("herdr-file://") {
+        (percent_decode_lossy(rest), true)
+    } else if let Some(rest) = raw.strip_prefix("file://") {
+        let rest = if rest.starts_with("localhost/") {
+            &rest["localhost".len()..]
+        } else {
+            rest
+        };
+        let mut decoded = percent_decode_lossy(rest);
+        if decoded.len() >= 4
+            && decoded.as_bytes()[0] == b'/'
+            && decoded.as_bytes()[1].is_ascii_alphabetic()
+            && decoded.as_bytes()[2] == b':'
+            && matches!(decoded.as_bytes()[3], b'/' | b'\\')
+        {
+            decoded.remove(0);
+        }
+        (decoded, true)
+    } else if raw.starts_with("http://")
+        || raw.starts_with("https://")
+        || raw.starts_with("mailto:")
+    {
+        (raw.to_string(), false)
+    } else {
+        let is_win_drive = raw.len() >= 3
+            && raw.as_bytes()[0].is_ascii_alphabetic()
+            && raw.as_bytes()[1] == b':'
+            && matches!(raw.as_bytes()[2], b'/' | b'\\');
+        let has_scheme = raw.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.len() >= 2
+                && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        });
+        if is_win_drive || !has_scheme {
+            (percent_decode_lossy(raw), true)
+        } else {
+            (raw.to_string(), false)
+        }
+    };
+
+    let primary = match title {
+        Some(t) if t != display => SharedString::from(format!("{t}\n{display}")),
+        _ => SharedString::from(display),
+    };
+    let hint = if is_file {
+        Some(
+            custom_hint
+                .cloned()
+                .unwrap_or_else(|| SharedString::from("Click to open · Right-click to copy path")),
+        )
+    } else {
+        None
+    };
+    Some((primary, hint))
+}
+
+/// Formats the primary text and optional action hint displayed in a hover
+/// tooltip for a Markdown/HTML link destination.
+pub fn format_link_tooltip_text(
+    url: &str,
+    title: Option<&str>,
+    custom_hint: Option<&str>,
+) -> Option<(SharedString, Option<SharedString>)> {
+    let link = LinkMark {
+        url: SharedString::from(url.to_string()),
+        title: title.map(|t| SharedString::from(t.to_string())),
+        identifier: None,
+    };
+    let custom_hint = custom_hint.map(|h| SharedString::from(h.to_string()));
+    format_link_tooltip(&link, custom_hint.as_ref())
+}
+
+fn hovered_tooltip_matches(state: &Arc<Mutex<InlineState>>) -> bool {
+    HOVERED_LINK_TOOLTIP.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|entry| {
+            entry
+                .state
+                .upgrade()
+                .is_some_and(|live| Arc::ptr_eq(&live, state))
+        })
+    })
+}
+
+fn clear_hovered_tooltip_if_owned(state: &Arc<Mutex<InlineState>>) -> bool {
+    HOVERED_LINK_TOOLTIP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let owned = guard.as_ref().is_some_and(|entry| {
+            entry
+                .state
+                .upgrade()
+                .is_some_and(|live| Arc::ptr_eq(&live, state))
+        });
+        if owned {
+            *guard = None;
+        }
+        owned
+    })
 }
 
 /// Dead entries (states that were dropped without a final paint, e.g. a
@@ -492,6 +696,19 @@ impl Inline {
         }
 
         None
+    }
+
+    /// Get link and range at given mouse position.
+    fn link_and_range_for_position(
+        layout: &TextLayout,
+        links: &[(Range<usize>, LinkMark)],
+        position: Point<Pixels>,
+    ) -> Option<(Range<usize>, LinkMark)> {
+        let offset = layout.index_for_position(position).ok()?;
+        links
+            .iter()
+            .find(|(range, _)| range.contains(&offset))
+            .map(|(range, link)| (range.clone(), link.clone()))
     }
 
     /// Get the range of the link at given mouse position.
@@ -936,6 +1153,40 @@ impl Element for Inline {
 
         self.request_reveal(window);
 
+        if !self.links.is_empty() && hovered_tooltip_matches(&self.state) {
+            let mouse_pos = window.mouse_position();
+            let layout = self.styled_text.layout().clone();
+            let active_entry = HOVERED_LINK_TOOLTIP.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                let keep = guard.as_ref().is_some_and(|entry| {
+                    bounds.contains(&mouse_pos)
+                        && Self::link_and_range_for_position(&layout, &self.links, mouse_pos)
+                            .is_some_and(|(range, link)| {
+                                range == entry.range && link.url == entry.url
+                            })
+                });
+                if keep {
+                    guard
+                        .as_ref()
+                        .map(|entry| (entry.view.clone(), entry.mouse_position))
+                } else {
+                    *guard = None;
+                    None
+                }
+            });
+            if let Some((view, mouse_position)) = active_entry {
+                let state = self.state.clone();
+                window.set_tooltip(AnyTooltip {
+                    view,
+                    mouse_position,
+                    check_visible_and_update: Rc::new(move |_tooltip_bounds, window, _cx| {
+                        bounds.contains(&window.mouse_position())
+                            && hovered_tooltip_matches(&state)
+                    }),
+                });
+            }
+        }
+
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.retain_styled_text();
         hitbox
@@ -1109,31 +1360,90 @@ impl Element for Inline {
         }
 
         // Mouse move: repaint only when the pointer enters, leaves or moves
-        // between links, so the link cursor follows it. Hovering plain text
-        // changes nothing painted.
+        // between links, so the link cursor and hover tooltip follow it.
+        // Hovering plain text changes nothing painted.
         if !self.links.is_empty() {
+            let link_hint = GlobalState::global(cx)
+                .text_view_state()
+                .and_then(|tv| tv.read(cx).text_view_style.link_tooltip_hint().cloned());
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();
                 let links = self.links.clone();
+                let state = self.state.clone();
                 let mut hovered_link = hovered_link;
                 move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() {
+                        if !hitbox.is_hovered(window) && clear_hovered_tooltip_if_owned(&state) {
+                            hovered_link = None;
+                            cx.notify(current_view);
+                        }
+                        return;
+                    }
                     if !phase.bubble() || !hitbox.is_hovered(window) {
                         return;
                     }
 
                     let updated =
-                        Self::link_range_for_position(&text_layout, &links, event.position);
-                    if hovered_link != updated {
-                        hovered_link = updated;
+                        Self::link_and_range_for_position(&text_layout, &links, event.position);
+                    let updated_range = updated.as_ref().map(|(range, _)| range.clone());
+                    let tooltip_changed = match updated {
+                        Some((range, link)) => {
+                            let same = HOVERED_LINK_TOOLTIP.with(|cell| {
+                                cell.borrow().as_ref().is_some_and(|entry| {
+                                    entry
+                                        .state
+                                        .upgrade()
+                                        .is_some_and(|live| Arc::ptr_eq(&live, &state))
+                                        && entry.range == range
+                                        && entry.url == link.url
+                                })
+                            });
+                            if same {
+                                false
+                            } else if let Some((primary, hint)) =
+                                format_link_tooltip(&link, link_hint.as_ref())
+                            {
+                                let view: AnyView = cx
+                                    .new(|_| LinkTooltipView { primary, hint })
+                                    .into();
+                                HOVERED_LINK_TOOLTIP.with(|cell| {
+                                    *cell.borrow_mut() = Some(HoveredLinkTooltip {
+                                        state: Arc::downgrade(&state),
+                                        range,
+                                        url: link.url,
+                                        mouse_position: event.position,
+                                        view,
+                                    });
+                                });
+                                true
+                            } else {
+                                clear_hovered_tooltip_if_owned(&state)
+                            }
+                        }
+                        None => clear_hovered_tooltip_if_owned(&state),
+                    };
+                    if hovered_link != updated_range || tooltip_changed {
+                        hovered_link = updated_range;
+                        cx.notify(current_view);
+                    }
+                }
+            });
+
+            // Dismiss link tooltip immediately on any mouse press so clicks and
+            // context menus are never obscured by a lingering tooltip.
+            window.on_mouse_event({
+                let state = self.state.clone();
+                move |_event: &MouseDownEvent, phase, _window, cx| {
+                    if phase.capture() && clear_hovered_tooltip_if_owned(&state) {
                         cx.notify(current_view);
                     }
                 }
             });
         }
 
-        if !is_selection {
-            // click to open link
+        if !self.links.is_empty() {
+            // click to open link (left/middle when not selecting) or open link context menu (right)
             window.on_mouse_event({
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();
@@ -1145,9 +1455,12 @@ impl Element for Inline {
                     if !phase.bubble() || !hitbox.is_hovered(window) {
                         return;
                     }
-                    if text_view_state
-                        .as_ref()
-                        .is_some_and(|state| state.read(cx).has_selection(cx))
+                    let is_right = event.button == MouseButton::Right;
+                    if !is_right
+                        && (is_selection
+                            || text_view_state
+                                .as_ref()
+                                .is_some_and(|state| state.read(cx).has_selection(cx)))
                     {
                         return;
                     }
@@ -1155,7 +1468,9 @@ impl Element for Inline {
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
-                        TextSelection::end(window, cx);
+                        if !is_right {
+                            TextSelection::end(window, cx);
+                        }
                         cx.stop_propagation();
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {
@@ -2462,5 +2777,46 @@ mod retained_layout_tests {
                 .count()
         });
         assert_eq!(alive, 3, "one live layout per remaining fragment");
+    }
+
+    #[test]
+    fn format_link_tooltip_decodes_windows_chinese_file_and_web_urls() {
+        let custom = SharedString::from("点击打开 · 右键复制路径");
+
+        let herdr_win = LinkMark {
+            url: SharedString::from(
+                "herdr-file://D:%5Candroid%5CDocuments%5CDoc%5C%E5%B7%A5%E4%BD%9C%E6%80%BB%E7%BB%93%5C%E5%B7%A5%E4%BD%9C%E5%86%85%E5%AE%B9%E6%80%BB%E7%BB%93.md",
+            ),
+            title: None,
+            identifier: None,
+        };
+        let (primary, hint) =
+            format_link_tooltip(&herdr_win, Some(&custom)).expect("herdr-file tooltip");
+        assert_eq!(
+            primary.as_ref(),
+            r"D:\android\Documents\Doc\工作总结\工作内容总结.md"
+        );
+        assert_eq!(hint.as_deref(), Some("点击打开 · 右键复制路径"));
+
+        let file_win = LinkMark {
+            url: SharedString::from("file:///D:/android/Doc/%E6%80%BB%E7%BB%93.md"),
+            title: None,
+            identifier: None,
+        };
+        let (primary, hint) = format_link_tooltip(&file_win, None).expect("file:// tooltip");
+        assert_eq!(primary.as_ref(), "D:/android/Doc/总结.md");
+        assert_eq!(
+            hint.as_deref(),
+            Some("Click to open · Right-click to copy path")
+        );
+
+        let web = LinkMark {
+            url: SharedString::from("https://example.com/docs"),
+            title: Some(SharedString::from("Example Docs")),
+            identifier: None,
+        };
+        let (primary, hint) = format_link_tooltip(&web, Some(&custom)).expect("web tooltip");
+        assert_eq!(primary.as_ref(), "Example Docs\nhttps://example.com/docs");
+        assert!(hint.is_none(), "web URLs should not show file path hint");
     }
 }
