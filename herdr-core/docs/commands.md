@@ -2077,12 +2077,12 @@ Usage: h2 im [OPTIONS] <COMMAND>
 
 Commands:
   status        Show IM bot accounts, connection status, and bound sessions
-  add           Add a new IM bot account (feishu | wechat | qq | telegram)
+  add           Add a new IM bot account (currently: feishu)
   update        Update an existing IM bot account's configuration or secrets
   rm            Remove an IM bot account and its stored credentials
   start         Start / connect an IM bot account
   stop          Stop / disconnect an IM bot account
-  login         Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu)
+  login         Start one-click QR app registration (Feishu)
   login-status  Poll current QR login state for an IM bot account
   login-cancel  Cancel an in-progress QR login flow
   allowlist     Manage sender allowlist (`add <sender>`, `rm <sender>`, `clear`)
@@ -2098,12 +2098,12 @@ Options:
 ## h2 im add
 
 ```text
-Add a new IM bot account (feishu | wechat | qq | telegram)
+Add a new IM bot account (currently: feishu)
 
 Usage: h2 im add [OPTIONS] [PLATFORM]
 
 Arguments:
-  [PLATFORM]  Platform: feishu, wechat, qq, or telegram
+  [PLATFORM]  Platform (currently: feishu)
 
 Options:
       --file <FILE>              JSON payload file (safe for passing secrets; combine with --consume)
@@ -2115,7 +2115,11 @@ Options:
       --bot-token <BOT_TOKEN>    
       --domain <DOMAIN>          
       --proxy <PROXY>            
+      --mode <acp|cli>           Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
       --preset <PRESET>          
+      --machine <MACHINE>        
+      --model <MODEL>            
+      --effort <EFFORT>          
       --cwd <CWD>                
       --no-start                 
       --on <MACHINE>             
@@ -2143,7 +2147,7 @@ Options:
 ## h2 im login
 
 ```text
-Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu)
+Start one-click QR app registration (Feishu)
 
 Usage: h2 im login [OPTIONS] <ID>
 
@@ -2289,7 +2293,7 @@ Update an existing IM bot account's configuration or secrets
 Usage: h2 im update [OPTIONS] <ID>
 
 Arguments:
-  <ID>  Account ID (e.g. feishu, wechat, qq, telegram)
+  <ID>  Account ID (e.g. feishu)
 
 Options:
       --file <FILE>              
@@ -2301,7 +2305,11 @@ Options:
       --bot-token <BOT_TOKEN>    
       --domain <DOMAIN>          
       --proxy <PROXY>            
+      --mode <acp|cli>           Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
       --preset <PRESET>          
+      --machine <MACHINE>        
+      --model <MODEL>            
+      --effort <EFFORT>          
       --cwd <CWD>                
       --reconnect                
       --on <MACHINE>             

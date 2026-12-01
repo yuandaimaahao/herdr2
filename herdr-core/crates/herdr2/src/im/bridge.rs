@@ -2,7 +2,7 @@
 //! dual-plane (ACP `a*` + PTY `t*`) session control, real-time Core event bridging,
 //! streaming delivery, interactive approval & `ask_user_question` handling, and turn diffs.
 
-use crate::api::{Call, ConfigParams, InterruptParams, RunParams};
+use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};
 use crate::im::formatting::{
     extract_send_file_directives, resolve_allowed_send_file, split_for_im, validate_safe_workspace_path,
@@ -11,9 +11,10 @@ use crate::im::platform::{
     ApprovalPrompt, AskPrompt, AskPromptOption, InboundAction, InboundActionKind, InboundMessage, PlatformGateway,
     SendOpts, SentCardHandle, StreamSession,
 };
+use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::{Attachment, Entry};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,8 +30,9 @@ const STREAM_THROTTLE: Duration = Duration::from_millis(650);
 pub trait BridgeHost: Send + Sync {
     fn account_config(&self, account_id: &str) -> Option<ImAccountConfig>;
     fn authorize_sender(&self, account_id: &str, sender_id: &str);
-    fn set_active_target(&self, account_id: &str, peer_id: &str, target: Option<String>);
+    fn set_active_target(&self, account_id: &str, peer_id: &str, target: Option<String>, pinned: bool);
     fn active_target(&self, account_id: &str, peer_id: &str) -> Option<String>;
+    fn is_peer_target_pinned(&self, account_id: &str, peer_id: &str) -> bool;
     fn last_peer_id(&self, account_id: &str) -> Option<String>;
     fn remember_peer(&self, account_id: &str, peer_id: &str);
     fn workspaces(&self) -> Vec<String>;
@@ -50,7 +52,6 @@ struct ActiveTurn {
     account_id: String,
     peer_id: String,
     target_addr: String,
-    agent_id: u32,
     #[allow(dead_code)]
     started_turn: u64,
     started_at: Instant,
@@ -67,7 +68,7 @@ struct PendingApprovalEntry {
     approval_id: u64,
     account_id: String,
     peer_id: String,
-    agent_id: u32,
+    target_addr: String,
     #[allow(dead_code)]
     request_id: String,
     prompt: ApprovalPrompt,
@@ -79,7 +80,7 @@ struct PendingAskEntry {
     ask_id: u64,
     account_id: String,
     peer_id: String,
-    agent_id: u32,
+    target_addr: String,
     #[allow(dead_code)]
     request_id: String,
     prompt: AskPrompt,
@@ -88,8 +89,8 @@ struct PendingAskEntry {
 }
 
 struct BridgeState {
-    /// Active IM-initiated turns keyed by `(account_id, agent_id)`.
-    turns: HashMap<(String, u32), ActiveTurn>,
+    /// Active IM-initiated turns keyed by `(account_id, target_addr)`.
+    turns: HashMap<(String, String), ActiveTurn>,
     /// Pending approval cards keyed by `approval_id`.
     approvals: HashMap<u64, PendingApprovalEntry>,
     /// Pending ask cards keyed by `ask_id`.
@@ -201,7 +202,17 @@ impl ConversationBridge {
         }
     }
 
-    /// Processes a single event emitted by `Core.events` (`Sink::Waiter`).
+    /// Routes an internal RPC call locally or across a connected remote machine.
+    async fn call_rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let call = Call { core: &self.core, conn: None, plain: None };
+        match crate::remote::route(&self.core, method, &params)? {
+            Some((to, routed_params)) => crate::remote::forward_to(&self.core, &to, method, routed_params).await,
+            None => crate::api::dispatch(&call, method, params).await,
+        }
+    }
+
+    /// Processes a single event emitted by `Core.events` (`Sink::Waiter`), covering both local
+    /// (`a1`) and mirrored remote (`machine/a1`) agents.
     pub async fn handle_core_event(self: &Arc<Self>, event: Value) {
         let Some(ev_type) = event.get("type").and_then(Value::as_str) else {
             return;
@@ -209,25 +220,25 @@ impl ConversationBridge {
         let Some(agent_addr) = event.get("agent").and_then(Value::as_str) else {
             return;
         };
-        let Some(agent_id) = crate::agents::parse_id(agent_addr) else {
+        if !matches!(parse_target_kind(agent_addr), Some((_, TargetKey::Agent(_)))) {
             return;
-        };
+        }
 
         match ev_type {
             "transcript" => {
-                self.on_agent_transcript(agent_id, &event["data"]).await;
+                self.on_agent_transcript(agent_addr, &event["data"]).await;
             }
             "status" => {
-                self.on_agent_status(agent_id).await;
+                self.on_agent_status(agent_addr).await;
             }
             "turn" => {
                 let state = event["data"]["state"].as_str().unwrap_or("");
                 if matches!(state, "idle" | "done" | "error") {
-                    self.finalize_turns_for_agent(agent_id, None).await;
+                    self.finalize_turns_for_agent(agent_addr, None).await;
                 }
             }
             "finished" | "lost" => {
-                self.finalize_turns_for_agent(agent_id, Some("ℹ️ 会话已退出。")).await;
+                self.finalize_turns_for_agent(agent_addr, Some("ℹ️ 会话已退出。")).await;
             }
             _ => {}
         }
@@ -236,7 +247,7 @@ impl ConversationBridge {
     /// Periodic maintenance tick (every ~5s): heartbeat progress digests & stale entry pruning.
     pub async fn tick(self: &Arc<Self>) {
         let now = Instant::now();
-        let mut heartbeats: Vec<(String, String, u32, String)> = Vec::new();
+        let mut heartbeats: Vec<(String, String, String)> = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.notified_requests.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(3600));
@@ -255,7 +266,6 @@ impl ConversationBridge {
                     heartbeats.push((
                         turn.account_id.clone(),
                         turn.peer_id.clone(),
-                        turn.agent_id,
                         format!("⏳ `[{}]` 仍在执行中（已耗时 {}s）— {}", turn.target_addr, elapsed, activity),
                     ));
                 }
@@ -277,7 +287,7 @@ impl ConversationBridge {
             }
             st.asks.retain(|_, entry| now.duration_since(entry.created_at) < Duration::from_secs(1800));
         }
-        for (account_id, peer_id, _agent_id, line) in heartbeats {
+        for (account_id, peer_id, line) in heartbeats {
             if let Some(gw) = self.host.gateway(&account_id) {
                 let _ = gw.send_text(&peer_id, &line, SendOpts::default()).await;
             }
@@ -414,7 +424,7 @@ impl ConversationBridge {
                 true
             }
             "new" => {
-                self.cmd_new(cfg, gw, msg, &rest_joined, reply_opts).await;
+                self.cmd_new(cfg, gw, msg, &rest_joined, reply_opts, true).await;
                 true
             }
             "workspaces" => {
@@ -431,7 +441,7 @@ impl ConversationBridge {
                 true
             }
             "end" => {
-                self.host.set_active_target(&cfg.id, &msg.peer_id, None);
+                self.host.set_active_target(&cfg.id, &msg.peer_id, None, false);
                 let _ = gw
                     .send_text(
                         &msg.peer_id,
@@ -497,7 +507,7 @@ impl ConversationBridge {
             return;
         };
 
-        self.host.set_active_target(&cfg.id, peer_id, Some(chosen.address.clone()));
+        self.host.set_active_target(&cfg.id, peer_id, Some(chosen.address.clone()), true);
         let kind_label = if chosen.is_pty { "PTY 终端" } else { "ACP 智能体" };
         let reply = format!(
             "✓ **已切换到 `{}`**（{kind_label} · {}）\n- **标题**：{}\n- **目录**：`{}`\n- **状态**：{}",
@@ -513,90 +523,277 @@ impl ConversationBridge {
         msg: &InboundMessage,
         raw_args: &str,
         opts: SendOpts,
+        allow_overrides: bool,
     ) {
-        let mut tokens: Vec<&str> = raw_args.split_whitespace().collect();
         let mut cwd: Option<String> = cfg.default_cwd.clone();
         let mut preset: Option<String> = cfg.default_preset.clone();
+        let mut is_cli = cfg.is_cli_mode();
+        let mut explicit_override = false;
+        let target_machine: Option<String> = cfg
+            .default_machine
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"))
+            .map(String::from);
 
-        // Parse trailing `@N` / `@path` and `#preset` flags
-        let mut kept: Vec<&str> = Vec::new();
-        for tok in tokens.drain(..) {
-            if let Some(sel) = tok.strip_prefix('@') {
-                if let Ok(idx) = sel.parse::<usize>() {
-                    let ws = self.all_workspaces();
-                    if let Some(dir) = idx.checked_sub(1).and_then(|i| ws.get(i)) {
-                        cwd = Some(dir.clone());
-                    } else {
-                        let _ = gw
-                            .send_text(&msg.peer_id, &format!("❌ 无效工作区编号 `@{sel}`，请发 `/workspaces` 查看。"), opts)
-                            .await;
-                        return;
-                    }
-                } else {
-                    match validate_safe_workspace_path(sel) {
-                        Ok(p) => cwd = Some(p.display().to_string()),
-                        Err(e) => {
-                            let _ = gw.send_text(&msg.peer_id, &format!("❌ 工作区路径无效：{e}"), opts).await;
+        // Parse trailing `@N` / `@path` and `#preset` / `#cli` / `#acp` flags when invoked via `/new`
+        let prompt = if allow_overrides {
+            let mut tokens: Vec<&str> = raw_args.split_whitespace().collect();
+            let mut kept: Vec<&str> = Vec::new();
+            for tok in tokens.drain(..) {
+                if let Some(sel) = tok.strip_prefix('@') {
+                    if let Ok(idx) = sel.parse::<usize>() {
+                        let ws = self.all_workspaces();
+                        if let Some(dir) = idx.checked_sub(1).and_then(|i| ws.get(i)) {
+                            cwd = Some(dir.clone());
+                        } else {
+                            let _ = gw
+                                .send_text(&msg.peer_id, &format!("❌ 无效工作区编号 `@{sel}`，请发 `/workspaces` 查看。"), opts)
+                                .await;
                             return;
                         }
+                    } else if target_machine.is_some() {
+                        let clean = sel.trim();
+                        if clean.is_empty() {
+                            let _ = gw.send_text(&msg.peer_id, "❌ 工作区路径不能为空", opts).await;
+                            return;
+                        }
+                        cwd = Some(clean.to_string());
+                    } else {
+                        match validate_safe_workspace_path(sel) {
+                            Ok(p) => cwd = Some(p.display().to_string()),
+                            Err(e) => {
+                                let _ = gw.send_text(&msg.peer_id, &format!("❌ 工作区路径无效：{e}"), opts).await;
+                                return;
+                            }
+                        }
                     }
+                } else if let Some(p) = tok.strip_prefix('#') {
+                    if p.eq_ignore_ascii_case("cli") {
+                        is_cli = true;
+                        explicit_override = true;
+                    } else if p.eq_ignore_ascii_case("acp") {
+                        is_cli = false;
+                        explicit_override = true;
+                    } else if !p.is_empty() {
+                        preset = Some(p.to_string());
+                        explicit_override = true;
+                    }
+                } else {
+                    kept.push(tok);
                 }
-            } else if let Some(p) = tok.strip_prefix('#') {
-                if !p.is_empty() {
-                    preset = Some(p.to_string());
-                }
-            } else {
-                kept.push(tok);
             }
-        }
-        let prompt = kept.join(" ").trim().to_string();
+            kept.join(" ").trim().to_string()
+        } else {
+            raw_args.trim().to_string()
+        };
 
         let preset_name = preset.unwrap_or_else(|| self.pick_default_preset());
-        let target_cwd = cwd.unwrap_or_else(|| {
-            self.all_workspaces()
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")).display().to_string())
-        });
+        let effective_effort = cfg
+            .default_effort
+            .as_deref()
+            .filter(|_| !cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort));
+        let target_cwd: Option<String> = if target_machine.is_some() {
+            cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        } else {
+            Some(cwd.unwrap_or_else(|| {
+                self.all_workspaces()
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")).display().to_string())
+            }))
+        };
+        let cwd_label = target_cwd.as_deref().unwrap_or("默认主目录");
+        let machine_suffix = target_machine
+            .as_deref()
+            .map(|m| format!(" · 主机 `{m}`"))
+            .unwrap_or_default();
+
+        if is_cli {
+            let spawn_argv = resolve_im_cli_argv(
+                &self.core,
+                &preset_name,
+                cfg.default_model.as_deref(),
+                effective_effort,
+                target_machine.is_some(),
+            );
+            let _ = gw
+                .send_text(
+                    &msg.peer_id,
+                    &format!("🚀 正在启动 CLI 终端会话（`{preset_name}` @ `{cwd_label}`{machine_suffix}）…"),
+                    opts.clone(),
+                )
+                .await;
+
+            let mut term_payload = json!({
+                "argv": spawn_argv,
+                "keep": true,
+                "no_parent": true,
+            });
+            if let Some(dir) = &target_cwd {
+                term_payload["cwd"] = json!(dir);
+            }
+            if let Some(machine) = &target_machine {
+                term_payload["on"] = json!(machine);
+            }
+            match self.call_rpc("terminal.run", term_payload).await {
+                Ok(res) => {
+                    let addr = res["address"]
+                        .as_str()
+                        .or_else(|| res["terminal"]["address"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let actual_cwd = res["cwd"]
+                        .as_str()
+                        .or_else(|| res["terminal"]["cwd"].as_str())
+                        .unwrap_or(cwd_label);
+                    self.host.set_active_target(&cfg.id, &msg.peer_id, Some(addr.clone()), explicit_override);
+                    if !prompt.is_empty() && !addr.is_empty() {
+                        let bridge = Arc::clone(self);
+                        let cfg_clone = cfg.clone();
+                        let gw_clone = Arc::clone(gw);
+                        let peer = msg.peer_id.clone();
+                        let prompt_clone = prompt.clone();
+                        let argv_clone = spawn_argv.clone();
+                        tokio::spawn(async move {
+                            let _ = gw_clone.send_typing(&peer, true).await;
+                            match parse_target_kind(&addr) {
+                                Some((None, TargetKey::Terminal(tid))) => {
+                                    let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv_clone);
+                                    let use_quiet = !matches!(
+                                        cli_kind,
+                                        crate::pty_adapters::PtyCliKind::Claude
+                                            | crate::pty_adapters::PtyCliKind::Codex
+                                            | crate::pty_adapters::PtyCliKind::Agy
+                                    );
+                                    let before_lines = {
+                                        let st = bridge.core.lock();
+                                        bridge.core.screen_text(&st, tid).unwrap_or_default()
+                                    };
+                                    let fm = bridge.core.pty_first_message(tid, use_quiet, &prompt_clone, None).await;
+                                    if !fm.sent {
+                                        let _ = gw_clone.send_typing(&peer, false).await;
+                                        let reason = fm.reason.unwrap_or_else(|| "CLI 未就绪".into());
+                                        let _ = gw_clone
+                                            .send_text(&peer, &format!("❌ 向 CLI 会话 `{addr}` 投递首条指令失败：{reason}"), SendOpts::default())
+                                            .await;
+                                        return;
+                                    }
+                                    bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, before_lines).await;
+                                }
+                                Some((Some(_), TargetKey::Terminal(_))) => {
+                                    // Wait briefly for remote CLI prompt readiness before submitting first message
+                                    let _ = bridge
+                                        .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 12.0 }))
+                                        .await;
+                                    match bridge
+                                        .call_rpc("terminal.send", json!({ "terminal": addr, "text": prompt_clone }))
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = gw_clone.send_typing(&peer, false).await;
+                                            let _ = gw_clone
+                                                .send_text(&peer, &format!("❌ 向远程 CLI `{addr}` 发送失败：{}", e.message), SendOpts::default())
+                                                .await;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    let _ = gw_clone.send_typing(&peer, false).await;
+                                }
+                            }
+                        });
+                    } else {
+                        let mut info_lines = vec![
+                            format!("✓ **已创建并切换到 CLI 会话 `{addr}`**"),
+                            "- **接入方式**：`CLI (PTY)`".to_string(),
+                            format!("- **Agent**：`{preset_name}`"),
+                        ];
+                        if let Some(machine) = &target_machine {
+                            info_lines.push(format!("- **主机**：`{machine}`"));
+                        }
+                        if let Some(m) = &cfg.default_model {
+                            info_lines.push(format!("- **模型**：`{m}`"));
+                        }
+                        if let Some(e) = effective_effort {
+                            info_lines.push(format!("- **思考强度**：`{e}`"));
+                        }
+                        info_lines.push(format!("- **工作区**：`{actual_cwd}`"));
+                        info_lines.push(String::new());
+                        info_lines.push("> 直接发送消息即可在终端中继续对话。".into());
+                        let _ = gw.send_text(&msg.peer_id, &info_lines.join("\n"), opts).await;
+                    }
+                }
+                Err(err) => {
+                    let _ = gw
+                        .send_text(
+                            &msg.peer_id,
+                            &format!("❌ 创建 CLI 会话失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> 提示：{}", err.hint) }),
+                            opts,
+                        )
+                        .await;
+                }
+            }
+            return;
+        }
 
         let _ = gw
             .send_text(
                 &msg.peer_id,
-                &format!("🚀 正在启动 ACP 会话（`{preset_name}` @ `{target_cwd}`）…"),
+                &format!("🚀 正在启动 ACP 会话（`{preset_name}` @ `{cwd_label}`{machine_suffix}）…"),
                 opts.clone(),
             )
             .await;
 
-        let run_params = RunParams {
-            agent: Some(preset_name.clone()),
-            prompt: (!prompt.is_empty()).then_some(prompt.clone()),
-            model: cfg.default_model.clone(),
-            effort: cfg.default_effort.clone(),
-            cwd: Some(target_cwd.clone()),
-            keep: true,
-            no_parent: true,
-            ..Default::default()
-        };
-        let call = Call { core: &self.core, conn: None, plain: None };
-        match crate::api::run::agent_run(&call, run_params).await {
+        let mut run_payload = json!({
+            "agent": preset_name,
+            "keep": true,
+            "no_parent": true,
+        });
+        if !prompt.is_empty() {
+            run_payload["prompt"] = json!(prompt);
+        }
+        if let Some(m) = &cfg.default_model {
+            run_payload["model"] = json!(m);
+        }
+        if let Some(e) = effective_effort {
+            run_payload["effort"] = json!(e);
+        }
+        if let Some(dir) = &target_cwd {
+            run_payload["cwd"] = json!(dir);
+        }
+        if let Some(machine) = &target_machine {
+            run_payload["on"] = json!(machine);
+        }
+        match self.call_rpc("agent.run", run_payload).await {
             Ok(res) => {
-                let addr = res.agent.0.address.clone();
-                self.host.set_active_target(&cfg.id, &msg.peer_id, Some(addr.clone()));
-                if !prompt.is_empty()
-                    && let Some(aid) = crate::agents::parse_id(&addr)
-                {
-                    let turn = res.agent.0.turn;
-                    self.register_active_turn(cfg, gw, &msg.peer_id, &addr, aid, turn).await;
+                let addr = res["address"].as_str().unwrap_or("").to_string();
+                let turn = res["turn"].as_u64().unwrap_or(0);
+                let actual_cwd = res["cwd"].as_str().unwrap_or(cwd_label);
+                self.host.set_active_target(&cfg.id, &msg.peer_id, Some(addr.clone()), explicit_override);
+                if !prompt.is_empty() && !addr.is_empty() {
+                    self.register_active_turn(cfg, gw, &msg.peer_id, &addr, turn).await;
                 } else {
-                    let _ = gw
-                        .send_text(
-                            &msg.peer_id,
-                            &format!(
-                                "✓ **已创建并切换到会话 `{addr}`**\n- **Preset**：`{preset_name}`\n- **工作区**：`{target_cwd}`\n\n> 直接发送消息即可开始对话。"
-                            ),
-                            opts,
-                        )
-                        .await;
+                    let mut info_lines = vec![
+                        format!("✓ **已创建并切换到会话 `{addr}`**"),
+                        format!("- **Agent**：`{preset_name}`"),
+                    ];
+                    if let Some(machine) = &target_machine {
+                        info_lines.push(format!("- **主机**：`{machine}`"));
+                    }
+                    if let Some(m) = &cfg.default_model {
+                        info_lines.push(format!("- **模型**：`{m}`"));
+                    }
+                    if let Some(e) = effective_effort {
+                        info_lines.push(format!("- **思考强度**：`{e}`"));
+                    }
+                    info_lines.push(format!("- **工作区**：`{actual_cwd}`"));
+                    info_lines.push(String::new());
+                    info_lines.push("> 直接发送消息即可开始对话。".into());
+                    let _ = gw.send_text(&msg.peer_id, &info_lines.join("\n"), opts).await;
                 }
             }
             Err(err) => {
@@ -653,14 +850,25 @@ impl ConversationBridge {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话。", opts).await;
             return;
         };
-        if let Some(aid) = crate::agents::parse_id(&target) {
-            self.finalize_turns_for_agent(aid, None).await;
+        if matches!(parse_target_kind(&target), Some((_, TargetKey::Terminal(_)))) {
+            match self.call_rpc("terminal.interrupt", json!({ "terminal": target })).await {
+                Ok(_) => {
+                    let _ = gw.send_text(peer_id, &format!("⏹ **已向终端 `{target}` 发送中断信号**"), opts).await;
+                }
+                Err(err) => {
+                    let _ = gw.send_text(peer_id, &format!("❌ 停止 `{target}` 失败：{}", err.message), opts).await;
+                }
+            }
+            return;
         }
-        let call = Call { core: &self.core, conn: None, plain: None };
-        match crate::api::agent_interrupt(&call, InterruptParams { agent: target.clone(), timeout: Some(8.0) }).await {
+        if matches!(parse_target_kind(&target), Some((_, TargetKey::Agent(_)))) {
+            self.finalize_turns_for_agent(&target, None).await;
+        }
+        match self.call_rpc("agent.interrupt", json!({ "agent": target, "timeout": 8.0 })).await {
             Ok(res) => {
+                let outcome = res["outcome"].as_str().unwrap_or("interrupted");
                 let _ = gw
-                    .send_text(peer_id, &format!("⏹ **已请求停止 `{target}`**（{}）", res.outcome), opts)
+                    .send_text(peer_id, &format!("⏹ **已请求停止 `{target}`**（{outcome}）"), opts)
                     .await;
             }
             Err(err) => {
@@ -747,18 +955,17 @@ impl ConversationBridge {
         };
 
         self.host.update_account_defaults(&cfg.id, None, Some(Some(chosen.clone())));
-        if let Some(addr) = active.filter(|a| crate::agents::parse_id(a).is_some()) {
-            let call = Call { core: &self.core, conn: None, plain: None };
-            let res = crate::api::agent_config(
-                &call,
-                ConfigParams {
-                    agent: addr.clone(),
-                    config_id: "model".into(),
-                    value: Some(chosen.clone()),
-                    bool_value: None,
-                },
-            )
-            .await;
+        if let Some(addr) = active.filter(|a| matches!(parse_target_kind(a), Some((_, TargetKey::Agent(_))))) {
+            let res = self
+                .call_rpc(
+                    "agent.config",
+                    json!({
+                        "agent": addr,
+                        "config_id": "model",
+                        "value": chosen,
+                    }),
+                )
+                .await;
             match res {
                 Ok(_) => {
                     let _ = gw
@@ -802,11 +1009,13 @@ impl ConversationBridge {
         }
         if arg.eq_ignore_ascii_case("reset") {
             self.host.update_account_defaults(&cfg.id, Some(None), None);
-            let _ = gw.send_text(peer_id, "✓ 已重置默认 ACP 预设为自动检测。", opts).await;
+            let _ = gw.send_text(peer_id, "✓ 已重置默认 Agent 预设为自动检测（已解绑旧会话）。", opts).await;
             return;
         }
         self.host.update_account_defaults(&cfg.id, Some(Some(arg.to_string())), None);
-        let _ = gw.send_text(peer_id, &format!("✓ 已将 `/new` 默认 ACP 预设设置为 `{arg}`。"), opts).await;
+        let _ = gw
+            .send_text(peer_id, &format!("✓ 已切换默认 Agent 预设为 `{arg}`（已解绑旧会话，下条消息将自动切换至 `{arg}`）。"), opts)
+            .await;
     }
 
     async fn cmd_diff(&self, cfg: &ImAccountConfig, gw: &Arc<dyn PlatformGateway>, peer_id: &str, opts: SendOpts) {
@@ -844,8 +1053,8 @@ impl ConversationBridge {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话。", opts).await;
             return;
         };
-        match TargetKey::parse(&target) {
-            Some(TargetKey::Agent(aid)) => match self.core.read_transcript(aid, Some(lines), true) {
+        match parse_target_kind(&target) {
+            Some((None, TargetKey::Agent(aid))) => match self.core.read_transcript(aid, Some(lines), true) {
                 Ok((text, _, _)) if !text.trim().is_empty() => {
                     let _ = self.send_chunked(cfg, gw, peer_id, &text, opts).await;
                 }
@@ -856,7 +1065,22 @@ impl ConversationBridge {
                     let _ = gw.send_text(peer_id, &format!("❌ 读取 `{target}` 失败：{}", e.message), opts).await;
                 }
             },
-            Some(TargetKey::Terminal(tid)) => {
+            Some((Some(_), TargetKey::Agent(_))) => {
+                match self.call_rpc("agent.read", json!({ "agent": target, "lines": lines })).await {
+                    Ok(v) => {
+                        let text = v["text"].as_str().unwrap_or("");
+                        if text.trim().is_empty() {
+                            let _ = gw.send_text(peer_id, &format!("ℹ️ `{target}` 暂无回复内容。"), opts).await;
+                        } else {
+                            let _ = self.send_chunked(cfg, gw, peer_id, text, opts).await;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = gw.send_text(peer_id, &format!("❌ 读取 `{target}` 失败：{}", e.message), opts).await;
+                    }
+                }
+            }
+            Some((None, TargetKey::Terminal(tid))) => {
                 let text = {
                     let st = self.core.lock();
                     self.core.screen_text(&st, tid).unwrap_or_default()
@@ -868,6 +1092,22 @@ impl ConversationBridge {
                     format!("## 🖥️ `{target}` 终端输出\n```text\n{}\n```", tail.join("\n"))
                 };
                 let _ = self.send_chunked(cfg, gw, peer_id, &out, opts).await;
+            }
+            Some((Some(_), TargetKey::Terminal(_))) => {
+                match self.call_rpc("terminal.read", json!({ "terminal": target, "lines": lines })).await {
+                    Ok(v) => {
+                        let text = v["text"].as_str().unwrap_or("").trim_end();
+                        let out = if text.is_empty() {
+                            format!("ℹ️ 终端 `{target}` 屏幕暂无内容。")
+                        } else {
+                            format!("## 🖥️ `{target}` 终端输出\n```text\n{text}\n```")
+                        };
+                        let _ = self.send_chunked(cfg, gw, peer_id, &out, opts).await;
+                    }
+                    Err(e) => {
+                        let _ = gw.send_text(peer_id, &format!("❌ 读取终端 `{target}` 失败：{}", e.message), opts).await;
+                    }
+                }
             }
             None => {
                 let _ = gw.send_text(peer_id, &format!("❌ 无效目标 `{target}`。"), opts).await;
@@ -886,28 +1126,45 @@ impl ConversationBridge {
 
         // Resolve or auto-select active target
         let mut target = self.host.active_target(&cfg.id, &msg.peer_id);
-        if let Some(addr) = &target
-            && !self.is_target_live(addr)
-        {
-            target = None;
-            self.host.set_active_target(&cfg.id, &msg.peer_id, None);
+        if let Some(addr) = &target {
+            let stale_mismatch = !self.host.is_peer_target_pinned(&cfg.id, &msg.peer_id)
+                && !self.target_matches_defaults(cfg, addr);
+            if !self.is_target_live(addr) || stale_mismatch {
+                target = None;
+                self.host.set_active_target(&cfg.id, &msg.peer_id, None, false);
+            }
         }
         if target.is_none() {
-            // Auto-attach if there is a live ACP agent, otherwise prompt or auto-spawn!
+            // Auto-attach if there is a live session matching configured mode (ACP/CLI), machine, and preset;
+            // otherwise auto-spawn a fresh ACP or CLI session with the configured defaults.
             let sessions = self.collect_sessions();
-            if let Some(first_acp) = sessions.iter().find(|s| !s.is_pty) {
-                target = Some(first_acp.address.clone());
-                self.host.set_active_target(&cfg.id, &msg.peer_id, target.clone());
+            let want_pty = cfg.is_cli_mode();
+            let preferred_machine = cfg
+                .default_machine
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
+            let desired_preset = cfg
+                .default_preset
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty());
+            if let Some(first_match) = sessions.iter().find(|s| {
+                s.is_pty == want_pty
+                    && address_matches_machine(&s.address, preferred_machine)
+                    && session_matches_preset(&s.preset_or_prog, desired_preset)
+            }) {
+                target = Some(first_match.address.clone());
+                self.host.set_active_target(&cfg.id, &msg.peer_id, target.clone(), false);
             } else {
-                // Auto-spawn a fresh ACP session with this prompt (seamless like dsh-bridge!)
-                self.cmd_new(cfg, gw, msg, text, reply_opts).await;
+                self.cmd_new(cfg, gw, msg, text, reply_opts, false).await;
                 return;
             }
         }
         let target_addr = target.unwrap();
 
-        match TargetKey::parse(&target_addr) {
-            Some(TargetKey::Agent(aid)) => {
+        match parse_target_kind(&target_addr) {
+            Some((None, TargetKey::Agent(aid))) => {
                 // Stage inbound IM attachments as Herdr2 multimodal attachments
                 let mut attachments: Vec<Attachment> = Vec::new();
                 for att in &msg.attachments {
@@ -938,7 +1195,7 @@ impl ConversationBridge {
                     .await
                 {
                     Ok(sent) => {
-                        self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, aid, prev_turn.max(sent.turn))
+                        self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, prev_turn.max(sent.turn))
                             .await;
                     }
                     Err(err) => {
@@ -952,7 +1209,41 @@ impl ConversationBridge {
                     }
                 }
             }
-            Some(TargetKey::Terminal(tid)) => {
+            Some((Some(_), TargetKey::Agent(_))) => {
+                let prompt_text = if text.is_empty() && !msg.attachments.is_empty() {
+                    "请查看随消息发送的附件。".to_string()
+                } else {
+                    text.to_string()
+                };
+                let from_tag = format!("im:{}", cfg.id);
+                match self
+                    .call_rpc(
+                        "agent.send",
+                        json!({
+                            "agent": target_addr,
+                            "text": prompt_text,
+                            "steer": cfg.steer_mode,
+                            "from": from_tag,
+                        }),
+                    )
+                    .await
+                {
+                    Ok(sent) => {
+                        let turn = sent["turn"].as_u64().unwrap_or(0);
+                        self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, turn).await;
+                    }
+                    Err(err) => {
+                        let _ = gw
+                            .send_text(
+                                &msg.peer_id,
+                                &format!("❌ 发送给 `{target_addr}` 失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> {}", err.hint) }),
+                                reply_opts,
+                            )
+                            .await;
+                    }
+                }
+            }
+            Some((None, TargetKey::Terminal(tid))) => {
                 let before_lines = {
                     let st = self.core.lock();
                     self.core.screen_text(&st, tid).unwrap_or_default()
@@ -967,6 +1258,26 @@ impl ConversationBridge {
                         let addr = target_addr.clone();
                         tokio::spawn(async move {
                             bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, before_lines).await;
+                        });
+                    }
+                    Err(err) => {
+                        let _ = gw
+                            .send_text(&msg.peer_id, &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message), reply_opts)
+                            .await;
+                    }
+                }
+            }
+            Some((Some(_), TargetKey::Terminal(_))) => {
+                match self.call_rpc("terminal.send", json!({ "terminal": target_addr, "text": text })).await {
+                    Ok(_) => {
+                        let _ = gw.send_typing(&msg.peer_id, true).await;
+                        let bridge = Arc::clone(self);
+                        let cfg_clone = cfg.clone();
+                        let gw_clone = Arc::clone(gw);
+                        let peer = msg.peer_id.clone();
+                        let addr = target_addr.clone();
+                        tokio::spawn(async move {
+                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr).await;
                         });
                     }
                     Err(err) => {
@@ -1032,13 +1343,38 @@ impl ConversationBridge {
         let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
     }
 
+    async fn watch_remote_pty_reply(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+    ) {
+        let _ = self
+            .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 90.0 }))
+            .await;
+        let _ = gw.send_typing(peer_id, false).await;
+        let text = self
+            .call_rpc("terminal.read", json!({ "terminal": addr, "lines": 45 }))
+            .await
+            .ok()
+            .and_then(|v| v["text"].as_str().map(String::from))
+            .unwrap_or_default();
+        let trimmed = text.trim_end();
+        let body = if trimmed.is_empty() {
+            format!("✓ 已投递给远程终端 `{addr}`（暂无新增输出）。")
+        } else {
+            format!("🖥️ **`{addr}` 终端响应**\n```text\n{trimmed}\n```")
+        };
+        let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+    }
+
     async fn register_active_turn(
         &self,
         cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
         target_addr: &str,
-        agent_id: u32,
         started_turn: u64,
     ) {
         let _ = gw.send_typing(peer_id, true).await;
@@ -1047,7 +1383,6 @@ impl ConversationBridge {
             account_id: cfg.id.clone(),
             peer_id: peer_id.to_string(),
             target_addr: target_addr.to_string(),
-            agent_id,
             started_turn,
             started_at: now,
             last_stream_at: now.checked_sub(STREAM_THROTTLE).unwrap_or(now),
@@ -1059,10 +1394,10 @@ impl ConversationBridge {
             finalized: false,
         };
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.turns.insert((cfg.id.clone(), agent_id), turn);
+        st.turns.insert((cfg.id.clone(), target_addr.to_string()), turn);
     }
 
-    async fn on_agent_transcript(&self, agent_id: u32, data: &Value) {
+    async fn on_agent_transcript(&self, agent_addr: &str, data: &Value) {
         let kind = data["kind"].as_str().unwrap_or("");
         let (delta_text, activity_line) = match kind {
             "assistant" => (data["text"].as_str().map(String::from), None),
@@ -1095,7 +1430,7 @@ impl ConversationBridge {
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
-            for turn in st.turns.values_mut().filter(|t| t.agent_id == agent_id && !t.finalized) {
+            for turn in st.turns.values_mut().filter(|t| t.target_addr == agent_addr && !t.finalized) {
                 if let Some(d) = &delta_text {
                     turn.accumulated_text.push_str(d);
                 }
@@ -1147,7 +1482,7 @@ impl ConversationBridge {
                     Ok(Some(boxed)) => {
                         let arc = Arc::new(tokio::sync::Mutex::new(boxed));
                         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                        if let Some(turn) = st.turns.get_mut(&(job.account_id.clone(), agent_id)) {
+                        if let Some(turn) = st.turns.get_mut(&(job.account_id.clone(), agent_addr.to_string())) {
                             turn.stream = Some(Arc::clone(&arc));
                         }
                         Some(arc)
@@ -1164,16 +1499,9 @@ impl ConversationBridge {
         }
     }
 
-    async fn on_agent_status(&self, agent_id: u32) {
-        let (addr, label, pending_perm, pending_q) = {
-            let st = self.core.lock();
-            let Some(a) = st.reg.agents.get(&agent_id) else { return };
-            let label = format!(
-                "{} · {}",
-                Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd),
-                a.address
-            );
-            (a.address.clone(), label, a.pending_permission.clone(), a.pending_question.clone())
+    async fn on_agent_status(&self, agent_addr: &str) {
+        let Some((addr, label, pending_perm, pending_q)) = self.lookup_agent_pending(agent_addr) else {
+            return;
         };
 
         if pending_perm.is_none() && pending_q.is_none() {
@@ -1185,7 +1513,7 @@ impl ConversationBridge {
         let mut recipients: Vec<(String, String)> = Vec::new();
         {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            for turn in st.turns.values().filter(|t| t.agent_id == agent_id && !t.finalized) {
+            for turn in st.turns.values().filter(|t| t.target_addr == agent_addr && !t.finalized) {
                 recipients.push((turn.account_id.clone(), turn.peer_id.clone()));
             }
         }
@@ -1230,7 +1558,7 @@ impl ConversationBridge {
                             approval_id,
                             account_id: account_id.clone(),
                             peer_id: peer_id.clone(),
-                            agent_id,
+                            target_addr: addr.clone(),
                             request_id: perm.request_id.clone(),
                             prompt,
                             card,
@@ -1281,7 +1609,7 @@ impl ConversationBridge {
                             ask_id,
                             account_id: account_id.clone(),
                             peer_id: peer_id.clone(),
-                            agent_id,
+                            target_addr: addr.clone(),
                             request_id: q.request_id.clone(),
                             prompt,
                             card,
@@ -1293,13 +1621,13 @@ impl ConversationBridge {
         }
     }
 
-    async fn finalize_turns_for_agent(&self, agent_id: u32, extra_notice: Option<&str>) {
+    async fn finalize_turns_for_agent(&self, agent_addr: &str, extra_notice: Option<&str>) {
         let finished: Vec<ActiveTurn> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let keys: Vec<(String, u32)> = st
+            let keys: Vec<(String, String)> = st
                 .turns
                 .keys()
-                .filter(|(_, aid)| *aid == agent_id)
+                .filter(|(_, addr)| addr == agent_addr)
                 .cloned()
                 .collect();
             keys.into_iter().filter_map(|k| st.turns.remove(&k)).collect()
@@ -1310,8 +1638,25 @@ impl ConversationBridge {
         }
 
         // Fallback to transcript last assistant reply if incremental text was empty
-        let fallback_reply = self.read_last_assistant_reply(agent_id);
-        let agent_cwd = self.core.lock().reg.agents.get(&agent_id).map(|a| a.cwd.clone());
+        let local_aid = match parse_target_kind(agent_addr) {
+            Some((None, TargetKey::Agent(aid))) => Some(aid),
+            _ => None,
+        };
+        let fallback_reply = if let Some(aid) = local_aid {
+            self.read_last_assistant_reply(aid)
+        } else {
+            self.call_rpc("agent.read", json!({ "agent": agent_addr, "last": true }))
+                .await
+                .ok()
+                .and_then(|v| v["text"].as_str().map(String::from))
+                .filter(|s| !s.trim().is_empty())
+        };
+        let agent_cwd = if let Some(aid) = local_aid {
+            self.core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone())
+        } else {
+            self.lookup_mirror_agent(agent_addr)
+                .and_then(|v| v["cwd"].as_str().map(String::from))
+        };
 
         for turn in finished {
             let Some(cfg) = self.host.account_config(&turn.account_id) else { continue };
@@ -1331,10 +1676,11 @@ impl ConversationBridge {
                 body.push_str(note);
             }
 
-            // Append optional git changes digest
+            // Append optional git changes digest (local agents only)
             if cfg.changes_digest
+                && let Some(aid) = local_aid
                 && let Some(cwd) = &agent_cwd
-                && let Some(digest) = self.turn_changes_summary(agent_id, cwd).await
+                && let Some(digest) = self.turn_changes_summary(aid, cwd).await
             {
                 if !body.is_empty() {
                     body.push_str("\n\n");
@@ -1389,7 +1735,8 @@ impl ConversationBridge {
             return false;
         };
 
-        match self.core.resolve_permission(entry.agent_id, approve, None) {
+        let method = if approve { "agent.approve" } else { "agent.deny" };
+        match self.call_rpc(method, json!({ "agent": entry.target_addr })).await {
             Ok(_) => {
                 if let Some(card) = &entry.card {
                     gw.resolve_approval_card(&entry.peer_id, card, &entry.prompt, approve, actor).await;
@@ -1476,7 +1823,10 @@ impl ConversationBridge {
         answer_text: &str,
         actor: &str,
     ) -> bool {
-        match self.core.resolve_question(entry.agent_id, None, Some(answer_text), false) {
+        match self
+            .call_rpc("agent.answer", json!({ "agent": entry.target_addr, "answer": answer_text }))
+            .await
+        {
             Ok(_) => {
                 if let Some(card) = &entry.card {
                     gw.resolve_ask_card(&entry.peer_id, card, &entry.prompt, answer_text).await;
@@ -1570,6 +1920,76 @@ impl ConversationBridge {
                 preset_or_prog: prog,
             });
         }
+        // Include mirrored remote ACP agents & terminals so `/sessions`, `/use`, and `default_machine` work seamlessly.
+        for mirror in st.mirrors.values() {
+            for rec in mirror.values() {
+                if rec["state"].as_str() != Some("live") {
+                    continue;
+                }
+                let Some(address) = rec["address"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let label = rec["semantic_title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["name"].as_str())
+                    .or_else(|| rec["title"].as_str().filter(|s| !s.trim().is_empty()))
+                    .unwrap_or(address)
+                    .to_string();
+                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let preset = rec["agent"]
+                    .as_str()
+                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
+                    .unwrap_or("acp")
+                    .to_string();
+                let cwd = rec["cwd"].as_str().unwrap_or("").to_string();
+                out.push(SessionEntry {
+                    address: address.to_string(),
+                    is_pty: false,
+                    cwd,
+                    label,
+                    status,
+                    preset_or_prog: preset,
+                });
+            }
+        }
+        for mirror in st.terminal_mirrors.values() {
+            for rec in mirror.values() {
+                if rec["state"].as_str() != Some("live") {
+                    continue;
+                }
+                let Some(address) = rec["address"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let label = rec["name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
+                    .unwrap_or(address)
+                    .to_string();
+                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let prog = rec["argv"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("shell")
+                    .to_string();
+                let cwd = rec["reported_cwd"]
+                    .as_str()
+                    .or_else(|| rec["last_cwd"].as_str())
+                    .or_else(|| rec["cwd"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push(SessionEntry {
+                    address: address.to_string(),
+                    is_pty: true,
+                    cwd,
+                    label,
+                    status,
+                    preset_or_prog: prog,
+                });
+            }
+        }
         out
     }
 
@@ -1653,11 +2073,26 @@ impl ConversationBridge {
             format!("- **主机**：`{}`（运行时长 {}m {}s）", self.core.info.name, uptime_s / 60, uptime_s % 60),
             format!("- **在线会话**：{live_agents} 个 ACP 智能体 · {live_terms} 个 PTY 终端"),
             format!("- **IM 机器人**：{}（`{}`）", cfg.name, cfg.platform.as_str()),
+            format!(
+                "- **默认执行**：模式 `{}` · 主机 `{}` · Agent `{}` · 模型 `{}` · 思考强度 `{}`",
+                if cfg.is_cli_mode() { "CLI (PTY)" } else { "ACP" },
+                cfg.default_machine.as_deref().unwrap_or("本机"),
+                cfg.default_preset.as_deref().unwrap_or("自动"),
+                cfg.default_model.as_deref().unwrap_or("默认"),
+                if cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort) {
+                    "随模型"
+                } else {
+                    cfg.default_effort.as_deref().unwrap_or("默认")
+                },
+            ),
         ];
+        if let Some(cwd) = &cfg.default_cwd {
+            lines.push(format!("- **默认工作区**：`{cwd}`"));
+        }
         if let Some(target) = self.host.active_target(&cfg.id, peer_id) {
             let st = self.core.lock();
-            match TargetKey::parse(&target) {
-                Some(TargetKey::Agent(aid)) => {
+            match parse_target_kind(&target) {
+                Some((None, TargetKey::Agent(aid))) => {
                     if let Some(a) = st.reg.agents.get(&aid) {
                         lines.push(String::new());
                         lines.push(format!("### 🤖 当前绑定：`{target}`"));
@@ -1671,12 +2106,44 @@ impl ConversationBridge {
                         lines.push(format!("- **工作区**：`{}`", a.cwd));
                     }
                 }
-                Some(TargetKey::Terminal(tid)) => {
+                Some((Some(_), TargetKey::Agent(_))) => {
+                    drop(st);
+                    if let Some(rec) = self.lookup_mirror_agent(&target) {
+                        lines.push(String::new());
+                        lines.push(format!("### 🤖 当前绑定：`{target}`"));
+                        lines.push(format!(
+                            "- **状态**：`{}` · 第 {} 轮",
+                            rec["status"]["state"].as_str().unwrap_or("idle"),
+                            rec["turn"].as_u64().unwrap_or(0)
+                        ));
+                        if let Some(p) = rec["agent"].as_str() {
+                            lines.push(format!("- **Preset**：`{p}`"));
+                        }
+                        if let Some(m) = rec["model"].as_str() {
+                            lines.push(format!("- **模型**：`{m}`"));
+                        }
+                        if let Some(cwd) = rec["cwd"].as_str() {
+                            lines.push(format!("- **工作区**：`{cwd}`"));
+                        }
+                    }
+                }
+                Some((None, TargetKey::Terminal(tid))) => {
                     if let Some(t) = st.pty_reg.terminals.get(&tid) {
                         lines.push(String::new());
                         lines.push(format!("### 🖥️ 当前绑定：`{target}`"));
                         lines.push(format!("- **状态**：`{}`", t.status.as_ref().map_or("idle", |s| s.state.as_str())));
                         lines.push(format!("- **工作区**：`{}`", t.cwd));
+                    }
+                }
+                Some((Some(_), TargetKey::Terminal(_))) => {
+                    drop(st);
+                    if let Some(rec) = self.lookup_mirror_terminal(&target) {
+                        lines.push(String::new());
+                        lines.push(format!("### 🖥️ 当前绑定：`{target}`"));
+                        lines.push(format!("- **状态**：`{}`", rec["status"]["state"].as_str().unwrap_or("idle")));
+                        if let Some(cwd) = rec["cwd"].as_str() {
+                            lines.push(format!("- **工作区**：`{cwd}`"));
+                        }
                     }
                 }
                 None => {}
@@ -1687,25 +2154,166 @@ impl ConversationBridge {
         lines.join("\n")
     }
 
-    fn is_target_live(&self, addr: &str) -> bool {
+    fn lookup_mirror_agent(&self, addr: &str) -> Option<Value> {
         let st = self.core.lock();
-        match TargetKey::parse(addr) {
-            Some(TargetKey::Agent(aid)) => st.reg.agents.get(&aid).is_some_and(|a| a.is_live()),
-            Some(TargetKey::Terminal(tid)) => st.pty_reg.terminals.get(&tid).is_some_and(|t| t.is_live()),
+        for mirror in st.mirrors.values() {
+            if let Some(v) = mirror.get(addr) {
+                return Some(v.clone());
+            }
+            if let Some(v) = mirror.values().find(|v| v["address"].as_str() == Some(addr)) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+
+    fn lookup_mirror_terminal(&self, addr: &str) -> Option<Value> {
+        let st = self.core.lock();
+        for mirror in st.terminal_mirrors.values() {
+            if let Some(v) = mirror.get(addr) {
+                return Some(v.clone());
+            }
+            if let Some(v) = mirror.values().find(|v| v["address"].as_str() == Some(addr)) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+
+    fn lookup_agent_pending(
+        &self,
+        agent_addr: &str,
+    ) -> Option<(
+        String,
+        String,
+        Option<crate::permissions::PublicPermission>,
+        Option<crate::permissions::PublicQuestion>,
+    )> {
+        if let Some((None, TargetKey::Agent(aid))) = parse_target_kind(agent_addr) {
+            let st = self.core.lock();
+            let a = st.reg.agents.get(&aid)?;
+            let label = format!(
+                "{} · {}",
+                Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd),
+                a.address
+            );
+            return Some((a.address.clone(), label, a.pending_permission.clone(), a.pending_question.clone()));
+        }
+        let rec = self.lookup_mirror_agent(agent_addr)?;
+        let addr = rec["address"].as_str().unwrap_or(agent_addr).to_string();
+        let cwd = rec["cwd"].as_str().unwrap_or("");
+        let label = format!(
+            "{} · {}",
+            Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or(cwd),
+            addr
+        );
+        let perm: Option<crate::permissions::PublicPermission> = rec
+            .get("pending_permission")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let q: Option<crate::permissions::PublicQuestion> = rec
+            .get("pending_question")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        Some((addr, label, perm, q))
+    }
+
+    fn is_target_live(&self, addr: &str) -> bool {
+        match parse_target_kind(addr) {
+            Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).is_some_and(|a| a.is_live()),
+            Some((None, TargetKey::Terminal(tid))) => self.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| t.is_live()),
+            Some((Some(_), TargetKey::Agent(_))) => {
+                self.lookup_mirror_agent(addr).is_some_and(|v| v["state"].as_str() == Some("live"))
+            }
+            Some((Some(_), TargetKey::Terminal(_))) => {
+                self.lookup_mirror_terminal(addr).is_some_and(|v| v["state"].as_str() == Some("live"))
+            }
             None => false,
         }
     }
 
+    fn target_preset_or_prog(&self, addr: &str) -> Option<String> {
+        match parse_target_kind(addr) {
+            Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).map(|a| {
+                a.agent
+                    .clone()
+                    .or_else(|| a.argv.first().cloned())
+                    .unwrap_or_else(|| "acp".into())
+            }),
+            Some((None, TargetKey::Terminal(tid))) => self
+                .core
+                .lock()
+                .pty_reg
+                .terminals
+                .get(&tid)
+                .map(|t| t.argv.first().cloned().unwrap_or_else(|| "shell".into())),
+            Some((Some(_), TargetKey::Agent(_))) => self.lookup_mirror_agent(addr).map(|rec| {
+                rec["agent"]
+                    .as_str()
+                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
+                    .unwrap_or("acp")
+                    .to_string()
+            }),
+            Some((Some(_), TargetKey::Terminal(_))) => self.lookup_mirror_terminal(addr).map(|rec| {
+                rec["argv"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("shell")
+                    .to_string()
+            }),
+            None => None,
+        }
+    }
+
+    fn target_matches_defaults(&self, cfg: &ImAccountConfig, addr: &str) -> bool {
+        let want_pty = cfg.is_cli_mode();
+        let preferred_machine = cfg
+            .default_machine
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
+        let desired_preset = cfg
+            .default_preset
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+
+        let is_pty = match parse_target_kind(addr) {
+            Some((_, TargetKey::Terminal(_))) => true,
+            Some((_, TargetKey::Agent(_))) => false,
+            None => return false,
+        };
+        if is_pty != want_pty || !address_matches_machine(addr, preferred_machine) {
+            return false;
+        }
+        let Some(preset_or_prog) = self.target_preset_or_prog(addr) else {
+            return false;
+        };
+        session_matches_preset(&preset_or_prog, desired_preset)
+    }
+
     fn active_target_cwd(&self, cfg: &ImAccountConfig, peer_id: &str) -> Option<String> {
         let target = self.host.active_target(&cfg.id, peer_id)?;
-        let st = self.core.lock();
-        match TargetKey::parse(&target) {
-            Some(TargetKey::Agent(aid)) => st.reg.agents.get(&aid).map(|a| a.cwd.clone()),
-            Some(TargetKey::Terminal(tid)) => st
+        match parse_target_kind(&target) {
+            Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone()),
+            Some((None, TargetKey::Terminal(tid))) => self
+                .core
+                .lock()
                 .pty_reg
                 .terminals
                 .get(&tid)
                 .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())),
+            Some((Some(_), TargetKey::Agent(_))) => self
+                .lookup_mirror_agent(&target)
+                .and_then(|v| v["cwd"].as_str().map(String::from)),
+            Some((Some(_), TargetKey::Terminal(_))) => self
+                .lookup_mirror_terminal(&target)
+                .and_then(|v| {
+                    v["reported_cwd"]
+                        .as_str()
+                        .or_else(|| v["last_cwd"].as_str())
+                        .or_else(|| v["cwd"].as_str())
+                        .map(String::from)
+                }),
             None => None,
         }
     }
@@ -1771,6 +2379,112 @@ impl ConversationBridge {
     }
 }
 
+fn resolve_im_cli_argv(
+    core: &Core,
+    preset: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    is_remote: bool,
+) -> Vec<String> {
+    let mut argv = if !is_remote && crate::templates::load(&core.paths, preset).ok().flatten().is_some() {
+        vec![preset.to_string()]
+    } else {
+        crate::cron::runner::resolve_cli_preset_argv(preset)
+    };
+    append_im_cli_model_effort(&mut argv, model, effort);
+    argv
+}
+
+fn append_im_cli_model_effort(argv: &mut Vec<String>, model: Option<&str>, effort: Option<&str>) {
+    let cli_kind = crate::pty_adapters::PtyCliKind::detect(argv);
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
+        let has_model = argv.iter().any(|a| a == "--model" || a.starts_with("--model=") || a == "-m");
+        if !has_model {
+            argv.push("--model".into());
+            argv.push(m.to_string());
+        }
+    }
+    let model_embeds_effort = model.is_some_and(crate::acp::model_has_embedded_effort);
+    if !model_embeds_effort
+        && let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+    {
+        match cli_kind {
+            crate::pty_adapters::PtyCliKind::Claude | crate::pty_adapters::PtyCliKind::Agy => {
+                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
+                    argv.push("--effort".into());
+                    argv.push(eff.to_string());
+                }
+            }
+            crate::pty_adapters::PtyCliKind::Codex => {
+                if !argv.iter().any(|a| a.contains("model_reasoning_effort")) {
+                    argv.push("-c".into());
+                    argv.push(format!("model_reasoning_effort={eff}"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn canonical_im_preset(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .or_else(|| base.strip_suffix(".ps1"))
+        .or_else(|| base.strip_suffix(".real"))
+        .unwrap_or(&base);
+    match stem {
+        "agy" | "antigravity" | "agy-cli" => "agy".into(),
+        "claude" | "claude-code" | "claude-agent-acp" | "claude-code-acp" => "claude".into(),
+        "codex" | "codex-acp" | "codex-cli" => "codex".into(),
+        "cursor" | "cursor-agent" | "agent" => "cursor".into(),
+        "dsh" | "dsh-tui" => "dsh".into(),
+        "hermes" | "hermes-acp" | "hermes-agent" => "hermes".into(),
+        "kimi" | "kimi-code" | "kimicodecli" => "kimi".into(),
+        "copilot" | "github-copilot" => "copilot".into(),
+        "pi" | "pi-acp" => "pi".into(),
+        "glm" | "glm-acp-agent" => "glm".into(),
+        "zcode" | "zcode-acp-server" => "zcode".into(),
+        "trae" | "traecli" => "trae".into(),
+        "kiro" | "kiro-cli" => "kiro".into(),
+        "qoder" | "qodercli" => "qoder".into(),
+        other => other.to_string(),
+    }
+}
+
+fn session_matches_preset(session_preset_or_prog: &str, desired_preset: Option<&str>) -> bool {
+    let Some(want) = desired_preset.map(canonical_im_preset).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    canonical_im_preset(session_preset_or_prog) == want
+}
+
+fn parse_target_kind(addr: &str) -> Option<(Option<&str>, TargetKey)> {
+    match addr.rsplit_once('/') {
+        Some((machine, local)) if !machine.is_empty() => {
+            TargetKey::parse(local).map(|k| (Some(machine), k))
+        }
+        _ => TargetKey::parse(addr).map(|k| (None, k)),
+    }
+}
+
+fn address_matches_machine(addr: &str, machine: Option<&str>) -> bool {
+    match machine.map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local")) {
+        Some(m) => addr.split_once('/').is_some_and(|(prefix, _)| prefix == m),
+        None => !addr.contains('/'),
+    }
+}
+
 fn run_git_diff(cwd: &str) -> (String, String) {
     let stat = std::process::Command::new("git")
         .args(["diff", "--stat"])
@@ -1823,4 +2537,66 @@ pub fn help_text() -> String {
         "| `/help` | 显示本帮助 |",
     ]
     .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_target_kind_handles_local_and_remote_addresses() {
+        assert_eq!(parse_target_kind("a12"), Some((None, TargetKey::Agent(12))));
+        assert_eq!(parse_target_kind("t3"), Some((None, TargetKey::Terminal(3))));
+        assert_eq!(parse_target_kind("ubuntu-wsl/a7"), Some((Some("ubuntu-wsl"), TargetKey::Agent(7))));
+        assert_eq!(parse_target_kind("devbox/t2"), Some((Some("devbox"), TargetKey::Terminal(2))));
+        assert_eq!(parse_target_kind("invalid"), None);
+        assert_eq!(parse_target_kind("/a1"), None);
+    }
+
+    #[test]
+    fn address_matches_machine_filters_local_vs_remote_cleanly() {
+        assert!(address_matches_machine("a1", None));
+        assert!(address_matches_machine("a1", Some("")));
+        assert!(address_matches_machine("a1", Some("local")));
+        assert!(!address_matches_machine("ubuntu-wsl/a1", None));
+        assert!(address_matches_machine("ubuntu-wsl/a1", Some("ubuntu-wsl")));
+        assert!(!address_matches_machine("a1", Some("ubuntu-wsl")));
+        assert!(!address_matches_machine("other-box/a1", Some("ubuntu-wsl")));
+    }
+
+    #[test]
+    fn append_im_cli_model_effort_supports_claude_codex_and_agy() {
+        let mut claude = vec!["claude".to_string()];
+        append_im_cli_model_effort(&mut claude, Some("claude-opus-4-6"), Some("high"));
+        assert_eq!(claude, vec!["claude", "--model", "claude-opus-4-6", "--effort", "high"]);
+
+        let mut codex = vec!["codex".to_string()];
+        append_im_cli_model_effort(&mut codex, Some("gpt-5.4"), Some("xhigh"));
+        assert_eq!(codex, vec!["codex", "--model", "gpt-5.4", "-c", "model_reasoning_effort=xhigh"]);
+
+        let mut agy_embedded = vec!["agy".to_string()];
+        append_im_cli_model_effort(&mut agy_embedded, Some("gemini-4-carbon-high"), Some("medium"));
+        assert_eq!(agy_embedded, vec!["agy", "--model", "gemini-4-carbon-high"]);
+
+        let mut claude_embedded = vec!["claude".to_string()];
+        append_im_cli_model_effort(&mut claude_embedded, Some("claude-opus-5-5[effort=medium]"), Some("high"));
+        assert_eq!(claude_embedded, vec!["claude", "--model", "claude-opus-5-5[effort=medium]"]);
+    }
+
+    #[test]
+    fn session_matches_preset_handles_aliases_and_binary_paths() {
+        assert!(session_matches_preset("claude", None));
+        assert!(session_matches_preset("claude", Some("")));
+        assert!(session_matches_preset("claude", Some("claude")));
+        assert!(session_matches_preset("/usr/local/bin/claude-agent-acp", Some("claude")));
+        assert!(session_matches_preset("codex-acp", Some("codex")));
+        assert!(session_matches_preset("antigravity", Some("agy")));
+        assert!(session_matches_preset("agy.real", Some("antigravity")));
+        assert!(session_matches_preset("cursor-agent", Some("cursor")));
+        assert!(session_matches_preset("/opt/bin/dsh-tui", Some("dsh")));
+
+        assert!(!session_matches_preset("claude", Some("codex")));
+        assert!(!session_matches_preset("agy", Some("claude")));
+        assert!(!session_matches_preset("zsh", Some("claude")));
+    }
 }

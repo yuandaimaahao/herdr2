@@ -4942,6 +4942,18 @@
               "null"
             ]
           },
+          "defaultExecutor": {
+            "default": "acp",
+            "description": "Default execution plane for `/new` and auto-spawn: `\"acp\"` (headless structured ACP)\nor `\"cli\"` (interactive PTY CLI agent).",
+            "type": "string"
+          },
+          "defaultMachine": {
+            "description": "Optional target machine name/id where `/new` spawns ACP agents (`None` = local core).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "defaultModel": {
             "description": "Optional default model override for newly created ACP sessions.",
             "type": [
@@ -4950,7 +4962,7 @@
             ]
           },
           "defaultPreset": {
-            "description": "Default ACP preset for `/new` (e.g. \"claude\", \"codex\", \"agy\", \"dsh\").",
+            "description": "Default ACP/CLI preset for `/new` (e.g. \"claude\", \"codex\", \"agy\", \"dsh\").",
             "type": [
               "string",
               "null"
@@ -17986,6 +17998,26 @@
           }
         },
         {
+          "name": "defaultExecutor",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultMachine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "defaultModel",
           "required": false,
           "schema": {
@@ -18313,6 +18345,26 @@
         },
         {
           "name": "defaultEffort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultExecutor",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultMachine",
           "required": false,
           "schema": {
             "type": [

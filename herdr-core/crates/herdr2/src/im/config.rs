@@ -5,7 +5,7 @@ use crate::paths::{Paths, write_atomic};
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -117,6 +117,9 @@ fn default_approval_timeout() -> u64 {
 fn default_feishu_domain() -> String {
     "feishu".into()
 }
+fn default_executor() -> String {
+    "acp".into()
+}
 fn default_wechat_base_url() -> String {
     "https://ilinkai.weixin.qq.com".into()
 }
@@ -139,9 +142,16 @@ pub struct ImAccountConfig {
     /// Default false: prevent arbitrary unknown group chats from taking control.
     #[serde(default)]
     pub group_auto_approve: bool,
-    /// Default ACP preset for `/new` (e.g. "claude", "codex", "agy", "dsh").
+    /// Default execution plane for `/new` and auto-spawn: `"acp"` (headless structured ACP)
+    /// or `"cli"` (interactive PTY CLI agent).
+    #[serde(default = "default_executor")]
+    pub default_executor: String,
+    /// Default ACP/CLI preset for `/new` (e.g. "claude", "codex", "agy", "dsh").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_preset: Option<String>,
+    /// Optional target machine name/id where `/new` spawns ACP agents (`None` = local core).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_machine: Option<String>,
     /// Default workspace directory for `/new`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_cwd: Option<String>,
@@ -219,7 +229,9 @@ impl ImAccountConfig {
             enabled: true,
             allow_from: Vec::new(),
             group_auto_approve: false,
+            default_executor: default_executor(),
             default_preset: None,
+            default_machine: None,
             default_cwd: None,
             default_model: None,
             default_effort: None,
@@ -246,6 +258,10 @@ impl ImAccountConfig {
 
     pub fn effective_max_chars(&self) -> usize {
         self.max_message_chars.filter(|&n| n >= 200).unwrap_or_else(|| self.platform.default_max_chars())
+    }
+
+    pub fn is_cli_mode(&self) -> bool {
+        self.default_executor.trim().eq_ignore_ascii_case("cli")
     }
 }
 
@@ -330,6 +346,9 @@ pub struct AccountRuntimeState {
     /// Per-peer active target binding (allows multiple chats/groups to talk to different sessions).
     #[serde(default)]
     pub peer_targets: BTreeMap<String, String>,
+    /// Peers whose active target was explicitly pinned via `/use` or `/new #<preset>` override.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pinned_peers: BTreeSet<String>,
     /// WeChat iLink sync buffer cursor.
     #[serde(default)]
     pub wechat_sync_buf: String,

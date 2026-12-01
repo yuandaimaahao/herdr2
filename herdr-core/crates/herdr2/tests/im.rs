@@ -92,7 +92,12 @@ fn im_account_crud_secrets_allowlist_and_schema() {
             "streamReply": false,
             "showActivity": true,
             "alwaysNotifyAsk": true,
+            "defaultExecutor": "cli",
             "defaultPreset": "codex",
+            "defaultMachine": "ubuntu-wsl",
+            "defaultModel": "gpt-5.4",
+            "defaultEffort": "high",
+            "defaultCwd": "/home/tester/project",
             "appSecret": "new_rotated_secret_4321",
         }))
         .unwrap(),
@@ -105,7 +110,17 @@ fn im_account_crud_secrets_allowlist_and_schema() {
     assert_eq!(updated["config"]["streamReply"], false);
     assert_eq!(updated["config"]["showActivity"], true);
     assert_eq!(updated["config"]["alwaysNotifyAsk"], true);
+    assert_eq!(updated["config"]["defaultExecutor"], "cli");
     assert_eq!(updated["config"]["defaultPreset"], "codex");
+    assert_eq!(updated["config"]["defaultMachine"], "ubuntu-wsl");
+    assert_eq!(updated["config"]["defaultModel"], "gpt-5.4");
+    assert_eq!(updated["config"]["defaultEffort"], "high");
+    assert_eq!(updated["config"]["defaultCwd"], "/home/tester/project");
+
+    // Switching back via CLI flags --mode acp and --machine local works cleanly.
+    let reset_machine = s.json(&["im", "update", "feishu", "--mode", "acp", "--machine", "local"]);
+    assert_eq!(reset_machine["config"]["defaultExecutor"], "acp");
+    assert!(reset_machine["config"].get("defaultMachine").is_none());
 
     // 6. Allowlist add / rm / clear
     let a1 = s.json(&["im", "allowlist", "feishu", "add", "ou_alice"]);

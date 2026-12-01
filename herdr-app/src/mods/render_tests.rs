@@ -13366,3 +13366,74 @@ export default class QrPreview extends View {{
         "QR preview should materialize inline SVG data URL image: {tree}"
     );
 }
+
+#[gpui::test]
+fn settings_im_page_renders_agent_machine_model_effort_cwd_within_bounds(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let values = fixture(true, props(), updates("current", "current"));
+    let inject = r#"
+      this.section = "im";
+      this.machineList = [
+        { name: "ubuntu-wsl", state: "connected", temporary: false },
+      ];
+      this.imAgentCatalogs = {
+        "ubuntu-wsl": [
+          { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"] },
+          { id: "codex", installed: true, models: ["gpt-5.4"] },
+        ],
+      };
+      this.imStatus = {
+        diagnosticsPath: "D:\\Users\\tester\\AppData\\Local\\herdr2\\default\\im\\diagnostics.log",
+        workspaces: [],
+        accounts: [
+          {
+            id: "feishu",
+            platform: "feishu",
+            name: "飞书主力助手",
+            enabled: true,
+            configured: true,
+            status: "online",
+            hasSecret: true,
+            secretPreview: "sec_••••9999",
+            login: { phase: "idle" },
+            config: {
+              appId: "cli_test_1234",
+              domain: "feishu",
+              defaultMachine: "ubuntu-wsl",
+              defaultPreset: "claude",
+              defaultModel: "claude-opus-4-6",
+              defaultEffort: "high",
+              defaultCwd: "/home/tester/work/herdr2",
+              allowFrom: ["ou_very_long_open_id_1234567890abcdef"],
+              streamReply: true,
+              changesDigest: true,
+            },
+          },
+        ],
+      };
+      this.imSelectedId = "feishu";
+      this.imShowLogs = true;
+      this.imLogs = ["[info] [feishu] connected to msg-frontier.feishu.cn with very long diagnostic details"];
+      this.syncImInputs(this.imStatus.accounts[0]);
+    "#;
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(inject)).unwrap();
+
+    // Verify Agent execution controls exist cleanly in the rendered tree.
+    assert!(tree.contains("im-agent-config"), "missing Agent Execution Defaults card: {tree}");
+    assert!(tree.contains("im-mode-acp"), "missing ACP mode option: {tree}");
+    assert!(tree.contains("im-mode-cli"), "missing CLI mode option: {tree}");
+    assert!(tree.contains("im-machine-local"), "missing local machine chip: {tree}");
+    assert!(tree.contains("im-machine-ubuntu-wsl"), "missing remote machine chip: {tree}");
+    assert!(tree.contains("st-drp-im-agent"), "missing Agent Type picker: {tree}");
+    assert!(tree.contains("st-drp-im-model"), "missing Model picker: {tree}");
+    assert!(tree.contains("im-effort-auto"), "missing default effort chip: {tree}");
+    assert!(tree.contains("im-effort-high"), "missing high effort chip: {tree}");
+    assert!(tree.contains("im-cwd-save"), "missing working directory save button: {tree}");
+    assert!(tree.contains("claude-opus-4-6"), "missing selected model label: {tree}");
+
+    // Verify parked non-Feishu channels are not rendered.
+    assert!(!tree.contains("im-plat-wechat"), "wechat tab should stay hidden: {tree}");
+    assert!(!tree.contains("im-plat-qq"), "qq tab should stay hidden: {tree}");
+    assert!(!tree.contains("im-plat-telegram"), "telegram tab should stay hidden: {tree}");
+}

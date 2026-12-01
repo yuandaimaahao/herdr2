@@ -575,13 +575,15 @@ export default class Settings extends View {
     this.imShowHelp = false;
     this.imLogs = null;
     this.imSecretDirty = false;
+    this.imAgentCatalogs = {};
+    this.imCatalogLoading = {};
     this.imNameInput = InputState.new({ placeholder: this.tr("Bot display name", "机器人备注名（如 飞书主力助手）") });
-    this.imAppIdInput = InputState.new({ placeholder: this.tr("App ID (cli_... / QQ AppID)", "App ID（飞书 cli_... 或 QQ AppID）") });
-    this.imSecretInput = InputState.new({ placeholder: this.tr("App Secret / Bot Token (stored in 0600 secrets)", "App Secret / Bot Token（加密存于 0600 密钥文件）") });
+    this.imAppIdInput = InputState.new({ placeholder: this.tr("App ID (cli_...)", "飞书 App ID（cli_...）") });
+    this.imSecretInput = InputState.new({ placeholder: this.tr("App Secret (stored in 0600 secrets)", "飞书 App Secret（加密存于 0600 密钥文件）") });
     this.imSecretInput.set_masked?.(true);
     this.imSecretInput.on("change", () => { this.imSecretDirty = true; });
     this.imProxyInput = InputState.new({ placeholder: "http://127.0.0.1:7890" });
-    this.imCwdInput = InputState.new({ placeholder: this.tr("Default workspace directory for /new", "/new 默认工作区绝对路径（留空自动）") });
+    this.imCwdInput = InputState.new({ placeholder: this.tr("Absolute path on target machine (leave empty for default)", "目标主机上的默认工作区绝对路径（留空则使用默认目录）") });
     this.imAllowInput = InputState.new({ placeholder: this.tr("Sender ID (open_id / user_id / chat_id)", "输入发件人 ID（open_id / user_id）") });
     this.recordingTarget = null;
     this.lastRecordedSeq = Number(shared("settings.recorded_shortcut")?.seq ?? 0);
@@ -608,7 +610,9 @@ export default class Settings extends View {
           this.maybeAutoProbeDrove(cx);
         }
         if (this.section === "im") {
-          await this.loadIm();
+          await Promise.all([this.loadMachines(), this.loadIm()]);
+          const m = this.imSelectedAccount()?.config?.defaultMachine ?? null;
+          await this.loadImAgentCatalog(m);
         }
         if (this.section === "skills") {
           await Promise.all([this.loadMachines(), this.loadSkills(), this.loadAi(), this.droveData ? Promise.resolve() : this.loadDrove()]);
@@ -2232,6 +2236,76 @@ export default class Settings extends View {
     });
   }
 
+  imMachineKey(machine) {
+    const clean = String(machine ?? "").trim();
+    return clean && clean.toLowerCase() !== "local" ? clean : "__local__";
+  }
+
+  async loadImAgentCatalog(machine = null, force = false) {
+    if (typeof checking === "function" && checking()) return [];
+    const key = this.imMachineKey(machine);
+    if (!this.imAgentCatalogs) this.imAgentCatalogs = {};
+    if (!this.imCatalogLoading) this.imCatalogLoading = {};
+    if (!force && Array.isArray(this.imAgentCatalogs[key])) {
+      return this.imAgentCatalogs[key];
+    }
+    if (this.imCatalogLoading[key]) return this.imAgentCatalogs[key] ?? [];
+    this.imCatalogLoading[key] = true;
+    try {
+      const args = key === "__local__"
+        ? ["drove", "settings"]
+        : ["drove", "settings", "--on", key];
+      const data = await this.imHcJson(args);
+      const agents = Array.isArray(data?.agents?.agents) ? data.agents.agents : [];
+      this.imAgentCatalogs[key] = agents;
+      return agents;
+    } catch {
+      return this.imAgentCatalogs[key] ?? [];
+    } finally {
+      this.imCatalogLoading[key] = false;
+    }
+  }
+
+  imProbedAgentsForMachine(machine = null) {
+    const key = this.imMachineKey(machine);
+    const cached = this.imAgentCatalogs?.[key];
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    if (key === "__local__") {
+      const fromDrove = this.probedAgents?.();
+      if (Array.isArray(fromDrove) && fromDrove.length > 0) return fromDrove;
+    }
+    return [];
+  }
+
+  imWorkspacesForMachine(machine = null) {
+    const list = typeof spaces === "function" ? spaces() : [];
+    if (!Array.isArray(list)) return [];
+    const key = this.imMachineKey(machine);
+    const seen = new Set();
+    const out = [];
+    for (const sp of list) {
+      const spMachine = this.imMachineKey(sp?.machine ?? null);
+      if (spMachine !== key) continue;
+      const folder = String(sp?.folder ?? "").trim();
+      if (!folder || seen.has(folder)) continue;
+      seen.add(folder);
+      out.push(folder);
+      if (out.length >= 6) break;
+    }
+    return out;
+  }
+
+  imEffortDisabledReason(modelId) {
+    const cleanModel = String(modelId ?? "").trim();
+    if (cleanModel && this.modelHasEmbeddedEffort(cleanModel)) {
+      return this.tr(
+        "Selected model already includes reasoning effort",
+        "当前所选模型已包含思考强度配置，不可单独选择",
+      );
+    }
+    return null;
+  }
+
   im(t, cx) {
     const allPlatforms = [
       { id: "feishu", label: this.tr("Feishu / Lark", "飞书 / Lark"), desc: this.tr("WS long connection · Card 2.0 approvals · Streaming cards · 1-click QR app", "官方 WS 长连接 · Card 2.0 一键审批 · 流式打字机卡片 · 扫码一键建应用") },
@@ -2265,6 +2339,7 @@ export default class Settings extends View {
     const btn = (id, label, onClick, opts = {}) =>
       h_flex()
         .id(id)
+        .flex_none()
         .px(11)
         .py(5)
         .rounded(6)
@@ -2285,6 +2360,8 @@ export default class Settings extends View {
     const toggleCard = (id, title, desc, checked, onToggle) =>
       h_flex()
         .id(id)
+        .w_full()
+        .min_w(0)
         .py(7)
         .px(10)
         .rounded(7)
@@ -2320,16 +2397,21 @@ export default class Settings extends View {
             .child(checked ? this.tr("ON", "已开启") : this.tr("OFF", "关闭")),
         );
 
-    const root = v_flex().gap(14);
+    const root = v_flex().w_full().min_w(0).gap(14);
 
     // Header
     root.child(
       h_flex()
-        .items_center()
+        .w_full()
+        .min_w(0)
+        .items_start()
         .justify_between()
         .gap(10)
+        .flex_wrap()
         .child(
           v_flex()
+            .flex_1()
+            .min_w(220)
             .gap(3)
             .child(div().text_size(17).font_semibold().text_color(t.foreground).child(this.tr("IM Bots", "IM 机器人")))
             .child(
@@ -2344,7 +2426,9 @@ export default class Settings extends View {
         )
         .child(
           h_flex()
+            .flex_none()
             .gap(6)
+            .flex_wrap()
             .child(btn("im-help-btn", this.tr("Commands", "指令速查"), (_e, cx) => { this.imShowHelp = !this.imShowHelp; cx.notify(); }))
             .child(btn("im-logs-btn", this.tr("Logs", "诊断日志"), (_e, cx) => {
               this.imShowLogs = !this.imShowLogs;
@@ -2352,7 +2436,12 @@ export default class Settings extends View {
               cx.notify();
             }))
             .child(btn("im-refresh-btn", this.tr("Refresh", "刷新"), (_e, cx) => {
-              cx.spawn(async (cx) => { await this.loadIm(); cx.notify(); });
+              cx.spawn(async (cx) => {
+                await Promise.all([this.loadMachines(), this.loadIm()]);
+                const m = this.imSelectedAccount()?.config?.defaultMachine ?? null;
+                await this.loadImAgentCatalog(m, true);
+                cx.notify();
+              });
             })),
         ),
     );
@@ -2360,6 +2449,8 @@ export default class Settings extends View {
     if (this.imError) {
       root.child(
         div()
+          .w_full()
+          .min_w(0)
           .px(12)
           .py(8)
           .rounded(7)
@@ -2376,7 +2467,10 @@ export default class Settings extends View {
     if (platforms.length > 1) {
       root.child(
         h_flex()
+          .w_full()
+          .min_w(0)
           .gap(6)
+          .flex_wrap()
           .children(
             platforms.map((p) => {
               const on = p.id === this.imPlatform;
@@ -2385,6 +2479,7 @@ export default class Settings extends View {
               return h_flex()
                 .id(`im-plat-${p.id}`)
                 .flex_1()
+                .min_w(120)
                 .px(10)
                 .py(8)
                 .rounded(8)
@@ -2407,6 +2502,7 @@ export default class Settings extends View {
                 .when(pAccs.length > 0, (el) =>
                   el.child(
                     div()
+                      .flex_none()
                       .px(6)
                       .py(1)
                       .rounded(99)
@@ -2423,7 +2519,7 @@ export default class Settings extends View {
 
     // Platform summary + account switcher bar
     const onlineCount = accounts.filter((a) => a.status === "online").length;
-    const accBar = h_flex().gap(6).items_center().flex_wrap();
+    const accBar = h_flex().w_full().min_w(0).gap(6).items_center().flex_wrap();
     for (const acc of accounts) {
       const selected = active?.id === acc.id;
       accBar.child(
@@ -2441,9 +2537,13 @@ export default class Settings extends View {
           .on_click((_e, cx) => {
             this.imSelectedId = acc.id;
             this.syncImInputs(acc);
+            cx.spawn(async (cx) => {
+              await this.loadImAgentCatalog(acc?.config?.defaultMachine ?? null);
+              cx.notify();
+            });
             cx.notify();
           })
-          .child(div().w(7).h(7).rounded(99).bg(statusColor(acc.status)))
+          .child(div().w(7).h(7).flex_none().rounded(99).bg(statusColor(acc.status)))
           .child(div().text_size(12).text_color(selected ? t.foreground : t.muted).child(acc.name || acc.id)),
       );
     }
@@ -2455,6 +2555,8 @@ export default class Settings extends View {
 
     root.child(
       v_flex()
+        .w_full()
+        .min_w(0)
         .p(12)
         .rounded(9)
         .border_1()
@@ -2464,13 +2566,16 @@ export default class Settings extends View {
         .when(platforms.length === 1, (el) =>
           el.child(
             h_flex()
+              .w_full()
+              .min_w(0)
               .items_center()
               .justify_between()
               .gap(8)
-              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(curPlatformMeta.label))
+              .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(t.foreground).child(curPlatformMeta.label))
               .when(accounts.length > 0, (row) =>
                 row.child(
                   div()
+                    .flex_none()
                     .px(7)
                     .py(1)
                     .rounded(99)
@@ -2482,7 +2587,7 @@ export default class Settings extends View {
               ),
           ),
         )
-        .child(div().text_size(12).text_color(t.muted).child(curPlatformMeta.desc))
+        .child(div().w_full().min_w(0).text_size(12).text_color(t.muted).child(curPlatformMeta.desc))
         .child(accBar),
     );
 
@@ -2492,27 +2597,37 @@ export default class Settings extends View {
       const login = active.login ?? { phase: "idle" };
       const qrActive = login.phase === "starting" || login.phase === "qr" || login.phase === "scanned";
 
-      const detailCard = v_flex().p(14).rounded(10).border_1().border_color(t.border).bg(t.surface).gap(12);
+      const detailCard = v_flex().w_full().min_w(0).p(14).rounded(10).border_1().border_color(t.border).bg(t.surface).gap(12);
 
       // Status header row
       detailCard.child(
         h_flex()
-          .items_center()
+          .w_full()
+          .min_w(0)
+          .items_start()
           .justify_between()
           .gap(8)
+          .flex_wrap()
           .child(
             v_flex()
-              .gap(2)
+              .flex_1()
+              .min_w(180)
+              .gap(3)
               .child(
                 h_flex()
+                  .w_full()
+                  .min_w(0)
                   .items_center()
                   .gap(8)
-                  .child(div().w(8).h(8).rounded(99).bg(statusColor(active.status)))
-                  .child(div().text_size(14).font_semibold().text_color(t.foreground).child(`${active.name || active.id} (${active.id})`))
-                  .child(div().px(7).py(1).rounded(99).bg(t.background).text_size(11).text_color(statusColor(active.status)).child(statusLabel(active.status))),
+                  .flex_wrap()
+                  .child(div().w(8).h(8).flex_none().rounded(99).bg(statusColor(active.status)))
+                  .child(div().min_w(0).text_size(14).font_semibold().text_color(t.foreground).child(`${active.name || active.id} (${active.id})`))
+                  .child(div().flex_none().px(7).py(1).rounded(99).bg(t.background).text_size(11).text_color(statusColor(active.status)).child(statusLabel(active.status))),
               )
               .child(
                 div()
+                  .w_full()
+                  .min_w(0)
                   .text_size(11.5)
                   .text_color(t.dim)
                   .child([
@@ -2524,7 +2639,9 @@ export default class Settings extends View {
           )
           .child(
             h_flex()
+              .flex_none()
               .gap(6)
+              .flex_wrap()
               .child(
                 btn(
                   "im-toggle-conn",
@@ -2543,6 +2660,8 @@ export default class Settings extends View {
       if (active.error) {
         detailCard.child(
           div()
+            .w_full()
+            .min_w(0)
             .px(10)
             .py(7)
             .rounded(6)
@@ -2555,7 +2674,7 @@ export default class Settings extends View {
         );
       }
 
-      // QR Login / One-Click App Creation box (Feishu & WeChat)
+      // QR Login / One-Click App Creation box (Feishu)
       if (active.platform === "feishu" || active.platform === "wechat") {
         const qrTitle = active.platform === "feishu"
           ? this.tr("1-Click QR App Creation (Recommended)", "扫码一键创建飞书应用（推荐 · 免进开发者后台）")
@@ -2564,6 +2683,8 @@ export default class Settings extends View {
           ? this.tr("Scan QR to Create App", "📱 扫码一键创建应用")
           : this.tr("Scan QR to Login WeChat", "📱 扫码登录微信");
         const qrBox = v_flex()
+          .w_full()
+          .min_w(0)
           .p(12)
           .rounded(8)
           .border_1()
@@ -2572,9 +2693,13 @@ export default class Settings extends View {
           .gap(8)
           .child(
             h_flex()
+              .w_full()
+              .min_w(0)
               .items_center()
               .justify_between()
-              .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(qrTitle))
+              .gap(8)
+              .flex_wrap()
+              .child(div().flex_1().min_w(160).text_size(12.5).font_medium().text_color(t.foreground).child(qrTitle))
               .child(
                 qrActive
                   ? btn("im-qr-cancel", this.tr("Cancel", "取消扫码"), (_e, cx) => this.cancelImQrLogin(active, cx))
@@ -2582,14 +2707,15 @@ export default class Settings extends View {
               ),
           );
         if (login.message) {
-          qrBox.child(div().text_size(11.5).text_color(t.muted).child(login.message));
+          qrBox.child(div().w_full().min_w(0).text_size(11.5).text_color(t.muted).child(login.message));
         }
         if (login.error) {
-          qrBox.child(div().text_size(11.5).text_color(t.blocked).child(login.error));
+          qrBox.child(div().w_full().min_w(0).text_size(11.5).text_color(t.blocked).child(login.error));
         }
         if (login.qrSvgDataUrl && qrActive) {
           qrBox.child(
             h_flex()
+              .w_full()
               .justify_center()
               .py(6)
               .child(
@@ -2607,8 +2733,10 @@ export default class Settings extends View {
           const isHttpUrl = /^https?:\/\//i.test(login.qrUrl);
           qrBox.child(
             h_flex()
+              .w_full()
               .justify_center()
               .gap(8)
+              .flex_wrap()
               .when(isHttpUrl, (el) =>
                 el.child(
                   btn("im-qr-open", this.tr("Open in Browser", "在浏览器中打开授权页"), (_e, cx) => {
@@ -2636,17 +2764,24 @@ export default class Settings extends View {
       }
 
       // Credentials & Platform Fields
-      const form = v_flex().gap(8);
+      const form = v_flex().w_full().min_w(0).gap(8);
       const fieldRow = (label, inputEl, hint) =>
         v_flex()
+          .w_full()
+          .min_w(0)
           .gap(4)
           .child(
             h_flex()
+              .w_full()
+              .min_w(0)
+              .items_center()
               .justify_between()
+              .gap(6)
+              .flex_wrap()
               .child(div().text_size(12).font_medium().text_color(t.muted).child(label))
-              .when(Boolean(hint), (el) => el.child(div().text_size(11).text_color(t.dim).child(hint))),
+              .when(Boolean(hint), (el) => el.child(div().min_w(0).text_size(11).text_color(t.dim).child(hint))),
           )
-          .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(inputEl));
+          .child(div().w_full().min_w(0).px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(inputEl));
 
       form.child(fieldRow(this.tr("Display Name", "备注名称"), Input.new(this.imNameInput).h(26).text_size(12.5).text_color(t.foreground)));
 
@@ -2654,8 +2789,11 @@ export default class Settings extends View {
         const isLark = cfg.domain === "lark";
         form.child(
           h_flex()
+            .w_full()
+            .min_w(0)
             .items_center()
             .gap(8)
+            .flex_wrap()
             .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Region", "平台域名")))
             .child(btn("im-dom-feishu", this.tr("Feishu (CN)", "飞书国内版"), (_e, cx) => this.saveImAccount(active, { domain: "feishu" }, Boolean(active.configured), cx, { syncInputs: false }), { primary: !isLark }))
             .child(btn("im-dom-lark", this.tr("Lark (Intl)", "Lark 国际版"), (_e, cx) => this.saveImAccount(active, { domain: "lark" }, Boolean(active.configured), cx, { syncInputs: false }), { primary: isLark })),
@@ -2672,77 +2810,18 @@ export default class Settings extends View {
           fieldRow(
             this.tr("Proxy URL (Optional)", "HTTP/HTTPS 代理（可选）"),
             Input.new(this.imProxyInput).h(26).text_size(12.5).text_color(t.foreground),
-            this.tr("Leave empty for direct / system proxy", "留空则直连或沿用系统代理，如 http://127.0.0.1:7890"),
-          ),
-        );
-      } else if (active.platform === "qq") {
-        form.child(fieldRow("QQ AppID", Input.new(this.imAppIdInput).h(26).text_size(12.5).text_color(t.foreground)));
-        form.child(
-          fieldRow(
-            "QQ AppSecret",
-            Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
-            active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("Not set", "未填写"),
-          ),
-        );
-      } else if (active.platform === "telegram") {
-        form.child(
-          fieldRow(
-            "Bot Token",
-            Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
-            active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("From @BotFather", "从 @BotFather 获取"),
-          ),
-        );
-        form.child(
-          fieldRow(
-            this.tr("Proxy URL (Optional)", "HTTP/HTTPS 代理（国内推荐）"),
-            Input.new(this.imProxyInput).h(26).text_size(12.5).text_color(t.foreground),
-            "http://127.0.0.1:7890",
+            this.tr("Leave empty for direct / system proxy", "留空直连或沿用系统代理"),
           ),
         );
       }
 
       form.child(
-        fieldRow(
-          this.tr("Default Workspace for /new", "/new 默认工作区目录"),
-          Input.new(this.imCwdInput).h(26).text_size(12.5).text_color(t.foreground),
-        ),
-      );
-
-      // Default ACP Preset quick selector
-      const presetChoices = ["", "claude", "codex", "agy", "dsh", "gemini", "opencode"];
-      form.child(
-        v_flex()
-          .gap(4)
-          .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Default ACP Preset for /new", "/new 默认 ACP 智能体预设")))
-          .child(
-            h_flex()
-              .gap(5)
-              .flex_wrap()
-              .children(
-                presetChoices.map((preset) => {
-                  const on = (cfg.defaultPreset ?? "") === preset;
-                  return div()
-                    .id(`im-preset-${preset || "auto"}`)
-                    .px(9)
-                    .py(4)
-                    .rounded(6)
-                    .border_1()
-                    .border_color(on ? t.accent : t.border)
-                    .bg(on ? t.accent : t.background)
-                    .text_size(11.5)
-                    .text_color(on ? t.accent_foreground : t.muted)
-                    .cursor_pointer()
-                    .on_click((_e, cx) => this.saveImAccount(active, { defaultPreset: preset }, false, cx))
-                    .child(preset || this.tr("Auto", "自动"));
-                }),
-              ),
-          ),
-      );
-
-      form.child(
         h_flex()
+          .w_full()
+          .min_w(0)
           .pt(4)
           .gap(8)
+          .flex_wrap()
           .child(
             btn(
               "im-save-btn",
@@ -2758,8 +2837,459 @@ export default class Settings extends View {
       );
       detailCard.child(form);
 
+      // Agent Execution Defaults Card: Execution Mode (ACP / CLI), Target Machine, Agent Type, Model, Effort, Default Working Directory
+      const curExecutor = String(cfg.defaultExecutor ?? "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
+      const curMachine = String(cfg.defaultMachine ?? "").trim();
+      const curPreset = String(cfg.defaultPreset ?? "").trim();
+      const curModel = String(cfg.defaultModel ?? "").trim();
+      const curEffort = String(cfg.defaultEffort ?? "").trim().toLowerCase();
+      const configuredMachines = (this.machineList ?? []).filter((m) => !m.temporary);
+      const machineChoices = [
+        { id: "local", value: "", label: this.tr("This computer (local)", "本机 (local)"), online: true },
+        ...configuredMachines.map((m) => ({
+          id: m.name,
+          value: m.name,
+          label: m.name,
+          online: m.state === "connected",
+        })),
+      ];
+      if (curMachine && !machineChoices.some((m) => m.value === curMachine)) {
+        machineChoices.push({ id: curMachine, value: curMachine, label: curMachine, online: false });
+      }
+
+      const probedForMachine = this.imProbedAgentsForMachine(curMachine || null);
+      const knownIds = [];
+      const seenAgentIds = new Set();
+      for (const a of probedForMachine) {
+        const id = String(a?.id ?? "").trim();
+        if (id && !seenAgentIds.has(id)) {
+          seenAgentIds.add(id);
+          knownIds.push({ id, installed: Boolean(a.installed) });
+        }
+      }
+      for (const fallbackId of [...DROVE_FALLBACK_AGENTS, "gemini", ...(curExecutor === "cli" ? ["hermes", "copilot"] : [])]) {
+        if (!seenAgentIds.has(fallbackId)) {
+          seenAgentIds.add(fallbackId);
+          knownIds.push({ id: fallbackId, installed: false });
+        }
+      }
+      if (curPreset && !seenAgentIds.has(curPreset)) {
+        knownIds.unshift({ id: curPreset, installed: false });
+      }
+      knownIds.sort((a, b) => Number(b.installed) - Number(a.installed));
+
+      const agentItems = [
+        {
+          value: "",
+          label: this.tr("Auto Detect", "自动检测"),
+          meta: this.tr("default", "自动"),
+          active: !curPreset,
+        },
+        ...knownIds.map((item) => ({
+          value: item.id,
+          label: item.id,
+          icon: item.id,
+          dot: item.installed,
+          meta: item.installed ? this.tr("installed", "已安装") : undefined,
+          active: curPreset === item.id,
+        })),
+      ];
+      const agentTriggerLabel = curPreset || this.tr("Auto Detect", "自动检测");
+
+      const probedModels = curPreset ? this.probedModelsFromList(probedForMachine, curPreset) : [];
+      const modelItems = [
+        {
+          value: "",
+          label: this.tr("Default (by Agent)", "默认（随 Agent）"),
+          active: !curModel,
+        },
+        ...probedModels.map((m) => ({
+          value: m.id,
+          label: m.label,
+          active: curModel === m.id,
+        })),
+      ];
+      if (curModel && !probedModels.some((m) => m.id === curModel)) {
+        modelItems.splice(1, 0, {
+          value: curModel,
+          label: curModel,
+          meta: this.tr("custom", "自定义"),
+          active: true,
+        });
+      }
+      const modelTriggerLabel = curModel || this.tr("Default (by Agent)", "默认（随 Agent）");
+
+      const effortDisabledReason = this.imEffortDisabledReason(curModel);
+      const disableEffort = Boolean(effortDisabledReason);
+      const effortChoices = curPreset
+        ? this.supportedEffortsFor(curPreset, curModel, probedForMachine)
+        : DROVE_EFFORTS;
+      const effortChips = [
+        { value: "", label: this.tr("Default", "默认") },
+        ...effortChoices.map((e) => ({ value: e, label: this.effortLabel(e) })),
+      ];
+      if (!disableEffort && curEffort && !effortChips.some((e) => e.value === curEffort)) {
+        effortChips.push({ value: curEffort, label: this.effortLabel(curEffort) });
+      }
+
+      const machineWorkspaces = this.imWorkspacesForMachine(curMachine || null);
+      const agentCard = v_flex()
+        .id("im-agent-config")
+        .w_full()
+        .min_w(0)
+        .p(12)
+        .rounded(8)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.background)
+        .gap(10)
+        .child(
+          v_flex()
+            .w_full()
+            .min_w(0)
+            .gap(2)
+            .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(this.tr("Agent Execution Defaults", "Agent 运行配置")))
+            .child(
+              div()
+                .text_size(11.5)
+                .text_color(t.dim)
+                .child(this.tr(
+                  "Choose ACP or CLI mode, target machine, Agent type, model, reasoning effort, and default working directory.",
+                  "配置飞书机器人的接入方式（ACP / CLI）、运行机器、Agent 类型、模型、思考强度与默认工作路径。",
+                )),
+            ),
+        );
+
+      // 0) Execution Mode selector (ACP vs CLI)
+      const modeChoices = [
+        {
+          value: "acp",
+          title: this.tr("ACP (Headless Agent)", "ACP 接入（无头智能体）"),
+          desc: this.tr("Structured ACP protocol · streaming cards · native approval buttons", "结构化协议 · 支持流式卡片与一键审批按钮"),
+        },
+        {
+          value: "cli",
+          title: this.tr("CLI (Interactive PTY)", "CLI 接入（交互终端）"),
+          desc: this.tr("Real PTY CLI terminal (claude / codex / agy CLI) · full TUI/CLI behavior", "真实 PTY 终端运行 Agent CLI（claude / codex / agy 等）"),
+        },
+      ];
+      agentCard.child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .gap(5)
+          .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Connection Mode", "接入方式")))
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .gap(8)
+              .flex_wrap()
+              .children(
+                modeChoices.map((mc) => {
+                  const on = curExecutor === mc.value;
+                  return v_flex()
+                    .id(`im-mode-${mc.value}`)
+                    .flex_1()
+                    .min_w(190)
+                    .px(10)
+                    .py(7)
+                    .rounded(7)
+                    .border_1()
+                    .border_color(on ? t.accent : t.border)
+                    .bg(on ? t.raised : t.surface)
+                    .gap(2)
+                    .cursor_pointer()
+                    .hover((st) => st.bg(t.raised))
+                    .on_click((_e, cx) => {
+                      if (curExecutor !== mc.value) {
+                        this.saveImAccount(active, { defaultExecutor: mc.value }, false, cx, { syncInputs: false });
+                      }
+                    })
+                    .child(
+                      h_flex()
+                        .w_full()
+                        .min_w(0)
+                        .items_center()
+                        .justify_between()
+                        .gap(6)
+                        .child(div().text_size(12).font_semibold().text_color(on ? t.foreground : t.muted).child(mc.title))
+                        .when(on, (row) =>
+                          row.child(
+                            div()
+                              .flex_none()
+                              .px(6)
+                              .py(1)
+                              .rounded(99)
+                              .bg(t.accent)
+                              .text_size(10)
+                              .font_medium()
+                              .text_color(t.accent_foreground)
+                              .child(this.tr("Active", "当前")),
+                          ),
+                        ),
+                    )
+                    .child(div().w_full().min_w(0).text_size(11).text_color(t.dim).child(mc.desc));
+                }),
+              ),
+          ),
+      );
+
+      // 1) Target Machine selector
+      agentCard.child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .gap(5)
+          .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Target Machine", "运行机器")))
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .gap(6)
+              .flex_wrap()
+              .children(
+                machineChoices.map((mc) => {
+                  const on = curMachine === mc.value;
+                  return h_flex()
+                    .id(`im-machine-${mc.id}`)
+                    .px(10)
+                    .py(4)
+                    .rounded(6)
+                    .border_1()
+                    .border_color(on ? t.accent : t.border)
+                    .bg(on ? t.accent : t.surface)
+                    .items_center()
+                    .gap(6)
+                    .cursor_pointer()
+                    .on_click((_e, cx) => {
+                      this.saveImAccount(active, { defaultMachine: mc.value }, false, cx, { syncInputs: false });
+                      cx.spawn(async (cx) => {
+                        await this.loadImAgentCatalog(mc.value || null);
+                        cx.notify();
+                      });
+                    })
+                    .when(mc.value !== "", (chip) =>
+                      chip.child(div().w(6).h(6).flex_none().rounded(99).bg(on ? t.accent_foreground : (mc.online ? "#22c55e" : t.dim))),
+                    )
+                    .child(div().text_size(12).text_color(on ? t.accent_foreground : t.foreground).child(mc.label));
+                }),
+              ),
+          ),
+      );
+
+      // 2) Agent Type + Model Type pickers
+      agentCard.child(
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .gap(10)
+          .flex_wrap()
+          .items_start()
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(160)
+              .gap(4)
+              .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Agent Type", "Agent 类型")))
+              .child(
+                h_flex()
+                  .w_full()
+                  .min_w(0)
+                  .child(
+                    this.drovePicker(
+                      t,
+                      "im-agent",
+                      agentTriggerLabel,
+                      agentItems,
+                      (val, cx) => {
+                        const patch = { defaultPreset: val };
+                        if (val !== curPreset && curModel) {
+                          const nextModels = val ? this.probedModelsFromList(probedForMachine, val) : [];
+                          if (!val || !nextModels.some((m) => m.id === curModel)) {
+                            patch.defaultModel = "";
+                          }
+                        }
+                        this.saveImAccount(active, patch, false, cx, { syncInputs: false });
+                      },
+                      { flex1: true, width: 120, popupWidth: 260, icon: curPreset || undefined },
+                      cx,
+                    ),
+                  ),
+              ),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(180)
+              .gap(4)
+              .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Model", "模型类型")))
+              .child(
+                h_flex()
+                  .w_full()
+                  .min_w(0)
+                  .child(
+                    this.drovePicker(
+                      t,
+                      "im-model",
+                      modelTriggerLabel,
+                      modelItems,
+                      (val, cx) => {
+                        const patch = { defaultModel: val };
+                        if (this.imEffortDisabledReason(val) && curEffort) {
+                          patch.defaultEffort = "";
+                        }
+                        this.saveImAccount(active, patch, false, cx, { syncInputs: false });
+                      },
+                      { flex1: true, width: 140, popupWidth: 300, anchor: "bottom_right", allowCustom: true },
+                      cx,
+                    ),
+                  ),
+              ),
+          ),
+      );
+
+      // 3) Reasoning Effort selector
+      agentCard.child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .gap(5)
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .items_center()
+              .justify_between()
+              .gap(6)
+              .flex_wrap()
+              .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Reasoning Effort", "思考强度")))
+              .when(disableEffort, (row) =>
+                row.child(div().min_w(0).text_size(11).text_color(t.dim).child(effortDisabledReason)),
+              ),
+          )
+          .child(
+            h_flex()
+              .id("im-effort-group")
+              .w_full()
+              .min_w(0)
+              .gap(6)
+              .flex_wrap()
+              .when(disableEffort, (el) => el.tooltip(effortDisabledReason))
+              .children(
+                effortChips.map((ef) => {
+                  const on = !disableEffort && curEffort === ef.value;
+                  return div()
+                    .id(`im-effort-${ef.value || "auto"}`)
+                    .px(10)
+                    .py(4)
+                    .rounded(6)
+                    .border_1()
+                    .border_color(on ? t.accent : t.border)
+                    .bg(on ? t.accent : t.surface)
+                    .text_size(12)
+                    .text_color(disableEffort ? t.dim : (on ? t.accent_foreground : t.foreground))
+                    .when(disableEffort, (el) => el.opacity(0.45).tooltip(effortDisabledReason))
+                    .when(!disableEffort, (el) =>
+                      el
+                        .cursor_pointer()
+                        .on_click((_e, cx) => this.saveImAccount(active, { defaultEffort: ef.value }, false, cx, { syncInputs: false })),
+                    )
+                    .child(ef.label);
+                }),
+              ),
+          ),
+      );
+
+      // 4) Default Working Directory input + quick-pick workspaces on selected machine
+      agentCard.child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .gap(5)
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .items_center()
+              .justify_between()
+              .gap(6)
+              .flex_wrap()
+              .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Default Working Directory", "默认工作路径")))
+              .child(
+                div()
+                  .text_size(11)
+                  .text_color(t.dim)
+                  .child(
+                    curMachine
+                      ? this.tr(`Path on ${curMachine}`, `目标主机 ${curMachine} 上的路径`)
+                      : this.tr("Path on this computer", "本机工作区路径"),
+                  ),
+              ),
+          )
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .gap(6)
+              .items_center()
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .px(8)
+                  .py(2)
+                  .rounded(7)
+                  .border_1()
+                  .border_color(t.border)
+                  .bg(t.surface)
+                  .child(Input.new(this.imCwdInput).h(26).text_size(12.5).text_color(t.foreground)),
+              )
+              .child(
+                btn("im-cwd-save", this.tr("Save", "保存路径"), (_e, cx) => {
+                  const cwdVal = (this.imCwdInput?.value?.() ?? "").trim();
+                  this.saveImAccount(active, { defaultCwd: cwdVal }, false, cx, { syncInputs: false });
+                }),
+              ),
+          )
+          .when(machineWorkspaces.length > 0, (el) =>
+            el.child(
+              h_flex()
+                .w_full()
+                .min_w(0)
+                .gap(5)
+                .flex_wrap()
+                .children(
+                  machineWorkspaces.map((folder, idx) => {
+                    const shortName = folder.split(/[/\\]/).filter(Boolean).pop() || folder;
+                    const activeCwd = (cfg.defaultCwd ?? "").trim() === folder;
+                    return div()
+                      .id(`im-ws-${idx}`)
+                      .px(8)
+                      .py(3)
+                      .rounded(5)
+                      .border_1()
+                      .border_color(activeCwd ? t.accent : t.border)
+                      .bg(activeCwd ? t.raised : t.surface)
+                      .text_size(11)
+                      .text_color(activeCwd ? t.foreground : t.muted)
+                      .cursor_pointer()
+                      .tooltip(folder)
+                      .on_click((_e, cx) => {
+                        this.imCwdInput?.set_value?.(folder);
+                        this.saveImAccount(active, { defaultCwd: folder }, false, cx, { syncInputs: false });
+                      })
+                      .child(shortName);
+                  }),
+                ),
+            ),
+          ),
+      );
+
+      detailCard.child(agentCard);
+
       // Behavior toggles
-      const toggles = v_flex().gap(6);
+      const toggles = v_flex().w_full().min_w(0).gap(6);
       toggles.child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(this.tr("Behavior & Safety", "交互与安全开关")));
       toggles.child(
         toggleCard(
@@ -2820,6 +3350,8 @@ export default class Settings extends View {
       // Allowlist security section
       const allowList = cfg.allowFrom ?? [];
       const allowBox = v_flex()
+        .w_full()
+        .min_w(0)
         .p(10)
         .rounded(8)
         .border_1()
@@ -2828,15 +3360,21 @@ export default class Settings extends View {
         .gap(8)
         .child(
           h_flex()
+            .w_full()
+            .min_w(0)
             .items_center()
             .justify_between()
-            .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(`${this.tr("Authorized Sender Allowlist", "发件人白名单安全门禁")} (${allowList.length})`))
+            .gap(8)
+            .flex_wrap()
+            .child(div().flex_1().min_w(160).text_size(12.5).font_semibold().text_color(t.foreground).child(`${this.tr("Authorized Sender Allowlist", "发件人白名单安全门禁")} (${allowList.length})`))
             .when(allowList.length > 0, (el) =>
               el.child(btn("im-allow-clear", this.tr("Clear", "清空白名单"), (_e, cx) => this.mutateImAllowlist(active, "clear", null, cx), { danger: true })),
             ),
         )
         .child(
           div()
+            .w_full()
+            .min_w(0)
             .text_size(11.5)
             .text_color(t.dim)
             .child(this.tr(
@@ -2847,6 +3385,8 @@ export default class Settings extends View {
       if (allowList.length > 0) {
         allowBox.child(
           h_flex()
+            .w_full()
+            .min_w(0)
             .gap(6)
             .flex_wrap()
             .children(
@@ -2861,7 +3401,8 @@ export default class Settings extends View {
                   .bg(t.surface)
                   .items_center()
                   .gap(6)
-                  .child(div().text_size(11.5).text_color(t.foreground).child(sid))
+                  .max_w(280)
+                  .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(sid))
                   .child(
                     div()
                       .text_size(11)
@@ -2876,9 +3417,11 @@ export default class Settings extends View {
       }
       allowBox.child(
         h_flex()
+          .w_full()
+          .min_w(0)
           .gap(6)
           .items_center()
-          .child(div().flex_1().px(8).py(2).rounded(6).border_1().border_color(t.border).bg(t.surface).child(Input.new(this.imAllowInput).h(24).text_size(12).text_color(t.foreground)))
+          .child(div().flex_1().min_w(0).px(8).py(2).rounded(6).border_1().border_color(t.border).bg(t.surface).child(Input.new(this.imAllowInput).h(24).text_size(12).text_color(t.foreground)))
           .child(
             btn("im-allow-add", this.tr("Add", "添加"), (_e, cx) => {
               const sid = this.imAllowInput.value().trim();
@@ -2905,6 +3448,8 @@ export default class Settings extends View {
       ];
       root.child(
         v_flex()
+          .w_full()
+          .min_w(0)
           .p(12)
           .rounded(9)
           .border_1()
@@ -2915,9 +3460,12 @@ export default class Settings extends View {
           .children(
             cmds.map(([c, d]) =>
               h_flex()
+                .w_full()
+                .min_w(0)
                 .gap(10)
-                .child(div().w(185).text_size(11.5).font_medium().text_color(t.accent).child(c))
-                .child(div().flex_1().text_size(11.5).text_color(t.muted).child(d)),
+                .items_start()
+                .child(div().w(165).flex_none().text_size(11.5).font_medium().text_color(t.accent).child(c))
+                .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(d)),
             ),
           ),
       );
@@ -2928,6 +3476,9 @@ export default class Settings extends View {
       const logLines = this.imLogs ?? [];
       root.child(
         v_flex()
+          .w_full()
+          .min_w(0)
+          .overflow_hidden()
           .p(12)
           .rounded(9)
           .border_1()
@@ -2936,12 +3487,19 @@ export default class Settings extends View {
           .gap(6)
           .child(
             h_flex()
+              .w_full()
+              .min_w(0)
               .justify_between()
-              .child(div().text_size(12).font_semibold().text_color(t.foreground).child(this.tr("IM Diagnostics Log", "IM 诊断日志")))
-              .child(div().text_size(11).text_color(t.dim).child(this.imStatus?.diagnosticsPath ?? "")),
+              .gap(8)
+              .flex_wrap()
+              .child(div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child(this.tr("IM Diagnostics Log", "IM 诊断日志")))
+              .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.imStatus?.diagnosticsPath ?? "")),
           )
           .child(
             div()
+              .w_full()
+              .min_w(0)
+              .overflow_hidden()
               .text_size(11)
               .text_color(t.muted)
               .child(logLines.length ? logLines.join("\n") : this.tr("No diagnostics recorded yet.", "暂无诊断日志。")),
@@ -5232,13 +5790,16 @@ export default class Settings extends View {
         if (eq < 0) continue;
         const k = entry.slice(0, eq).trim();
         const v = entry.slice(eq + 1).trim();
-        if (["effort", "reasoning_effort", "reasoning", "thought_level", "thinking"].includes(k) && v && v !== "auto" && v !== "default") {
+        if (["effort", "reasoning_effort", "reasoning", "thought", "thought_level", "thinking"].includes(k) && v && v !== "auto" && v !== "default") {
           return true;
         }
       }
       slug = lower.slice(0, bracketStart).trim();
     }
     if (slug.endsWith("-fast")) slug = slug.slice(0, -5);
+    if (/\(\s*(none|minimal|low|medium|med|high|xhigh|extra[-_ ]?high|max|thinking)\s*\)$/.test(slug)) {
+      return true;
+    }
     return ["-none", "-minimal", "-low", "-medium", "-med", "-high", "-xhigh", "-extra-high", "-max", "-thinking"].some((s) =>
       slug.endsWith(s),
     );
@@ -12432,7 +12993,10 @@ export default class Settings extends View {
                 cx.notify();
               });
               if (s.id === "im") cx.spawn(async (cx) => {
+                if (this.machineList === null) await this.loadMachines();
                 await this.loadIm();
+                const m = this.imSelectedAccount()?.config?.defaultMachine ?? null;
+                await this.loadImAgentCatalog(m);
                 cx.notify();
               });
               if (s.id === "skills") cx.spawn(async (cx) => {
@@ -12505,6 +13069,8 @@ export default class Settings extends View {
               // content and a page that fits still shows a bar.
               .child(
                 div()
+                  .w_full()
+                  .min_w(0)
                   .px(28)
                   .py(22)
                   .child(

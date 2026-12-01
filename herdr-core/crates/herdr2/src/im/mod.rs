@@ -58,7 +58,11 @@ pub struct ImAccountPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_auto_approve: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_executor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,7 +248,7 @@ impl ImRuntime {
         patch: ImAccountPatch,
         reconnect: bool,
     ) -> Result<ImAccountStatus, RpcError> {
-        let (was_online, should_start) = {
+        let (was_online, should_stop, should_start) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let idx = inner
                 .config
@@ -252,19 +256,46 @@ impl ImRuntime {
                 .iter()
                 .position(|a| a.id == id)
                 .ok_or_else(|| RpcError::new("not_found", format!("no IM account {id:?}"), ""))?;
-            let mut cfg = inner.config.accounts[idx].clone();
-            let mut sec = inner.secrets.accounts.get(id).cloned().unwrap_or_default();
+            let prev_cfg = inner.config.accounts[idx].clone();
+            let prev_sec = inner.secrets.accounts.get(id).cloned().unwrap_or_default();
+            let mut cfg = prev_cfg.clone();
+            let mut sec = prev_sec.clone();
             apply_patch(&mut cfg, &mut sec, &patch);
             let configured = is_configured(&cfg, &sec);
             let enabled = cfg.enabled;
+            let binding_changed = prev_cfg.default_preset != cfg.default_preset
+                || prev_cfg.default_executor != cfg.default_executor
+                || prev_cfg.default_machine != cfg.default_machine;
+            let gateway_changed = prev_cfg.app_id != cfg.app_id
+                || prev_cfg.domain != cfg.domain
+                || prev_cfg.proxy != cfg.proxy
+                || prev_cfg.sync_slash_commands != cfg.sync_slash_commands
+                || prev_cfg.base_url != cfg.base_url
+                || prev_cfg.markdown_support != cfg.markdown_support
+                || prev_cfg.require_mention_in_group != cfg.require_mention_in_group
+                || prev_cfg.api_base != cfg.api_base
+                || prev_cfg.max_message_chars != cfg.max_message_chars
+                || prev_sec != sec;
             inner.config.accounts[idx] = cfg;
             inner.secrets.accounts.insert(id.to_string(), sec);
             save_config(&self.paths, &inner.config)?;
             save_secrets(&self.paths, &inner.secrets)?;
+            if binding_changed
+                && let Some(st) = inner.rt_state.accounts.get_mut(id)
+                && (st.active_target.is_some() || !st.peer_targets.is_empty() || !st.pinned_peers.is_empty())
+            {
+                st.active_target = None;
+                st.peer_targets.clear();
+                st.pinned_peers.clear();
+                save_runtime_state(&self.paths, &inner.rt_state);
+            }
             let online = inner.live.get(id).is_some_and(|l| l.gateway.is_some());
-            (online, configured && enabled && (reconnect || online))
+            let want_running = configured && enabled && (reconnect || online);
+            let need_restart = online && (reconnect || gateway_changed || !want_running);
+            let need_start = want_running && (!online || need_restart);
+            (online, need_restart, need_start)
         };
-        if was_online && (reconnect || !should_start) {
+        if was_online && should_stop {
             let _ = self.stop_account(id);
         }
         if should_start {
@@ -713,16 +744,22 @@ impl BridgeHost for ImRuntime {
         }
     }
 
-    fn set_active_target(&self, account_id: &str, peer_id: &str, target: Option<String>) {
+    fn set_active_target(&self, account_id: &str, peer_id: &str, target: Option<String>, pinned: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let st = inner.rt_state.accounts.entry(account_id.to_string()).or_default();
         st.active_target = target.clone();
         match target {
             Some(t) => {
                 st.peer_targets.insert(peer_id.to_string(), t);
+                if pinned {
+                    st.pinned_peers.insert(peer_id.to_string());
+                } else {
+                    st.pinned_peers.remove(peer_id);
+                }
             }
             None => {
                 st.peer_targets.remove(peer_id);
+                st.pinned_peers.remove(peer_id);
             }
         }
         save_runtime_state(&self.paths, &inner.rt_state);
@@ -732,6 +769,15 @@ impl BridgeHost for ImRuntime {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let st = inner.rt_state.accounts.get(account_id)?;
         st.peer_targets.get(peer_id).cloned().or_else(|| st.active_target.clone())
+    }
+
+    fn is_peer_target_pinned(&self, account_id: &str, peer_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .rt_state
+            .accounts
+            .get(account_id)
+            .is_some_and(|st| st.pinned_peers.contains(peer_id))
     }
 
     fn last_peer_id(&self, account_id: &str) -> Option<String> {
@@ -768,14 +814,30 @@ impl BridgeHost for ImRuntime {
         model: Option<Option<String>>,
     ) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut preset_changed = false;
         if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == account_id) {
             if let Some(p) = preset {
+                if cfg.default_preset != p {
+                    preset_changed = true;
+                }
                 cfg.default_preset = p;
             }
             if let Some(m) = model {
                 cfg.default_model = m;
+                if cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort) {
+                    cfg.default_effort = None;
+                }
             }
             let _ = save_config(&self.paths, &inner.config);
+        }
+        if preset_changed
+            && let Some(st) = inner.rt_state.accounts.get_mut(account_id)
+            && (st.active_target.is_some() || !st.peer_targets.is_empty() || !st.pinned_peers.is_empty())
+        {
+            st.active_target = None;
+            st.peer_targets.clear();
+            st.pinned_peers.clear();
+            save_runtime_state(&self.paths, &inner.rt_state);
         }
     }
 
@@ -944,8 +1006,18 @@ fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImA
     if let Some(v) = patch.enabled { cfg.enabled = v; }
     if let Some(v) = &patch.allow_from { cfg.allow_from = v.clone(); }
     if let Some(v) = patch.group_auto_approve { cfg.group_auto_approve = v; }
+    if let Some(v) = &patch.default_executor {
+        let clean = v.trim().to_ascii_lowercase();
+        if matches!(clean.as_str(), "acp" | "cli") {
+            cfg.default_executor = clean;
+        }
+    }
     if let Some(v) = &patch.default_preset {
         cfg.default_preset = (!v.trim().is_empty()).then(|| v.trim().to_string());
+    }
+    if let Some(v) = &patch.default_machine {
+        let clean = v.trim();
+        cfg.default_machine = (!clean.is_empty() && !clean.eq_ignore_ascii_case("local")).then(|| clean.to_string());
     }
     if let Some(v) = &patch.default_cwd {
         cfg.default_cwd = (!v.trim().is_empty()).then(|| v.trim().to_string());
@@ -955,6 +1027,9 @@ fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImA
     }
     if let Some(v) = &patch.default_effort {
         cfg.default_effort = (!v.trim().is_empty()).then(|| v.trim().to_string());
+    }
+    if cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort) {
+        cfg.default_effort = None;
     }
     if let Some(v) = patch.stream_reply { cfg.stream_reply = v; }
     if let Some(v) = patch.show_activity { cfg.show_activity = v; }
@@ -1073,5 +1148,102 @@ mod tests {
             rt.diagnostics(20).is_empty(),
             "user-initiated QR cancel should not write a warning to diagnostics.log"
         );
+    }
+
+    #[tokio::test]
+    async fn update_account_clears_bound_targets_when_agent_type_mode_or_machine_changes() {
+        let (_dir, paths) = test_paths("preset-switch");
+        let rt = ImRuntime::start(&paths);
+        let acc = rt
+            .add_account(
+                ImPlatformKind::Feishu,
+                ImAccountPatch {
+                    app_id: Some("cli_switch".into()),
+                    app_secret: Some("sec_switch".into()),
+                    default_preset: Some("claude".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("add account");
+
+        // Bind a peer to an existing claude agent (`a1`), including explicit pin
+        rt.set_active_target(&acc.id, "ou_user1", Some("a1".into()), true);
+        assert_eq!(rt.active_target(&acc.id, "ou_user1").as_deref(), Some("a1"));
+        assert!(rt.is_peer_target_pinned(&acc.id, "ou_user1"));
+
+        // Unrelated setting change (e.g. streamReply) must keep existing session binding
+        let unchanged = rt
+            .update_account(
+                &acc.id,
+                ImAccountPatch {
+                    stream_reply: Some(false),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("update stream_reply");
+        assert_eq!(unchanged.active_target.as_deref(), Some("a1"));
+        assert_eq!(rt.active_target(&acc.id, "ou_user1").as_deref(), Some("a1"));
+
+        // Changing Agent Type (`default_preset`) must clear active_target, peer_targets, and pinned_peers
+        let switched = rt
+            .update_account(
+                &acc.id,
+                ImAccountPatch {
+                    default_preset: Some("codex".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("update preset");
+        assert!(switched.active_target.is_none());
+        assert!(rt.active_target(&acc.id, "ou_user1").is_none());
+        assert!(!rt.is_peer_target_pinned(&acc.id, "ou_user1"));
+
+        // Re-bind to a2, then change executor mode (`cli`) -> must also clear binding
+        rt.set_active_target(&acc.id, "ou_user1", Some("a2".into()), false);
+        let switched_mode = rt
+            .update_account(
+                &acc.id,
+                ImAccountPatch {
+                    default_executor: Some("cli".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("update executor");
+        assert!(switched_mode.active_target.is_none());
+        assert!(rt.active_target(&acc.id, "ou_user1").is_none());
+
+        // Re-bind to t1, then change machine -> must also clear binding
+        rt.set_active_target(&acc.id, "ou_user1", Some("t1".into()), false);
+        let switched_machine = rt
+            .update_account(
+                &acc.id,
+                ImAccountPatch {
+                    default_machine: Some("devbox".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("update machine");
+        assert!(switched_machine.active_target.is_none());
+        assert!(rt.active_target(&acc.id, "ou_user1").is_none());
+
+        // Selecting a model with embedded effort clears default_effort
+        let embedded = rt
+            .update_account(
+                &acc.id,
+                ImAccountPatch {
+                    default_model: Some("gemini-4-carbon-high".into()),
+                    default_effort: Some("medium".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("update embedded model");
+        assert_eq!(embedded.config.default_model.as_deref(), Some("gemini-4-carbon-high"));
+        assert!(embedded.config.default_effort.is_none());
     }
 }

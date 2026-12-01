@@ -44,8 +44,17 @@ pub enum ImCmd {
         domain: Option<String>,
         #[arg(long)]
         proxy: Option<String>,
+        /// Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent).
+        #[arg(long, alias = "executor", alias = "kind", value_name = "acp|cli")]
+        mode: Option<String>,
         #[arg(long)]
         preset: Option<String>,
+        #[arg(long)]
+        machine: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
         #[arg(long)]
         cwd: Option<String>,
         #[arg(long)]
@@ -73,8 +82,17 @@ pub enum ImCmd {
         domain: Option<String>,
         #[arg(long)]
         proxy: Option<String>,
+        /// Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent).
+        #[arg(long, alias = "executor", alias = "kind", value_name = "acp|cli")]
+        mode: Option<String>,
         #[arg(long)]
         preset: Option<String>,
+        #[arg(long)]
+        machine: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
         #[arg(long)]
         cwd: Option<String>,
         #[arg(long)]
@@ -194,7 +212,11 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             bot_token,
             domain,
             proxy,
+            mode,
             preset,
+            machine,
+            model,
+            effort,
             cwd,
             no_start,
             on,
@@ -212,7 +234,11 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             if let Some(v) = bot_token { obj.insert("botToken".into(), json!(v)); }
             if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
             if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
+            if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
             if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
+            if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
+            if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }
+            if let Some(v) = effort { obj.insert("defaultEffort".into(), json!(v)); }
             if let Some(v) = cwd { obj.insert("defaultCwd".into(), json!(v)); }
             if no_start { obj.insert("autoStart".into(), json!(false)); }
             if let Some(m) = on { obj.insert("on".into(), json!(m)); }
@@ -235,7 +261,11 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             bot_token,
             domain,
             proxy,
+            mode,
             preset,
+            machine,
+            model,
+            effort,
             cwd,
             reconnect,
             on,
@@ -249,7 +279,11 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             if let Some(v) = bot_token { obj.insert("botToken".into(), json!(v)); }
             if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
             if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
+            if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
             if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
+            if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
+            if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }
+            if let Some(v) = effort { obj.insert("defaultEffort".into(), json!(v)); }
             if let Some(v) = cwd { obj.insert("defaultCwd".into(), json!(v)); }
             if reconnect { obj.insert("reconnect".into(), json!(true)); }
             if let Some(m) = on { obj.insert("on".into(), json!(m)); }

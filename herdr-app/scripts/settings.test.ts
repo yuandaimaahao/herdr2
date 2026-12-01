@@ -2151,3 +2151,292 @@ test("toggleImConnection saves unsaved Feishu credentials and validates missing 
     disk.hcHandler = undefined;
   }
 });
+
+test("IM Bots supports target machine catalog loading, Agent/Model/Effort defaults, and working directory persistence", async () => {
+  const calls: string[][] = [];
+  const writtenPayloads: any[] = [];
+  let feishuAccount: any = {
+    id: "feishu",
+    platform: "feishu",
+    name: "飞书助手",
+    enabled: true,
+    configured: true,
+    status: "online",
+    hasSecret: true,
+    secretPreview: "sec_••••9999",
+    login: { phase: "idle" },
+    config: {
+      appId: "cli_abc",
+      domain: "feishu",
+      defaultMachine: "",
+      defaultPreset: "",
+      defaultModel: "",
+      defaultEffort: "",
+      defaultCwd: "",
+      allowFrom: [],
+    },
+  };
+  disk.raw = null;
+  disk.fail = undefined;
+  disk.toasts = [];
+  disk.hcHandler = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "im" && args[1] === "status") {
+      return { code: 0, stdout: JSON.stringify({ accounts: [feishuAccount], workspaces: [] }), stderr: "" };
+    }
+    if (args[0] === "drove" && args[1] === "settings") {
+      const onIdx = args.indexOf("--on");
+      const machine = onIdx >= 0 ? args[onIdx + 1] : null;
+      const agents = machine === "ubuntu-wsl"
+        ? [
+            { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"] },
+            { id: "codex", installed: true, models: ["gpt-5.4"] },
+          ]
+        : [{ id: "codex", installed: true, models: ["gpt-5.4-mini"] }];
+      return { code: 0, stdout: JSON.stringify({ agents: { agents } }), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "update") {
+      const patch = disk.raw ? JSON.parse(disk.raw) : {};
+      writtenPayloads.push(patch);
+      disk.raw = null;
+      feishuAccount = {
+        ...feishuAccount,
+        config: { ...feishuAccount.config, ...patch },
+      };
+      return { code: 0, stdout: JSON.stringify(feishuAccount), stderr: "" };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+
+  try {
+    const view = new Settings();
+    view.section = "im";
+    view.imPlatform = "feishu";
+    view.imAgentCatalogs = {};
+    view.imCatalogLoading = {};
+    const makeInput = (initial = "") => {
+      let val = initial;
+      return { value: () => val, set_value: (v: string) => { val = v; } };
+    };
+    view.imNameInput = makeInput("飞书助手");
+    view.imAppIdInput = makeInput("cli_abc");
+    view.imSecretInput = makeInput("");
+    view.imProxyInput = makeInput("");
+    view.imCwdInput = makeInput("");
+    view.imAllowInput = makeInput("");
+
+    await view.loadIm();
+
+    // Load remote machine agent catalog via `--on ubuntu-wsl`
+    const wslAgents = await view.loadImAgentCatalog("ubuntu-wsl");
+    expect(calls.some((c) => c[0] === "drove" && c[1] === "settings" && c[2] === "--on" && c[3] === "ubuntu-wsl")).toBe(true);
+    expect(wslAgents.map((a: any) => a.id)).toEqual(["claude", "codex"]);
+    expect(view.probedModelsFromList(view.imProbedAgentsForMachine("ubuntu-wsl"), "claude").map((m: any) => m.id)).toEqual([
+      "claude-opus-4-6",
+      "claude-sonnet-4-6",
+    ]);
+
+    const pending: Promise<void>[] = [];
+    const cx = {
+      notify() {},
+      sleep: async () => {},
+      spawn(fn: (c: any) => Promise<void>) {
+        pending.push(fn(cx));
+      },
+    };
+
+    // Save execution mode (ACP / CLI), machine, agent type, model, effort, and default working directory without wiping unsaved inputs
+    view.imSecretInput.set_value("unsaved_secret_keep");
+    view.saveImAccount(view.imSelectedAccount(), { defaultExecutor: "cli" }, false, cx, { syncInputs: false });
+    await Promise.all(pending.splice(0));
+    view.saveImAccount(view.imSelectedAccount(), { defaultMachine: "ubuntu-wsl" }, false, cx, { syncInputs: false });
+    await Promise.all(pending.splice(0));
+    view.saveImAccount(view.imSelectedAccount(), { defaultPreset: "claude", defaultModel: "claude-opus-4-6", defaultEffort: "xhigh" }, false, cx, { syncInputs: false });
+    await Promise.all(pending.splice(0));
+    view.saveImAccount(view.imSelectedAccount(), { defaultCwd: "/home/zzh0838/Work/herdr2" }, false, cx, { syncInputs: false });
+    await Promise.all(pending.splice(0));
+
+    expect(view.imSecretInput.value()).toBe("unsaved_secret_keep");
+    expect(view.imSelectedAccount().config.defaultExecutor).toBe("cli");
+    expect(view.imSelectedAccount().config.defaultMachine).toBe("ubuntu-wsl");
+    expect(view.imSelectedAccount().config.defaultPreset).toBe("claude");
+    expect(view.imSelectedAccount().config.defaultModel).toBe("claude-opus-4-6");
+    expect(view.imSelectedAccount().config.defaultEffort).toBe("xhigh");
+    expect(view.imSelectedAccount().config.defaultCwd).toBe("/home/zzh0838/Work/herdr2");
+    expect(writtenPayloads).toEqual([
+      { defaultExecutor: "cli" },
+      { defaultMachine: "ubuntu-wsl" },
+      { defaultPreset: "claude", defaultModel: "claude-opus-4-6", defaultEffort: "xhigh" },
+      { defaultCwd: "/home/zzh0838/Work/herdr2" },
+    ]);
+  } finally {
+    disk.hcHandler = undefined;
+  }
+});
+
+test("IM Bots disables and greys out Reasoning Effort buttons when selected model embeds effort", async () => {
+  const makeNode = (tag: string) => {
+    const meta: any = {
+      tag,
+      id: null,
+      children: [] as any[],
+      opacity: null,
+      textColor: null,
+      tooltip: null,
+      cursorPointer: false,
+      onClick: null,
+    };
+    const proxy: any = new Proxy(meta, {
+      get(target, prop) {
+        if (prop === "__meta") return target;
+        if (prop === "id") return (v: string) => { target.id = v; return proxy; };
+        if (prop === "opacity") return (v: number) => { target.opacity = v; return proxy; };
+        if (prop === "text_color") return (v: string) => { target.textColor = v; return proxy; };
+        if (prop === "tooltip") return (v: string) => { target.tooltip = v; return proxy; };
+        if (prop === "cursor_pointer") return () => { target.cursorPointer = true; return proxy; };
+        if (prop === "on_click") return (fn: any) => { target.onClick = fn; return proxy; };
+        if (prop === "child") return (c: any) => { if (c != null) target.children.push(c); return proxy; };
+        if (prop === "children") return (arr: any[]) => { for (const c of arr ?? []) if (c != null) target.children.push(c); return proxy; };
+        if (prop === "when") return (cond: any, fn: (el: any) => any) => { if (cond) fn(proxy); return proxy; };
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+
+  const findById = (root: any, targetId: string): any => {
+    const meta = root?.__meta;
+    if (!meta) return null;
+    if (meta.id === targetId) return meta;
+    for (const c of meta.children ?? []) {
+      const hit = findById(c, targetId);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const writtenPayloads: any[] = [];
+  let feishuAccount: any = {
+    id: "feishu",
+    platform: "feishu",
+    name: "飞书助手",
+    enabled: true,
+    configured: true,
+    status: "online",
+    hasSecret: true,
+    secretPreview: "sec_••••9999",
+    config: {
+      appId: "cli_abc",
+      domain: "feishu",
+      defaultExecutor: "acp",
+      defaultPreset: "agy",
+      defaultModel: "gemini-4-carbon-high",
+      defaultEffort: "medium",
+      allowFrom: [],
+      streamReply: true,
+    },
+  };
+
+  const uiValues: Record<string, any> = {
+    ...values,
+    div: () => makeNode("div"),
+    h_flex: () => makeNode("h_flex"),
+    v_flex: () => makeNode("v_flex"),
+    svg: () => makeNode("svg"),
+    image: () => makeNode("image"),
+    Input: { new: () => makeNode("input") },
+    InputState: { new: () => ({ value: () => "", set_value() {}, on() {}, set_masked() {} }) },
+    Popup: { new: () => makeNode("popup") },
+    spaces: () => [],
+    hc: async (args: string[]) => {
+      if (args[0] === "im" && args[1] === "status") {
+        return { code: 0, stdout: JSON.stringify({ accounts: [feishuAccount], workspaces: [] }), stderr: "" };
+      }
+      if (args[0] === "im" && args[1] === "update") {
+        const patch = disk.raw ? JSON.parse(disk.raw) : {};
+        writtenPayloads.push(patch);
+        disk.raw = null;
+        feishuAccount = { ...feishuAccount, config: { ...feishuAccount.config, ...patch } };
+        return { code: 0, stdout: JSON.stringify(feishuAccount), stderr: "" };
+      }
+      return { code: 0, stdout: "{}", stderr: "" };
+    },
+  };
+  const uiArgs = names.map((name) => uiValues[name] ?? (() => undefined));
+  const UiSettings = new Function(
+    ...names,
+    source
+      .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
+      .replace("export default class Settings", "return class Settings"),
+  )(...uiArgs);
+
+  const view = new UiSettings();
+  view.section = "im";
+  view.imPlatform = "feishu";
+  view.imStatus = { accounts: [feishuAccount], workspaces: [] };
+  view.imSelectedId = "feishu";
+  view.imAgentCatalogs = {
+    __local__: [
+      { id: "agy", installed: true, models: ["gemini-4-carbon-high", "gemini-4-neon-medium"] },
+      { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"] },
+    ],
+  };
+
+  // Embedded effort detection covers agy suffixes, cursor variants, bracket overrides, and parenthesized labels.
+  expect(view.imEffortDisabledReason("gemini-4-carbon-high")).toBeTruthy();
+  expect(view.imEffortDisabledReason("grok-4.7-high-fast")).toBeTruthy();
+  expect(view.imEffortDisabledReason("claude-opus-5-5[context=300k,effort=medium]")).toBeTruthy();
+  expect(view.imEffortDisabledReason("Gemini 4 Neon (High)")).toBeTruthy();
+  expect(view.imEffortDisabledReason("claude-opus-4-6")).toBeNull();
+  expect(view.imEffortDisabledReason("")).toBeNull();
+
+  const theme = {
+    background: "#111",
+    surface: "#222",
+    raised: "#333",
+    border: "#444",
+    foreground: "#fff",
+    muted: "#aaa",
+    dim: "#666",
+    accent: "#09f",
+    accent_foreground: "#000",
+    working: "#fa0",
+    blocked: "#f33",
+    hover: "#333",
+  };
+  const pending: Promise<void>[] = [];
+  const cx = {
+    notify() {},
+    sleep: async () => {},
+    spawn(fn: (c: any) => Promise<void>) { pending.push(fn(cx)); },
+  };
+
+  // 1. With embedded-effort model (`gemini-4-carbon-high`), effort buttons are greyed out & non-clickable.
+  const disabledTree = view.im(theme, cx);
+  for (const key of ["auto", "low", "medium", "high"]) {
+    const chip = findById(disabledTree, `im-effort-${key}`);
+    expect(chip).toBeTruthy();
+    expect(chip.opacity).toBeLessThan(1);
+    expect(chip.textColor).toBe(theme.dim);
+    expect(chip.cursorPointer).toBe(false);
+    expect(chip.onClick).toBeNull();
+    expect(chip.tooltip).toBeTruthy();
+  }
+
+  // 2. With normal model (`claude-opus-4-6`), effort buttons are enabled and clickable.
+  feishuAccount = {
+    ...feishuAccount,
+    config: { ...feishuAccount.config, defaultPreset: "claude", defaultModel: "claude-opus-4-6", defaultEffort: "high" },
+  };
+  view.imStatus = { accounts: [feishuAccount], workspaces: [] };
+  const enabledTree = view.im(theme, cx);
+  const highChip = findById(enabledTree, "im-effort-high");
+  expect(highChip).toBeTruthy();
+  expect(highChip.opacity).toBeNull();
+  expect(highChip.cursorPointer).toBe(true);
+  expect(typeof highChip.onClick).toBe("function");
+
+  highChip.onClick({}, cx);
+  await Promise.all(pending.splice(0));
+  expect(writtenPayloads).toEqual([{ defaultEffort: "high" }]);
+});
