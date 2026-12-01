@@ -125,8 +125,9 @@ publish() {
   gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1 \
     || { echo "Release $TAG not found — push the tag and let the macOS CI workflow create it first" >&2; exit 1; }
 
-  # Same proxy fallback as build(): direct GitHub connectivity can be flaky.
-  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q '127.0.0.1:7890 '; then
+  # Direct GitHub connectivity is usually fine; retries below absorb the flakiness.
+  # Set RELEASE_LOCAL_PROXY=1 to route transfers through the local proxy instead.
+  if [[ ${RELEASE_LOCAL_PROXY:-} == 1 ]] && command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q '127.0.0.1:7890 '; then
     export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:7890}"
     export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:7890}"
     log "Using local proxy 127.0.0.1:7890 for GitHub transfers"
