@@ -7,7 +7,7 @@
 # H2_VERSION=0.2.0 picks a version; HERDR2_RELEASES_URL is required.
 set -eu
 
-releases=${HERDR2_RELEASES_URL:-https://github.com/herdr2/herdr2/releases/download/ota-latest}
+releases=${HERDR2_RELEASES_URL:-https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest}
 releases=${releases%/}
 bin=${H2_INSTALL_DIR:-$HOME/.local/bin}
 

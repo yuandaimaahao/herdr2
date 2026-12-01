@@ -536,7 +536,7 @@ export default class Settings extends View {
     this.keysFilter = "";
     this.keysFilterInput = InputState.new({ placeholder: this.tr("Search shortcuts or actions…", "搜索快捷键或操作…") });
     this.keysFilterInput.on("change", (_e, cx) => { this.keysFilter = this.keysFilterInput.value(); cx.notify(); });
-    this.releasesUrlInput = InputState.new({ placeholder: "https://github.com/herdr2/herdr2/releases/download/ota-latest" });
+    this.releasesUrlInput = InputState.new({ placeholder: "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest" });
     this.releasesUrlSynced = false;
     this.releasesUrlInput.on("blur", (_e, cx) => {
       this.saveReleasesUrl(cx);
@@ -11669,7 +11669,7 @@ export default class Settings extends View {
     const core = u?.core ?? {};
     const ui = u?.ui ?? {};
     const platform = (typeof window === "function" ? window()?.platform : null) || "unknown";
-    const releasesUrl = u?.releases_url || "https://github.com/herdr2/herdr2/releases/download/ota-latest";
+    const releasesUrl = u?.releases_url || "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest";
     const remoteMachines = this.updateRemoteMachines(u);
     const errors = [
       extraError ? `Manual update/check error: ${extraError}` : null,
@@ -11698,7 +11698,7 @@ export default class Settings extends View {
         `- 本机 Herdr2：${app.version ? fmtVer(app.version) : "未知"}${app.ready ? `（检测到新版本 ${fmtVer(app.ready)}）` : ""}`,
         `- 本机 herdr2-core：${core.version ? fmtVer(core.version) : "未知"}${core.ready ? `（检测到新版本 ${fmtVer(core.ready)}）` : ""}${core.managed ? `（包管理器托管：${core.managed}）` : ""}`,
         `- 配置更新源：${releasesUrl}`,
-        "- GitHub 官方发布页：https://github.com/herdr2/herdr2/releases （OTA 滚动标签：ota-latest）",
+        "- GitHub 官方发布页：https://github.com/yuandaimaahao/herdr2/releases （OTA 滚动标签：ota-latest）",
         ...(remoteSummaryLines.length > 0 ? ["", "已配置的 SSH 远程主机：", ...remoteSummaryLines] : []),
         ...(errors.length > 0 ? ["", "失败/异常上下文：", ...errors.map((e) => `- ${e}`)] : []),
         "",
@@ -11708,7 +11708,7 @@ export default class Settings extends View {
         "- 请先完整做完下载校验、更新本机 `herdr2-core`、同步 SSH 远程主机、替换本机 `herdr2` 文件以及版本验证，直到全部完成后再告知我重启 Herdr2 桌面窗口（不要在中间步骤重启窗口）。",
         "",
         "请按以下步骤安全执行：",
-        "1. 若上方有报错（如网络代理、TLS/证书、权限、GitHub 访问受限等），先排查原因并选择可用方式（如检查环境变量代理、`gh release`、GitHub API 或 `curl`）查询 https://github.com/herdr2/herdr2/releases 上的最新版本与 `ota-latest` 清单（`app-latest.json`、`core-latest.json`）。",
+        "1. 若上方有报错（如网络代理、TLS/证书、权限、GitHub 访问受限等），先排查原因并选择可用方式（如检查环境变量代理、`gh release`、GitHub API 或 `curl`）查询 https://github.com/yuandaimaahao/herdr2/releases 上的最新版本与 `ota-latest` 清单（`app-latest.json`、`core-latest.json`）。",
         "2. 检查本机 `herdr2` 与 `herdr2-core`（`h2`）当前的安装路径与安装方式（如 Linux `.deb` `/opt/herdr2` 或 `~/.local/share/herdr2`、`~/.local/bin/h2`；macOS `Herdr2.app` / Homebrew；Windows `%LOCALAPPDATA%\\Programs\\herdr2` 与 `%LOCALAPPDATA%\\Programs\\h2`）。",
         "3. 从 GitHub Releases 下载与本机系统/架构匹配的最新压缩包/安装包并校验 SHA-256；先用 `h2 update --from <file>`（或 `h2 server restart`）无中断更新本机 `herdr2-core`，并运行 `h2 skill sync` 同步更新本机已安装的配套 Skill，再在磁盘上安全替换/安装 `herdr2` 桌面端文件（如需管理员密码/sudo 请清晰提示或引导）。",
         ...(remoteSummaryLines.length > 0
@@ -11726,7 +11726,7 @@ export default class Settings extends View {
       `- Local Herdr2: ${app.version ? fmtVer(app.version) : "unknown"}${app.ready ? ` (available: ${fmtVer(app.ready)})` : ""}`,
       `- Local herdr2-core: ${core.version ? fmtVer(core.version) : "unknown"}${core.ready ? ` (available: ${fmtVer(core.ready)})` : ""}${core.managed ? ` (managed by ${core.managed})` : ""}`,
       `- Configured releases URL: ${releasesUrl}`,
-      "- Official GitHub Releases: https://github.com/herdr2/herdr2/releases (rolling OTA tag: ota-latest)",
+      "- Official GitHub Releases: https://github.com/yuandaimaahao/herdr2/releases (rolling OTA tag: ota-latest)",
       ...(remoteSummaryLines.length > 0 ? ["", "Configured SSH remote hosts:", ...remoteSummaryLines] : []),
       ...(errors.length > 0 ? ["", "Failure / error context:", ...errors.map((e) => `- ${e}`)] : []),
       "",
@@ -11736,7 +11736,7 @@ export default class Settings extends View {
       "- Finish all download, verification, local `herdr2-core` update, SSH remote sync, local `herdr2` file replacement, and version checks BEFORE asking me to restart the Herdr2 window.",
       "",
       "Please follow these steps:",
-      "1. If there are errors above (proxy, TLS, permissions, GitHub connectivity), diagnose them and fetch the latest release metadata from https://github.com/herdr2/herdr2/releases (including `ota-latest` manifests `app-latest.json` / `core-latest.json`, GitHub API, or `gh release`).",
+      "1. If there are errors above (proxy, TLS, permissions, GitHub connectivity), diagnose them and fetch the latest release metadata from https://github.com/yuandaimaahao/herdr2/releases (including `ota-latest` manifests `app-latest.json` / `core-latest.json`, GitHub API, or `gh release`).",
       "2. Inspect how `herdr2` and `herdr2-core` (`h2`) are currently installed on this machine (e.g. `/opt/herdr2` `.deb` vs `~/.local/share/herdr2` & `~/.local/bin/h2`, macOS `Herdr2.app`/Homebrew, Windows `%LOCALAPPDATA%\\Programs\\herdr2` & `%LOCALAPPDATA%\\Programs\\h2`).",
       "3. Download the matching OS/architecture release from GitHub, verify SHA-256, update local `herdr2-core` safely via `h2 update --from <file>` / `h2 server restart`, run `h2 skill sync` to refresh already-installed companion skills, and update local `herdr2` files on disk without restarting the GUI mid-update (prompt clearly if elevation/sudo is needed).",
       ...(remoteSummaryLines.length > 0

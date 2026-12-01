@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.0.36
+
+### 中文
+
+**任务与调度**
+- **Cron 定时任务升级为 Tasks 面板**：支持 ACP 与 CLI Agent 的手动调度、任务唯一编号、Agent 编排，以及自然语言 / AI 帮你优化计划表达式；运行结束时自动关闭空闲 Agent 目标。
+- **Flash Note 转为手动任务**，并细化聚焦 Agent 的定向投递与运行清理。
+
+**IM 与飞书**
+- 修复飞书扫码登录与 WebSocket 连接问题，支持解析内联 data: URL 图片，IM 界面聚焦飞书场景；新增 IM 执行默认项，预设切换时自动切换绑定 Agent。
+
+**Peek 与文件**
+- 修复中文 / Windows 路径链接、数学公式渲染与链接气泡提示；Files 树新增右键操作。
+
+**更新通道**
+- 应用内自动更新与安装脚本的默认地址切换至 `github.com/yuandaimaahao/herdr2`。
+
+### English
+
+**Tasks & Scheduling**
+- **Cron scheduled tasks became the Tasks panel**: manual scheduling for ACP and CLI agents, unique task numbers, agent orchestration, and natural-language / AI schedule optimization; idle agent targets are closed on run cleanup.
+- **Flash notes became manual tasks**, with refined focused-agent targeting and run cleanup.
+
+**IM & Feishu**
+- Fixed Feishu QR scan sign-in and WebSocket connection, decode inline data: URL images, and focus the IM UI on Feishu; added IM execution defaults that switch the bound agent on preset change.
+
+**Peek & Files**
+- Fixed Chinese / Windows path links, math rendering, and link tooltips; added Files tree context actions.
+
+**Update Channel**
+- The in-app auto-update and install scripts now default to `github.com/yuandaimaahao/herdr2`.
+
 ## v2.0.35
 
 - **Files**: Add inline expanded annotation cards (view zones) directly beneath annotated single lines and multi-line ranges inside the `gpui-kit` source code editor across source files, Markdown source mode, and the left pane of Markdown split view, with click-to-edit/delete and automatic line tracking.

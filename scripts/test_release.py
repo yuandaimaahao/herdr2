@@ -169,7 +169,7 @@ class ReleaseScriptTests(unittest.TestCase):
             (defaults / "mods" / "tabs" / "main.js").write_text("export default {}\n", encoding="utf-8")
 
             out = root / "gh-ota"
-            base = "https://github.com/herdr2/herdr2/releases/download/ota-latest"
+            base = "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest"
             ui_m = release.pack_ui_bundle(
                 defaults_dir=defaults,
                 out_root=out,
@@ -240,7 +240,7 @@ class ReleaseScriptTests(unittest.TestCase):
             notes_md, ota_summary = release.build_github_release_notes(
                 tag="v2.0.9",
                 version="2.0.9",
-                repo="herdr2/herdr2",
+                repo="yuandaimaahao/herdr2",
                 repo_root=root,
             )
             self.assertIn("### What's Changed", notes_md)
@@ -249,8 +249,8 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("#### Bug Fixes", notes_md)
             self.assertIn("**win**: avoid curl revocation check failure", notes_md)
             self.assertNotIn("chore(release): release v2.0.9", notes_md)
-            self.assertIn("https://github.com/herdr2/herdr2/compare/v2.0.8...v2.0.9", notes_md)
-            self.assertIn("Herdr2-Setup-2.0.9-windows-x86_64.exe", notes_md)
+            self.assertIn("https://github.com/yuandaimaahao/herdr2/compare/v2.0.8...v2.0.9", notes_md)
+            self.assertIn("app-install.ps1", notes_md)
             self.assertIn("ai: support Anthropic/OpenAI protocol auto-detection", ota_summary)
 
             # Priority 2: detailed annotated tag body overrides raw commit log
@@ -258,7 +258,7 @@ class ReleaseScriptTests(unittest.TestCase):
             tag_notes, tag_ota = release.build_github_release_notes(
                 tag="v2.0.9",
                 version="2.0.9",
-                repo="herdr2/herdr2",
+                repo="yuandaimaahao/herdr2",
                 repo_root=root,
             )
             self.assertIn("- Highlight 1 from tag", tag_notes)
@@ -277,7 +277,7 @@ class ReleaseScriptTests(unittest.TestCase):
             cl_notes, cl_ota = release.build_github_release_notes(
                 tag="v2.0.9",
                 version="2.0.9",
-                repo="herdr2/herdr2",
+                repo="yuandaimaahao/herdr2",
                 repo_root=root,
             )
             self.assertIn("- **AI**: Curated changelog highlight", cl_notes)
@@ -313,7 +313,7 @@ class ReleaseScriptTests(unittest.TestCase):
                 "--version",
                 "2.0.9",
                 "--repo",
-                "herdr2/herdr2",
+                "yuandaimaahao/herdr2",
                 "--repo-root",
                 str(root),
                 "--out",

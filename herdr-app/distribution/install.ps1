@@ -11,7 +11,7 @@ $ProgressPreference = "SilentlyContinue"
 
 function Fail($why) { throw "herdr2: $why" }
 
-$releases = if ($env:HERDR2_RELEASES_URL) { $env:HERDR2_RELEASES_URL.TrimEnd("/") } elseif ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://github.com/herdr2/herdr2/releases/download/ota-latest" }
+$releases = if ($env:HERDR2_RELEASES_URL) { $env:HERDR2_RELEASES_URL.TrimEnd("/") } elseif ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest" }
 $isGhFlat = ($releases -like "*/releases/download/*") -or ($releases -like "*/releases/latest/download")
 $appManifest = if ($isGhFlat) { "$releases/app-latest.json" } else { "$releases/app/latest.json" }
 $coreInstaller = if ($isGhFlat) { "$releases/core-install.ps1" } else { "$releases/core/install.ps1" }

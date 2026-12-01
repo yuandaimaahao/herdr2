@@ -7,7 +7,7 @@
 # a launcher entry and icon. macOS: Herdr2.app into ~/Applications.
 set -eu
 
-releases=${HERDR2_RELEASES_URL:-${HERDR_RELEASES_URL:-https://github.com/herdr2/herdr2/releases/download/ota-latest}}
+releases=${HERDR2_RELEASES_URL:-${HERDR_RELEASES_URL:-https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest}}
 releases=${releases%/}
 bin="$HOME/.local/bin"
 

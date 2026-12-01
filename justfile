@@ -65,6 +65,14 @@ release-manifest base_url dir="dist/releases" notes="":
 release-serve dir="dist/releases" port="8787" host="127.0.0.1":
     python3 scripts/release.py serve --dir "{{dir}}" --host "{{host}}" --port "{{port}}"
 
+# Build Linux + Windows release artifacts locally (macOS is built by CI on tag push).
+release-local-build:
+    bash scripts/release-local.sh build
+
+# Upload local Linux/Windows artifacts to GitHub Releases (run after macOS CI succeeds).
+release-local-publish:
+    bash scripts/release-local.sh publish
+
 # Run tests across release scripts, herdr-core, and herdr-app.
 test:
     python3 -m unittest discover -s scripts -p "test_*.py"

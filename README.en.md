@@ -1,6 +1,6 @@
 # Herdr2
 
-[简体中文](./README.md) | **English** · 🌐 **Website: [herdr2.work](https://herdr2.work)** · 📦 [GitHub Releases](https://github.com/herdr2/herdr2/releases/latest) · 📖 [User Guide (中文)](./docs/user-guide/README.md) · 📄 [Apache-2.0](./herdr-core/LICENSE)
+[简体中文](./README.md) | **English** · 🌐 **Website: [herdr2.work](https://herdr2.work)** · 📦 [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) · 📖 [User Guide (中文)](./docs/user-guide/README.md) · 📄 [Apache-2.0](./herdr-core/LICENSE)
 
 **A Dual-Plane Workbench and Multi-Agent Orchestration Runtime for AI-Assisted Software Engineering**
 
@@ -84,18 +84,18 @@ Visit **[herdr2.work](https://herdr2.work)** or get up and running in under a mi
 Send this prompt to your AI agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, etc.) to run the bundled [`herdr2-install` Skill](./skills/herdr2-install/SKILL.md):
 
 ```text
-Please read https://raw.githubusercontent.com/herdr2/herdr2/main/skills/herdr2-install/SKILL.md and follow the steps to install and configure Herdr2 on this machine.
+Please read https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/herdr2-install/SKILL.md and follow the steps to install and configure Herdr2 on this machine.
 ```
 
 ### Option B: Manual Platform Installers
 
 | Platform | Command / Installer |
 | --- | --- |
-| **macOS (Apple Silicon)** | `curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.sh \| sh` (or `.dmg` from [Releases](https://github.com/herdr2/herdr2/releases/latest)) |
-| **Linux (Debian / Ubuntu)** | Download `herdr2_<ver>_amd64.deb` from [Releases](https://github.com/herdr2/herdr2/releases/latest) and run `sudo apt-get install -y ./herdr2_<ver>_amd64.deb` |
-| **Linux (Any Distro / No sudo)** | `curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.sh \| sh` |
-| **Headless Linux Server / Inside WSL** | `curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/core-install.sh \| sh` (`h2` daemon & CLI only) |
-| **Windows (x64)** | Run `Herdr2-Setup-<ver>-windows-x86_64.exe` from [Releases](https://github.com/herdr2/herdr2/releases/latest) (no admin rights needed), or in PowerShell: `irm https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.ps1 \| iex` |
+| **macOS (Apple Silicon)** | `curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.sh \| sh` (or `.dmg` from [Releases](https://github.com/yuandaimaahao/herdr2/releases/latest)) |
+| **Linux (Debian / Ubuntu)** | Download `herdr2_<ver>_amd64.deb` from [Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) and run `sudo apt-get install -y ./herdr2_<ver>_amd64.deb` |
+| **Linux (Any Distro / No sudo)** | `curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.sh \| sh` |
+| **Headless Linux Server / Inside WSL** | `curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/core-install.sh \| sh` (`h2` daemon & CLI only) |
+| **Windows (x64)** | Run `Herdr2-Setup-<ver>-windows-x86_64.exe` from [Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) (no admin rights needed), or in PowerShell: `irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 \| iex` |
 
 Verify your installation and inject the companion skills (`herdr2`, `/drove`, `/drove-add`, `/drove-setup`) into local coding agents:
 

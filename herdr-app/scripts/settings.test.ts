@@ -665,7 +665,7 @@ test("triggerUpdateCheck persists edited releases_url and opens modal when check
   Object.assign(disk, { raw: "{}", writes: 0, fail: undefined, readFail: undefined, toasts: [] });
   const view = new CustomSettings();
   view.person = {};
-  view.releasesUrlInput = { value: () => "https://github.com/herdr2/herdr2/releases/download/ota-latest/" };
+  view.releasesUrlInput = { value: () => "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/" };
 
   let task: Promise<void> | null = null;
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { task = fn(cx); } };
@@ -673,7 +673,7 @@ test("triggerUpdateCheck persists edited releases_url and opens modal when check
   expect(view.waitingUpdateCheck).toBe(true);
   await task;
   expect(JSON.parse(disk.raw!)).toEqual({
-    releases_url: "https://github.com/herdr2/herdr2/releases/download/ota-latest",
+    releases_url: "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest",
   });
   expect(ran).toEqual(["app.check_updates"]);
 
@@ -1019,7 +1019,7 @@ test("launchAiUpdate invokes a local CLI AI agent with GitHub release and failur
         unreachable: true,
       },
     ],
-    releases_url: "https://github.com/herdr2/herdr2/releases/download/ota-latest",
+    releases_url: "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest",
     last_error: "curl: (7) Failed to connect",
   };
   let agentList: any[] = [
@@ -1055,7 +1055,7 @@ test("launchAiUpdate invokes a local CLI AI agent with GitHub release and failur
   expect(ran[0].cmd).toBe("tab.new");
   expect(ran[0].args.space).toBe("sp-local");
   expect(ran[0].args.argv).toEqual(["claude", "--dangerously-skip-permissions"]);
-  expect(ran[0].args.task).toContain("https://github.com/herdr2/herdr2/releases");
+  expect(ran[0].args.task).toContain("https://github.com/yuandaimaahao/herdr2/releases");
   expect(ran[0].args.task).toContain("curl: (7) Failed to connect");
   expect(ran[0].args.task).toContain("linux-box");
   expect(ran[0].args.task).toContain("h2 machine update");
@@ -1254,7 +1254,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
     app: { version: "2.0.13", ready: "2.0.14", error: null },
     core: { version: "2.0.13", ready: "2.0.14", error: null, managed: null },
     machines: [],
-    releases_url: "https://github.com/herdr2/herdr2/releases/download/ota-latest",
+    releases_url: "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest",
     last_error: null,
   };
   const customValues = {

@@ -283,7 +283,7 @@ pub(crate) fn newer_core_version(a: &str, b: &str) -> bool {
 enum CoreUpdateStrategy {
     /// Standard user-writable core: run `h2 update --json`.
     Direct,
-    /// Root-owned bundled core on Linux (e.g. `.deb` `/opt/herdr2/herdr2-core`):
+    /// Root-owned bundled core on Linux (e.g. `.deb` `/opt/yuandaimaahao/herdr2-core`):
     /// download verified core binary, atomically swap via `pkexec`, and hot-restart the daemon.
     ElevatedLinuxBundled,
     /// macOS helper core bundled inside `Herdr2.app/Contents/Helpers/h2`.
@@ -3087,12 +3087,12 @@ mod tests {
     #[test]
     fn feed_url_maps_github_releases_flat_and_standard_servers_hierarchical() {
         assert_eq!(
-            feed_url("https://github.com/herdr2/herdr2/releases/download/ota-latest", "ui"),
-            "https://github.com/herdr2/herdr2/releases/download/ota-latest/ui-latest.json"
+            feed_url("https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest", "ui"),
+            "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/ui-latest.json"
         );
         assert_eq!(
-            feed_url("https://github.com/herdr2/herdr2/releases/latest/download/", "app"),
-            "https://github.com/herdr2/herdr2/releases/latest/download/app-latest.json"
+            feed_url("https://github.com/yuandaimaahao/herdr2/releases/latest/download/", "app"),
+            "https://github.com/yuandaimaahao/herdr2/releases/latest/download/app-latest.json"
         );
         assert_eq!(
             feed_url("https://releases.example.com/", "core"),

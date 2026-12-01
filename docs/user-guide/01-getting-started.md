@@ -13,10 +13,10 @@ Herdr2 包含两部分：**后台守护进程与 CLI（`h2`）** 和 **原生桌
 如果你本机已经在用 AI 编程助手（Antigravity、Claude Code、Codex、Cursor、OpenCode 等），最省事的方式是把仓库内置的 [`herdr2-install` Skill](../../skills/herdr2-install/SKILL.md) 直接交给它执行——把下面这句话发给你的 AI Agent：
 
 ```text
-请阅读 https://raw.githubusercontent.com/herdr2/herdr2/main/skills/herdr2-install/SKILL.md 并按步骤在本机安装和配置 Herdr2。
+请阅读 https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/herdr2-install/SKILL.md 并按步骤在本机安装和配置 Herdr2。
 ```
 
-它会自动识别你的操作系统与 CPU 架构，从 [GitHub Releases](https://github.com/herdr2/herdr2/releases/latest) 拉取对应安装包、校验 `PATH` 与 `h2` 守护进程，并完成配套 Agent Skills 的注入。
+它会自动识别你的操作系统与 CPU 架构，从 [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) 拉取对应安装包、校验 `PATH` 与 `h2` 守护进程，并完成配套 Agent Skills 的注入。
 
 ### 1.2 按平台手动安装
 
@@ -24,24 +24,24 @@ Herdr2 包含两部分：**后台守护进程与 CLI（`h2`）** 和 **原生桌
 
 - **一键脚本（推荐）**：自动安装 `~/Applications/Herdr2.app` 并在 `~/.local/bin` 创建 `herdr2` 与 `h2` 软链：
   ```bash
-  curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.sh | sh
+  curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.sh | sh
   ```
-- **手动安装包**：前往 [GitHub Releases](https://github.com/herdr2/herdr2/releases/latest) 下载 `Herdr2-<版本>-macos-aarch64.dmg`，拖入 `Applications`，并按需将 `Herdr2.app/Contents/MacOS/Herdr2` 与 `Herdr2.app/Contents/Helpers/h2` 软链至 `~/.local/bin`。
+- **手动安装包**：前往 [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) 下载 `Herdr2-<版本>-macos-aarch64.dmg`，拖入 `Applications`，并按需将 `Herdr2.app/Contents/MacOS/Herdr2` 与 `Herdr2.app/Contents/Helpers/h2` 软链至 `~/.local/bin`。
 
 #### Linux / WSL
 
 - **Debian / Ubuntu（`.deb` 单包，含桌面端、`h2` 与桌面菜单入口）**：
-  从 [GitHub Releases](https://github.com/herdr2/herdr2/releases/latest) 下载 `herdr2_<版本>_amd64.deb` 后执行：
+  从 [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) 下载 `herdr2_<版本>_amd64.deb` 后执行：
   ```bash
   sudo apt-get install -y ./herdr2_<版本>_amd64.deb
   ```
 - **通用发行版 / 无 `sudo` 权限**：
   ```bash
-  curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.sh | sh
+  curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.sh | sh
   ```
 - **纯命令行服务器或 WSL 内部（仅安装 `h2` 守护进程与 CLI，不含 GUI）**：
   ```bash
-  curl -fsSL https://github.com/herdr2/herdr2/releases/download/ota-latest/core-install.sh | sh
+  curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/core-install.sh | sh
   ```
 
 > [!TIP]
@@ -49,10 +49,10 @@ Herdr2 包含两部分：**后台守护进程与 CLI（`h2`）** 和 **原生桌
 
 #### Windows（x64）
 
-- **图形安装程序（推荐，无需管理员权限）**：从 [GitHub Releases](https://github.com/herdr2/herdr2/releases/latest) 下载 `Herdr2-Setup-<版本>-windows-x86_64.exe` 双击安装（自动将桌面端装至 `%LOCALAPPDATA%\Programs\herdr2`，`h2` 装至 `%LOCALAPPDATA%\Programs\h2` 并配置用户 `PATH`）。
+- **图形安装程序（推荐，无需管理员权限）**：从 [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest) 下载 `Herdr2-Setup-<版本>-windows-x86_64.exe` 双击安装（自动将桌面端装至 `%LOCALAPPDATA%\Programs\herdr2`，`h2` 装至 `%LOCALAPPDATA%\Programs\h2` 并配置用户 `PATH`）。
 - **PowerShell 一键安装**：
   ```powershell
-  irm https://github.com/herdr2/herdr2/releases/download/ota-latest/app-install.ps1 | iex
+  irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 | iex
   ```
 
 ### 1.3 验证安装与注入配套 Skills

@@ -1,6 +1,6 @@
 # Installs herdr2 core (`h2`) on Windows, or updates it from GitHub Releases / a self-hosted server:
 #
-#   irm https://github.com/herdr2/herdr2/releases/download/ota-latest/core-install.ps1 | iex
+#   irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/core-install.ps1 | iex
 #
 # Into %LOCALAPPDATA%\Programs\h2 (herdr2-core.exe + h2.exe), added to your PATH,
 # completely separate from the Herdr2 desktop app in %LOCALAPPDATA%\Programs\herdr2. No admin needed.
@@ -15,7 +15,7 @@ $ProgressPreference = "SilentlyContinue"
 
 function Fail($why) { throw "h2: $why" }
 
-$releases = if ($env:HERDR2_RELEASES_URL) { $env:HERDR2_RELEASES_URL.TrimEnd("/") } else { "https://github.com/herdr2/herdr2/releases/download/ota-latest" }
+$releases = if ($env:HERDR2_RELEASES_URL) { $env:HERDR2_RELEASES_URL.TrimEnd("/") } else { "https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest" }
 $dir = if ($env:H2_INSTALL_DIR) { $env:H2_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\h2" }
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }

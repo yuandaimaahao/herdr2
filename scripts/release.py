@@ -785,7 +785,7 @@ def build_github_release_notes(
         )
 
     installers = f"""### Direct Download Installers / 直接下载安装包（包含桌面端 App + `h2` Core）
-- **Windows (x64)**: `Herdr2-Setup-{ver}-windows-x86_64.exe` — double-click to install App + `h2` CLI / 双击安装桌面端与 `h2` CLI
+- **Windows (x64)**: PowerShell one-liner `irm https://github.com/{repo}/releases/download/ota-latest/app-install.ps1 | iex` — installs App + `h2` CLI / 一键安装桌面端与 `h2` CLI
 - **macOS (Apple Silicon)**: `Herdr2-{ver}-macos-aarch64.dmg` — open and drag `Herdr2.app` to Applications / 打开并拖入应用程序目录
 - **macOS (Intel)**: `Herdr2-{ver}-macos-x86_64.dmg` — open and drag `Herdr2.app` to Applications / 打开并拖入应用程序目录
 - **Linux (Ubuntu/Debian)**: `herdr2_{ver}_amd64.deb` — run `sudo apt install ./herdr2_{ver}_amd64.deb`
@@ -855,7 +855,7 @@ def main(argv: list[str] | None = None) -> int:
     p_notes = sub.add_parser("notes", help="Generate GitHub Release notes (with changelog) and concise OTA summary")
     p_notes.add_argument("--tag", required=True, help="Release tag, e.g. v2.0.11")
     p_notes.add_argument("--version", default=None, help="Semver version (default: tag without leading v)")
-    p_notes.add_argument("--repo", default="herdr2/herdr2", help="GitHub owner/repo slug")
+    p_notes.add_argument("--repo", default="yuandaimaahao/herdr2", help="GitHub owner/repo slug")
     p_notes.add_argument("--repo-root", type=pathlib.Path, default=REPO_ROOT, help="Git repository root")
     p_notes.add_argument("--changelog", type=pathlib.Path, default=None, help="Optional CHANGELOG.md path")
     p_notes.add_argument("--prev-tag", default=None, help="Override previous release tag")
