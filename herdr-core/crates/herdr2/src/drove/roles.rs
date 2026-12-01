@@ -19,6 +19,7 @@ pub(super) const DIFF_CACHE_EXCLUDES: [&str; 6] = [
 #[derive(Clone, Debug, Default)]
 pub struct DirtyBaseline {
     pub is_git: bool,
+    pub is_aosp: bool,
     pub hashes: BTreeMap<String, String>,
     pub tree_sha: Option<String>,
     pub truncated: bool,
@@ -27,16 +28,27 @@ pub struct DirtyBaseline {
 /// Captures pre-existing dirty/untracked file hashes and an index-free Git working-tree SHA
 /// before a worker starts executing an attempt.
 pub fn capture_dirty_baseline(cwd: &str) -> DirtyBaseline {
+    if super::integrate::is_aosp_harness(cwd)
+        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(cwd, cwd, true)
+    {
+        return DirtyBaseline {
+            is_git: false,
+            is_aosp: true,
+            hashes: aosp_diff.file_hashes,
+            tree_sha: aosp_diff.tree_sha,
+            truncated: false,
+        };
+    }
     if is_git_repo(cwd) {
         let mut hashes = BTreeMap::new();
         for rel in git_status_paths(cwd) {
             hashes.insert(rel.clone(), file_digest_or_tombstone(Path::new(cwd).join(&rel)));
         }
         let tree_sha = compute_git_working_tree_sha(cwd);
-        DirtyBaseline { is_git: true, hashes, tree_sha, truncated: false }
+        DirtyBaseline { is_git: true, is_aosp: false, hashes, tree_sha, truncated: false }
     } else {
         let (hashes, truncated) = scan_plain_dir_hashes(Path::new(cwd));
-        DirtyBaseline { is_git: false, hashes, tree_sha: None, truncated }
+        DirtyBaseline { is_git: false, is_aosp: false, hashes, tree_sha: None, truncated }
     }
 }
 
@@ -85,6 +97,21 @@ pub(crate) fn compute_git_working_tree_sha(cwd: &str) -> Option<String> {
 
 /// Returns workspace-relative paths touched since `baseline`.
 pub fn diff_touched_paths(cwd: &str, baseline: &DirtyBaseline) -> Vec<String> {
+    if (baseline.is_aosp || super::integrate::is_aosp_harness(cwd))
+        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(cwd, cwd, true)
+    {
+        let mut all: BTreeSet<String> = aosp_diff.file_hashes.keys().cloned().collect();
+        for prev in baseline.hashes.keys() {
+            all.insert(prev.clone());
+        }
+        let mut touched = Vec::new();
+        for rel in all {
+            if baseline.hashes.get(&rel) != aosp_diff.file_hashes.get(&rel) {
+                touched.push(rel);
+            }
+        }
+        return touched;
+    }
     if baseline.is_git || is_git_repo(cwd) {
         let current_paths = git_status_paths(cwd);
         let mut all: BTreeSet<String> = current_paths.into_iter().collect();
@@ -520,5 +547,39 @@ mod tests {
             }
         });
         assert_eq!(extract_tool_target_paths(&payload), vec!["/repo/src/lib.rs", "/repo/src/main.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aosp_harness_baseline_and_diff_touched_paths_use_harness_diff() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("herdr2-aosp-roles-{}", super::super::crypto::rand_id("t")));
+        let bin_dir = base.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let state_file = base.join("state.json");
+        std::fs::write(&state_file, r#"{"ok":true,"tree_sha":"t1","changed_files":[],"file_hashes":{},"patch":""}"#)
+            .unwrap();
+        let script = format!("#!/usr/bin/env bash\ncat {:?}\n", state_file.display().to_string());
+        let bin_path = bin_dir.join("harness");
+        std::fs::write(&bin_path, script).unwrap();
+        let mut perm = std::fs::metadata(&bin_path).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&bin_path, perm).unwrap();
+
+        let cwd = base.to_str().unwrap();
+        let baseline = capture_dirty_baseline(cwd);
+        assert!(baseline.is_aosp);
+        assert_eq!(baseline.tree_sha.as_deref(), Some("t1"));
+        assert!(diff_touched_paths(cwd, &baseline).is_empty());
+
+        std::fs::write(
+            &state_file,
+            r#"{"ok":true,"tree_sha":"t2","changed_files":["frameworks/base/Sidebar.java"],"file_hashes":{"frameworks/base/Sidebar.java":"sha_new"},"patch":""}"#,
+        )
+        .unwrap();
+        assert_eq!(diff_touched_paths(cwd, &baseline), vec!["frameworks/base/Sidebar.java"]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

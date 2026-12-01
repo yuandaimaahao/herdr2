@@ -622,12 +622,13 @@ impl CronRuntime {
         Ok(CronRunsResult { runs, trashed_count })
     }
 
-    pub fn trash_runs(&self, core: &Core, p: CronRunTrashParams) -> Result<CronRunMutationResult, RpcError> {
+    pub async fn trash_runs(&self, core: &Arc<Core>, p: CronRunTrashParams) -> Result<CronRunMutationResult, RpcError> {
         let now = now_ms();
         let trashed_iso = format_iso_ms(now, &TimeZone::Local);
-        let res = {
+        let (mut res, candidate_targets) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let mut affected_ids: Vec<String> = Vec::new();
+            let mut affected_targets: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             let mut touched_jobs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             let scope_job_id: Option<String>;
 
@@ -650,6 +651,9 @@ impl CronRuntime {
                 }
                 run.trashed_at_ms = Some(now);
                 run.trashed_at = Some(trashed_iso);
+                if let Some(t) = run.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    affected_targets.insert(t.to_string());
+                }
                 affected_ids.push(run.run_id.clone());
                 scope_job_id = Some(run.job_id.clone());
                 touched_jobs.insert(run.job_id.clone());
@@ -659,6 +663,9 @@ impl CronRuntime {
                     if run.job_id == job_id && !run.is_trashed() && run.status.is_terminal() {
                         run.trashed_at_ms = Some(now);
                         run.trashed_at = Some(trashed_iso.clone());
+                        if let Some(t) = run.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            affected_targets.insert(t.to_string());
+                        }
                         affected_ids.push(run.run_id.clone());
                     }
                 }
@@ -671,6 +678,9 @@ impl CronRuntime {
                     if !run.is_trashed() && run.status.is_terminal() {
                         run.trashed_at_ms = Some(now);
                         run.trashed_at = Some(trashed_iso.clone());
+                        if let Some(t) = run.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            affected_targets.insert(t.to_string());
+                        }
                         affected_ids.push(run.run_id.clone());
                         touched_jobs.insert(run.job_id.clone());
                     }
@@ -680,7 +690,25 @@ impl CronRuntime {
                 return Err(RpcError::invalid_params("give `run_id`, `job`, or `all: true`"));
             }
 
+            let active_targets: std::collections::BTreeSet<String> = inner
+                .active
+                .values()
+                .filter_map(|a| a.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+            let closable_targets: Vec<String> = affected_targets
+                .into_iter()
+                .filter(|t| !active_targets.contains(t))
+                .collect();
+
             let mut jobs_dirty = false;
+            if !closable_targets.is_empty() {
+                for job in inner.store.jobs.iter_mut() {
+                    if job.warm_target.as_deref().is_some_and(|w| closable_targets.iter().any(|t| t == w)) {
+                        job.warm_target = None;
+                        jobs_dirty = true;
+                    }
+                }
+            }
             for jid in &touched_jobs {
                 if inner.store.sync_job_last_run(jid) {
                     jobs_dirty = true;
@@ -696,14 +724,19 @@ impl CronRuntime {
                 }
             }
             let trashed_count = inner.store.trashed_count_for(scope_job_id.as_deref());
-            CronRunMutationResult {
-                count: affected_ids.len(),
-                run_ids: affected_ids,
-                deleted_files: 0,
-                trashed_count,
-            }
+            (
+                CronRunMutationResult {
+                    count: affected_ids.len(),
+                    run_ids: affected_ids,
+                    deleted_files: 0,
+                    trashed_count,
+                    closed_targets: Vec::new(),
+                },
+                closable_targets,
+            )
         };
-        if res.count > 0 {
+        res.closed_targets = close_run_targets(core, candidate_targets).await;
+        if res.count > 0 || !res.closed_targets.is_empty() {
             self.notify_change(core);
         }
         Ok(res)
@@ -780,6 +813,7 @@ impl CronRuntime {
                 run_ids: affected_ids,
                 deleted_files: 0,
                 trashed_count,
+                closed_targets: Vec::new(),
             }
         };
         if res.count > 0 {
@@ -788,9 +822,9 @@ impl CronRuntime {
         Ok(res)
     }
 
-    pub fn purge_run(&self, core: &Core, p: CronRunPurgeParams) -> Result<CronRunMutationResult, RpcError> {
+    pub async fn purge_run(&self, core: &Arc<Core>, p: CronRunPurgeParams) -> Result<CronRunMutationResult, RpcError> {
         let now = now_ms();
-        let res = {
+        let (mut res, candidate_targets) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let idx = inner.store.resolve_run_index(&p.run_id)?;
             let run = &inner.store.runs[idx];
@@ -809,27 +843,57 @@ impl CronRuntime {
                 ));
             }
             let removed = inner.store.runs.remove(idx);
+            let active_targets: std::collections::BTreeSet<String> = inner
+                .active
+                .values()
+                .filter_map(|a| a.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+            let closable_targets: Vec<String> = removed
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !active_targets.contains(*s))
+                .map(str::to_string)
+                .into_iter()
+                .collect();
             let deleted_files = usize::from(inner.store.remove_run_output_file(removed.output_path.as_deref()));
-            let jobs_dirty = inner.store.sync_job_last_run(&removed.job_id);
+            let mut jobs_dirty = inner.store.sync_job_last_run(&removed.job_id);
+            if !closable_targets.is_empty() {
+                for job in inner.store.jobs.iter_mut() {
+                    if job.warm_target.as_deref().is_some_and(|w| closable_targets.iter().any(|t| t == w)) {
+                        job.warm_target = None;
+                        jobs_dirty = true;
+                    }
+                }
+            }
             inner.store.save_runs().map_err(|e| RpcError::internal(format!("failed to save cron runs: {e}")))?;
             if jobs_dirty {
                 inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
             }
             let trashed_count = inner.store.trashed_count_for(Some(&removed.job_id));
-            CronRunMutationResult {
-                run_ids: vec![removed.run_id],
-                count: 1,
-                deleted_files,
-                trashed_count,
-            }
+            (
+                CronRunMutationResult {
+                    run_ids: vec![removed.run_id],
+                    count: 1,
+                    deleted_files,
+                    trashed_count,
+                    closed_targets: Vec::new(),
+                },
+                closable_targets,
+            )
         };
+        res.closed_targets = close_run_targets(core, candidate_targets).await;
         self.notify_change(core);
         Ok(res)
     }
 
-    pub fn empty_runs_trash(&self, core: &Core, p: CronRunsEmptyTrashParams) -> Result<CronRunMutationResult, RpcError> {
+    pub async fn empty_runs_trash(
+        &self,
+        core: &Arc<Core>,
+        p: CronRunsEmptyTrashParams,
+    ) -> Result<CronRunMutationResult, RpcError> {
         let now = now_ms();
-        let res = {
+        let (mut res, candidate_targets) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let scope_job_id = match p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(r) => Some(inner.store.resolve_job_filter(r)?),
@@ -838,9 +902,13 @@ impl CronRuntime {
             let mut kept: Vec<CronRunRecord> = Vec::with_capacity(inner.store.runs.len());
             let mut removed_ids: Vec<String> = Vec::new();
             let mut removed_paths: Vec<Option<String>> = Vec::new();
+            let mut affected_targets: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             let mut touched_jobs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for run in inner.store.runs.drain(..) {
                 if run.is_trashed() && scope_job_id.as_deref().is_none_or(|id| run.job_id == id) {
+                    if let Some(t) = run.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        affected_targets.insert(t.to_string());
+                    }
                     removed_ids.push(run.run_id);
                     removed_paths.push(run.output_path);
                     touched_jobs.insert(run.job_id);
@@ -849,6 +917,15 @@ impl CronRuntime {
                 }
             }
             inner.store.runs = kept;
+            let active_targets: std::collections::BTreeSet<String> = inner
+                .active
+                .values()
+                .filter_map(|a| a.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+            let closable_targets: Vec<String> = affected_targets
+                .into_iter()
+                .filter(|t| !active_targets.contains(t))
+                .collect();
             let mut deleted_files = 0usize;
             for path in removed_paths {
                 if inner.store.remove_run_output_file(path.as_deref()) {
@@ -856,6 +933,14 @@ impl CronRuntime {
                 }
             }
             let mut jobs_dirty = false;
+            if !closable_targets.is_empty() {
+                for job in inner.store.jobs.iter_mut() {
+                    if job.warm_target.as_deref().is_some_and(|w| closable_targets.iter().any(|t| t == w)) {
+                        job.warm_target = None;
+                        jobs_dirty = true;
+                    }
+                }
+            }
             for jid in &touched_jobs {
                 if inner.store.sync_job_last_run(jid) {
                     jobs_dirty = true;
@@ -871,14 +956,19 @@ impl CronRuntime {
                 }
             }
             let trashed_count = inner.store.trashed_count_for(scope_job_id.as_deref());
-            CronRunMutationResult {
-                count: removed_ids.len(),
-                run_ids: removed_ids,
-                deleted_files,
-                trashed_count,
-            }
+            (
+                CronRunMutationResult {
+                    count: removed_ids.len(),
+                    run_ids: removed_ids,
+                    deleted_files,
+                    trashed_count,
+                    closed_targets: Vec::new(),
+                },
+                closable_targets,
+            )
         };
-        if res.count > 0 {
+        res.closed_targets = close_run_targets(core, candidate_targets).await;
+        if res.count > 0 || !res.closed_targets.is_empty() {
             self.notify_change(core);
         }
         Ok(res)
@@ -930,8 +1020,8 @@ impl CronRuntime {
     /// or `mode: new` for spawning a fresh Agent, plus synchronous `wait: true`).
     pub async fn run_manual(self: &Arc<Self>, core: &Arc<Core>, p: CronRunParams) -> Result<CronRunResult, RpcError> {
         let extra = clean_opt(p.prompt);
-        let target_override = clean_opt(p.target);
-        let caller = clean_opt(p.caller);
+        let target_override = clean_opt(p.target).map(|t| runner::strip_machine_prefix(&t).to_string());
+        let caller = clean_opt(p.caller).map(|c| runner::strip_machine_prefix(&c).to_string());
 
         enum ResolvedExec {
             Inline { caller_addr: String },
@@ -1539,6 +1629,31 @@ fn validate_execution_target(
         }
     }
     Ok(())
+}
+
+/// Close live/registered ACP agents (`a*`) or CLI terminals (`t*`) associated with deleted cron runs.
+async fn close_run_targets(core: &Arc<Core>, targets: Vec<String>) -> Vec<String> {
+    let mut closed = Vec::new();
+    for addr in targets {
+        let trimmed = runner::strip_machine_prefix(&addr);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if crate::agents::parse_id(trimmed).is_some() {
+            let killed = runner::call_api(core, "agent.kill", json!({ "agent": trimmed })).await.is_ok();
+            let removed = runner::call_api(core, "agent.rm", json!({ "agent": trimmed })).await.is_ok();
+            if killed || removed {
+                closed.push(trimmed.to_string());
+            }
+        } else if crate::terminals::parse_id(trimmed).is_some() {
+            let killed = runner::call_api(core, "terminal.kill", json!({ "terminal": trimmed })).await.is_ok();
+            let removed = runner::call_api(core, "terminal.rm", json!({ "terminal": trimmed })).await.is_ok();
+            if killed || removed {
+                closed.push(trimmed.to_string());
+            }
+        }
+    }
+    closed
 }
 
 fn derive_job_name(prompt: &str, agent: Option<&str>, line: Option<&str>, id: &str) -> String {

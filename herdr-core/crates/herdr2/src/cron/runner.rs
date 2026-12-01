@@ -151,9 +151,9 @@ fn build_cron_labels(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
     labels
 }
 
-async fn call_api(core: &Arc<Core>, method: &str, params: Value) -> Result<Value, RpcError> {
+pub(super) async fn call_api(core: &Arc<Core>, method: &str, params: Value) -> Result<Value, RpcError> {
     let ctx = Call { core, conn: None, plain: None };
-    crate::api::dispatch(&ctx, method, params).await
+    Box::pin(crate::api::dispatch(&ctx, method, params)).await
 }
 
 /// Execute one task run on either the ACP plane or the CLI PTY plane.
@@ -201,15 +201,32 @@ pub async fn execute_job(
     }
 }
 
+pub(super) fn strip_machine_prefix(address: &str) -> &str {
+    let trimmed = address.trim();
+    if let Some((_, tail)) = trimmed.rsplit_once('/')
+        && !tail.is_empty()
+        && (crate::agents::parse_id(tail).is_some() || crate::terminals::parse_id(tail).is_some())
+    {
+        return tail;
+    }
+    trimmed
+}
+
 fn live_agent_id(core: &Core, address: &str) -> Option<u32> {
     let st = core.lock();
-    let id = st.reg.resolve(address).ok()?;
+    let id = st.reg.resolve(address).ok().or_else(|| {
+        let local = strip_machine_prefix(address);
+        (local != address).then(|| st.reg.resolve(local).ok()).flatten()
+    })?;
     st.reg.agents.get(&id).is_some_and(|a| a.is_live()).then_some(id)
 }
 
 fn live_terminal_id(core: &Core, address: &str) -> Option<u32> {
     let st = core.lock();
-    let id = st.pty_reg.resolve(address).ok()?;
+    let id = st.pty_reg.resolve(address).ok().or_else(|| {
+        let local = strip_machine_prefix(address);
+        (local != address).then(|| st.pty_reg.resolve(local).ok()).flatten()
+    })?;
     st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()).then_some(id)
 }
 
@@ -274,12 +291,19 @@ async fn execute_acp(
         };
         let resolved_addr = crate::agents::address(id);
         on_target(resolved_addr.clone());
+        let send_text = if !prompt.trim().is_empty() {
+            prompt.to_string()
+        } else if let Some(line) = job.line.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            format!("Run command:\n```\n{line}\n```")
+        } else {
+            format!("Execute task: {}", job.name)
+        };
         let send_res = call_api(
             core,
             "agent.send",
             json!({
                 "agent": resolved_addr,
-                "text": prompt,
+                "text": send_text,
             }),
         )
         .await;
@@ -468,10 +492,13 @@ async fn execute_cli(
         };
         let resolved_addr = crate::terminals::address(id);
         on_target(resolved_addr.clone());
-        if prompt.trim().is_empty() {
-            (resolved_addr, id, None, false, None)
+        let send_text = if !prompt.trim().is_empty() {
+            Some(prompt)
         } else {
-            match core.pty_send(id, prompt, false, None).await {
+            job.line.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        };
+        if let Some(text) = send_text {
+            match core.pty_send(id, text, false, None).await {
                 Ok(sent) => (resolved_addr, id, Some(sent.turn), false, None),
                 Err(e) => {
                     return RunOutcome {
@@ -484,6 +511,8 @@ async fn execute_cli(
                     };
                 }
             }
+        } else {
+            (resolved_addr, id, None, false, None)
         }
     } else {
         let env = build_cron_env(job, run_id);

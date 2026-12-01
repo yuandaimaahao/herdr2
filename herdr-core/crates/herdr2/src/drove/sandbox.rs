@@ -252,6 +252,22 @@ fn is_root_path(p: &Path) -> bool {
     p == Path::new("/") || (p.parent().is_none() && p.has_root())
 }
 
+/// Resolves `<cwd>/aosp` when it is an external symlink (as in an AOSP Harness workspace) so
+/// `Readonly` OS sandboxes (`bwrap` / Seatbelt) also lock the real AOSP source tree read-only.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", test)), allow(dead_code))]
+fn resolve_external_aosp_symlink_target(cwd_path: &Path) -> Option<PathBuf> {
+    let link = cwd_path.join("aosp");
+    let meta = std::fs::symlink_metadata(&link).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(&link).ok()?;
+    if !resolved.is_dir() || is_root_path(&resolved) || resolved.starts_with(cwd_path) {
+        return None;
+    }
+    Some(resolved)
+}
+
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn build_bwrap_argv(argv: &[String], paths: &DrovePaths, cwd: &str, access: RoleAccessMode) -> Option<Vec<String>> {
     if argv.is_empty() {
@@ -298,6 +314,10 @@ fn build_bwrap_argv(argv: &[String], paths: &DrovePaths, cwd: &str, access: Role
     if !is_root_path(&cwd_path) && cwd_path.is_dir() {
         if access == RoleAccessMode::Readonly {
             out.extend(["--ro-bind".into(), cwd_str.clone(), cwd_str]);
+            if let Some(aosp_target) = resolve_external_aosp_symlink_target(&cwd_path) {
+                let aosp_str = aosp_target.display().to_string();
+                out.extend(["--ro-bind".into(), aosp_str.clone(), aosp_str]);
+            }
         } else if cwd_path.starts_with(&state_dir) {
             // Worktrees live inside state_dir/worktrees; re-bind writable after state_dir --ro-bind.
             out.extend(["--bind".into(), cwd_str.clone(), cwd_str]);
@@ -380,6 +400,11 @@ fn build_macos_sbpl_profile(paths: &DrovePaths, cwd: &str, access: RoleAccessMod
         let cwd_q = sbpl_escape(&cwd_path)?;
         if access == RoleAccessMode::Readonly {
             rules.push(format!("(deny file-write* (subpath {cwd_q}))"));
+            if let Some(aosp_target) = resolve_external_aosp_symlink_target(&cwd_path)
+                && let Some(aosp_q) = sbpl_escape(&aosp_target)
+            {
+                rules.push(format!("(deny file-write* (subpath {aosp_q}))"));
+            }
         } else if cwd_path.starts_with(&state_dir) {
             // Worktrees live inside state_dir/worktrees; re-allow writes after denying state_dir.
             rules.push(format!("(allow file-write* (subpath {cwd_q}))"));
@@ -1228,6 +1253,50 @@ mod tests {
         let wrapped = build_bwrap_argv(&argv, &paths, sibling.to_str().unwrap(), RoleAccessMode::Writable).unwrap();
         // Should NOT emit `--bind <sibling> <sibling>` because it is not a path child of state_dir.
         assert!(!wrapped.iter().any(|a| a == "--bind"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_sandbox_locks_external_aosp_symlink_target() {
+        let root = std::env::temp_dir().join(format!(
+            "drove-test-sb-aosp-{}-{}",
+            std::process::id(),
+            crate::platform::random_hex()
+        ));
+        let paths = test_paths(&root);
+        paths.ensure_dirs().unwrap();
+        let harness_dir = root.join("harness");
+        let real_aosp = root.join("real-aosp");
+        std::fs::create_dir_all(&harness_dir).unwrap();
+        std::fs::create_dir_all(&real_aosp).unwrap();
+        std::os::unix::fs::symlink(&real_aosp, harness_dir.join("aosp")).unwrap();
+        let real_aosp_canon = canonicalize_best_effort(&real_aosp);
+        let aosp_str = real_aosp_canon.display().to_string();
+
+        let argv = vec!["claude-agent-acp".into()];
+        let ro_bwrap =
+            build_bwrap_argv(&argv, &paths, harness_dir.to_str().unwrap(), RoleAccessMode::Readonly).unwrap();
+        assert!(
+            ro_bwrap.windows(3).any(|w| w[0] == "--ro-bind" && w[1] == aosp_str && w[2] == aosp_str),
+            "bwrap readonly must --ro-bind external aosp symlink target: {ro_bwrap:?}"
+        );
+
+        let ro_sbpl =
+            build_macos_sbpl_profile(&paths, harness_dir.to_str().unwrap(), RoleAccessMode::Readonly).unwrap();
+        assert!(
+            ro_sbpl.contains(&format!("(deny file-write* (subpath \"{aosp_str}\"))")),
+            "macOS Seatbelt readonly must deny writes to external aosp symlink target:\n{ro_sbpl}"
+        );
+
+        // Writable role must NOT ro-bind the external AOSP tree.
+        let rw_bwrap =
+            build_bwrap_argv(&argv, &paths, harness_dir.to_str().unwrap(), RoleAccessMode::Writable).unwrap();
+        assert!(
+            !rw_bwrap.windows(3).any(|w| w[0] == "--ro-bind" && w[1] == aosp_str),
+            "writable role should not ro-bind external aosp tree: {rw_bwrap:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

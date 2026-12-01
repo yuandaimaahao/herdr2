@@ -2646,7 +2646,7 @@ async fn cron_run_trash(
     core: Ctx<'_>,
     p: crate::cron::types::CronRunTrashParams,
 ) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.trash_runs(core, p)
+    core.cron.trash_runs(core.core, p).await
 }
 
 async fn cron_run_restore(
@@ -2660,14 +2660,14 @@ async fn cron_run_purge(
     core: Ctx<'_>,
     p: crate::cron::types::CronRunPurgeParams,
 ) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.purge_run(core, p)
+    core.cron.purge_run(core.core, p).await
 }
 
 async fn cron_runs_empty_trash(
     core: Ctx<'_>,
     p: crate::cron::types::CronRunsEmptyTrashParams,
 ) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.empty_runs_trash(core, p)
+    core.cron.empty_runs_trash(core.core, p).await
 }
 
 async fn cron_output(core: Ctx<'_>, p: crate::cron::types::CronOutputParams) -> Result<crate::cron::types::CronOutputResult, RpcError> {

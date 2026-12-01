@@ -1018,16 +1018,32 @@ pub(super) async fn run_adversarial_review_gate(
 
     match circuit_outcome {
         ReviewCircuitOutcome::HandoffToCoordinator | ReviewCircuitOutcome::AwaitingUserDecision => {
-            let _ = super::integrate::sync_worktree_for_coordinator_handoff(
+            let handoff_sync_note = match super::integrate::sync_worktree_for_coordinator_handoff(
                 core,
                 run,
                 author_worker.worktree.as_deref(),
             )
-            .await;
+            .await
+            {
+                Ok(_) => {
+                    if super::integrate::is_aosp_harness(&run.cwd) && author_worker.worktree.is_some() {
+                        let _ = core.drove.store.update_worker(&author_worker.id, |w| {
+                            w.worktree = None;
+                            w.cwd = run.cwd.clone();
+                        });
+                    }
+                    None
+                }
+                Err(preserved) => Some(preserved),
+            };
+            let failure_msg = match &handoff_sync_note {
+                Some(note) => format!("{reject_msg}\n[AOSP handoff notice: {note}]"),
+                None => reject_msg.clone(),
+            };
             let _ = core.drove.store.update_attempt(&attempt.id, |a| {
                 a.outcome = Some(Outcome::Failed);
                 a.ended_at = Some(now_iso());
-                a.failure = Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: reject_msg.clone() });
+                a.failure = Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: failure_msg });
             });
             mark_worker_idle(core, &author_worker.id);
             let failed_task = mark_task_failed_and_propagate(core, &run.id, &task.id)
@@ -1047,8 +1063,12 @@ pub(super) async fn run_adversarial_review_gate(
             } else {
                 "review_handoff_to_coordinator"
             };
+            let sync_phrase = match handoff_sync_note {
+                Some(note) => format!("candidate changes could not auto-merge ({note})"),
+                None => "candidate changes have been synced".to_string(),
+            };
             let worker_stop_msg = format!(
-                "{reject_msg}\n\n[DROVE CIRCUIT BREAKER TRIPPED — ATTEMPT CLOSED] Maximum review rounds reached; this task has been handed off to the Coordinator and candidate changes have been synced. STOP IMMEDIATELY: do NOT edit any more files, do NOT run further commands, and do NOT call `drove_finish` again. End your turn now."
+                "{reject_msg}\n\n[DROVE CIRCUIT BREAKER TRIPPED — ATTEMPT CLOSED] Maximum review rounds reached; this task has been handed off to the Coordinator and {sync_phrase}. STOP IMMEDIATELY: do NOT edit any more files, do NOT run further commands, and do NOT call `drove_finish` again. End your turn now."
             );
             return Err(ApiErr::new(422, err_code, worker_stop_msg));
         }
@@ -2047,6 +2067,17 @@ fn capture_review_patch(
     baseline: &super::roles::DirtyBaseline,
     is_post_handoff: bool,
 ) -> String {
+    if super::integrate::is_aosp_harness(run_cwd)
+        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(run_cwd, work_cwd, false)
+    {
+        if !aosp_diff.patch.trim().is_empty() {
+            return aosp_diff.patch;
+        }
+        if !aosp_diff.changed_files.is_empty() {
+            return format!("Modified files:\n{}\n", aosp_diff.changed_files.join("\n"));
+        }
+        return "No workspace changes\n".into();
+    }
     let mut patch_text = capture_candidate_patch(work_cwd, baseline);
     if patch_text.trim() == "No workspace changes" && (work_cwd != run_cwd || is_post_handoff) {
         let head_patch = capture_candidate_patch(work_cwd, &super::roles::DirtyBaseline::default());
@@ -2092,6 +2123,11 @@ fn capture_candidate_patch(work_cwd: &str, baseline: &super::roles::DirtyBaselin
 }
 
 fn git_tree_sha(work_cwd: &str) -> Option<String> {
+    if super::integrate::is_aosp_harness(work_cwd)
+        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(work_cwd, work_cwd, true)
+    {
+        return aosp_diff.tree_sha;
+    }
     super::roles::compute_git_working_tree_sha(work_cwd)
 }
 

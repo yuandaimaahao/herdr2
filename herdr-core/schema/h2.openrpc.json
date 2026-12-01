@@ -3030,6 +3030,13 @@
       },
       "CronRunMutationResult": {
         "properties": {
+          "closed_targets": {
+            "description": "Agent (`a*`) or terminal (`t*`) targets closed as a result of deleting these runs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "count": {
             "description": "Number of run records affected.",
             "format": "uint",

@@ -760,6 +760,9 @@ pub struct CronRunMutationResult {
     pub deleted_files: usize,
     /// Remaining trashed runs in the recycle bin for the affected job scope (or total when global).
     pub trashed_count: usize,
+    /// Agent (`a*`) or terminal (`t*`) targets closed as a result of deleting these runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_targets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

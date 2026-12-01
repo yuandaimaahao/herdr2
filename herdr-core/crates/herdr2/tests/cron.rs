@@ -657,3 +657,64 @@ fn cron_supports_manual_schedule_unique_numbers_and_agent_orchestration_modes() 
     let spawned_target = t2_runs["runs"][0]["target"].as_str().unwrap();
     assert_ne!(spawned_target, live_agent, "mode=new must spawn a separate Agent");
 }
+
+#[test]
+fn cron_run_current_handles_machine_prefixed_target_and_trash_closes_agent() {
+    let s = Session::new();
+    let spec = fake_acp_spec();
+
+    // 1) Machine-qualified target (`ubuntu-wsl/a*`) passed to `--mode current --target` resolves local live agent cleanly.
+    let job = s.json(&[
+        "cron",
+        "create",
+        "手动执行",
+        "check remote target dispatch",
+        "--name",
+        "prefixed-current",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+        "--reuse-session",
+    ]);
+    let job_id = job["id"].as_str().unwrap().to_string();
+
+    let live_agent = run_fake(&s, &[]);
+    let prefixed_target = format!("ubuntu-wsl/{live_agent}");
+    let cur_run = s.json(&["cron", "run", &job_id, "--mode", "current", "--target", &prefixed_target, "--wait"]);
+    assert_eq!(cur_run["execution_mode"], "current", "{cur_run}");
+    assert_eq!(cur_run["run"]["status"], "completed", "{cur_run}");
+    assert_eq!(cur_run["run"]["target"], live_agent, "{cur_run}");
+    assert!(cur_run["output"].as_str().unwrap().contains("check remote target dispatch"), "{cur_run}");
+
+    // 2) Run in a fresh kept/warm session so the cron-spawned agent stays live after completion.
+    let warm_run = s.json(&["cron", "run", &job_id, "--wait"]);
+    assert_eq!(warm_run["run"]["status"], "completed", "{warm_run}");
+    let warm_run_id = warm_run["run"]["run_id"].as_str().unwrap().to_string();
+    let warm_agent = warm_run["run"]["target"].as_str().unwrap().to_string();
+    assert_ne!(warm_agent, live_agent);
+    let ls_before = s.json(&["ls"]);
+    assert!(
+        ls_before["agents"].as_array().unwrap().iter().any(|a| a["address"] == warm_agent),
+        "warm session agent {warm_agent} should stay live before deleting run history: {ls_before}"
+    );
+    assert_eq!(s.json(&["cron", "get", &job_id])["warm_target"], warm_agent);
+
+    // 3) Deleting the execution history (`run-trash`) synchronously closes the associated agent and clears `warm_target`.
+    let trashed = s.json(&["cron", "run-trash", &warm_run_id]);
+    assert_eq!(trashed["count"], 1, "{trashed}");
+    assert!(
+        trashed["closed_targets"].as_array().unwrap().iter().any(|t| t == &warm_agent),
+        "expected {warm_agent} in closed_targets: {trashed}"
+    );
+    let ls_after = s.json(&["ls"]);
+    assert!(
+        !ls_after["agents"].as_array().unwrap().iter().any(|a| a["address"] == warm_agent),
+        "agent {warm_agent} must be closed & removed after deleting run history: {ls_after}"
+    );
+    let job_after = s.json(&["cron", "get", &job_id]);
+    assert!(
+        job_after.get("warm_target").is_none() || job_after["warm_target"].is_null(),
+        "warm_target should be cleared when associated agent is closed: {job_after}"
+    );
+}

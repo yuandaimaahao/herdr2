@@ -3,11 +3,103 @@
 use super::http::ApiErr;
 use super::types::*;
 use crate::runtime::Core;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 pub fn is_aosp_harness(cwd: &str) -> bool {
     Path::new(cwd).join("bin/harness").is_file()
+}
+
+/// Structured result returned by `./bin/harness diff --json`.
+#[derive(Clone, Debug, Default)]
+pub struct AospDiffResult {
+    pub tree_sha: Option<String>,
+    pub changed_files: Vec<String>,
+    pub file_hashes: BTreeMap<String, String>,
+    pub patch: String,
+    pub truncated: bool,
+}
+
+fn parse_last_json_object(stdout: &str) -> Option<serde_json::Value> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && val.is_object()
+    {
+        return Some(val);
+    }
+    for line in trimmed.lines().rev() {
+        let candidate = line.trim();
+        if candidate.starts_with('{')
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate)
+            && val.is_object()
+        {
+            return Some(val);
+        }
+    }
+    None
+}
+
+/// Invokes `./bin/harness diff --json` on an AOSP harness workspace (or isolated worktree)
+/// without mutating `.git/index`. Returns `None` if `cwd` is not an AOSP harness or uses an
+/// older template that does not yet implement the `diff` subcommand.
+pub fn run_aosp_harness_diff(run_cwd: &str, work_cwd: &str, stat_only: bool) -> Option<AospDiffResult> {
+    let base_cwd = if is_aosp_harness(run_cwd) {
+        run_cwd
+    } else if is_aosp_harness(work_cwd) {
+        work_cwd
+    } else {
+        return None;
+    };
+    let bin = Path::new(base_cwd).join("bin/harness");
+    let mut cmd = super::bg_std_command(bin);
+    cmd.arg("diff").arg("--json");
+    if stat_only {
+        cmd.arg("--stat-only");
+    }
+    if !work_cwd.trim().is_empty() && work_cwd != base_cwd {
+        cmd.arg("--worktree").arg(work_cwd);
+    }
+    let out = cmd.current_dir(base_cwd).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = parse_last_json_object(&String::from_utf8_lossy(&out.stdout))?;
+    if val.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let tree_sha = val
+        .get("tree_sha")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let changed_files = val
+        .get("changed_files")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut file_hashes = BTreeMap::new();
+    if let Some(obj) = val.get("file_hashes").and_then(serde_json::Value::as_object) {
+        for (k, v) in obj {
+            if let Some(h) = v.as_str() {
+                file_hashes.insert(k.clone(), h.to_string());
+            }
+        }
+    }
+    let patch = val.get("patch").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let truncated = val.get("truncated").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Some(AospDiffResult { tree_sha, changed_files, file_hashes, patch, truncated })
 }
 
 pub fn is_git_repo(cwd: &str) -> bool {
@@ -55,12 +147,25 @@ pub async fn prepare_task_worktree(
     let lock = core.drove.run_merge_lock(&run.id);
     let _guard = lock.lock().await;
     let wt_parent = wt_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from(&run_cwd));
+    let mut aosp_hints: Vec<String> = Vec::new();
+    if !task.spec.target.trim().is_empty() {
+        aosp_hints.push(task.spec.target.trim().to_string());
+    }
+    if let Some(own) = task.spec.ownership.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !aosp_hints.iter().any(|h| h == own)
+    {
+        aosp_hints.push(own.to_string());
+    }
 
     tokio::task::spawn_blocking(move || {
         if is_aosp_harness(&run_cwd) {
             let bin = Path::new(&run_cwd).join("bin/harness");
-            let out = super::bg_std_command(bin)
-                .args(["worktree", "add", &wt_dir.display().to_string()])
+            let mut cmd = super::bg_std_command(bin);
+            cmd.args(["worktree", "add", &wt_dir.display().to_string()]);
+            for hint in &aosp_hints {
+                cmd.args(["--hint", hint]);
+            }
+            let out = cmd
                 .current_dir(&run_cwd)
                 .output()
                 .map_err(|e| format!("spawn harness worktree add: {e}"))?;
@@ -337,7 +442,10 @@ pub(super) async fn merge_and_finalize_worktree(
     // When another concurrent worktree merged into `run_cwd` after this worktree branched (`base_diverged`),
     // re-run `task.spec.verify` against the combined `run_cwd` before finalizing so cross-worktree
     // signature/semantic breakages are caught immediately instead of silently corrupting `run_cwd`.
-    if outcome.base_diverged
+    // Note: AOSP harness `worktree merge` commits directly into multi-repo feature branches and
+    // removes the repo worktrees, so single-repo file-backup rollback does not apply there.
+    if !is_aosp_harness(&run_cwd)
+        && outcome.base_diverged
         && !outcome.changed_files.is_empty()
         && let Some((cmd_str, timeout_sec)) = post_verify_cmd
     {
@@ -396,24 +504,29 @@ pub(super) async fn merge_and_finalize_worktree(
 /// Best-effort sync of candidate worktree changes into `run.cwd` when a review circuit trips into
 /// `HandoffToCoordinator` / `AwaitingUserDecision`, so the Coordinator immediately sees the author's
 /// candidate files in `run.cwd` and subsequent `retry` / worker reaping never wipes unmerged work.
+/// Returns `Ok(changed_files)` when synced (and for AOSP harness, the overlay worktree was merged
+/// and removed), or `Err(preserved_wt_path)` if AOSP merge conflicted and the isolated worktree was
+/// preserved for manual Coordinator inspection.
 pub(super) async fn sync_worktree_for_coordinator_handoff(
     core: &Arc<Core>,
     run: &Run,
     worktree_dir: Option<&str>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let Some(wt) = worktree_dir.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    if wt == run.cwd || is_aosp_harness(&run.cwd) || !Path::new(wt).is_dir() {
-        return Vec::new();
+    if wt == run.cwd || !Path::new(wt).is_dir() {
+        return Ok(Vec::new());
     }
     let lock = core.drove.run_merge_lock(&run.id);
     let _guard = lock.lock().await;
     let run_cwd = run.cwd.clone();
     let wt_str = wt.to_string();
+    let is_aosp = is_aosp_harness(&run_cwd);
     match tokio::task::spawn_blocking(move || merge_worktree_stage_one(&run_cwd, &wt_str)).await {
-        Ok(Ok((outcome, _, _))) => outcome.changed_files,
-        _ => Vec::new(),
+        Ok(Ok((outcome, _, _))) => Ok(outcome.changed_files),
+        Ok(Err(err)) if is_aosp => Err(format!("worktree preserved at `{wt}` ({})", err.message)),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -515,14 +628,33 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
             .output()
             .map_err(|e| ApiErr::new(500, "internal", format!("harness merge failed: {e}")))?;
         if !merge_out.status.success() {
+            let err_txt = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
+            let detail = if err_txt.is_empty() {
+                String::from_utf8_lossy(&merge_out.stdout).trim().to_string()
+            } else {
+                err_txt
+            };
             return Err(ApiErr::new(
                 422,
                 "merge_conflict",
-                format!("Harness worktree merge failed: {}", String::from_utf8_lossy(&merge_out.stderr).trim()),
+                format!("Harness worktree merge failed: {detail}"),
             ));
         }
+        let mut outcome = MergeOutcome::default();
+        if let Some(val) = parse_last_json_object(&String::from_utf8_lossy(&merge_out.stdout)) {
+            if let Some(arr) = val.get("changed_files").and_then(serde_json::Value::as_array) {
+                outcome.changed_files = arr
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
+            outcome.base_diverged = val.get("base_diverged").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        }
         let _ = super::bg_std_command(bin).args(["worktree", "remove", wt_dir]).current_dir(run_cwd).output();
-        return Ok((MergeOutcome::default(), Vec::new(), Vec::new()));
+        return Ok((outcome, Vec::new(), Vec::new()));
     }
 
     let wt_base_tree = git_stdout_trimmed(wt_dir, &["rev-parse", "--verify", "HEAD^{tree}"], None).ok();
@@ -797,6 +929,30 @@ fn reset_worktree_to_commit(wt_dir: &str, commit: &str) -> bool {
 }
 
 pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
+    if is_aosp_harness(run_cwd) {
+        let bin = Path::new(run_cwd).join("bin/harness");
+        let wt_str = wt_dir.display().to_string();
+        let out = super::bg_std_command(&bin)
+            .args(["worktree", "remove", "--force", &wt_str])
+            .current_dir(run_cwd)
+            .output();
+        // Fallback for older aosp-harness templates that do not yet recognize `--force`.
+        if let Ok(o) = &out
+            && !o.status.success()
+        {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            if stderr.contains("unrecognized") || stderr.contains("unknown") {
+                let _ = super::bg_std_command(&bin)
+                    .args(["worktree", "remove", &wt_str])
+                    .current_dir(run_cwd)
+                    .output();
+            }
+        }
+        if wt_dir.exists() {
+            let _ = std::fs::remove_dir_all(wt_dir);
+        }
+        return;
+    }
     let _ = super::bg_std_command("git")
         .args(["-C", run_cwd, "worktree", "remove", "--force", &wt_dir.display().to_string()])
         .output();
@@ -1018,7 +1174,62 @@ fn find_nested_unborn_git_dirs(origin_cwd: &str) -> Vec<String> {
 /// Git worktree isolation. Fails fast with actionable guidance instead of creating failing tasks.
 pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePreflightOk, DroveWorktreeBlocker> {
     if is_aosp_harness(origin_cwd) {
-        return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
+        let bin = Path::new(origin_cwd).join("bin/harness");
+        let Ok(out) = super::bg_std_command(bin)
+            .args(["worktree", "preflight", "--json"])
+            .current_dir(origin_cwd)
+            .output()
+        else {
+            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() {
+            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
+        }
+        // Gracefully fall back for older aosp-harness templates that lack `worktree preflight`.
+        if stderr.contains("invalid choice") || stderr.contains("unrecognized arguments") {
+            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
+        }
+        if let Some(val) = parse_last_json_object(&stdout)
+            && val.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+        {
+            let code = val.get("code").and_then(serde_json::Value::as_str).unwrap_or("aosp_not_ready").to_string();
+            let message = val
+                .get("message")
+                .or_else(|| val.get("error"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("AOSP Harness 工作区未满足并行 Worktree 条件")
+                .to_string();
+            let fix_hint = val
+                .get("fix_hint")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("请先运行 `./bin/harness check` 修复工作区状态后重试。")
+                .to_string();
+            let op = val.get("op").and_then(serde_json::Value::as_str).map(String::from);
+            let files = val
+                .get("files")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).map(String::from).collect())
+                .unwrap_or_default();
+            return Err(DroveWorktreeBlocker {
+                code,
+                cwd: origin_cwd.to_string(),
+                message,
+                fix_hint,
+                op,
+                files,
+            });
+        }
+        let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+        return Err(DroveWorktreeBlocker {
+            code: "aosp_not_ready".into(),
+            cwd: origin_cwd.to_string(),
+            message: format!("AOSP Harness worktree preflight 失败：{detail}"),
+            fix_hint: "请运行 `./bin/harness doctor` 与 `./bin/harness check` 检查源码树绑定及分支状态。".into(),
+            op: None,
+            files: Vec::new(),
+        });
     }
     if !Path::new(origin_cwd).is_dir() {
         return Err(DroveWorktreeBlocker {
@@ -1615,6 +1826,98 @@ mod tests {
         assert_eq!(err.status, 422);
         assert_eq!(err.code, "merge_conflict");
         assert_eq!(std::fs::read_to_string(repo.join("other.py")).unwrap(), "a = 200\n");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aosp_harness_preflight_diff_merge_and_force_cleanup_contract() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("herdr2-aosp-contract-{}", super::super::crypto::rand_id("t")));
+        let bin_dir = base.join("bin");
+        let wt_dir = base.join("wt-1");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&wt_dir).unwrap();
+
+        let log_file = base.join("calls.log");
+        let mode_file = base.join("mode.txt");
+        std::fs::write(&mode_file, "dirty").unwrap();
+        let script = format!(
+            "#!/usr/bin/env bash\n\
+             set -euo pipefail\n\
+             printf '%s\\n' \"$*\" >> {:?}\n\
+             mode=\"$(cat {:?})\"\n\
+             if [[ \"$1\" == \"worktree\" && \"$2\" == \"preflight\" ]]; then\n\
+               if [[ \"$mode\" == \"dirty\" ]]; then\n\
+                 printf '{{\"ok\":false,\"is_aosp\":true,\"code\":\"dirty_main\",\"message\":\"dirty main\",\"fix_hint\":\"commit first\",\"files\":[\"frameworks/base/Foo.java\"]}}\\n'\n\
+                 exit 1\n\
+               elif [[ \"$mode\" == \"legacy\" ]]; then\n\
+                 printf 'harness: error: argument op: invalid choice: preflight\\n' >&2\n\
+                 exit 2\n\
+               else\n\
+                 printf '{{\"ok\":true,\"is_aosp\":true,\"mode\":\"local\",\"feature\":\"dev-sidebar\"}}\\n'\n\
+                 exit 0\n\
+               fi\n\
+             elif [[ \"$1\" == \"diff\" ]]; then\n\
+               cat <<'JSON'\n\
+{{\"ok\":true,\"tree_sha\":\"abc123\",\"changed_files\":[\"frameworks/base/Foo.java\"],\"file_hashes\":{{\"frameworks/base/Foo.java\":\"h1\"}},\"patch\":\"diff --git a/frameworks/base/Foo.java b/frameworks/base/Foo.java\\n+ok\\n\",\"truncated\":false}}\n\
+JSON\n\
+               exit 0\n\
+             elif [[ \"$1\" == \"worktree\" && \"$2\" == \"merge\" ]]; then\n\
+               printf '{{\"ok\":true,\"status\":\"merged\",\"changed_files\":[\"frameworks/base/Foo.java\"],\"base_diverged\":true}}\\n'\n\
+               exit 0\n\
+             elif [[ \"$1\" == \"worktree\" && \"$2\" == \"remove\" ]]; then\n\
+               printf '{{\"ok\":true,\"status\":\"removed\"}}\\n'\n\
+               exit 0\n\
+             fi\n",
+            log_file.display().to_string(),
+            mode_file.display().to_string(),
+        );
+        let bin_path = bin_dir.join("harness");
+        std::fs::write(&bin_path, script).unwrap();
+        let mut perm = std::fs::metadata(&bin_path).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&bin_path, perm).unwrap();
+
+        let cwd = base.to_str().unwrap();
+        // 1. Preflight dirty_main blocks with actionable hint
+        let blocker = check_drove_worktree_ready(cwd).unwrap_err();
+        assert_eq!(blocker.code, "dirty_main");
+        assert_eq!(blocker.files, vec!["frameworks/base/Foo.java"]);
+
+        // 2. Legacy harness without `preflight` gracefully falls back to Ok(is_aosp=true)
+        std::fs::write(&mode_file, "legacy").unwrap();
+        let legacy_ok = check_drove_worktree_ready(cwd).unwrap();
+        assert!(legacy_ok.is_aosp);
+
+        // 3. Clean preflight passes
+        std::fs::write(&mode_file, "ok").unwrap();
+        let clean_ok = check_drove_worktree_ready(cwd).unwrap();
+        assert!(clean_ok.is_aosp);
+
+        // 4. `run_aosp_harness_diff` parses tree_sha, changed_files, hashes, and unified diff
+        let diff = run_aosp_harness_diff(cwd, wt_dir.to_str().unwrap(), false).unwrap();
+        assert_eq!(diff.tree_sha.as_deref(), Some("abc123"));
+        assert_eq!(diff.changed_files, vec!["frameworks/base/Foo.java"]);
+        assert_eq!(diff.file_hashes.get("frameworks/base/Foo.java").map(String::as_str), Some("h1"));
+        assert!(diff.patch.contains("+ok"));
+
+        // 5. `merge_worktree_stage_one` parses changed_files & base_diverged from harness JSON
+        let (outcome, _, _) = merge_worktree_stage_one(cwd, wt_dir.to_str().unwrap()).unwrap();
+        assert_eq!(outcome.changed_files, vec!["frameworks/base/Foo.java"]);
+        assert!(outcome.base_diverged);
+
+        // 6. `cleanup_worktree_dir` invokes `./bin/harness worktree remove --force <wt>`
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        cleanup_worktree_dir(cwd, &wt_dir);
+        let calls = std::fs::read_to_string(&log_file).unwrap();
+        assert!(
+            calls.contains(&format!("worktree remove --force {}", wt_dir.display())),
+            "expected force remove call in log:\n{calls}"
+        );
+        assert!(!wt_dir.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -205,7 +205,14 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                     })
                     && let Some(run) = core.drove.store.get_run(&attempt.run_id)
                 {
-                    let _ = super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await;
+                    if super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok()
+                        && super::integrate::is_aosp_harness(&run.cwd)
+                    {
+                        let _ = core.drove.store.update_worker(&worker.id, |w| {
+                            w.worktree = None;
+                            w.cwd = run.cwd.clone();
+                        });
+                    }
                 }
                 return;
             }
