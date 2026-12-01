@@ -1832,3 +1832,116 @@ test("Drove strength picker keeps trigger anchored before chips, opens below tri
   expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
   expect(view.droveSaving).toBe(false);
 });
+
+test("IM Bots settings loads accounts, switches platforms, saves via --file --consume, and manages allowlist", async () => {
+  const calls: string[][] = [];
+  const writtenPayloads: any[] = [];
+  let accounts: any[] = [
+    {
+      id: "feishu",
+      platform: "feishu",
+      name: "飞书助手",
+      enabled: true,
+      configured: true,
+      status: "online",
+      hasSecret: true,
+      secretPreview: "cli_••••9999",
+      login: { phase: "idle" },
+      config: { appId: "cli_abc", domain: "feishu", allowFrom: ["ou_1"], streamReply: true, changesDigest: true },
+    },
+    {
+      id: "telegram",
+      platform: "telegram",
+      name: "TG Bot",
+      enabled: true,
+      configured: false,
+      status: "idle",
+      hasSecret: false,
+      secretPreview: "",
+      login: { phase: "idle" },
+      config: { proxy: "http://127.0.0.1:7890", allowFrom: [] },
+    },
+  ];
+  disk.raw = null;
+  disk.fail = undefined;
+  disk.toasts = [];
+  disk.hcHandler = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "im" && args[1] === "status") {
+      return { code: 0, stdout: JSON.stringify({ accounts, workspaces: [], diagnosticsPath: "/tmp/diag.log" }), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "add") {
+      if (disk.raw) {
+        writtenPayloads.push(JSON.parse(disk.raw));
+        disk.raw = null;
+      }
+      const created = {
+        id: "wechat",
+        platform: args[2],
+        name: "微信 (ClawBot)",
+        enabled: true,
+        configured: false,
+        status: "idle",
+        hasSecret: false,
+        secretPreview: "",
+        login: { phase: "idle" },
+        config: { allowFrom: [] },
+      };
+      accounts = [...accounts, created];
+      return { code: 0, stdout: JSON.stringify(created), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "update") {
+      const id = args[2];
+      const patch = disk.raw ? JSON.parse(disk.raw) : {};
+      writtenPayloads.push(patch);
+      disk.raw = null;
+      accounts = accounts.map((a) => (a.id === id ? { ...a, name: patch.name ?? a.name, config: { ...a.config, ...patch } } : a));
+      return { code: 0, stdout: JSON.stringify(accounts.find((a) => a.id === id)), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "allowlist") {
+      const [, , id, action, sender] = args;
+      accounts = accounts.map((a) => {
+        if (a.id !== id) return a;
+        const list = action === "add" ? [...a.config.allowFrom, sender] : action === "clear" ? [] : a.config.allowFrom.filter((x: string) => x !== sender);
+        return { ...a, config: { ...a.config, allowFrom: list } };
+      });
+      return { code: 0, stdout: JSON.stringify(accounts.find((a) => a.id === id)), stderr: "" };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+
+  try {
+    const view = new Settings();
+    view.imPlatform = "feishu";
+    view.imNameInput = { value: () => "", set_value: () => {} };
+    view.imAppIdInput = { value: () => "", set_value: () => {} };
+    view.imSecretInput = { value: () => "", set_value: () => {} };
+    view.imProxyInput = { value: () => "", set_value: () => {} };
+    view.imCwdInput = { value: () => "", set_value: () => {} };
+    view.imAllowInput = { value: () => "", set_value: () => {} };
+
+    await view.loadIm();
+    expect(view.imAccountsForPlatform("feishu").length).toBe(1);
+    expect(view.imSelectedAccount().id).toBe("feishu");
+
+    const pending: Promise<void>[] = [];
+    const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { pending.push(fn(cx)); } };
+
+    view.saveImAccount(view.imSelectedAccount(), { name: "飞书主力", appSecret: "sec_xyz" }, true, cx);
+    await Promise.all(pending.splice(0));
+    expect(calls.some((c) => c[0] === "im" && c[1] === "update" && c.includes("--consume"))).toBe(true);
+    expect(writtenPayloads[0]).toEqual({ name: "飞书主力", appSecret: "sec_xyz", reconnect: true });
+    expect(view.imSelectedAccount().name).toBe("飞书主力");
+
+    view.mutateImAllowlist(view.imSelectedAccount(), "add", "ou_2", cx);
+    await Promise.all(pending.splice(0));
+    expect(view.imSelectedAccount().config.allowFrom).toEqual(["ou_1", "ou_2"]);
+
+    view.addImAccount("wechat", cx);
+    await Promise.all(pending.splice(0));
+    expect(view.imPlatform).toBe("wechat");
+    expect(view.imSelectedAccount().id).toBe("wechat");
+  } finally {
+    disk.hcHandler = undefined;
+  }
+});

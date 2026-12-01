@@ -9,7 +9,10 @@
 //! `ScrollableElement` trait; the shell needs one call site, so it names
 //! [`Scrollable`] directly and skips the trait.
 
-use std::panic::Location;
+use std::{
+    panic::Location,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, Div, Element, ElementId, InteractiveElement, IntoElement, Overflow, ParentElement,
@@ -17,6 +20,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 use gpui_base::{ElementExt as _, InteractiveElementExt as _, Scrollbar, ScrollbarAxis, StyledExt as _};
+
+const BOTTOM_SNAP_EPSILON: f32 = 4.0;
+const REMOUNT_RESTORE_WINDOW: Duration = Duration::from_millis(1500);
 
 /// A scrollable element wrapper that renders the original element as the scroll area and overlays scrollbars.
 #[derive(IntoElement)]
@@ -98,7 +104,90 @@ where
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scroll_handle = self.owned_scroll.as_ref().map(|owned| owned.handle.clone())
             .unwrap_or_else(|| scroll_handle_for(&self.id, window, cx));
-        let requested = self.owned_scroll.as_ref().and_then(|owned| owned.pending.take());
+
+        let mounted_probe =
+            window.use_keyed_state((self.id.clone(), "scroll-mounted"), cx, |_, _| false);
+        let just_remounted = !*mounted_probe.read(cx);
+        if just_remounted {
+            mounted_probe.update(cx, |mounted, _| *mounted = true);
+        }
+
+        let requested = if let Some(owned) = self.owned_scroll.as_ref() {
+            let mut st = owned.state.borrow_mut();
+            let current_offset = scroll_handle.offset();
+            let user_moved_y = self.axis.has_vertical()
+                && st
+                    .last_offset
+                    .is_some_and(|prev| (current_offset.y - prev.y).abs() > gpui::px(0.5));
+            let user_moved_x = self.axis.has_horizontal()
+                && st
+                    .last_offset
+                    .is_some_and(|prev| (current_offset.x - prev.x).abs() > gpui::px(0.5));
+
+            if user_moved_y {
+                st.remount_restore = None;
+                let prev_y = st.last_offset.unwrap().y;
+                if current_offset.y > prev_y
+                    && st.last_max_offset.y + current_offset.y > gpui::px(BOTTOM_SNAP_EPSILON)
+                {
+                    st.stick_to_bottom = false;
+                    st.was_at_bottom = false;
+                } else if st.last_max_offset.y > gpui::px(0.)
+                    && st.last_max_offset.y + current_offset.y <= gpui::px(BOTTOM_SNAP_EPSILON)
+                {
+                    st.was_at_bottom = true;
+                }
+            } else if user_moved_x {
+                st.remount_restore = None;
+            }
+
+            if just_remounted && !user_moved_y && !user_moved_x && st.last_offset.is_some() {
+                if let Some(existing) = st.remount_restore.as_mut() {
+                    existing.deadline = Instant::now() + REMOUNT_RESTORE_WINDOW;
+                } else {
+                    let target_offset = st.last_offset.unwrap_or(current_offset);
+                    let was_at_bottom =
+                        self.axis.has_vertical() && (st.stick_to_bottom || st.was_at_bottom);
+                    let has_scroll = (self.axis.has_vertical() && target_offset.y < gpui::px(0.))
+                        || (self.axis.has_horizontal() && target_offset.x < gpui::px(0.));
+                    if was_at_bottom || has_scroll {
+                        st.remount_restore = Some(crate::entities::RemountRestore {
+                            was_at_bottom,
+                            target_offset,
+                            target_max_y: st.last_max_offset.y,
+                            target_max_x: st.last_max_offset.x,
+                            deadline: Instant::now() + REMOUNT_RESTORE_WINDOW,
+                        });
+                    }
+                }
+            }
+
+            let pending_bottom = std::mem::take(&mut st.pending_bottom);
+            if self.axis.has_vertical() && (pending_bottom || st.stick_to_bottom) {
+                scroll_handle.scroll_to_bottom();
+            } else if let Some(restore) = st.remount_restore {
+                if Instant::now() <= restore.deadline {
+                    if restore.was_at_bottom && self.axis.has_vertical() {
+                        scroll_handle.scroll_to_bottom();
+                    } else {
+                        let mut desired = current_offset;
+                        if self.axis.has_vertical() {
+                            desired.y = restore.target_offset.y;
+                        }
+                        if self.axis.has_horizontal() {
+                            desired.x = restore.target_offset.x;
+                        }
+                        scroll_handle.set_offset(desired);
+                    }
+                } else {
+                    st.remount_restore = None;
+                }
+            }
+
+            st.pending.take()
+        } else {
+            None
+        };
 
         // Preserve the caller-requested size on the wrapper, while keeping the
         // caller's element as the actual scroll-tracked layout container.
@@ -125,6 +214,7 @@ where
             let items = ScrollHandle::default();
             let measured = items.clone();
             let area = scroll_handle.clone();
+            let state = self.owned_scroll.as_ref().map(|owned| owned.state.clone());
             let axis = self.axis;
             content.track_scroll(&items).on_prepaint(move |_, window, _| {
                 let Some(child) = measured.bounds_for_item(index) else { return };
@@ -139,6 +229,9 @@ where
                 if offset != area.offset() {
                     window.on_next_frame(move |window, _| {
                         area.set_offset(offset);
+                        if let Some(state) = &state {
+                            state.borrow_mut().last_offset = Some(offset);
+                        }
                         window.refresh();
                     });
                 }
@@ -165,6 +258,40 @@ where
             // onto ours, so a purely horizontal swipe scrolls this vertically.
             .lock_scroll_axis()
             .child(content);
+
+        // Record the post-clamp offset and max_offset after `scroll_area`
+        // prepaints so the next frame can distinguish user scrolls from
+        // remount clamping caused by async child layout (`TextView`, images).
+        let scroll_area = if let Some(owned) = self.owned_scroll.as_ref() {
+            let area = scroll_handle.clone();
+            let state = owned.state.clone();
+            let axis = self.axis;
+            scroll_area.on_prepaint(move |_, _, _| {
+                let off = area.offset();
+                let max = area.max_offset();
+                let mut st = state.borrow_mut();
+                st.last_offset = Some(off);
+                st.last_max_offset = max;
+                if let Some(restore) = st.remount_restore {
+                    if !restore.was_at_bottom {
+                        let y_done =
+                            !axis.has_vertical() || max.y >= restore.target_max_y - gpui::px(1.);
+                        let x_done =
+                            !axis.has_horizontal() || max.x >= restore.target_max_x - gpui::px(1.);
+                        if y_done && x_done {
+                            st.remount_restore = None;
+                        }
+                    }
+                }
+                if st.remount_restore.is_none() {
+                    st.was_at_bottom = axis.has_vertical()
+                        && max.y > gpui::px(0.)
+                        && (max.y + off.y) <= gpui::px(BOTTOM_SNAP_EPSILON);
+                }
+            })
+        } else {
+            scroll_area
+        };
 
         div()
             .id(root_id)
@@ -385,7 +512,7 @@ mod tests {
                         .id("max-h-scroll")
                         .track_scroll(Some(crate::entities::PlainScrollHandle {
                             handle: self.handle.clone(),
-                            pending: Rc::new(Cell::new(None)),
+                            state: Default::default(),
                         })),
                     )
             }
@@ -417,6 +544,255 @@ mod tests {
             handle.offset().y < px(-50.),
             "wheel event must scroll the list vertically, got offset={:?}",
             handle.offset()
+        );
+    }
+
+    #[gpui::test]
+    fn scrollable_stays_at_bottom_after_page_switch_with_async_remount_collapse(cx: &mut TestAppContext) {
+        struct PageSwitchScrollTest {
+            handle: crate::entities::PlainScrollHandle,
+            show_chat: bool,
+            async_loaded: bool,
+        }
+        impl Render for PageSwitchScrollTest {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                if !self.show_chat {
+                    return div().w(px(300.)).h(px(200.)).child("other page").into_any_element();
+                }
+                let loaded = self.async_loaded;
+                let rows = (0..16).map(|i| {
+                    // Simulate >4KB TextView blocks that measure 0px on Frame 1 after remount
+                    // until their background parse finishes on Frame 2.
+                    let height = if i % 2 == 0 || loaded { px(100.) } else { px(0.) };
+                    div().id(("msg", i)).w_full().h(height).flex_none()
+                });
+                div()
+                    .w(px(300.))
+                    .h(px(200.))
+                    .child(
+                        Scrollable::new(
+                            gpui_base::v_flex().w_full().children(rows),
+                            ScrollbarAxis::Vertical,
+                        )
+                        .id("chat-transcript")
+                        .track_scroll(Some(self.handle.clone())),
+                    )
+                    .into_any_element()
+            }
+        }
+
+        let plain = crate::entities::PlainScrollHandle::default();
+        let (view, cx) = cx.add_window_view(|_, _| PageSwitchScrollTest {
+            handle: plain.clone(),
+            show_chat: true,
+            async_loaded: true,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        // User scrolls manually all the way to the bottom (without stick_to_bottom enabled).
+        let pt = gpui::point(px(150.), px(100.));
+        cx.simulate_mouse_move(pt, None, Default::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pt,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        let full_max = plain.handle.max_offset().height;
+        assert!(full_max >= px(1390.), "expected full max_offset ~1400, got {full_max:?}");
+        assert!(
+            (plain.handle.offset().y + full_max).abs() <= px(1.),
+            "should be at bottom before leaving, offset={:?} max={full_max:?}",
+            plain.handle.offset()
+        );
+
+        // Switch to another page for a frame so GPUI evicts keyed states.
+        view.update(cx, |v, cx| {
+            v.show_chat = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        // Return to the conversation page: Frame 1 has collapsed async blocks (half height).
+        view.update(cx, |v, cx| {
+            v.show_chat = true;
+            v.async_loaded = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!(
+            plain.handle.max_offset().height < full_max - px(500.),
+            "frame 1 after remount should simulate collapsed async height, got {:?}",
+            plain.handle.max_offset()
+        );
+
+        // Frame 2: async blocks finish parsing and expand back to full height.
+        view.update(cx, |v, cx| {
+            v.async_loaded = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        let restored_max = plain.handle.max_offset().height;
+        let restored_y = plain.handle.offset().y;
+        assert!(
+            (restored_y + restored_max).abs() <= px(1.),
+            "returning to page must keep scroll at bottom, not middle: offset={restored_y:?} max={restored_max:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn scrollable_stick_to_bottom_disengages_on_user_wheel_up_and_follows_on_growth(cx: &mut TestAppContext) {
+        struct StickyScrollTest {
+            handle: crate::entities::PlainScrollHandle,
+            row_count: usize,
+        }
+        impl Render for StickyScrollTest {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let rows = (0..self.row_count).map(|i| {
+                    div().id(("row", i)).w_full().h(px(100.)).flex_none()
+                });
+                div().w(px(300.)).h(px(200.)).child(
+                    Scrollable::new(
+                        gpui_base::v_flex().w_full().children(rows),
+                        ScrollbarAxis::Vertical,
+                    )
+                    .id("sticky-scroll")
+                    .track_scroll(Some(self.handle.clone())),
+                )
+            }
+        }
+
+        let plain = crate::entities::PlainScrollHandle::default();
+        plain.set_stick_to_bottom(true);
+        let (view, cx) = cx.add_window_view(|_, _| StickyScrollTest {
+            handle: plain.clone(),
+            row_count: 5,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!((plain.handle.offset().y + plain.handle.max_offset().height).abs() <= px(1.));
+
+        // Content grows while pinned to bottom -> stays at bottom.
+        view.update(cx, |v, cx| {
+            v.row_count = 10;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        let max_at_10 = plain.handle.max_offset().height;
+        assert!(max_at_10 >= px(790.));
+        assert!((plain.handle.offset().y + max_at_10).abs() <= px(1.));
+
+        // User scrolls UP via mouse wheel -> stick_to_bottom disengages.
+        let pt = gpui::point(px(150.), px(100.));
+        cx.simulate_mouse_move(pt, None, Default::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pt,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(120.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!(!plain.is_stick_to_bottom(), "scrolling up must disengage stick_to_bottom");
+        let after_up = plain.handle.offset().y;
+        assert!(after_up > -max_at_10 + px(50.));
+
+        // Further growth must NOT pull user back down.
+        view.update(cx, |v, cx| {
+            v.row_count = 14;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!(
+            (plain.handle.offset().y - after_up).abs() <= px(1.),
+            "growth after user scrolled up must preserve offset: expected {after_up:?}, got {:?}",
+            plain.handle.offset()
+        );
+
+        // Re-enabling stick_to_bottom snaps straight to bottom.
+        plain.set_stick_to_bottom(true);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!((plain.handle.offset().y + plain.handle.max_offset().height).abs() <= px(1.));
+    }
+
+    #[gpui::test]
+    fn scrollable_restores_mid_scroll_offset_after_async_remount_collapse(cx: &mut TestAppContext) {
+        struct MidScrollRemountTest {
+            handle: crate::entities::PlainScrollHandle,
+            show_chat: bool,
+            async_loaded: bool,
+        }
+        impl Render for MidScrollRemountTest {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                if !self.show_chat {
+                    return div().w(px(300.)).h(px(200.)).child("other").into_any_element();
+                }
+                let loaded = self.async_loaded;
+                let rows = (0..16).map(|i| {
+                    let height = if i % 2 == 0 || loaded { px(100.) } else { px(0.) };
+                    div().id(("mid-msg", i)).w_full().h(height).flex_none()
+                });
+                div()
+                    .w(px(300.))
+                    .h(px(200.))
+                    .child(
+                        Scrollable::new(
+                            gpui_base::v_flex().w_full().children(rows),
+                            ScrollbarAxis::Vertical,
+                        )
+                        .id("mid-transcript")
+                        .track_scroll(Some(self.handle.clone())),
+                    )
+                    .into_any_element()
+            }
+        }
+
+        let plain = crate::entities::PlainScrollHandle::default();
+        let (view, cx) = cx.add_window_view(|_, _| MidScrollRemountTest {
+            handle: plain.clone(),
+            show_chat: true,
+            async_loaded: true,
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        // Scroll to -900px (beyond Frame-1 collapsed max of 600px, but not at bottom 1400px).
+        plain.set_offset(gpui::point(px(0.), px(-900.)));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+        assert!((plain.handle.offset().y - px(-900.)).abs() <= px(1.));
+
+        // Switch away and return with Frame 1 collapsed, then Frame 2 expanded.
+        view.update(cx, |v, cx| { v.show_chat = false; cx.notify(); });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        view.update(cx, |v, cx| { v.show_chat = true; v.async_loaded = false; cx.notify(); });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        view.update(cx, |v, cx| { v.async_loaded = true; cx.notify(); });
+        cx.run_until_parked();
+        cx.update(|window, cx| { _ = window.draw(cx); });
+
+        assert!(
+            (plain.handle.offset().y - px(-900.)).abs() <= px(1.),
+            "mid-scroll offset must be restored after async remount collapse, got {:?}",
+            plain.handle.offset()
         );
     }
 }

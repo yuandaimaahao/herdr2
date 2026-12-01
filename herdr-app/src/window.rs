@@ -1601,6 +1601,7 @@ enum RenameFocus {
     Tab,
     Space,
     Agent(Option<String>),
+    Files,
 }
 
 #[derive(Clone, Debug)]
@@ -1755,6 +1756,10 @@ pub struct AppWindow {
     file_open_seq: u64,
     /// Monotonic counter for `files.new_file` / `files.new_folder` requests routed to the Files panel.
     file_create_seq: u64,
+    /// Monotonic counter for `files.rename` requests routed to the Files panel.
+    file_rename_seq: u64,
+    /// Monotonic counter for `files.delete` requests routed to the Files panel.
+    file_delete_seq: u64,
     listed_once: bool,
     /// Live folders by address (from the shell process).
     cwds: HashMap<String, String>,
@@ -1906,6 +1911,8 @@ impl AppWindow {
             warmed_drove_probe: HashSet::new(),
             file_open_seq: 0,
             file_create_seq: 0,
+            file_rename_seq: 0,
+            file_delete_seq: 0,
             listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
@@ -10167,6 +10174,12 @@ impl AppWindow {
                         return;
                     }
                 }
+                RenameFocus::Files => {
+                    if self.files_panel_visible() || self.overlays.iter().any(|o| o.id == "files-preview") {
+                        self.run("files.rename", json!({}), window, cx);
+                        return;
+                    }
+                }
                 RenameFocus::Tab => {}
             }
         }
@@ -10261,7 +10274,11 @@ impl AppWindow {
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
-        if person && name.ends_with(".rename") && args.get("name").is_none_or(Value::is_null) {
+        if person
+            && name.ends_with(".rename")
+            && name != "files.rename"
+            && args.get("name").is_none_or(Value::is_null)
+        {
             self.ask_name(name, args, window, cx);
             return json!({ "asked": "name" });
         }
@@ -12100,6 +12117,26 @@ impl AppWindow {
                 self.request_create_in_files_panel(kind, parent, item_name, on, cwd, window, cx);
                 return;
             }
+            "files.rename" => {
+                let target_path = Self::arg(a, "path").map(str::trim).filter(|s| !s.is_empty());
+                let new_name = Self::arg(a, "name").map(str::trim).filter(|s| !s.is_empty());
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                self.request_rename_in_files_panel(target_path, new_name, on, cwd, window, cx);
+                return;
+            }
+            "files.delete" => {
+                let target_path = Self::arg(a, "path").map(str::trim).unwrap_or_default();
+                if target_path.is_empty() {
+                    return self.fail("files.delete: path is required");
+                }
+                let is_dir = a.get("dir").and_then(Value::as_bool).unwrap_or(false);
+                let confirmed = a.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                self.request_delete_in_files_panel(target_path, is_dir, confirmed, on, cwd, window, cx);
+                return;
+            }
             "mod.open" => {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let Some(f) = self.folders.get(name) else { return self.fail(format!("no mod folder {name:?}")) };
@@ -12733,6 +12770,10 @@ impl AppWindow {
         Ok(Self::normalize_local_path(trimmed, base_cwd.as_deref()))
     }
 
+    fn files_panel_visible(&self) -> bool {
+        self.chrome.visible_blocks().iter().any(|n| n.id == "files")
+    }
+
     fn show_files_panel_or_overlay(
         &mut self,
         command: &str,
@@ -12825,6 +12866,134 @@ impl AppWindow {
                     "kind": kind,
                     "parent": parent,
                     "name": name,
+                    "on": effective_on,
+                    "cwd": base_cwd,
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn request_rename_in_files_panel(
+        &mut self,
+        path: Option<&str>,
+        name: Option<&str>,
+        on: Option<&str>,
+        cwd: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (effective_on, base_cwd) = self.resolve_files_target_context(on, cwd);
+        let existing_seq = mods::shared("files.rename_request")
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        self.file_rename_seq = self.file_rename_seq.max(existing_seq).wrapping_add(1).max(1);
+        mods::set_shared_ephemeral(
+            "files.rename_request".to_string(),
+            json!({
+                "seq": self.file_rename_seq,
+                "path": path,
+                "name": name,
+                "on": effective_on,
+                "cwd": base_cwd,
+            }),
+        );
+        self.show_files_panel_or_overlay(
+            "rename_request",
+            json!({
+                "rename": {
+                    "path": path,
+                    "name": name,
+                    "on": effective_on,
+                    "cwd": base_cwd,
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn request_delete_in_files_panel(
+        &mut self,
+        path: &str,
+        is_dir: bool,
+        confirmed: bool,
+        on: Option<&str>,
+        cwd: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (effective_on, base_cwd) = self.resolve_files_target_context(on, cwd);
+        if !confirmed {
+            let zh = settings::get().language == settings::Language::ZhCn;
+            let base_name = std::path::Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(path);
+            let title = if is_dir {
+                if zh { format!("删除文件夹「{base_name}」？") } else { format!("Delete folder \"{base_name}\"?") }
+            } else if zh {
+                format!("删除文件「{base_name}」？")
+            } else {
+                format!("Delete file \"{base_name}\"?")
+            };
+            let detail = if is_dir {
+                if zh {
+                    format!("将永久删除该文件夹及其中的所有内容，此操作无法撤销：\n{path}")
+                } else {
+                    format!("This will permanently delete the folder and all of its contents. This cannot be undone:\n{path}")
+                }
+            } else if zh {
+                format!("将永久删除该文件，此操作无法撤销：\n{path}")
+            } else {
+                format!("This will permanently delete the file. This cannot be undone:\n{path}")
+            };
+            let spec = json!({
+                "mod": "confirm",
+                "kind": "dialog",
+                "width": 440,
+                "props": {
+                    "title": title,
+                    "detail": detail,
+                    "confirmLabel": if zh { "确认删除" } else { "Delete" },
+                    "confirmDanger": true,
+                    "command": {
+                        "name": "files.delete",
+                        "args": {
+                            "path": path,
+                            "dir": is_dir,
+                            "confirmed": true,
+                            "on": effective_on,
+                            "cwd": base_cwd,
+                        }
+                    }
+                }
+            });
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            return;
+        }
+        let existing_seq = mods::shared("files.delete_request")
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        self.file_delete_seq = self.file_delete_seq.max(existing_seq).wrapping_add(1).max(1);
+        mods::set_shared_ephemeral(
+            "files.delete_request".to_string(),
+            json!({
+                "seq": self.file_delete_seq,
+                "path": path,
+                "dir": is_dir,
+                "on": effective_on,
+                "cwd": base_cwd,
+            }),
+        );
+        self.show_files_panel_or_overlay(
+            "delete_request",
+            json!({
+                "delete": {
+                    "path": path,
+                    "dir": is_dir,
                     "on": effective_on,
                     "cwd": base_cwd,
                 }
@@ -14926,18 +15095,26 @@ impl Render for AppWindow {
                     this.refresh_snapshot_mods(cx);
                     cx.notify();
                 }
-                if ev.button == MouseButton::Left
+                if (ev.button == MouseButton::Left || ev.button == MouseButton::Right)
                     && !this.overlays.iter().any(|o| o.kind.modal_keys() || o.kind == OverlayKind::Popup)
                 {
                     let bounds = this.bounds.borrow();
-                    if bounds.get("spaces").is_some_and(|b| b.contains(&ev.position)) {
-                        this.rename_focus = RenameFocus::Space;
-                    } else if bounds.get("agents").is_some_and(|b| b.contains(&ev.position)) {
-                        if !matches!(this.rename_focus, RenameFocus::Agent(_)) {
-                            this.rename_focus = RenameFocus::Agent(None);
+                    let in_files_overlay = this.overlays.iter().any(|o| o.id == "files-preview")
+                        && bounds.get("overlay:files-preview").is_some_and(|b| b.contains(&ev.position));
+                    let in_files_panel = this.files_panel_visible()
+                        && bounds.get("files").is_some_and(|b| b.contains(&ev.position));
+                    if in_files_overlay || in_files_panel {
+                        this.rename_focus = RenameFocus::Files;
+                    } else if ev.button == MouseButton::Left {
+                        if bounds.get("spaces").is_some_and(|b| b.contains(&ev.position)) {
+                            this.rename_focus = RenameFocus::Space;
+                        } else if bounds.get("agents").is_some_and(|b| b.contains(&ev.position)) {
+                            if !matches!(this.rename_focus, RenameFocus::Agent(_)) {
+                                this.rename_focus = RenameFocus::Agent(None);
+                            }
+                        } else {
+                            this.rename_focus = RenameFocus::Tab;
                         }
-                    } else {
-                        this.rename_focus = RenameFocus::Tab;
                     }
                 }
             }))
@@ -18903,6 +19080,56 @@ export default class SystemToast extends View {
             assert_eq!(req2["kind"], json!("folder"));
             assert_eq!(req2["parent"], json!(""));
             assert!(req2["name"].is_null());
+
+            let out_rename = this.run_as(
+                "files.rename",
+                json!({ "path": "src/a.rs", "name": "b.rs" }),
+                true,
+                window,
+                cx,
+            );
+            assert!(out_rename.get("error").is_none(), "unexpected error: {out_rename}");
+            let req_ren = crate::mods::shared("files.rename_request").expect("rename_request published");
+            assert_eq!(req_ren["path"], json!("src/a.rs"));
+            assert_eq!(req_ren["name"], json!("b.rs"));
+
+            // F2 (tab.rename) while focus is in the Files panel must trigger inline files.rename
+            // without opening the modal "rename" dialog.
+            let prev_ren_seq = req_ren["seq"].as_u64().unwrap_or(0);
+            this.rename_focus = super::RenameFocus::Files;
+            assert!(this.files_panel_visible());
+            this.run_key("tab.rename", json!({}), window, cx);
+            assert!(
+                !this.overlays.iter().any(|o| o.id == "rename"),
+                "F2 in files panel must rename in-place without opening rename popup dialog"
+            );
+            let req_ren_f2 = crate::mods::shared("files.rename_request").expect("f2 rename_request published");
+            assert!(req_ren_f2["seq"].as_u64().unwrap_or(0) > prev_ren_seq);
+            assert!(req_ren_f2["path"].is_null());
+            assert!(req_ren_f2["name"].is_null());
+
+            let prev_overlays = this.overlays.len();
+            let out_del_prompt = this.run_as(
+                "files.delete",
+                json!({ "path": "src/b.rs", "dir": false }),
+                true,
+                window,
+                cx,
+            );
+            assert!(out_del_prompt.get("error").is_none(), "unexpected error: {out_del_prompt}");
+            assert_eq!(this.overlays.len(), prev_overlays + 1, "unconfirmed delete must open confirm dialog");
+            assert!(crate::mods::shared("files.delete_request").is_none(), "unconfirmed delete must not emit delete_request");
+
+            let out_del_confirmed = this.run_as(
+                "files.delete",
+                json!({ "path": "src/b.rs", "dir": false, "confirmed": true }),
+                true,
+                window,
+                cx,
+            );
+            assert!(out_del_confirmed.get("error").is_none(), "unexpected error: {out_del_confirmed}");
+            let req_del = crate::mods::shared("files.delete_request").expect("delete_request published");
+            assert_eq!(req_del["path"], json!("src/b.rs"));
 
             let home = std::env::home_dir().expect("home dir");
             assert_eq!(this.resolve_local_file_path("~", None, None).unwrap(), home);

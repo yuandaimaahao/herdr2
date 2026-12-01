@@ -628,7 +628,7 @@ pub struct BriefingThread {
     /// `"blocked"` | `"active"` | `"queued"` | `"done"` | `"failed"`.
     pub state: String,
     pub now: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub refs: Vec<BriefingRef>,
 }
 
@@ -643,7 +643,7 @@ pub struct BriefingAlert {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub refs: Vec<BriefingRef>,
 }
 
@@ -652,7 +652,7 @@ pub struct BriefingAlert {
 pub struct BriefingNote {
     pub id: String,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub refs: Vec<BriefingRef>,
 }
 
@@ -665,11 +665,11 @@ pub struct RunBriefing {
     pub headline: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running_summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub threads: Vec<BriefingThread>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub attention: Vec<BriefingAlert>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub risks: Vec<BriefingNote>,
 }
 

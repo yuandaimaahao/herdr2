@@ -5,7 +5,7 @@ use crate::acp::{self, SpawnSpec, presets};
 use crate::status::StatusReport;
 use crate::templates;
 
-pub(super) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
+pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
     not_stopping(&core.lock())?;
     let settings = crate::config::load(&core.paths.config)?;
     let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None };

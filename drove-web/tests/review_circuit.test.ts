@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { normalizeSnapshot } from "../src/api";
 import { setLang, translate } from "../src/i18n";
 import { reviewCircuitView, taskRequiresReview } from "../src/review";
 import { buildCoordinatorAttention, countTasksByFilter, taskMatchesFilter } from "../src/workbench";
@@ -318,5 +319,25 @@ describe("workbench attention filtering and coordinator attention items", () => 
       title: "Coord Handoff",
       messageType: "escalation",
     });
+  });
+});
+
+describe("normalizeSnapshot briefing resilience", () => {
+  test("backfills omitted threads, attention, risks, and item refs arrays on legacy RunBriefing snapshots", () => {
+    const raw = makeSnapshot([]);
+    // Simulate legacy server JSON where `skip_serializing_if = Vec::is_empty` omitted empty arrays.
+    (raw.run as unknown as Record<string, unknown>).briefing = {
+      version: 1,
+      updatedAt: "2026-11-30T16:00:00Z",
+      asOfEventId: 12,
+      headline: "Legacy briefing without empty array fields",
+      threads: [{ id: "th_1", title: "Cache", state: "running", now: "Building" }],
+    };
+
+    const normalized = normalizeSnapshot(raw);
+    expect(normalized.run.briefing?.threads).toHaveLength(1);
+    expect(normalized.run.briefing?.threads[0]?.refs).toEqual([]);
+    expect(normalized.run.briefing?.attention).toEqual([]);
+    expect(normalized.run.briefing?.risks).toEqual([]);
   });
 });

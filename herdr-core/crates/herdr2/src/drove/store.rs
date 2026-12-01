@@ -925,8 +925,18 @@ impl Store {
         let norm_key = key.trim().to_string();
         let post = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.data.next_contract_seq += 1;
-            let seq = g.data.next_contract_seq;
+            let seq = g
+                .data
+                .contracts
+                .iter()
+                .filter(|c| c.run_id == run_id)
+                .map(|c| c.seq)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            if seq > g.data.next_contract_seq {
+                g.data.next_contract_seq = seq;
+            }
             let post = ContractPost {
                 seq,
                 run_id: run_id.to_string(),
@@ -1416,5 +1426,29 @@ mod tests {
         let reloaded = store.list_items("wrk_idle_0", None, None, 10);
         assert_eq!(reloaded.len(), 1);
         assert_eq!(reloaded[0].text.as_deref(), Some("msg-0"));
+    }
+
+    #[test]
+    fn publish_contract_numbers_sequentially_per_run() {
+        let dir = std::env::temp_dir().join(format!("herdr2-contract-seq-{}", super::super::crypto::rand_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::paths::Paths {
+            state: dir.clone(),
+            config: dir.join("config.toml"),
+            socket: dir.join("core.sock"),
+            holder_socket: dir.join("core.holder.sock"),
+        };
+        let dpaths = super::super::config::DrovePaths::from_paths(&paths);
+        let store = Store::open(&dpaths).unwrap();
+
+        let c_a1 = store.publish_contract("run_a", "contract", "api", "t1", None, "s1".into(), None);
+        let c_a2 = store.publish_contract("run_a", "contract", "schema", "t2", None, "s2".into(), None);
+        let c_b1 = store.publish_contract("run_b", "contract", "api", "t1", None, "sb1".into(), None);
+
+        assert_eq!(c_a1.seq, 1);
+        assert_eq!(c_a2.seq, 2);
+        assert_eq!(c_b1.seq, 1, "new run must start contract numbering at #contract:1");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

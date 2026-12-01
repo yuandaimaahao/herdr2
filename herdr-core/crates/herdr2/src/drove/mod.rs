@@ -114,6 +114,7 @@ pub struct DroveRuntime {
     run_merge_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     narrator_last_at: Mutex<HashMap<String, Instant>>,
     narrator_inflight: Mutex<HashSet<String>>,
+    narrator_dirty: Mutex<HashSet<String>>,
 }
 
 impl DroveRuntime {
@@ -212,17 +213,21 @@ impl DroveRuntime {
             run_merge_locks: Mutex::new(HashMap::new()),
             narrator_last_at: Mutex::new(HashMap::new()),
             narrator_inflight: Mutex::new(HashSet::new()),
+            narrator_dirty: Mutex::new(HashSet::new()),
         }))
     }
 
     /// Acquires single-flight Run narrator slot; returns remaining debounce sleep before snapshotting.
+    /// If a narrator pass is already in flight for `run_id`, marks it dirty so one trailing pass runs on exit.
     pub fn enter_narrator(&self, run_id: &str, min_interval: Duration) -> Option<Duration> {
         {
             let mut inflight = self.narrator_inflight.lock().unwrap_or_else(|p| p.into_inner());
             if !inflight.insert(run_id.to_string()) {
+                self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).insert(run_id.to_string());
                 return None;
             }
         }
+        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
         let last = self.narrator_last_at.lock().unwrap_or_else(|p| p.into_inner()).get(run_id).copied();
         let delay = match last {
             Some(ts) => min_interval.saturating_sub(ts.elapsed()),
@@ -231,12 +236,20 @@ impl DroveRuntime {
         Some(delay)
     }
 
-    pub fn leave_narrator(&self, run_id: &str) {
+    /// Clears any pending dirty mark right before snapshotting state so only changes arriving
+    /// *during* the LLM call trigger a trailing pass.
+    pub fn clear_narrator_dirty(&self, run_id: &str) {
+        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
+    }
+
+    /// Releases the single-flight narrator slot and returns `true` if a trailing refresh was requested while inflight.
+    pub fn leave_narrator(&self, run_id: &str) -> bool {
         self.narrator_last_at
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(run_id.to_string(), Instant::now());
         self.narrator_inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
+        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id)
     }
 
     /// Refreshes mirrored AI connection fields in `DroveConfig` after `ai.settings.set`.
@@ -1268,6 +1281,30 @@ mod tests {
         assert_eq!(merged.agents[0].models, vec!["claude-opus-4-6", "claude-sonnet-4-6"]);
         assert_eq!(merged.agents[0].default_model.as_deref(), Some("claude-sonnet-4-6"));
         assert_eq!(merged.agents[0].agent_info.as_deref(), Some("claude-code-acp 0.1"));
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn narrator_singleflight_marks_dirty_and_requests_trailing_refresh() {
+        let tmp = crate::test_tmp().join(format!("drove-narrator-{}", crate::platform::random_hex()));
+        let paths = test_paths(&tmp);
+        paths.create_dirs().unwrap();
+        let ai = AiRuntime::open(&paths).unwrap();
+        let rt = DroveRuntime::open(&paths, ai).unwrap();
+
+        // First acquire succeeds immediately.
+        assert_eq!(rt.enter_narrator("run_1", Duration::from_secs(3)), Some(Duration::ZERO));
+        // Concurrent request while inflight is coalesced into dirty flag.
+        assert_eq!(rt.enter_narrator("run_1", Duration::from_secs(3)), None);
+        // Leaving returns true so NarratorGuard schedules one trailing pass.
+        assert!(rt.leave_narrator("run_1"));
+
+        // Second pass acquires (with debounce delay), clears dirty right before snapshotting,
+        // and leaves cleanly without another trailing pass if no new events arrived during LLM call.
+        assert!(rt.enter_narrator("run_1", Duration::from_secs(3)).is_some());
+        rt.clear_narrator_dirty("run_1");
+        assert!(!rt.leave_narrator("run_1"));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

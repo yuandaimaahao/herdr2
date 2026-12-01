@@ -626,6 +626,8 @@ impl SharedStore {
         // values from an interrupted session would otherwise linger across launches.
         values.remove("files.open_request");
         values.remove("files.create_request");
+        values.remove("files.rename_request");
+        values.remove("files.delete_request");
         values.remove("polish.active");
         values.remove("polish.state");
         values.remove("briefing.away");

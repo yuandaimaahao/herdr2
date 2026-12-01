@@ -181,6 +181,16 @@ pub const COMMANDS: &[Command] = &[
         &[opt("parent"), opt("name"), opt("on"), opt("cwd")],
         "Create a new folder in the Files panel (prompts inline if name is omitted).",
     ),
+    cmd(
+        "files.rename",
+        &[opt("path"), opt("name"), opt("on"), opt("cwd")],
+        "Rename a file or folder in the Files panel (prompts inline if name is omitted).",
+    ),
+    cmd(
+        "files.delete",
+        &[req("path"), opt("dir"), opt("confirmed"), opt("on"), opt("cwd")],
+        "Delete a file or folder in the Files panel (asks for confirmation unless confirmed: true).",
+    ),
     cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),

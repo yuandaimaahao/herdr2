@@ -235,16 +235,17 @@ test("Files resolves relative Markdown file links and rejects external or escapi
   expect(resolveRelativeFileLink("docs/a.md", "#section")).toBeNull();
 });
 
-test("Files detects binary image extensions separately from SVG and Markdown", () => {
-  for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff"]) {
+test("Files detects image extensions including SVG separately from Markdown", () => {
+  for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tif", "tiff"]) {
     const kind = detectFileKind(`assets/photo.${ext}`);
     expect(kind.isImage).toBe(true);
     expect(kind.isMarkdown).toBe(false);
     expect(kind.label).toBe(ext.toUpperCase());
   }
-  const svg = detectFileKind("icons/logo.svg");
-  expect(svg.isImage).toBe(false);
-  expect(svg.label).toBe("SVG");
+  const svgUpper = detectFileKind("icons/logo.SVG");
+  expect(svgUpper.isImage).toBe(true);
+  expect(svgUpper.isMarkdown).toBe(false);
+  expect(svgUpper.label).toBe("SVG");
   const md = detectFileKind("docs/README.md");
   expect(md.isImage).toBe(false);
   expect(md.isMarkdown).toBe(true);

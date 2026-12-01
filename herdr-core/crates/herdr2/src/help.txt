@@ -59,6 +59,7 @@ More
   adapter status|install|update
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
+  im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
   schema                      print OpenRPC 1.3.2 JSON Schema
 
 <a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.

@@ -798,3 +798,184 @@ export default class extends View {
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
 }
+
+#[gpui::test]
+fn conversation_scroll_stays_at_bottom_after_page_switch_with_large_markdown(cx: &mut TestAppContext) {
+    use gpui::{ParentElement as _, Styled as _};
+    struct SwitchableMount {
+        root: gpui::Entity<ShellRoot>,
+        show_root: bool,
+    }
+    impl Render for SwitchableMount {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            if self.show_root {
+                self.root.clone().into_any_element()
+            } else {
+                gpui::div().size_full().child("other page").into_any_element()
+            }
+        }
+    }
+
+    cx.update(gpui_shell::init);
+    // Each markdown block exceeds gpui-base's 4KB MAX_SYNC_FULL_REPLACE_BYTES threshold so
+    // switching away and back drops keyed TextViewState and forces async background re-parse.
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { v_flex, TextView, ScrollHandle } from "gpui-base";
+import { report } from "fixture";
+const BIG_PARAGRAPH = Array.from({ length: 70 }, (_, i) => `Line ${i}: ` + "abcdefghij ".repeat(8)).join("\n\n");
+export default class extends View {
+  init(_, cx) {
+    this.scroll = ScrollHandle.new();
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  render() {
+    return div().size_full().track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (e.key === "r") {
+          const off = this.scroll.offset();
+          const max = this.scroll.max_offset();
+          report(off.y, max.y, this.scroll.is_stick_to_bottom() ? 1 : 0);
+        } else if (e.key === "s") {
+          this.scroll.set_stick_to_bottom(true);
+          cx.notify();
+        } else if (e.key === "m") {
+          this.scroll.set_offset(0, -400);
+          cx.notify();
+        }
+      })
+      .child(
+        v_flex()
+          .id("acp-transcript")
+          .w(420)
+          .h(220)
+          .gap(12)
+          .overflow_y_scrollbar()
+          .track_scroll(this.scroll)
+          .children([0, 1, 2, 3].map((i) =>
+            div().id("msg-" + i).w_full().flex_none().child(
+              TextView.markdown("acp-md-" + i, `### Turn ${i}\n\n${BIG_PARAGRAPH}`).w_full().scrollable(false)
+            )
+          ))
+      );
+  }
+}"#);
+    let snapshots = Rc::new(RefCell::new(Vec::<(f64, f64, f64)>::new()));
+    let sink = snapshots.clone();
+    gpui_shell::policy::set_default(Policy::new().with_host_module(
+        HostModule::new("fixture").function("report", move |a| {
+            sink.borrow_mut().push((a.number(0)?, a.number(1)?, a.number(2)?));
+            Ok(HostValue::Null)
+        })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let (view, visual) = cx.add_window_view(|window, cx| SwitchableMount {
+        root: runtime.try_load(&fixture.0, window, cx).unwrap(),
+        show_root: true,
+    });
+    let draw_and_settle = |visual: &mut VisualTestContext, rounds: usize| {
+        for _ in 0..rounds {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+    };
+    let read_metrics = |visual: &mut VisualTestContext, snapshots: &Rc<RefCell<Vec<(f64, f64, f64)>>>| {
+        snapshots.borrow_mut().clear();
+        visual.simulate_keystrokes("r");
+        visual.run_until_parked();
+        *snapshots.borrow().last().expect("report callback fired")
+    };
+
+    draw_and_settle(visual, 4);
+    let (_, initial_max, _) = read_metrics(visual, &snapshots);
+    assert!(initial_max > 1000.0, "large markdown blocks should produce tall scroll range, got {initial_max}");
+
+    // 1. User manually wheels all the way to the bottom (without stick_to_bottom).
+    let pt = gpui::point(gpui::px(200.), gpui::px(110.));
+    visual.simulate_mouse_move(pt, None, Default::default());
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: pt,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-(initial_max as f32 + 500.)))),
+        ..Default::default()
+    });
+    draw_and_settle(visual, 2);
+    let (y_before, max_before, _) = read_metrics(visual, &snapshots);
+    assert!(
+        (y_before + max_before).abs() <= 2.0,
+        "should be at bottom before switching pages: y={y_before}, max={max_before}"
+    );
+
+    // Switch to another page -> GPUI evicts all TextViewState keyed states.
+    view.update(visual, |m, cx| { m.show_root = false; cx.notify(); });
+    draw_and_settle(visual, 2);
+
+    // Return to the conversation page: Frame 1 parses >4KB markdown async (height 0),
+    // then subsequent frames finish parsing and expand back to full height.
+    view.update(visual, |m, cx| { m.show_root = true; cx.notify(); });
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    draw_and_settle(visual, 4);
+
+    let (y_after, max_after, _) = read_metrics(visual, &snapshots);
+    assert!(max_after > 1000.0, "full markdown height should be restored, got {max_after}");
+    assert!(
+        (y_after + max_after).abs() <= 2.0,
+        "returning to conversation view must keep scroll at bottom, not jump to middle: y={y_after}, max={max_after}"
+    );
+
+    // 2. User enables stick_to_bottom, switches away & back -> stays at bottom;
+    // then wheeling up must disengage stick_to_bottom cleanly.
+    visual.simulate_keystrokes("s");
+    draw_and_settle(visual, 2);
+    let (_, _, sticky_on) = read_metrics(visual, &snapshots);
+    assert_eq!(sticky_on, 1.0, "set_stick_to_bottom(true) should be active");
+
+    view.update(visual, |m, cx| { m.show_root = false; cx.notify(); });
+    draw_and_settle(visual, 2);
+    view.update(visual, |m, cx| { m.show_root = true; cx.notify(); });
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    draw_and_settle(visual, 4);
+    let (y_sticky, max_sticky, sticky_still) = read_metrics(visual, &snapshots);
+    assert!((y_sticky + max_sticky).abs() <= 2.0, "sticky bottom after page switch: y={y_sticky}, max={max_sticky}");
+    assert_eq!(sticky_still, 1.0, "sticky bottom should remain active after page switch");
+
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: pt,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(150.))),
+        ..Default::default()
+    });
+    draw_and_settle(visual, 2);
+    let (y_up, max_up, sticky_after_up) = read_metrics(visual, &snapshots);
+    assert_eq!(sticky_after_up, 0.0, "scrolling up must disengage stick_to_bottom");
+    assert!(y_up > -max_up + 50.0, "offset should move up after wheel up: y={y_up}, max={max_up}");
+
+    // 3. Mid-scroll offset (-400) is also preserved across page switch with async markdown remount.
+    visual.simulate_keystrokes("m");
+    draw_and_settle(visual, 2);
+    let (y_mid_before, _, _) = read_metrics(visual, &snapshots);
+    assert!((y_mid_before + 400.0).abs() <= 2.0, "expected mid offset -400, got {y_mid_before}");
+
+    view.update(visual, |m, cx| { m.show_root = false; cx.notify(); });
+    draw_and_settle(visual, 2);
+    view.update(visual, |m, cx| { m.show_root = true; cx.notify(); });
+    visual.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    draw_and_settle(visual, 4);
+    let (y_mid_after, _, _) = read_metrics(visual, &snapshots);
+    assert!(
+        (y_mid_after + 400.0).abs() <= 2.0,
+        "mid-scroll offset should survive page switch with async markdown remount: got {y_mid_after}"
+    );
+}

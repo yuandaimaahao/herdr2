@@ -24,6 +24,7 @@ const SECTIONS = () => [
   { id: "ai", title: "AI", zh: "AI 助手", icon: "sparkles" },
   { id: "agents", title: "Agents & ACP", zh: "智能体与 ACP", icon: "bot" },
   { id: "drove", title: "Drove", zh: "Drove", icon: "layers" },
+  { id: "im", title: "IM Bots", zh: "IM 机器人", icon: "messages" },
   { id: "skills", title: "Skills", zh: "Skills", icon: "sparkles" },
   { id: "alerts", title: "Alerts", zh: "提醒", icon: "bell" },
   { id: "updates", title: "Updates", zh: "更新", icon: "refresh" },
@@ -559,6 +560,25 @@ export default class Settings extends View {
     this.skillAgentFilter = "detected"; // "detected" | "all"
     this.skillCustomDirInput = InputState.new({ placeholder: this.tr("~/.claude/skills or /custom/skills/dir", "~/.claude/skills 或自定义技能目录") });
     this.skillAiHintInput = InputState.new({ placeholder: this.tr("Optional: specify an agent or custom directory (leave blank to auto-detect all)…", "可选：输入想适配的 Agent 名称或特殊路径（留空则自动全面识别）…") });
+    this.imStatus = null;
+    this.imLoading = false;
+    this.imSaving = false;
+    this.imError = null;
+    this.imPlatform = "feishu";
+    this.imSelectedId = null;
+    this.imLoginPollGen = 0;
+    this.imShowLogs = false;
+    this.imShowHelp = false;
+    this.imLogs = null;
+    this.imSecretDirty = false;
+    this.imNameInput = InputState.new({ placeholder: this.tr("Bot display name", "机器人备注名（如 飞书主力助手）") });
+    this.imAppIdInput = InputState.new({ placeholder: this.tr("App ID (cli_... / QQ AppID)", "App ID（飞书 cli_... 或 QQ AppID）") });
+    this.imSecretInput = InputState.new({ placeholder: this.tr("App Secret / Bot Token (stored in 0600 secrets)", "App Secret / Bot Token（加密存于 0600 密钥文件）") });
+    this.imSecretInput.set_masked?.(true);
+    this.imSecretInput.on("change", () => { this.imSecretDirty = true; });
+    this.imProxyInput = InputState.new({ placeholder: "http://127.0.0.1:7890" });
+    this.imCwdInput = InputState.new({ placeholder: this.tr("Default workspace directory for /new", "/new 默认工作区绝对路径（留空自动）") });
+    this.imAllowInput = InputState.new({ placeholder: this.tr("Sender ID (open_id / user_id / chat_id)", "输入发件人 ID（open_id / user_id）") });
     this.recordingTarget = null;
     this.lastRecordedSeq = Number(shared("settings.recorded_shortcut")?.seq ?? 0);
     this.lastKeysReassignedSeq = Number(shared("keys.reassigned")?.seq ?? 0);
@@ -583,6 +603,9 @@ export default class Settings extends View {
           await Promise.all([this.loadMachines(), this.loadAi(), this.loadDrove()]);
           this.maybeAutoProbeDrove(cx);
         }
+        if (this.section === "im") {
+          await this.loadIm();
+        }
         if (this.section === "skills") {
           await Promise.all([this.loadMachines(), this.loadSkills(), this.loadAi(), this.droveData ? Promise.resolve() : this.loadDrove()]);
         }
@@ -590,6 +613,13 @@ export default class Settings extends View {
       cx.notify();
     });
     cx.timer.every(3000, (cx) => {
+      if (this.section === "im") {
+        cx.spawn(async (cx) => {
+          await this.loadIm(true);
+          cx.notify();
+        });
+        return;
+      }
       if (this.section !== "machines" && this.section !== "updates") return;
       cx.spawn(async (cx) => {
         await this.loadMachines();
@@ -1821,6 +1851,932 @@ export default class Settings extends View {
       .when(Boolean(this.machineError), (el) => el.child(div().py(10).text_size(12.5).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().py(10).text_size(12.5).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().pt(16).child(this.button(t, "st-m-add", this.tr("Add a machine", "添加主机"), () => run("mod.open", { name: "machine-add" }))));
+  }
+
+  // IM Bots --------------------------------------------------------------
+
+  async imHcJson(args, opts) {
+    if (typeof checking === "function" && checking()) return null;
+    const cmd = [...args, "--json"];
+    const r = opts ? await hc(cmd, opts) : await hc(cmd);
+    let parsed = null;
+    try { parsed = JSON.parse(r.stdout || r.stderr); } catch {}
+    if (r.code !== 0) {
+      throw new Error(parsed?.error?.message || parsed?.message || (r.stderr || r.stdout || "IM command failed.").trim());
+    }
+    return parsed;
+  }
+
+  async imCallWithJsonFile(args, payload) {
+    if (typeof checking === "function" && checking()) return null;
+    const reqPath = `${appHome()}/.im-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.json`;
+    await writeTextFile(reqPath, JSON.stringify(payload), null);
+    return this.imHcJson([...args, "--file", reqPath, "--consume"]);
+  }
+
+  imAccountsForPlatform(platform = this.imPlatform) {
+    return (this.imStatus?.accounts ?? []).filter((a) => a.platform === platform);
+  }
+
+  imSelectedAccount() {
+    const list = this.imAccountsForPlatform(this.imPlatform);
+    if (!list.length) return null;
+    const exact = list.find((a) => a.id === this.imSelectedId);
+    return exact ?? list[0];
+  }
+
+  syncImInputs(account) {
+    const cfg = account?.config ?? {};
+    this.imNameInput?.set_value?.(account?.name ?? "");
+    this.imAppIdInput?.set_value?.(cfg.appId ?? "");
+    this.imSecretInput?.set_value?.("");
+    this.imSecretDirty = false;
+    this.imProxyInput?.set_value?.(cfg.proxy ?? "");
+    this.imCwdInput?.set_value?.(cfg.defaultCwd ?? "");
+    this.imAllowInput?.set_value?.("");
+  }
+
+  async loadIm(silent = false) {
+    if (this.imLoading || (typeof checking === "function" && checking())) return;
+    if (!silent) {
+      this.imLoading = true;
+      this.imError = null;
+    }
+    try {
+      const data = await this.imHcJson(["im", "status"]);
+      if (data) {
+        const prevSelected = this.imSelectedAccount()?.id ?? null;
+        this.imStatus = data;
+        const cur = this.imSelectedAccount();
+        if (cur && cur.id !== prevSelected) {
+          this.imSelectedId = cur.id;
+          this.syncImInputs(cur);
+        } else if (!silent && cur) {
+          this.imSelectedId = cur.id;
+          if (!this.imSecretDirty) this.syncImInputs(cur);
+        }
+      }
+    } catch (e) {
+      if (!silent) this.imError = String(e?.message ?? e);
+    } finally {
+      if (!silent) this.imLoading = false;
+    }
+  }
+
+  addImAccount(platform, cx) {
+    if (this.imSaving) return;
+    this.imSaving = true;
+    this.imError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const created = await this.imCallWithJsonFile(["im", "add", platform, "--no-start"], {});
+        await this.loadIm();
+        if (created?.id) {
+          this.imPlatform = platform;
+          this.imSelectedId = created.id;
+          const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === created.id) ?? created;
+          this.syncImInputs(fresh);
+        }
+        notify({ title: this.tr("IM bot account added", "已添加 IM 机器人账号"), level: "info" });
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("Failed to add IM account", "添加 IM 账号失败"), body: this.imError, level: "error" });
+      } finally {
+        this.imSaving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  saveImAccount(account, extraPatch, reconnect, cx) {
+    if (!account || this.imSaving) return;
+    this.imSaving = true;
+    this.imError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const patch = { ...(extraPatch ?? {}) };
+        if (reconnect) patch.reconnect = true;
+        await this.imCallWithJsonFile(["im", "update", account.id], patch);
+        this.imSecretDirty = false;
+        await this.loadIm();
+        const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === account.id);
+        if (fresh) this.syncImInputs(fresh);
+        notify({ title: this.tr("IM bot saved", "IM 机器人配置已保存"), level: "info" });
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("Failed to save IM account", "保存 IM 配置失败"), body: this.imError, level: "error" });
+      } finally {
+        this.imSaving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  toggleImConnection(account, start, cx) {
+    if (!account || this.imSaving) return;
+    this.imSaving = true;
+    this.imError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.imHcJson(["im", start ? "start" : "stop", account.id]);
+        await this.loadIm();
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("IM connection error", "IM 连接操作失败"), body: this.imError, level: "error" });
+      } finally {
+        this.imSaving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  removeImAccount(account, cx) {
+    if (!account || this.imSaving) return;
+    this.imSaving = true;
+    this.imError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.imHcJson(["im", "rm", account.id]);
+        this.imSelectedId = null;
+        await this.loadIm();
+        const cur = this.imSelectedAccount();
+        if (cur) {
+          this.imSelectedId = cur.id;
+          this.syncImInputs(cur);
+        }
+        notify({ title: this.tr("IM account removed", "已移除 IM 机器人账号"), level: "info" });
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("Failed to remove IM account", "移除账号失败"), body: this.imError, level: "error" });
+      } finally {
+        this.imSaving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  startImQrLogin(account, cx) {
+    if (!account) return;
+    const gen = ++this.imLoginPollGen;
+    this.imError = null;
+    cx.spawn(async (cx) => {
+      try {
+        await this.imHcJson(["im", "login", account.id, "--no-wait"]);
+        await this.loadIm(true);
+        cx.notify();
+        for (let i = 0; i < 360; i++) {
+          if (this.imLoginPollGen !== gen || this.section !== "im") break;
+          await new Promise((r) => setTimeout(r, 1200));
+          if (this.imLoginPollGen !== gen || this.section !== "im") break;
+          const st = await this.imHcJson(["im", "login-status", account.id]);
+          await this.loadIm(true);
+          cx.notify();
+          if (st?.phase === "done" || st?.phase === "error" || st?.phase === "idle") {
+            if (st?.phase === "done") {
+              notify({ title: this.tr("QR login completed", "扫码授权成功，正在自动连接"), level: "info" });
+            }
+            break;
+          }
+        }
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("QR login failed", "发起扫码失败"), body: this.imError, level: "error" });
+        cx.notify();
+      }
+    });
+  }
+
+  cancelImQrLogin(account, cx) {
+    if (!account) return;
+    this.imLoginPollGen++;
+    cx.spawn(async (cx) => {
+      try {
+        await this.imHcJson(["im", "login-cancel", account.id]);
+        await this.loadIm(true);
+      } catch {}
+      cx.notify();
+    });
+  }
+
+  mutateImAllowlist(account, action, senderId, cx) {
+    if (!account || this.imSaving) return;
+    this.imSaving = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const args = ["im", "allowlist", account.id, action];
+        if (senderId) args.push(senderId);
+        await this.imHcJson(args);
+        if (action === "add") this.imAllowInput?.set_value?.("");
+        await this.loadIm(true);
+      } catch (e) {
+        this.imError = String(e?.message ?? e);
+        notify({ title: this.tr("Allowlist update failed", "更新白名单失败"), body: this.imError, level: "error" });
+      } finally {
+        this.imSaving = false;
+        cx.notify();
+      }
+    });
+  }
+
+  testImAccount(account, cx) {
+    if (!account) return;
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.imHcJson(["im", "test", account.id]);
+        notify({
+          title: this.tr("Test message sent", "测试消息已发送"),
+          body: res?.peerId ? `${this.tr("Delivered to", "已送达")} ${res.peerId}` : undefined,
+          level: "info",
+        });
+      } catch (e) {
+        notify({ title: this.tr("Test failed", "测试消息发送失败"), body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  loadImLogs(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.imHcJson(["im", "logs", "--lines", "40"]);
+        this.imLogs = res?.lines ?? [];
+      } catch (e) {
+        this.imLogs = [String(e?.message ?? e)];
+      }
+      cx.notify();
+    });
+  }
+
+  im(t, cx) {
+    const platforms = [
+      { id: "feishu", label: this.tr("Feishu / Lark", "飞书 / Lark"), desc: this.tr("WS long connection · Card 2.0 approvals · Streaming cards · 1-click QR app", "官方 WS 长连接 · Card 2.0 一键审批 · 流式打字机卡片 · 扫码一键建应用") },
+      { id: "wechat", label: this.tr("WeChat (ClawBot)", "微信 (ClawBot)"), desc: this.tr("Official iLink HTTP long-poll · QR login · No public IP required", "腾讯 iLink 官方通道 · 扫码登录个人号 · 无需公网与隧道") },
+      { id: "qq", label: this.tr("QQ Bot", "QQ 机器人"), desc: this.tr("Official WS gateway · C2C & Group @bot · C2C stream_messages", "QQ 官方 WS 长连接 · 单聊/群聊 @机器人 · C2C 流式输出与审批按钮") },
+      { id: "telegram", label: this.tr("Telegram", "Telegram"), desc: this.tr("Bot API long-poll · Inline keyboard buttons · Streaming edit · Proxy support", "Bot API 长轮询 · Inline 按钮审批 · 流式编辑 · 内置代理支持") },
+    ];
+    const allAccounts = this.imStatus?.accounts ?? [];
+    const curPlatformMeta = platforms.find((p) => p.id === this.imPlatform) ?? platforms[0];
+    const accounts = this.imAccountsForPlatform(this.imPlatform);
+    const active = this.imSelectedAccount();
+    const cfg = active?.config ?? {};
+    const statusColor = (s) =>
+      s === "online" ? "#22c55e"
+        : s === "starting" || s === "reconnecting" ? t.working
+        : s === "error" ? t.blocked
+        : t.dim;
+    const statusLabel = (s) => ({
+      online: this.tr("Online", "在线"),
+      starting: this.tr("Connecting…", "连接中…"),
+      reconnecting: this.tr("Reconnecting…", "重连中…"),
+      offline: this.tr("Offline", "已断开"),
+      error: this.tr("Error", "异常"),
+      idle: this.tr("Idle", "未连接"),
+    })[s] ?? s;
+
+    const btn = (id, label, onClick, opts = {}) =>
+      h_flex()
+        .id(id)
+        .px(11)
+        .py(5)
+        .rounded(6)
+        .border_1()
+        .border_color(opts.primary ? t.accent : opts.danger ? t.blocked : t.border)
+        .bg(opts.primary ? t.accent : t.surface)
+        .cursor_pointer()
+        .hover((st) => st.bg(opts.primary ? t.accent : t.raised))
+        .on_click(onClick)
+        .child(
+          div()
+            .text_size(12)
+            .font_medium()
+            .text_color(opts.primary ? t.accent_foreground : opts.danger ? t.blocked : t.foreground)
+            .child(label),
+        );
+
+    const toggleCard = (id, title, desc, checked, onToggle) =>
+      h_flex()
+        .id(id)
+        .py(7)
+        .px(10)
+        .rounded(7)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.background)
+        .items_center()
+        .justify_between()
+        .gap(12)
+        .cursor_pointer()
+        .hover((st) => st.bg(t.raised))
+        .on_click(onToggle)
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(title))
+            .child(div().text_size(11).text_color(t.dim).child(desc)),
+        )
+        .child(
+          div()
+            .flex_none()
+            .px(8)
+            .py(3)
+            .rounded(99)
+            .bg(checked ? t.accent : t.surface)
+            .border_1()
+            .border_color(checked ? t.accent : t.border)
+            .text_size(11)
+            .font_medium()
+            .text_color(checked ? t.accent_foreground : t.muted)
+            .child(checked ? this.tr("ON", "已开启") : this.tr("OFF", "关闭")),
+        );
+
+    const root = v_flex().gap(14);
+
+    // Header
+    root.child(
+      h_flex()
+        .items_center()
+        .justify_between()
+        .gap(10)
+        .child(
+          v_flex()
+            .gap(3)
+            .child(div().text_size(17).font_semibold().text_color(t.foreground).child(this.tr("IM Bots", "IM 机器人矩阵")))
+            .child(
+              div()
+                .text_size(12.5)
+                .text_color(t.muted)
+                .child(this.tr(
+                  "Connect Feishu, WeChat, QQ, or Telegram directly to your local Herdr2 daemon — zero public IP, full ACP & PTY session control.",
+                  "内置纯 Rust 网关，免公网 IP 直连飞书 / 微信 / QQ / Telegram；随时在手机上调度 ACP 智能体与终端、审批操作和查看 Diff。",
+                )),
+            ),
+        )
+        .child(
+          h_flex()
+            .gap(6)
+            .child(btn("im-help-btn", this.tr("Commands", "指令速查"), (_e, cx) => { this.imShowHelp = !this.imShowHelp; cx.notify(); }))
+            .child(btn("im-logs-btn", this.tr("Logs", "诊断日志"), (_e, cx) => {
+              this.imShowLogs = !this.imShowLogs;
+              if (this.imShowLogs) this.loadImLogs(cx);
+              cx.notify();
+            }))
+            .child(btn("im-refresh-btn", this.tr("Refresh", "刷新"), (_e, cx) => {
+              cx.spawn(async (cx) => { await this.loadIm(); cx.notify(); });
+            })),
+        ),
+    );
+
+    if (this.imError) {
+      root.child(
+        div()
+          .px(12)
+          .py(8)
+          .rounded(7)
+          .border_1()
+          .border_color(t.blocked)
+          .bg(t.surface)
+          .text_size(12)
+          .text_color(t.blocked)
+          .child(this.imError),
+      );
+    }
+
+    // Platform tabs
+    root.child(
+      h_flex()
+        .gap(6)
+        .children(
+          platforms.map((p) => {
+            const on = p.id === this.imPlatform;
+            const pAccs = allAccounts.filter((a) => a.platform === p.id);
+            const onlineCount = pAccs.filter((a) => a.status === "online").length;
+            return h_flex()
+              .id(`im-plat-${p.id}`)
+              .flex_1()
+              .px(10)
+              .py(8)
+              .rounded(8)
+              .border_1()
+              .border_color(on ? t.accent : t.border)
+              .bg(on ? t.raised : t.surface)
+              .items_center()
+              .justify_between()
+              .gap(6)
+              .cursor_pointer()
+              .hover((st) => st.bg(t.raised))
+              .on_click((_e, cx) => {
+                this.imPlatform = p.id;
+                const first = this.imAccountsForPlatform(p.id)[0] ?? null;
+                this.imSelectedId = first?.id ?? null;
+                if (first) this.syncImInputs(first);
+                cx.notify();
+              })
+              .child(div().text_size(12.5).font_medium().text_color(on ? t.foreground : t.muted).child(p.label))
+              .when(pAccs.length > 0, (el) =>
+                el.child(
+                  div()
+                    .px(6)
+                    .py(1)
+                    .rounded(99)
+                    .bg(onlineCount > 0 ? "#22c55e22" : t.background)
+                    .text_size(10.5)
+                    .text_color(onlineCount > 0 ? "#22c55e" : t.dim)
+                    .child(`${onlineCount}/${pAccs.length}`),
+                ),
+              );
+          }),
+        ),
+    );
+
+    // Platform summary + account switcher bar
+    const accBar = h_flex().gap(6).items_center().flex_wrap();
+    for (const acc of accounts) {
+      const selected = active?.id === acc.id;
+      accBar.child(
+        h_flex()
+          .id(`im-acc-${acc.id}`)
+          .px(10)
+          .py(5)
+          .rounded(7)
+          .border_1()
+          .border_color(selected ? t.accent : t.border)
+          .bg(selected ? t.raised : t.surface)
+          .items_center()
+          .gap(6)
+          .cursor_pointer()
+          .on_click((_e, cx) => {
+            this.imSelectedId = acc.id;
+            this.syncImInputs(acc);
+            cx.notify();
+          })
+          .child(div().w(7).h(7).rounded(99).bg(statusColor(acc.status)))
+          .child(div().text_size(12).text_color(selected ? t.foreground : t.muted).child(acc.name || acc.id)),
+      );
+    }
+    accBar.child(
+      btn("im-add-acc", this.tr("+ Add Account", "+ 添加账号"), (_e, cx) => {
+        this.addImAccount(this.imPlatform, cx);
+      }, { primary: accounts.length === 0 }),
+    );
+
+    root.child(
+      v_flex()
+        .p(12)
+        .rounded(9)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface)
+        .gap(8)
+        .child(div().text_size(12).text_color(t.muted).child(curPlatformMeta.desc))
+        .child(accBar),
+    );
+
+    // Selected account detail card
+    if (active) {
+      const isOnline = active.status === "online" || active.status === "starting" || active.status === "reconnecting";
+      const login = active.login ?? { phase: "idle" };
+      const qrActive = login.phase === "starting" || login.phase === "qr" || login.phase === "scanned";
+
+      const detailCard = v_flex().p(14).rounded(10).border_1().border_color(t.border).bg(t.surface).gap(12);
+
+      // Status header row
+      detailCard.child(
+        h_flex()
+          .items_center()
+          .justify_between()
+          .gap(8)
+          .child(
+            v_flex()
+              .gap(2)
+              .child(
+                h_flex()
+                  .items_center()
+                  .gap(8)
+                  .child(div().w(8).h(8).rounded(99).bg(statusColor(active.status)))
+                  .child(div().text_size(14).font_semibold().text_color(t.foreground).child(`${active.name || active.id} (${active.id})`))
+                  .child(div().px(7).py(1).rounded(99).bg(t.background).text_size(11).text_color(statusColor(active.status)).child(statusLabel(active.status))),
+              )
+              .child(
+                div()
+                  .text_size(11.5)
+                  .text_color(t.dim)
+                  .child([
+                    active.bot?.displayName ? `${this.tr("Bot", "机器人")}: ${active.bot.displayName}` : null,
+                    active.activeTarget ? `${this.tr("Active", "绑定会话")}: ${active.activeTarget}` : null,
+                    active.lastPeerId ? `${this.tr("Last peer", "最近对话")}: ${active.lastPeerId}` : null,
+                  ].filter(Boolean).join(" · ") || this.tr("Not connected yet", "尚未建立会话连接")),
+              ),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .child(
+                btn(
+                  "im-toggle-conn",
+                  isOnline ? this.tr("Disconnect", "断开连接") : this.tr("Connect", "立即连接"),
+                  (_e, cx) => this.toggleImConnection(active, !isOnline, cx),
+                  { primary: !isOnline },
+                ),
+              )
+              .when(active.status === "online", (el) =>
+                el.child(btn("im-test-btn", this.tr("Send Test", "发测试消息"), (_e, cx) => this.testImAccount(active, cx))),
+              )
+              .child(btn("im-del-btn", this.tr("Delete", "删除"), (_e, cx) => this.removeImAccount(active, cx), { danger: true })),
+          ),
+      );
+
+      if (active.error) {
+        detailCard.child(
+          div()
+            .px(10)
+            .py(7)
+            .rounded(6)
+            .border_1()
+            .border_color(t.blocked)
+            .bg(t.background)
+            .text_size(11.5)
+            .text_color(t.blocked)
+            .child(active.error),
+        );
+      }
+
+      // QR Login / One-Click App Creation box (Feishu & WeChat)
+      if (active.platform === "feishu" || active.platform === "wechat") {
+        const qrTitle = active.platform === "feishu"
+          ? this.tr("1-Click QR App Creation (Recommended)", "扫码一键创建飞书应用（推荐 · 免进开发者后台）")
+          : this.tr("WeChat ClawBot QR Login", "微信 ClawBot 扫码登录");
+        const qrBtnLabel = active.platform === "feishu"
+          ? this.tr("Scan QR to Create App", "📱 扫码一键创建应用")
+          : this.tr("Scan QR to Login WeChat", "📱 扫码登录微信");
+        const qrBox = v_flex()
+          .p(12)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.background)
+          .gap(8)
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .child(div().text_size(12.5).font_medium().text_color(t.foreground).child(qrTitle))
+              .child(
+                qrActive
+                  ? btn("im-qr-cancel", this.tr("Cancel", "取消扫码"), (_e, cx) => this.cancelImQrLogin(active, cx))
+                  : btn("im-qr-start", qrBtnLabel, (_e, cx) => this.startImQrLogin(active, cx), { primary: !active.configured }),
+              ),
+          );
+        if (login.message) {
+          qrBox.child(div().text_size(11.5).text_color(t.muted).child(login.message));
+        }
+        if (login.error) {
+          qrBox.child(div().text_size(11.5).text_color(t.blocked).child(login.error));
+        }
+        if (login.qrSvgDataUrl && qrActive) {
+          qrBox.child(
+            h_flex()
+              .justify_center()
+              .py(6)
+              .child(
+                div()
+                  .p(10)
+                  .rounded(10)
+                  .bg("#ffffff")
+                  .border_1()
+                  .border_color(t.border)
+                  .child(image(login.qrSvgDataUrl).w(188).h(188)),
+              ),
+          );
+        }
+        detailCard.child(qrBox);
+      }
+
+      // Credentials & Platform Fields
+      const form = v_flex().gap(8);
+      const fieldRow = (label, inputEl, hint) =>
+        v_flex()
+          .gap(4)
+          .child(
+            h_flex()
+              .justify_between()
+              .child(div().text_size(12).font_medium().text_color(t.muted).child(label))
+              .when(Boolean(hint), (el) => el.child(div().text_size(11).text_color(t.dim).child(hint))),
+          )
+          .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(inputEl));
+
+      form.child(fieldRow(this.tr("Display Name", "备注名称"), Input.new(this.imNameInput).h(26).text_size(12.5).text_color(t.foreground)));
+
+      if (active.platform === "feishu") {
+        const isLark = cfg.domain === "lark";
+        form.child(
+          h_flex()
+            .items_center()
+            .gap(8)
+            .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Region", "平台域名")))
+            .child(btn("im-dom-feishu", this.tr("Feishu (CN)", "飞书国内版"), (_e, cx) => this.saveImAccount(active, { domain: "feishu" }, true, cx), { primary: !isLark }))
+            .child(btn("im-dom-lark", this.tr("Lark (Intl)", "Lark 国际版"), (_e, cx) => this.saveImAccount(active, { domain: "lark" }, true, cx), { primary: isLark })),
+        );
+        form.child(fieldRow("App ID", Input.new(this.imAppIdInput).h(26).text_size(12.5).text_color(t.foreground)));
+        form.child(
+          fieldRow(
+            "App Secret",
+            Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
+            active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("Not set", "未填写"),
+          ),
+        );
+      } else if (active.platform === "qq") {
+        form.child(fieldRow("QQ AppID", Input.new(this.imAppIdInput).h(26).text_size(12.5).text_color(t.foreground)));
+        form.child(
+          fieldRow(
+            "QQ AppSecret",
+            Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
+            active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("Not set", "未填写"),
+          ),
+        );
+      } else if (active.platform === "telegram") {
+        form.child(
+          fieldRow(
+            "Bot Token",
+            Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
+            active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("From @BotFather", "从 @BotFather 获取"),
+          ),
+        );
+        form.child(
+          fieldRow(
+            this.tr("Proxy URL (Optional)", "HTTP/HTTPS 代理（国内推荐）"),
+            Input.new(this.imProxyInput).h(26).text_size(12.5).text_color(t.foreground),
+            "http://127.0.0.1:7890",
+          ),
+        );
+      }
+
+      form.child(
+        fieldRow(
+          this.tr("Default Workspace for /new", "/new 默认工作区目录"),
+          Input.new(this.imCwdInput).h(26).text_size(12.5).text_color(t.foreground),
+        ),
+      );
+
+      // Default ACP Preset quick selector
+      const presetChoices = ["", "claude", "codex", "agy", "dsh", "gemini", "opencode"];
+      form.child(
+        v_flex()
+          .gap(4)
+          .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Default ACP Preset for /new", "/new 默认 ACP 智能体预设")))
+          .child(
+            h_flex()
+              .gap(5)
+              .flex_wrap()
+              .children(
+                presetChoices.map((preset) => {
+                  const on = (cfg.defaultPreset ?? "") === preset;
+                  return div()
+                    .id(`im-preset-${preset || "auto"}`)
+                    .px(9)
+                    .py(4)
+                    .rounded(6)
+                    .border_1()
+                    .border_color(on ? t.accent : t.border)
+                    .bg(on ? t.accent : t.background)
+                    .text_size(11.5)
+                    .text_color(on ? t.accent_foreground : t.muted)
+                    .cursor_pointer()
+                    .on_click((_e, cx) => this.saveImAccount(active, { defaultPreset: preset }, false, cx))
+                    .child(preset || this.tr("Auto", "自动"));
+                }),
+              ),
+          ),
+      );
+
+      form.child(
+        h_flex()
+          .pt(4)
+          .gap(8)
+          .child(
+            btn(
+              "im-save-btn",
+              this.imSaving ? this.tr("Saving…", "保存中…") : this.tr("Save & Connect", "保存配置并连接"),
+              (_e, cx) => {
+                const patch = {
+                  name: this.imNameInput.value().trim() || active.name,
+                  defaultCwd: this.imCwdInput.value().trim(),
+                };
+                if (active.platform === "feishu" || active.platform === "qq") {
+                  patch.appId = this.imAppIdInput.value().trim();
+                  const sec = this.imSecretInput.value().trim();
+                  if (sec) patch.appSecret = sec;
+                } else if (active.platform === "telegram") {
+                  const tok = this.imSecretInput.value().trim();
+                  if (tok) patch.botToken = tok;
+                  patch.proxy = this.imProxyInput.value().trim();
+                }
+                this.saveImAccount(active, patch, true, cx);
+              },
+              { primary: true },
+            ),
+          ),
+      );
+      detailCard.child(form);
+
+      // Behavior toggles
+      const toggles = v_flex().gap(6);
+      toggles.child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(this.tr("Behavior & Safety", "交互与安全开关")));
+      toggles.child(
+        toggleCard(
+          "im-tog-stream",
+          this.tr("Streaming Reply", "流式打字机输出"),
+          this.tr("Incrementally update Feishu cards, QQ C2C streams, and Telegram bubbles during turns.", "飞书流式卡片、QQ C2C stream_messages 与 Telegram 实时编辑气泡。"),
+          cfg.streamReply !== false,
+          (_e, cx) => this.saveImAccount(active, { streamReply: !(cfg.streamReply !== false) }, false, cx),
+        ),
+      );
+      toggles.child(
+        toggleCard(
+          "im-tog-activity",
+          this.tr("Show Live Activity Status", "显示实时工具活动状态"),
+          this.tr("Show what tool the agent is currently running inside the streaming reply.", "在流式卡片顶部显示当前工具调用进度，默认关闭。"),
+          Boolean(cfg.showActivity),
+          (_e, cx) => this.saveImAccount(active, { showActivity: !cfg.showActivity }, false, cx),
+        ),
+      );
+      toggles.child(
+        toggleCard(
+          "im-tog-diff",
+          this.tr("Turn Changes Digest", "本轮代码改动摘要"),
+          this.tr("Append a summary of modified files after each turn (use /diff to export .patch).", "每轮结束自动播报修改文件统计，支持 /diff 导出完整补丁。"),
+          cfg.changesDigest !== false,
+          (_e, cx) => this.saveImAccount(active, { changesDigest: !(cfg.changesDigest !== false) }, false, cx),
+        ),
+      );
+      toggles.child(
+        toggleCard(
+          "im-tog-steer",
+          this.tr("Steer Mode (Mid-Turn Interject)", "实时插话模式 (Steer)"),
+          this.tr("Inject new messages via --steer while busy instead of queuing in the inbox.", "Agent 忙碌时用 --steer 直接插话，关闭则按 Inbox 顺序排队。"),
+          Boolean(cfg.steerMode),
+          (_e, cx) => this.saveImAccount(active, { steerMode: !cfg.steerMode }, false, cx),
+        ),
+      );
+      toggles.child(
+        toggleCard(
+          "im-tog-notify",
+          this.tr("Always Push Desktop Prompts & Approvals", "始终推送桌面端发起的审批与提问"),
+          this.tr("Push permission & ask_user prompts to IM even when the turn was started from desktop.", "开启后，在电脑上启动的长任务遇到审批或提问也会推送到手机 IM。"),
+          Boolean(cfg.alwaysNotifyAsk),
+          (_e, cx) => this.saveImAccount(active, { alwaysNotifyAsk: !cfg.alwaysNotifyAsk }, false, cx),
+        ),
+      );
+      toggles.child(
+        toggleCard(
+          "im-tog-group",
+          this.tr("Group Auto-Authorize", "群聊自动授权"),
+          this.tr("Allow first group sender to bind when allowlist is empty (keep OFF for safety).", "默认关闭：防止陌生群 @机器人 直接获取控制权。"),
+          Boolean(cfg.groupAutoApprove),
+          (_e, cx) => this.saveImAccount(active, { groupAutoApprove: !cfg.groupAutoApprove }, false, cx),
+        ),
+      );
+      detailCard.child(toggles);
+
+      // Allowlist security section
+      const allowList = cfg.allowFrom ?? [];
+      const allowBox = v_flex()
+        .p(10)
+        .rounded(8)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.background)
+        .gap(8)
+        .child(
+          h_flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(`${this.tr("Authorized Sender Allowlist", "发件人白名单安全门禁")} (${allowList.length})`))
+            .when(allowList.length > 0, (el) =>
+              el.child(btn("im-allow-clear", this.tr("Clear", "清空白名单"), (_e, cx) => this.mutateImAllowlist(active, "clear", null, cx), { danger: true })),
+            ),
+        )
+        .child(
+          div()
+            .text_size(11.5)
+            .text_color(t.dim)
+            .child(this.tr(
+              "When empty, the first private-chat sender is automatically authorized. Unauthorized messages are silently dropped.",
+              "白名单为空时，向机器人发送首条私聊消息的用户将自动成为管理员；其余陌生消息会被底层直接丢弃，绝不触发 Agent。",
+            )),
+        );
+      if (allowList.length > 0) {
+        allowBox.child(
+          h_flex()
+            .gap(6)
+            .flex_wrap()
+            .children(
+              allowList.map((sid) =>
+                h_flex()
+                  .id(`im-allow-${sid}`)
+                  .px(8)
+                  .py(3)
+                  .rounded(6)
+                  .border_1()
+                  .border_color(t.border)
+                  .bg(t.surface)
+                  .items_center()
+                  .gap(6)
+                  .child(div().text_size(11.5).text_color(t.foreground).child(sid))
+                  .child(
+                    div()
+                      .text_size(11)
+                      .text_color(t.blocked)
+                      .cursor_pointer()
+                      .on_click((_e, cx) => this.mutateImAllowlist(active, "rm", sid, cx))
+                      .child("✕"),
+                  ),
+              ),
+            ),
+        );
+      }
+      allowBox.child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(div().flex_1().px(8).py(2).rounded(6).border_1().border_color(t.border).bg(t.surface).child(Input.new(this.imAllowInput).h(24).text_size(12).text_color(t.foreground)))
+          .child(
+            btn("im-allow-add", this.tr("Add", "添加"), (_e, cx) => {
+              const sid = this.imAllowInput.value().trim();
+              if (sid) this.mutateImAllowlist(active, "add", sid, cx);
+            }),
+          ),
+      );
+      detailCard.child(allowBox);
+
+      root.child(detailCard);
+    }
+
+    // Optional collapsible IM Slash Commands Cheat Sheet
+    if (this.imShowHelp) {
+      const cmds = [
+        ["/sessions", this.tr("List live ACP agents (a*) & PTY terminals (t*)", "列出所有在线 ACP 智能体与 PTY 终端")],
+        ["/use <N|a1|t1>", this.tr("Switch active session target", "切换当前绑定的会话或终端")],
+        ["/new <prompt> [@N] [#preset]", this.tr("Create a new ACP agent session", "在指定工作区和预设下新建 ACP 会话")],
+        ["/workspaces · /addworkspace", this.tr("List or register local workspaces", "查看或注册本地项目工作区")],
+        ["/read [lines] · /diff", this.tr("Read latest output or export .patch diff", "查看最新输出或导出代码改动补丁")],
+        ["/model · /preset", this.tr("Hot-switch ACP model or default preset", "热切模型或切换默认 ACP 预设")],
+        ["/yes · /no · /ask <reply>", this.tr("Approve permissions or answer agent questions", "审批敏感操作或回答 Agent 决策提问")],
+        ["/stop · /end · /status", this.tr("Interrupt task, detach session, or view status", "中断任务、解绑会话或查看状态看板")],
+      ];
+      root.child(
+        v_flex()
+          .p(12)
+          .rounded(9)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .gap(6)
+          .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(this.tr("Unified IM Slash Commands", "统一 IM 交互指令速查")))
+          .children(
+            cmds.map(([c, d]) =>
+              h_flex()
+                .gap(10)
+                .child(div().w(185).text_size(11.5).font_medium().text_color(t.accent).child(c))
+                .child(div().flex_1().text_size(11.5).text_color(t.muted).child(d)),
+            ),
+          ),
+      );
+    }
+
+    // Optional collapsible Diagnostics Log
+    if (this.imShowLogs) {
+      const logLines = this.imLogs ?? [];
+      root.child(
+        v_flex()
+          .p(12)
+          .rounded(9)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.background)
+          .gap(6)
+          .child(
+            h_flex()
+              .justify_between()
+              .child(div().text_size(12).font_semibold().text_color(t.foreground).child(this.tr("IM Diagnostics Log", "IM 诊断日志")))
+              .child(div().text_size(11).text_color(t.dim).child(this.imStatus?.diagnosticsPath ?? "")),
+          )
+          .child(
+            div()
+              .text_size(11)
+              .text_color(t.muted)
+              .child(logLines.length ? logLines.join("\n") : this.tr("No diagnostics recorded yet.", "暂无诊断日志。")),
+          ),
+      );
+    }
+
+    return root;
   }
 
   // Drove ----------------------------------------------------------------
@@ -11302,6 +12258,10 @@ export default class Settings extends View {
                 this.maybeAutoProbeDrove(cx);
                 cx.notify();
               });
+              if (s.id === "im") cx.spawn(async (cx) => {
+                await this.loadIm();
+                cx.notify();
+              });
               if (s.id === "skills") cx.spawn(async (cx) => {
                 if (this.machineList === null) await this.loadMachines();
                 await Promise.all([this.loadSkills(), this.loadAi(), this.droveData ? Promise.resolve() : this.loadDrove()]);
@@ -11387,6 +12347,8 @@ export default class Settings extends View {
                         ? this.agents(t, cx)
                       : this.section === "drove"
                         ? this.drove(t, cx)
+                      : this.section === "im"
+                        ? this.im(t, cx)
                       : this.section === "skills"
                         ? this.skills(t, cx)
                       : this.section === "alerts"

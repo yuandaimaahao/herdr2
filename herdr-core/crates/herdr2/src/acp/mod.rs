@@ -1169,23 +1169,31 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
     if include_system_prompt && let Some(s) = spec.system_prompt.as_deref().filter(|s| !s.is_empty()) {
         obj.insert("systemPrompt".into(), json!({ "append": s }));
     }
-    if presets::is_claude_agent(None, &spec.argv) && !spec.env.contains_key("ENABLE_TOOL_SEARCH") {
-        // Claude Code applies `~/.claude/settings.json` env after subprocess env. When a user has
-        // `ENABLE_TOOL_SEARCH=true` alongside non-Anthropic/Magpie routes, Turn 1 fails with
-        // `400 tools.defer_loading`. Programmatic `_meta.claudeCode.options.settings.env` overrides
-        // user settings cleanly so tools are declared in full on every route.
-        obj.insert(
-            "claudeCode".into(),
-            json!({
-                "options": {
-                    "settings": {
-                        "env": {
-                            "ENABLE_TOOL_SEARCH": "false"
-                        }
+    if presets::is_claude_agent(None, &spec.argv) {
+        let mut cc_opts = serde_json::Map::new();
+        if !spec.env.contains_key("ENABLE_TOOL_SEARCH") {
+            // Claude Code applies `~/.claude/settings.json` env after subprocess env. When a user has
+            // `ENABLE_TOOL_SEARCH=true` alongside non-Anthropic/Magpie routes, Turn 1 fails with
+            // `400 tools.defer_loading`. Programmatic `_meta.claudeCode.options.settings.env` overrides
+            // user settings cleanly so tools are declared in full on every route.
+            cc_opts.insert(
+                "settings".into(),
+                json!({
+                    "env": {
+                        "ENABLE_TOOL_SEARCH": "false"
                     }
-                }
-            }),
-        );
+                }),
+            );
+        }
+        if spec.mcp_profile.as_deref() == Some("drove-worker") {
+            // Prevent headless Drove workers/reviewers/breakers from loading the user's unrelated
+            // global MCP servers (which bloat context by ~80k tokens and spawn dozens of procs).
+            // Only the injected minimal `drove` MCP server passed in `mcpServers` is mounted.
+            cc_opts.insert("strictMcpConfig".into(), json!(true));
+        }
+        if !cc_opts.is_empty() {
+            obj.insert("claudeCode".into(), json!({ "options": Value::Object(cc_opts) }));
+        }
     }
     (!obj.is_empty()).then_some(Value::Object(obj))
 }
@@ -3039,5 +3047,39 @@ mod tests {
         tc.checkpoints[0].label = Some("clean-start".into());
         tc.checkpoints[0].label_source = Some("manual".into());
         assert!(!should_refresh_turn0(&tc, 1, 115_000));
+    }
+
+    #[test]
+    fn build_session_meta_sets_strict_mcp_config_only_for_claude_drove_workers() {
+        let mk_spec = |argv: Vec<&str>, profile: Option<&str>| SpawnSpec {
+            address: "a1".into(),
+            argv: argv.into_iter().map(String::from).collect(),
+            env: BTreeMap::new(),
+            cwd: "/tmp".into(),
+            resume_session_id: None,
+            can_load_session: false,
+            system_prompt: None,
+            fallback_handoff_context: None,
+            model: None,
+            mode: None,
+            dangerously_skip_permissions: true,
+            config_overrides: BTreeMap::new(),
+            inject_mcp: true,
+            mcp_profile: profile.map(String::from),
+            mcp_exe: "herdr2".into(),
+            socket: "/tmp/h2.sock".into(),
+            handshake_timeout: None,
+        };
+
+        let claude_worker = mk_spec(vec!["claude-agent-acp"], Some("drove-worker"));
+        let meta_worker = build_session_meta(&claude_worker, true).expect("claude meta");
+        assert_eq!(meta_worker["claudeCode"]["options"]["strictMcpConfig"], json!(true));
+
+        let claude_normal = mk_spec(vec!["claude-agent-acp"], None);
+        let meta_normal = build_session_meta(&claude_normal, true).expect("claude normal meta");
+        assert!(meta_normal["claudeCode"]["options"].get("strictMcpConfig").is_none());
+
+        let codex_worker = mk_spec(vec!["codex-acp"], Some("drove-worker"));
+        assert!(build_session_meta(&codex_worker, true).is_none());
     }
 }

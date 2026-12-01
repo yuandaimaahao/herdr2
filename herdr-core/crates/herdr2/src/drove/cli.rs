@@ -1346,8 +1346,8 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         DroveAction::Inbox { run_pos, run, on } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Read)?;
             let res = proxy_call(paths, on.as_deref(), "GET", &format!("/api/runs/{run_id}/inbox"), "", None)?;
-            let n = res["messages"].as_array().map(|a| a.len()).unwrap_or(0);
-            Ok((res, format!("{n} pending message(s) in {run_id}")))
+            let human = format_inbox_human(&run_id, &res);
+            Ok((res, human))
         }
         DroveAction::Show { id, run, full, on } => {
             let target = match run.or(id) {
@@ -1692,6 +1692,44 @@ fn format_settings_output(val: Value, section: Option<&str>, compact: bool) -> R
     Ok((out, human))
 }
 
+fn format_inbox_human(run_id: &str, res: &Value) -> String {
+    let msgs = res["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if msgs.is_empty() {
+        return format!("0 pending message(s) in {run_id}");
+    }
+    let mut lines = vec![format!("{} pending message(s) in {run_id}:", msgs.len())];
+    for m in msgs {
+        let id = m["id"].as_str().unwrap_or("msg_?");
+        let kind = m["type"].as_str().unwrap_or("message");
+        let task = m["taskId"].as_str().unwrap_or("");
+        let subject = m["subject"].as_str().unwrap_or("").trim();
+        let body = m["body"].as_str().unwrap_or("").trim();
+        let header = if task.is_empty() {
+            format!("- {id} [{kind}] {subject}")
+        } else {
+            format!("- {id} [{kind} · {task}] {subject}")
+        };
+        lines.push(header);
+        if let Some(opts) = m["options"].as_array().filter(|a| !a.is_empty()) {
+            let opt_str: Vec<&str> = opts.iter().filter_map(Value::as_str).collect();
+            if !opt_str.is_empty() {
+                lines.push(format!("  options: {}", opt_str.join(" | ")));
+            }
+        }
+        if !body.is_empty() {
+            let preview: String = body.chars().take(280).collect();
+            let suffix = if body.chars().count() > 280 { "…" } else { "" };
+            lines.push(format!("  {}{}", preview.replace('\n', "\n  "), suffix));
+        }
+        if kind == "question" {
+            lines.push(format!("  -> h2 drove reply {id} \"<answer>\""));
+        } else {
+            lines.push(format!("  -> h2 drove ack {id}  (details: h2 drove show {id})"));
+        }
+    }
+    lines.join("\n")
+}
+
 fn compact_show_snapshot(mut snap: Value) -> Value {
     let mut review_verdicts = Vec::new();
     let mut review_circuits = Vec::new();
@@ -1704,7 +1742,12 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
             }
             if let Some(rc) = task.get("reviewCircuit").and_then(Value::as_object) {
                 let stage = rc.get("stage").and_then(Value::as_str).unwrap_or("");
-                if matches!(stage, "handoff_to_coordinator" | "post_handoff_review" | "awaiting_user_decision") {
+                let status = task["status"].as_str().unwrap_or("");
+                let stale_post_handoff = stage == "post_handoff_review" && status == "succeeded";
+                if status != "cancelled"
+                    && !stale_post_handoff
+                    && matches!(stage, "handoff_to_coordinator" | "post_handoff_review" | "awaiting_user_decision")
+                {
                     if matches!(stage, "handoff_to_coordinator" | "awaiting_user_decision") {
                         any_circuit_attention = true;
                     }
@@ -2359,5 +2402,46 @@ mod tests {
             wait_line.contains("reviewCircuits=[final-review:awaiting_user_decision(r3/2)]"),
             "unexpected wait line: {wait_line}"
         );
+    }
+
+    #[test]
+    fn format_inbox_human_prints_message_details_and_compact_show_ignores_stale_post_handoff() {
+        let inbox = format_inbox_human(
+            "run_1",
+            &json!({
+                "messages": [{
+                    "id": "msg_abc123",
+                    "type": "question",
+                    "taskId": "tsk_test",
+                    "subject": "Pick serialization format",
+                    "options": ["json", "csv"],
+                    "body": "Which default export format should tests assert?"
+                }]
+            }),
+        );
+        assert!(inbox.contains("msg_abc123"), "missing message id: {inbox}");
+        assert!(inbox.contains("Pick serialization format"), "missing subject: {inbox}");
+        assert!(inbox.contains("options: json | csv"), "missing options: {inbox}");
+        assert!(inbox.contains("h2 drove reply msg_abc123"), "missing reply hint: {inbox}");
+
+        let stale = compact_show_snapshot(json!({
+            "run": { "id": "run_1", "status": "active" },
+            "tasks": [{
+                "id": "tsk_impl",
+                "key": "impl_cache",
+                "status": "succeeded",
+                "reviewCircuit": {
+                    "stage": "post_handoff_review",
+                    "reviewRounds": 2,
+                    "maxNormalRounds": 2,
+                    "handoffToCoordinator": true,
+                    "postHandoffReviewUsed": true,
+                    "awaitingUserDecision": false
+                }
+            }],
+            "messages": []
+        }));
+        assert_eq!(stale["needsAttention"], false);
+        assert!(stale.get("reviewCircuits").is_none());
     }
 }

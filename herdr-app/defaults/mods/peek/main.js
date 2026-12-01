@@ -269,6 +269,7 @@ export default class Peek extends View {
     this.highlightedChoiceIdx = 0;
     this.configFilterFocused = false;
     this.scroll = ScrollHandle.new();
+    this.scroll.set_stick_to_bottom?.(true);
     this.menuFocus = cx.focus_handle();
     this.configFilter = InputState.new({
       value: "",
@@ -410,6 +411,29 @@ export default class Peek extends View {
             this.scheduleReload(tcx);
           }
         });
+      }
+    }
+  }
+
+  followBottom(lastIdx = -1) {
+    this.autoFollow = true;
+    this.scroll?.set_stick_to_bottom?.(true);
+    if (typeof this.scroll?.scroll_to_bottom === "function") {
+      this.scroll.scroll_to_bottom();
+    } else if (lastIdx >= 0) {
+      this.scroll?.scroll_to_item?.(lastIdx);
+    }
+  }
+
+  syncAutoFollowFromScroll() {
+    if (this.autoFollow && this.scroll?.is_stick_to_bottom?.() === false) {
+      this.autoFollow = false;
+    } else if (!this.autoFollow) {
+      const off = this.scroll?.offset?.();
+      const max = this.scroll?.max_offset?.();
+      if (off && max && max.y > 0 && max.y + off.y <= 2) {
+        this.autoFollow = true;
+        this.scroll?.set_stick_to_bottom?.(true);
       }
     }
   }
@@ -828,8 +852,8 @@ export default class Peek extends View {
         this.checkpointDiffOpen = {};
         this.expandedGroups = {};
         this.expandedStepLimits = {};
-        this.autoFollow = true;
         this.revealedSig = "";
+        this.followBottom();
         this.optimisticInbox = null;
         this.lastDetailTerminal = "";
         this.lastReadStdout = "";
@@ -1149,8 +1173,8 @@ export default class Peek extends View {
     const prevDismissed = this.dismissedQuestionId;
     this.dismissedQuestionId = reqId;
     this.questionCustomFocused = false;
-    this.autoFollow = true;
     this.revealedSig = "";
+    this.followBottom();
     (cx ?? this.cx)?.notify?.();
     const args = sub.mode === "elicitation"
       ? ["answer", "--json", terminal, "--content", JSON.stringify(sub.content)]
@@ -1194,8 +1218,8 @@ export default class Peek extends View {
     this.polishUndoText = null;
     this.polishSummary = null;
     this.polishApplied = false;
-    this.autoFollow = true;
     this.revealedSig = "";
+    this.followBottom();
     const args = ["send", "--json"];
     if (steer) args.push("--steer");
     for (const att of attachments) {
@@ -6981,6 +7005,8 @@ export default class Peek extends View {
       this.questionCustomFocused = false;
       this.visibleItemLimit = DEFAULT_VISIBLE_ITEMS;
       this.expandedStepLimits = {};
+      this.revealedSig = "";
+      this.followBottom();
       this.releaseMermaidScrollHandles();
       this.reloadEpoch = (this.reloadEpoch || 0) + 1;
     }
@@ -7000,8 +7026,8 @@ export default class Peek extends View {
         this.rollbackPromptItem = null;
         this.expandedGroups = {};
         this.expandedStepLimits = {};
-        this.autoFollow = true;
         this.revealedSig = "";
+        this.followBottom();
         this.optimisticInbox = null;
         this.lastDetailTerminal = "";
         this.lastReadStdout = "";
@@ -7146,11 +7172,12 @@ export default class Peek extends View {
     const overlayPadBottom = (activeQuestion ? questionPad : (perm || (isPty && st === "blocked") ? 244 : 172)) + queuePad;
     threadChildren.push(div().id("acp-bottom-anchor").h(overlayPadBottom).flex_none());
 
+    this.syncAutoFollowFromScroll();
     const last = items[items.length - 1];
     const tailSig = `${items.length}:${last?.id ?? ""}:${last?.text?.length ?? 0}:${last?.steps?.length ?? 0}:${st ?? ""}:${Boolean(perm)}:${activeQuestion?.request_id ?? ""}:${inboxItems.length}:${this.queueCollapsed}`;
     if (this.autoFollow && tailSig !== this.revealedSig && threadChildren.length > 0) {
       this.revealedSig = tailSig;
-      this.scroll.scroll_to_item(threadChildren.length - 1);
+      this.followBottom(threadChildren.length - 1);
     }
 
     const padX = isTab ? 20 : 28;
@@ -7302,9 +7329,8 @@ export default class Peek extends View {
                 "acp-latest",
                 tr("↓ Latest", "↓ 最新"),
                 (_e, cx) => {
-                  this.autoFollow = true;
                   this.revealedSig = "";
-                  this.scroll.scroll_to_item(threadChildren.length - 1);
+                  this.followBottom(threadChildren.length - 1);
                   cx.notify();
                 },
                 { outlined: true, h: 26, px: 9 },
@@ -7483,9 +7509,8 @@ export default class Peek extends View {
                 .on_mouse_down("left", stopMouse)
                 .on_scroll_wheel(stopScroll)
                 .on_click((_e, cx) => {
-                  this.autoFollow = true;
                   this.revealedSig = "";
-                  this.scroll.scroll_to_item(threadChildren.length - 1);
+                  this.followBottom(threadChildren.length - 1);
                   cx.notify();
                 })
                 .child(svg(ICONS.chevronDown).size(13).text_color(t.dim))
@@ -7637,9 +7662,22 @@ export default class Peek extends View {
               .mode("hover")
               .track_scroll(this.scroll)
               .on_scroll_wheel((e, cx) => {
-                if ((e.delta?.y ?? 0) > 6 && this.autoFollow) {
-                  this.autoFollow = false;
-                  cx.notify();
+                const dy = e.delta?.y ?? 0;
+                if (dy > 6 && this.autoFollow) {
+                  const max = this.scroll?.max_offset?.();
+                  if (!max || max.y > 1) {
+                    this.autoFollow = false;
+                    this.scroll?.set_stick_to_bottom?.(false);
+                    cx.notify();
+                  }
+                } else if (dy < -2 && !this.autoFollow) {
+                  const off = this.scroll?.offset?.();
+                  const max = this.scroll?.max_offset?.();
+                  if (off && max && max.y > 0 && max.y + (off.y + dy) <= 12) {
+                    this.autoFollow = true;
+                    this.scroll?.set_stick_to_bottom?.(true);
+                    cx.notify();
+                  }
                 }
               })
               .children(threadChildren),

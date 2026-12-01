@@ -16,6 +16,7 @@ mod adapter;
 mod checkpoint;
 mod cron;
 mod file;
+mod im;
 mod machine;
 mod output;
 mod run;
@@ -268,6 +269,8 @@ enum Cmd {
     Session(session::SessionCli),
     /// Schedule recurring or one-shot tasks for ACP or CLI agents (`ls`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `rm`, `runs`, `output`, `status`).
     Cron(cron::CronCli),
+    /// Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `logs`).
+    Im(im::ImCli),
     /// Swap this h2 for another build and restart core.
     Update {
         /// A herdr2 binary to use (default: download the latest release).
@@ -784,6 +787,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Checkpoint(p) => checkpoint::execute(&paths, p)?,
         Cmd::Session(p) => session::execute(&paths, p)?,
         Cmd::Cron(p) => cron::execute(&paths, p)?,
+        Cmd::Im(p) => im::run(&paths, p, json)?,
         Cmd::Wait(mut p) => {
             if p.children.is_none() {
                 p.agent = Some(target(p.agent)?);

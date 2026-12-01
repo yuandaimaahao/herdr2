@@ -892,6 +892,16 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                     calls.borrow_mut().effects.push(("exec.mkdir".into(), vec![first.clone(), argv]));
                     Some(json!({"code":0,"stdout":"","stderr":""}))
                 }
+                "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files-mv")) => {
+                    let argv = a.get(1).map(from_host).unwrap_or(Value::Null);
+                    calls.borrow_mut().effects.push(("exec.mv".into(), vec![first.clone(), argv]));
+                    Some(json!({"code":0,"stdout":"","stderr":""}))
+                }
+                "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files-rm")) => {
+                    let argv = a.get(1).map(from_host).unwrap_or(Value::Null);
+                    calls.borrow_mut().effects.push(("exec.rm".into(), vec![first.clone(), argv]));
+                    Some(json!({"code":0,"stdout":"","stderr":""}))
+                }
                 "exec"
                     if first == "git"
                         && [
@@ -6010,6 +6020,85 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
     assert!(
         img_tree.contains("PNG"),
         "binary image preview missing PNG badge: {img_tree}"
+    );
+
+    // 6b. SVG files render directly as images (files-image-view via readImageDataUrl), not source code.
+    let svg_src = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" viewBox="0 0 64 32"><rect width="64" height="32" fill="#3b82f6"/></svg>"##;
+    let data_svg = crate::mod_files::encode_image_data_url("diagram.svg", svg_src.as_bytes()).unwrap();
+    let calls_svg = Rc::new(RefCell::new(Calls::default()));
+    calls_svg
+        .borrow_mut()
+        .images
+        .insert("/fixture/project/diagram.svg".into(), data_svg.clone());
+    calls_svg
+        .borrow_mut()
+        .files
+        .insert("/fixture/project/diagram.svg".into(), svg_src.into());
+    let policy_svg = Policy::new()
+        .with_storage_path(staged.0.join("store-files-svg.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(
+            fixture(
+                true,
+                json!({ "file": "diagram.svg" }),
+                updates("current", "current"),
+            ),
+            calls_svg.clone(),
+        ))
+        .unwrap();
+    let runtime_svg = ShellRuntime::new_isolated().unwrap();
+    let win_svg = cx.add_window(|_, _| Empty);
+    let mut sess_svg = win_svg
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(
+                runtime_svg,
+                staged.0.join("mods/files"),
+                policy_svg,
+                window,
+                cx,
+            )
+            .unwrap();
+            let _ = session.describe(window, cx).unwrap();
+            session
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let svg_tree = win_svg
+        .update(cx, |_, window, cx| sess_svg.describe(window, cx).unwrap())
+        .unwrap();
+    win_svg
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        calls_svg.borrow().unexpected.is_empty(),
+        "unexpected host calls for svg: {:?}",
+        calls_svg.borrow().unexpected
+    );
+    assert!(
+        svg_tree.contains("files-image-view"),
+        "SVG preview missing files-image-view: {svg_tree}"
+    );
+    assert!(
+        svg_tree.contains("SVG"),
+        "SVG preview missing SVG badge: {svg_tree}"
+    );
+    assert!(
+        svg_tree.contains(&data_svg),
+        "SVG preview missing encoded SVG data URL: {svg_tree}"
+    );
+    assert!(
+        !svg_tree.contains("<svg"),
+        "SVG preview must not display raw SVG source: {svg_tree}"
+    );
+    assert!(
+        !svg_tree.contains("files-code-editor"),
+        "SVG preview must not render source code editor: {svg_tree}"
     );
 
     // 7. Typora direct visual table cell editing, fenced code block card, and debounced auto-save.
@@ -12571,5 +12660,413 @@ fn files_create_and_file_manager_reveal_actions_and_context_menu(cx: &mut TestAp
     assert!(
         !folder_menu_tree.contains("Open with default app"),
         "folder menu must not offer Open with default app: {folder_menu_tree}"
+    );
+}
+
+#[gpui::test]
+fn files_vscode_rename_delete_find_replace_autosave_and_statusbar(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1. File tree context menu for a file offers Rename and Delete alongside New / Reveal / Copy.
+    let file_menu_values = fixture(
+        true,
+        json!({
+            "overlay": "menu",
+            "tab": "file",
+            "target": {
+                "path": "/fixture/project/src/main.rs",
+                "absolutePath": "/fixture/project/src/main.rs",
+                "relativePath": "src/main.rs",
+                "dir": false,
+                "inFilesTree": true,
+                "createParent": "src",
+                "cwd": "/fixture/project"
+            }
+        }),
+        updates("current", "current"),
+    );
+    let file_menu_tree =
+        describe_with_values(cx, &staged, "mods/menu", file_menu_values, None).unwrap();
+    for expected in [
+        "New file",
+        "New folder",
+        "Open with default app",
+        "Reveal in file manager",
+        "Rename",
+        "f2",
+        "Delete",
+    ] {
+        assert!(
+            file_menu_tree.contains(expected),
+            "file tree context menu missing {expected:?}: {file_menu_tree}"
+        );
+    }
+
+    // 2. Editor toolbar/status bar/Find & Replace/Go to Line/Inline Rename/Delete confirmation.
+    let mut values = fixture(true, json!({}), updates("current", "current"));
+    values.insert(
+        "spaces".into(),
+        json!([{ "id": "s1", "name": "proj", "folder": "/fixture/project", "active": true }]),
+    );
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    {
+        let mut c = calls.borrow_mut();
+        c.files.insert(
+            "/fixture/project/src/main.rs".into(),
+            "fn alpha() {}\nfn alpha_two() {}\n".into(),
+        );
+    }
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-vscode.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let rt = ShellRuntime::new_isolated().unwrap();
+    let root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/fixture/project";
+            this.on = null;
+            this.entries.set("", [{ name: "src", dir: true }]);
+            this.entries.set("src", [{ name: "main.rs", dir: false }]);
+            this.folders.add("src");
+            this.file = "src/main.rs";
+            this.selectedFile = "src/main.rs";
+            this.selectedTreePath = "src/main.rs";
+            this.selectedTreeDir = false;
+            this.diskText = "fn alpha() {}\nfn alpha_two() {}\n";
+            this.liveText = this.diskText;
+            this.loadingFile = false;
+            this.fileError = null;
+            this.rebuildEditor();
+            this.findQuery = "alpha";
+            this.openFind(true, cx);
+            this.replaceInput.set_value("beta");
+            this.replaceAllMatches(cx);
+            this.shortcutsOpen = true;
+            this.startRename("src/main.rs", false, cx);
+            this.confirmDeletePath("src/main.rs", false);
+        "##,
+    );
+    let mut tree = String::new();
+    let w1 = cx.add_window(|_, _| Empty);
+    w1.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(rt, root, policy, window, cx).unwrap();
+        tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    for expected in [
+        "files-autosave-toggle",
+        "Auto Save",
+        "files-find-btn",
+        "files-find-bar",
+        "files-find-input",
+        "files-replace-input",
+        "files-replace-one",
+        "files-replace-all",
+        "files-status-bar",
+        "files-status-cursor",
+        "files-status-wrap",
+        "files-status-shortcuts",
+        "files-shortcuts-panel",
+        "files-refresh-tree",
+        "files-rename-row",
+        "files-rename-input",
+        "files-rename-confirm",
+        "files-rename-cancel",
+    ] {
+        assert!(
+            tree.contains(expected),
+            "files vscode UI missing {expected:?}: {tree}"
+        );
+    }
+    let delete_confirm = calls
+        .borrow()
+        .effects
+        .iter()
+        .find(|(name, args)| {
+            name == "openOverlay" && args.first().and_then(|v| v["mod"].as_str()) == Some("confirm")
+        })
+        .cloned()
+        .expect("confirmDeletePath must open confirm dialog overlay");
+    assert_eq!(
+        delete_confirm.1[0]["props"]["command"]["name"],
+        json!("files.delete")
+    );
+    assert_eq!(
+        delete_confirm.1[0]["props"]["command"]["args"]["confirmed"],
+        json!(true)
+    );
+
+    // 3. Explicit rename and delete requests invoke mv and rm via exec.
+    let mut ops_values = fixture(true, json!({}), updates("current", "current"));
+    ops_values.insert(
+        "spaces".into(),
+        json!([{ "id": "s1", "name": "proj", "folder": "/fixture/project", "active": true }]),
+    );
+    let ops_calls = Rc::new(RefCell::new(Calls::default()));
+    {
+        let mut c = ops_calls.borrow_mut();
+        c.shared.insert(
+            "files.rename_request".into(),
+            json!({ "seq": 1, "path": "src/old.rs", "name": "new.rs", "cwd": "/fixture/project" }),
+        );
+        c.shared.insert(
+            "files.delete_request".into(),
+            json!({ "seq": 1, "path": "src/obsolete.rs", "dir": false, "cwd": "/fixture/project" }),
+        );
+    }
+    let ops_policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-ops.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(ops_values, ops_calls.clone()))
+        .unwrap();
+    let ops_rt = ShellRuntime::new_isolated().unwrap();
+    let ops_root = staged.wrapper(
+        "mods/files",
+        r##"
+            this.root = "/fixture/project";
+            this.on = null;
+            this.file = "src/old.rs";
+            this.liveText = "fn old() {}\n";
+            this.openGotoLine(cx);
+        "##,
+    );
+    let mut ops_tree = String::new();
+    let w2 = cx.add_window(|_, _| Empty);
+    w2.update(cx, |_, window, cx| {
+        let mut session =
+            DescriptionSession::load(ops_rt, ops_root, ops_policy, window, cx).unwrap();
+        ops_tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(ops_tree.contains("files-goto-bar"), "{ops_tree}");
+    assert!(ops_tree.contains("files-goto-input"), "{ops_tree}");
+    let ops_effects = &ops_calls.borrow().effects;
+    assert!(
+        ops_effects.iter().any(|(name, args)| {
+            name == "exec.mv"
+                && args.get(1).and_then(Value::as_array).is_some_and(|arr| {
+                    arr.get(3).and_then(Value::as_str) == Some("/fixture/project/src/old.rs")
+                        && arr.get(4).and_then(Value::as_str) == Some("/fixture/project/src/new.rs")
+                })
+        }),
+        "rename must invoke files-mv: {ops_effects:?}"
+    );
+    assert!(
+        ops_effects.iter().any(|(name, args)| {
+            name == "exec.rm"
+                && args.get(1).and_then(Value::as_array).is_some_and(|arr| {
+                    arr.get(3).and_then(Value::as_str) == Some("/fixture/project/src/obsolete.rs")
+                })
+        }),
+        "delete must invoke files-rm: {ops_effects:?}"
+    );
+}
+
+#[gpui::test]
+fn markdown_cjk_punctuation_bold_and_emphasis_render_cleanly(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    cx.update(gpui_shell::init);
+
+    let cases = [
+        (
+            "图里这三个公式，合起来就是**“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”**的完整数学表达",
+            "图里这三个公式，合起来就是“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”的完整数学表达\n",
+            Some("“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”"),
+        ),
+        (
+            "**注意：**请先保存，**另一重点**也要看",
+            "注意：请先保存，另一重点也要看\n",
+            Some("注意："),
+        ),
+        (
+            "**“A”**和**B**以及**重点**，然后",
+            "“A”和B以及重点，然后\n",
+            Some("“A”"),
+        ),
+        (
+            "调用API**“send”**方法，支持**C++**语言和**100%**兼容",
+            "调用API“send”方法，支持C++语言和100%兼容\n",
+            Some("“send”"),
+        ),
+        (
+            "这是**（重要）**、**《书名》**、**「核心」**和**(ASCII)**说明",
+            "这是（重要）、《书名》、「核心」和(ASCII)说明\n",
+            Some("（重要）"),
+        ),
+        (
+            "查看**`foo.rs`**文件和**[文档](https://example.com)**说明",
+            "查看foo.rs文件和文档说明\n",
+            Some("foo.rs"),
+        ),
+        (
+            "就是*“斜体”*、***“粗斜体”***和~~“删除线”~~的表达",
+            "就是“斜体”、“粗斜体”和“删除线”的表达\n",
+            Some("“粗斜体”"),
+        ),
+        (
+            "当 a<b 且合起来就是**“每个圆点”**的表达，且 c>d",
+            "当 a<b 且合起来就是“每个圆点”的表达，且 c>d\n",
+            Some("“每个圆点”"),
+        ),
+        (
+            "这是**✅ 已完成**的状态，[1](见 **“重点”** 说明)",
+            "这是✅ 已完成的状态，[1](见 “重点” 说明)\n",
+            Some("“重点”"),
+        ),
+        (
+            "合起来就是\\*\\*“不是粗体”\\*\\*的表达",
+            "合起来就是**“不是粗体”**的表达\n",
+            None,
+        ),
+        (
+            "```\n就是**“代码”**的\n```",
+            "就是**“代码”**的\n",
+            None,
+        ),
+        (
+            "纯英文公式 x*(y+1)*z 不受影响，代码 `就是**“代码”**的` 也不受影响",
+            "纯英文公式 x*(y+1)*z 不受影响，代码 就是**“代码”**的 也不受影响\n",
+            None,
+        ),
+    ];
+
+    for (source, expected_rendered, expected_mapped_slice) in cases {
+        let state = cx.new(|cx| gpui_base::TextViewState::markdown(source, cx));
+        cx.run_until_parked();
+        state.read_with(cx, |tv, _| {
+            let rendered = tv.rendered_text();
+            assert_eq!(rendered.as_str(), expected_rendered, "source: {source}");
+            assert_eq!(rendered.source(), source);
+            if let Some(needle) = expected_mapped_slice {
+                let start = source.find(needle).unwrap();
+                let end = start + needle.len();
+                let mapped = rendered
+                    .range_for_source(start..end)
+                    .expect("source range inside CJK bold must map cleanly");
+                assert_eq!(&rendered.as_str()[mapped], needle, "source: {source}");
+            }
+        });
+    }
+
+    // Verify nested containers: blockquote, list, and table cells.
+    let container_md = concat!(
+        "- 合起来就是**“列表加粗”**的表达\n\n",
+        "> **注意：**引用里的加粗\n\n",
+        "| 列一 | 列二 |\n",
+        "| --- | --- |\n",
+        "| 就是**“表格加粗”**的 | **提示：**说明 |\n",
+    );
+    let container_state = cx.new(|cx| gpui_base::TextViewState::markdown(container_md, cx));
+    cx.run_until_parked();
+    container_state.read_with(cx, |tv, _| {
+        let rendered = tv.rendered_text();
+        assert!(
+            !rendered.as_str().contains("**"),
+            "rendered CJK bold containers must not leave literal **: {:?}",
+            rendered.as_str()
+        );
+        assert!(rendered.as_str().contains("合起来就是“列表加粗”的表达"));
+        assert!(rendered.as_str().contains("注意：引用里的加粗"));
+        assert!(rendered.as_str().contains("就是“表格加粗”的"));
+        assert!(rendered.as_str().contains("提示：说明"));
+    });
+}
+
+#[gpui::test]
+fn files_open_markdown_with_line_anchor_stays_in_preview_and_loads_remote_abs_images(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    let md_path = "/home/zzh0838/Work/KnowBase/Project/GameAntimotionSickness/docs/荣耀 3D 游戏晕动舒缓功能初探：输入 → 圆点显示的数学模型与实现参考.md";
+    let md_body = "# 荣耀 3D 游戏晕动舒缓\n\n![架构图](images/honor-ai-architecture.svg)\n\n## §9.3.2 羽化公式\n\n这里说明圆点羽化。\n";
+
+    let mut values = fixture(true, json!({}), updates("current", "current"));
+    values.insert(
+        "spaces".into(),
+        json!([{ "id": "s1", "name": "dsh", "folder": "/home/zzh0838/dsh", "machine": "ubuntu-wsl", "active": true }]),
+    );
+    values.insert(
+        "focused".into(),
+        json!({ "space": "s1", "pane": "p1", "terminal": "ubuntu-wsl/t94", "cwd": "/home/zzh0838/dsh" }),
+    );
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    {
+        let mut c = calls.borrow_mut();
+        c.files.insert(md_path.into(), md_body.into());
+        c.shared.insert(
+            "files.open_request".into(),
+            json!({
+                "seq": 1,
+                "path": md_path,
+                "line": 5,
+                "end_line": 7,
+                "on": "ubuntu-wsl"
+            }),
+        );
+    }
+
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-files-md-open-preview.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let rt = ShellRuntime::new_isolated().unwrap();
+    let root = staged.0.join("mods/files/main.js");
+    let mut tree = String::new();
+    let w = cx.add_window(|_, _| Empty);
+    let mut session = w
+        .update(cx, |_, window, cx| {
+            DescriptionSession::load(rt, root, policy, window, cx).unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    w.update(cx, |_, window, cx| {
+        tree = session.describe(window, cx).unwrap();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    w.update(cx, |_, window, cx| {
+        tree = session.describe(window, cx).unwrap();
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        tree.contains("files-md-view"),
+        "opening markdown link with #L line anchor from conversation must stay in Markdown preview: {tree}"
+    );
+    assert!(
+        !tree.contains("files-code-view"),
+        "opening markdown link with #L line anchor must not force code view when mode is preview: {tree}"
+    );
+    assert_ne!(
+        calls.borrow().shared.get("files.mdMode"),
+        Some(&json!("code")),
+        "files.mdMode must not be overwritten to code by #L link"
     );
 }

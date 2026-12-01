@@ -726,6 +726,7 @@ pub async fn dispatch_agent_task(
             });
             return Err(err_msg);
         }
+        super::ai::spawn_run_narrator(core.clone(), run.id.clone());
         return Ok(attempt);
     }
 
@@ -946,6 +947,7 @@ pub async fn dispatch_agent_task(
         return Err(err_msg);
     }
 
+    super::ai::spawn_run_narrator(core.clone(), run.id.clone());
     Ok(attempt)
 }
 
@@ -2195,6 +2197,7 @@ pub fn mark_task_failed_and_propagate(core: &Arc<Core>, run_id: &str, task_id: &
         }
         t.failures += 1;
         t.status = TaskStatus::Failed;
+        t.exec_phase = None;
     });
     for _ in 0..8 {
         let before = core.drove.store.list_tasks(run_id);
@@ -2246,6 +2249,7 @@ pub async fn handle_task_failure(
             return;
         }
         t.failures += 1;
+        t.exec_phase = None;
         if kind != FailureKind::Cancelled && t.failures <= effective_max_retries {
             t.status = TaskStatus::Ready;
         } else {

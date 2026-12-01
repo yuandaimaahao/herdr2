@@ -3066,6 +3066,12 @@ const BASE: &str = r#"  /** A row. */
      * Requests are consumed once, after layout; already visible children stay put.
      */
     scroll_to_item(index: number): void;
+    /** Scroll to the vertical bottom on the next layout pass. */
+    scroll_to_bottom(): void;
+    /** Keep the vertical scroll pinned to the bottom as content grows or remounts, until the user scrolls up. */
+    set_stick_to_bottom(stick: boolean): void;
+    /** Whether vertical bottom-pinning is currently active. */
+    is_stick_to_bottom(): boolean;
     /** Current GPUI scroll offset in logical pixels (negative values mean scrolled right/down). */
     offset(): { x: number; y: number };
     /** Maximum positive overflow extent in logical pixels along each axis. */

@@ -19,8 +19,8 @@ use crate::text::{
 /// Parse Markdown into a tree of nodes.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
     let options = cx.markdown_extensions.parse_options();
-    let mut root =
-        markdown::to_mdast(source, &options).map_err(|e| SharedString::from(e.to_string()))?;
+    let mut root = parse_mdast_cjk_friendly(source, &options)
+        .map_err(|e| SharedString::from(e.to_string()))?;
     let mut prose = options;
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
@@ -75,7 +75,7 @@ fn reparse_as_prose(node: &Node, source: &str, options: &ParseOptions) -> Option
     if !may_hold_inline_markup(literal) {
         return None;
     }
-    let Ok(Node::Root(mut root)) = markdown::to_mdast(literal, options) else {
+    let Ok(Node::Root(mut root)) = parse_mdast_cjk_friendly(literal, options) else {
         return None;
     };
     let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
@@ -122,6 +122,681 @@ fn shift_positions(node: &mut Node, origin: &Point) {
     if let Some(children) = node.children_mut() {
         for child in children {
             shift_positions(child, origin);
+        }
+    }
+}
+
+/// HERDR: Parse Markdown with CJK-friendly emphasis/strikethrough flanking rules
+/// (`markdown-cjk-friendly` / CommonMark #650).
+///
+/// Strict CommonMark rejects `**` / `*` / `~~` flanking whenever a delimiter run
+/// sits between a non-punctuation character and a punctuation/symbol character,
+/// which breaks idiomatic CJK writing without spaces such as:
+/// `合起来就是**“每个圆点...”**的完整表达`, `**注意：**说明`, `查看**`foo.rs`**文件`,
+/// and `支持**C++**语言`.
+///
+/// We identify only the exact delimiter boundaries where CJK-friendly flanking
+/// differs from strict CommonMark, temporarily insert an unused BMP Private Use
+/// Area sentinel (classified as `Other` by `markdown-rs`) on the punctuation side,
+/// parse with `markdown::to_mdast`, and then strip the sentinels and remap every
+/// AST `Position` back to exact original `source` byte offsets and columns.
+fn parse_mdast_cjk_friendly(
+    source: &str,
+    options: &ParseOptions,
+) -> Result<Node, markdown::message::Message> {
+    let has_attention = options.constructs.attention && source.contains('*');
+    let has_strike = options.constructs.gfm_strikethrough && source.contains('~');
+    if source.is_ascii() || (!has_attention && !has_strike) {
+        return markdown::to_mdast(source, options);
+    }
+
+    let insertions = find_cjk_emphasis_insertions(source, has_attention, has_strike);
+    if insertions.is_empty() {
+        return markdown::to_mdast(source, options);
+    }
+
+    let Some(sentinel) = pick_unused_pua_sentinel(source) else {
+        return markdown::to_mdast(source, options);
+    };
+
+    let sentinel_len = sentinel.len_utf8();
+    let mut patched = String::with_capacity(source.len() + insertions.len() * sentinel_len);
+    let mut sentinels = Vec::with_capacity(insertions.len());
+    let mut cursor = 0usize;
+    for (source_offset, line) in insertions {
+        patched.push_str(&source[cursor..source_offset]);
+        let patched_offset = patched.len();
+        patched.push(sentinel);
+        sentinels.push(InsertedSentinel {
+            line,
+            patched_offset,
+        });
+        cursor = source_offset;
+    }
+    patched.push_str(&source[cursor..]);
+
+    let mut root = markdown::to_mdast(&patched, options)?;
+    restore_cjk_sentinels(&mut root, sentinel, &sentinels);
+    Ok(root)
+}
+
+#[derive(Clone, Copy)]
+struct InsertedSentinel {
+    line: usize,
+    patched_offset: usize,
+}
+
+fn pick_unused_pua_sentinel(source: &str) -> Option<char> {
+    (0xE000u32..=0xF8FFu32)
+        .filter_map(char::from_u32)
+        .find(|&ch| !source.contains(ch))
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF // Hangul Jamo
+        | 0x2E80..=0x2FDF // CJK Radicals Supplement & Kangxi Radicals
+        | 0x3040..=0x309F // Hiragana
+        | 0x30A0..=0x30FF // Katakana
+        | 0x3100..=0x312F // Bopomofo
+        | 0x3130..=0x318F // Hangul Compatibility Jamo
+        | 0x31A0..=0x31BF // Bopomofo Extended
+        | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+        | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xA960..=0xA97F // Hangul Jamo Extended-A
+        | 0xAC00..=0xD7AF // Hangul Syllables
+        | 0xD7B0..=0xD7FF // Hangul Jamo Extended-B
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0xFF66..=0xFFDC // Halfwidth Katakana & Hangul
+        | 0x1B000..=0x1B2FF // Kana Extended
+        | 0x20000..=0x323AF // CJK Unified Ideographs Extensions B-I & Compatibility Supplement
+    )
+}
+
+fn is_cjk_punctuation(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x00B7 // · Middle dot
+        | 0x2014 // — Em dash
+        | 0x2018..=0x2019 // ‘ ’ Single curly quotes
+        | 0x201C..=0x201D // “ ” Double curly quotes
+        | 0x2026 // … Horizontal ellipsis
+        | 0x3001..=0x303F // CJK Symbols and Punctuation (excluding U+3000 space)
+        | 0xFE10..=0xFE1F // Vertical Forms
+        | 0xFE30..=0xFE4F // CJK Compatibility Forms
+        | 0xFE50..=0xFE6F // Small Form Variants
+        | 0xFF01..=0xFF0F // Fullwidth ASCII punctuation !../
+        | 0xFF1A..=0xFF20 // Fullwidth :..@
+        | 0xFF3B..=0xFF40 // Fullwidth [..`
+        | 0xFF5B..=0xFF65 // Fullwidth {..･
+        | 0xFFE0..=0xFFE6 // Fullwidth currency/symbols
+    )
+}
+
+fn is_markdown_punctuation(ch: char) -> bool {
+    if ch.is_ascii() {
+        ch.is_ascii_punctuation()
+    } else if ch.is_whitespace() || ch.is_alphanumeric() || ch.is_control() {
+        false
+    } else {
+        // CommonMark 0.31.2 classifies Unicode P* and S* as punctuation.
+        // Exclude combining marks, format/bidi controls, variation selectors,
+        // and Private Use Areas so they stay `Other`.
+        !matches!(
+            ch as u32,
+            0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x20D0..=0x20FF
+            | 0xE000..=0xF8FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xFEFF
+            | 0xE0100..=0xE01EF
+            | 0xF0000..=0x10FFFF
+        )
+    }
+}
+
+fn skip_blockquote_and_indent(bytes: &[u8], mut i: usize) -> usize {
+    let len = bytes.len();
+    loop {
+        let mut spaces = 0usize;
+        while i < len && bytes[i] == b' ' && spaces < 3 {
+            i += 1;
+            spaces += 1;
+        }
+        if i < len && bytes[i] == b'>' {
+            i += 1;
+            if i < len && bytes[i] == b' ' {
+                i += 1;
+            }
+            continue;
+        }
+        return i;
+    }
+}
+
+fn find_line_end(bytes: &[u8], mut i: usize) -> (usize, bool) {
+    let len = bytes.len();
+    while i < len {
+        if bytes[i] == b'\n' {
+            return (i + 1, true);
+        }
+        i += 1;
+    }
+    (len, false)
+}
+
+fn is_blank_line_ahead(bytes: &[u8], mut i: usize) -> bool {
+    let len = bytes.len();
+    while i < len && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i < len && matches!(bytes[i], b'\n' | b'\r')
+}
+
+fn scan_inline_code_span(bytes: &[u8], start: usize, ticks: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut j = start + ticks;
+    while j < len {
+        if bytes[j] == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+            return None;
+        }
+        if bytes[j] == b'`' {
+            let run_start = j;
+            while j < len && bytes[j] == b'`' {
+                j += 1;
+            }
+            if j - run_start == ticks {
+                return Some(j);
+            }
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn scan_link_destination(bytes: &[u8], open_paren: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut j = open_paren + 1;
+    while j < len && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    if j < len && bytes[j] == b'\r' {
+        j += 1;
+    }
+    if j < len && bytes[j] == b'\n' {
+        j += 1;
+        while j < len && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+    }
+
+    if j < len && bytes[j] == b'<' {
+        j += 1;
+        while j < len {
+            if bytes[j] == b'\\' && j + 1 < len && bytes[j + 1].is_ascii_punctuation() {
+                j += 2;
+                continue;
+            }
+            if matches!(bytes[j], b'\n' | b'\r') {
+                return None;
+            }
+            if bytes[j] == b'>' {
+                j += 1;
+                break;
+            }
+            j += 1;
+        }
+    } else {
+        // Unbracketed destination: balanced parens, no ASCII whitespace/control.
+        let mut depth = 0usize;
+        while j < len {
+            let b = bytes[j];
+            if b == b'\\' && j + 1 < len && bytes[j + 1].is_ascii_punctuation() {
+                j += 2;
+                continue;
+            }
+            if b.is_ascii_whitespace() || b.is_ascii_control() {
+                break;
+            }
+            if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                if depth == 0 {
+                    return Some(j + 1);
+                }
+                depth -= 1;
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+    }
+
+    // Optional whitespace + optional link title ("...", '...', or (...)) + closing ')'.
+    while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+        if bytes[j] == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+            return None;
+        }
+        j += 1;
+    }
+    if j < len && bytes[j] == b')' {
+        return Some(j + 1);
+    }
+    let close_quote = match bytes.get(j).copied() {
+        Some(b'"') => b'"',
+        Some(b'\'') => b'\'',
+        Some(b'(') => b')',
+        _ => return None,
+    };
+    j += 1;
+    while j < len {
+        let b = bytes[j];
+        if b == b'\\' && j + 1 < len && bytes[j + 1].is_ascii_punctuation() {
+            j += 2;
+            continue;
+        }
+        if b == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+            return None;
+        }
+        if b == close_quote {
+            j += 1;
+            break;
+        }
+        j += 1;
+    }
+    while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+        if bytes[j] == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+            return None;
+        }
+        j += 1;
+    }
+    (j < len && bytes[j] == b')').then_some(j + 1)
+}
+
+fn scan_html_or_autolink(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    if bytes[start..].starts_with(b"<!--") {
+        let mut j = start + 4;
+        while j + 2 < len {
+            if &bytes[j..j + 3] == b"-->" {
+                return Some(j + 3);
+            }
+            j += 1;
+        }
+        return None;
+    }
+    let next = *bytes.get(start + 1)?;
+    if next == b'/' {
+        // Closing tag: </tagname ...>
+        let mut j = start + 2;
+        if j >= len || !bytes[j].is_ascii_alphabetic() {
+            return None;
+        }
+        while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+            j += 1;
+        }
+        while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+            j += 1;
+        }
+        return (j < len && bytes[j] == b'>').then_some(j + 1);
+    }
+    if matches!(next, b'!' | b'?') {
+        if next == b'!'
+            && !bytes
+                .get(start + 2)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'[')
+        {
+            return None;
+        }
+        let mut j = start + 2;
+        while j < len {
+            if bytes[j] == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+                return None;
+            }
+            if bytes[j] == b'>' {
+                return Some(j + 1);
+            }
+            j += 1;
+        }
+        return None;
+    }
+    if !next.is_ascii_alphabetic() {
+        return None;
+    }
+
+    // Check autolink first: <scheme:...> or <email@...> with no whitespace.
+    let mut k = start + 1;
+    let mut saw_autolink_marker = false;
+    while k < len && !bytes[k].is_ascii_whitespace() && bytes[k] != b'<' {
+        if bytes[k] == b'>' {
+            if saw_autolink_marker {
+                return Some(k + 1);
+            }
+            break;
+        }
+        if matches!(bytes[k], b':' | b'@') {
+            saw_autolink_marker = true;
+        }
+        k += 1;
+    }
+
+    // Opening HTML tag: <tagname [attrs...] [/]>
+    // Require ASCII-only characters outside quoted attribute values so prose
+    // like `a<b 且合起来就是**“重点”**的，且 c>d` is never mistaken for a tag.
+    let mut j = start + 2;
+    while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
+        j += 1;
+    }
+    if j < len
+        && !matches!(bytes[j], b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+    {
+        return None;
+    }
+    let mut in_quote: Option<u8> = None;
+    while j < len {
+        let b = bytes[j];
+        if b == b'\n' && is_blank_line_ahead(bytes, j + 1) {
+            return None;
+        }
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            j += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'<' => return None,
+            b'>' => return Some(j + 1),
+            b if !b.is_ascii() => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
+
+fn find_cjk_emphasis_insertions(
+    source: &str,
+    attention: bool,
+    strikethrough: bool,
+) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut insertions = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut at_line_start = true;
+    let mut in_fence: Option<(u8, usize)> = None;
+
+    while i < len {
+        if at_line_start {
+            let j = skip_blockquote_and_indent(bytes, i);
+            if let Some((fence_byte, fence_len)) = in_fence {
+                if j < len && bytes[j] == fence_byte {
+                    let mut k = j;
+                    while k < len && bytes[k] == fence_byte {
+                        k += 1;
+                    }
+                    if k - j >= fence_len {
+                        while k < len && matches!(bytes[k], b' ' | b'\t') {
+                            k += 1;
+                        }
+                        if k == len || matches!(bytes[k], b'\n' | b'\r') {
+                            in_fence = None;
+                        }
+                    }
+                }
+                let (next_i, saw_nl) = find_line_end(bytes, i);
+                i = next_i;
+                if saw_nl {
+                    line += 1;
+                }
+                continue;
+            } else if j < len && matches!(bytes[j], b'`' | b'~') {
+                let fence_byte = bytes[j];
+                let mut k = j;
+                while k < len && bytes[k] == fence_byte {
+                    k += 1;
+                }
+                let fence_len = k - j;
+                if fence_len >= 3 {
+                    let (next_i, saw_nl) = find_line_end(bytes, k);
+                    let valid_info =
+                        fence_byte == b'~' || !bytes[k..next_i].contains(&b'`');
+                    if valid_info {
+                        in_fence = Some((fence_byte, fence_len));
+                        i = next_i;
+                        if saw_nl {
+                            line += 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+            at_line_start = false;
+        }
+
+        let b = bytes[i];
+        if b == b'\n' {
+            i += 1;
+            line += 1;
+            at_line_start = true;
+            continue;
+        }
+        if b == b'\\' && i + 1 < len && bytes[i + 1].is_ascii_punctuation() {
+            i += 2;
+            continue;
+        }
+        if b == b'`' {
+            let mut k = i;
+            while k < len && bytes[k] == b'`' {
+                k += 1;
+            }
+            let ticks = k - i;
+            if let Some(close_end) = scan_inline_code_span(bytes, i, ticks) {
+                line += count_newlines(&bytes[i..close_end]);
+                i = close_end;
+            } else {
+                i = k;
+            }
+            continue;
+        }
+        if b == b']' && i + 1 < len && bytes[i + 1] == b'(' {
+            if let Some(dest_end) = scan_link_destination(bytes, i + 1) {
+                line += count_newlines(&bytes[i..dest_end]);
+                i = dest_end;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'<' {
+            if let Some(tag_end) = scan_html_or_autolink(bytes, i) {
+                line += count_newlines(&bytes[i..tag_end]);
+                i = tag_end;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if (attention && b == b'*') || (strikethrough && b == b'~') {
+            let marker = b;
+            let run_start = i;
+            while i < len && bytes[i] == marker {
+                i += 1;
+            }
+            let run_end = i;
+            if marker == b'~' && run_end - run_start > 2 {
+                continue;
+            }
+            let before = source[..run_start]
+                .chars()
+                .next_back()
+                .filter(|&c| c != '\n' && c != '\r');
+            let after = source[run_end..]
+                .chars()
+                .next()
+                .filter(|&c| c != '\n' && c != '\r');
+
+            let before_is_punct = before.is_some_and(is_markdown_punctuation);
+            let before_is_other =
+                before.is_some_and(|c| !c.is_whitespace() && !is_markdown_punctuation(c));
+            let after_is_punct = after.is_some_and(is_markdown_punctuation);
+            let after_is_other =
+                after.is_some_and(|c| !c.is_whitespace() && !is_markdown_punctuation(c));
+
+            if before_is_other
+                && after_is_punct
+                && !(marker == b'*' && matches!(after, Some('_' | '~')))
+                && (before.is_some_and(is_cjk_char) || after.is_some_and(is_cjk_punctuation))
+            {
+                insertions.push((run_end, line));
+            } else if before_is_punct
+                && after_is_other
+                && !(marker == b'*' && matches!(before, Some('_' | '~')))
+                && (before.is_some_and(is_cjk_punctuation) || after.is_some_and(is_cjk_char))
+            {
+                insertions.push((run_start, line));
+            }
+            continue;
+        }
+
+        i += source[i..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    insertions
+}
+
+fn remap_point_for_sentinels(
+    point: &mut Point,
+    sentinel_len: usize,
+    sentinels: &[InsertedSentinel],
+) {
+    let count = sentinels.partition_point(|s| s.patched_offset < point.offset);
+    if count == 0 {
+        return;
+    }
+    point.offset = point.offset.saturating_sub(count * sentinel_len);
+    let same_line = sentinels[..count]
+        .iter()
+        .rev()
+        .take_while(|s| s.line == point.line)
+        .count();
+    point.column = point.column.saturating_sub(same_line * sentinel_len);
+}
+
+fn strip_sentinel_char(value: &mut String, sentinel: char) -> bool {
+    if value.contains(sentinel) {
+        value.retain(|c| c != sentinel);
+        true
+    } else {
+        false
+    }
+}
+
+fn restore_cjk_sentinels(node: &mut Node, sentinel: char, sentinels: &[InsertedSentinel]) {
+    let sentinel_len = sentinel.len_utf8();
+    if let Some(position) = node.position_mut() {
+        remap_point_for_sentinels(&mut position.start, sentinel_len, sentinels);
+        remap_point_for_sentinels(&mut position.end, sentinel_len, sentinels);
+    }
+
+    match node {
+        Node::Text(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::InlineCode(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::InlineMath(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::Html(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::Code(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+            if let Some(lang) = &mut n.lang {
+                strip_sentinel_char(lang, sentinel);
+            }
+            if let Some(meta) = &mut n.meta {
+                strip_sentinel_char(meta, sentinel);
+            }
+        }
+        Node::Math(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+            if let Some(meta) = &mut n.meta {
+                strip_sentinel_char(meta, sentinel);
+            }
+        }
+        Node::Image(n) => {
+            strip_sentinel_char(&mut n.alt, sentinel);
+            strip_sentinel_char(&mut n.url, sentinel);
+            if let Some(title) = &mut n.title {
+                strip_sentinel_char(title, sentinel);
+            }
+        }
+        Node::Link(n) => {
+            strip_sentinel_char(&mut n.url, sentinel);
+            if let Some(title) = &mut n.title {
+                strip_sentinel_char(title, sentinel);
+            }
+        }
+        Node::Definition(n) => {
+            strip_sentinel_char(&mut n.url, sentinel);
+            if let Some(title) = &mut n.title {
+                strip_sentinel_char(title, sentinel);
+            }
+        }
+        Node::Yaml(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::Toml(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::MdxTextExpression(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::MdxFlowExpression(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        Node::MdxjsEsm(n) => {
+            strip_sentinel_char(&mut n.value, sentinel);
+        }
+        _ => {}
+    }
+
+    if let Some(children) = node.children_mut() {
+        let mut ix = 0;
+        while ix < children.len() {
+            let was_sentinel_only_text = matches!(
+                &children[ix],
+                Node::Text(text) if text.value.contains(sentinel)
+            );
+            restore_cjk_sentinels(&mut children[ix], sentinel, sentinels);
+            if was_sentinel_only_text
+                && matches!(&children[ix], Node::Text(text) if text.value.is_empty())
+            {
+                children.remove(ix);
+                continue;
+            }
+            ix += 1;
         }
     }
 }
@@ -2530,5 +3205,95 @@ mod tests {
                 symbol: "TSLA.US".to_string()
             })
         );
+    }
+
+    #[test]
+    fn cjk_emphasis_adjacent_to_punctuation_renders_and_maps_source() {
+        let source = "图里这三个公式，合起来就是**“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”**的完整数学表达";
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        assert_eq!(
+            document.text(),
+            "图里这三个公式，合起来就是“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”的完整数学表达\n"
+        );
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            bold_runs(paragraph),
+            ["“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”"]
+        );
+
+        let quoted = "“每个圆点怎么按时间走完一生，并在每一帧决定自己画多大、多透明”";
+        let quoted_src_start = source.find(quoted).unwrap();
+        let quoted_src_end = quoted_src_start + quoted.len();
+        let rendered_range =
+            selected_rendered_range(source, quoted_src_start..quoted_src_end).unwrap();
+        assert_eq!(&document.text()[rendered_range], quoted);
+    }
+
+    #[test]
+    fn cjk_emphasis_covers_mixed_punctuation_code_links_and_preserves_ascii() {
+        let cases = [
+            (
+                "**注意：**请先保存，**另一重点**也要看",
+                "注意：请先保存，另一重点也要看\n",
+                vec!["注意：", "另一重点"],
+            ),
+            (
+                "**“A”**和**B**以及**重点**，然后",
+                "“A”和B以及重点，然后\n",
+                vec!["“A”", "B", "重点"],
+            ),
+            (
+                "调用API**“send”**方法，支持**C++**语言和**100%**兼容",
+                "调用API“send”方法，支持C++语言和100%兼容\n",
+                vec!["“send”", "C++", "100%"],
+            ),
+            (
+                "这是**（重要）**、**《书名》**、**「核心」**和**(ASCII)**说明",
+                "这是（重要）、《书名》、「核心」和(ASCII)说明\n",
+                vec!["（重要）", "《书名》", "「核心」", "(ASCII)"],
+            ),
+            (
+                "查看**`foo.rs`**文件和**[文档](https://example.com)**说明",
+                "查看foo.rs文件和文档说明\n",
+                vec!["foo.rs", "文档"],
+            ),
+            (
+                "纯英文公式 x*(y+1)*z 不受影响，代码 `就是**“代码”**的` 也不受影响",
+                "纯英文公式 x*(y+1)*z 不受影响，代码 就是**“代码”**的 也不受影响\n",
+                vec![],
+            ),
+        ];
+
+        for (source, expected_text, expected_bold) in cases {
+            let mut cx = NodeContext::default();
+            let document = parse(source, &mut cx).unwrap();
+            assert_eq!(document.text(), expected_text, "source: {source}");
+            let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+                panic!("expected paragraph for {source}");
+            };
+            assert_eq!(bold_runs(paragraph), expected_bold, "source: {source}");
+        }
+
+        // Strikethrough and italic with CJK quotes.
+        let strike_src = "就是*“斜体”*和~~“删除线”~~的表达";
+        let mut cx = NodeContext::default();
+        let strike_doc = parse(strike_src, &mut cx).unwrap();
+        assert_eq!(strike_doc.text(), "就是“斜体”和“删除线”的表达\n");
+        let BlockNode::Paragraph(paragraph) = &strike_doc.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(paragraph.children.iter().any(|node| {
+            node.marks
+                .iter()
+                .any(|(r, m)| m.italic && &node.text[r.clone()] == "“斜体”")
+        }));
+        assert!(paragraph.children.iter().any(|node| {
+            node.marks
+                .iter()
+                .any(|(r, m)| m.strikethrough && &node.text[r.clone()] == "“删除线”")
+        }));
     }
 }

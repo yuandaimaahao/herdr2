@@ -176,11 +176,77 @@ enum Record {
     },
 }
 
+/// Snapshot of scroll intent saved when a scrollable remounts after being hidden
+/// (e.g., tab/page switches where GPUI evicts keyed child states like `TextViewState`
+/// and async images, causing Frame 1 to temporarily measure shorter than the real content).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RemountRestore {
+    pub(crate) was_at_bottom: bool,
+    pub(crate) target_offset: gpui::Point<gpui::Pixels>,
+    pub(crate) target_max_y: gpui::Pixels,
+    pub(crate) target_max_x: gpui::Pixels,
+    pub(crate) deadline: std::time::Instant,
+}
+
+/// Mutable tracking state shared by a [`PlainScrollHandle`].
+#[derive(Default)]
+pub(crate) struct PlainScrollState {
+    pub(crate) pending: Option<usize>,
+    pub(crate) pending_bottom: bool,
+    pub(crate) stick_to_bottom: bool,
+    pub(crate) last_offset: Option<gpui::Point<gpui::Pixels>>,
+    pub(crate) last_max_offset: gpui::Point<gpui::Pixels>,
+    pub(crate) was_at_bottom: bool,
+    pub(crate) remount_restore: Option<RemountRestore>,
+}
+
 /// A plain scroll area's position and a request consumed during its next layout.
 #[derive(Clone, Default)]
 pub(crate) struct PlainScrollHandle {
     pub(crate) handle: gpui::ScrollHandle,
-    pub(crate) pending: Rc<Cell<Option<usize>>>,
+    pub(crate) state: Rc<RefCell<PlainScrollState>>,
+}
+
+impl PlainScrollHandle {
+    pub(crate) fn scroll_to_item(&self, index: usize) {
+        let mut st = self.state.borrow_mut();
+        st.pending = Some(index);
+        st.pending_bottom = false;
+        st.remount_restore = None;
+    }
+
+    pub(crate) fn scroll_to_bottom(&self) {
+        let mut st = self.state.borrow_mut();
+        st.pending = None;
+        st.pending_bottom = true;
+        st.remount_restore = None;
+    }
+
+    pub(crate) fn set_stick_to_bottom(&self, stick: bool) {
+        let mut st = self.state.borrow_mut();
+        st.stick_to_bottom = stick;
+        st.remount_restore = None;
+        if stick {
+            st.pending = None;
+            st.pending_bottom = true;
+        } else {
+            st.pending_bottom = false;
+        }
+    }
+
+    pub(crate) fn is_stick_to_bottom(&self) -> bool {
+        self.state.borrow().stick_to_bottom
+    }
+
+    pub(crate) fn set_offset(&self, offset: gpui::Point<gpui::Pixels>) {
+        let mut st = self.state.borrow_mut();
+        st.pending = None;
+        st.pending_bottom = false;
+        st.stick_to_bottom = false;
+        st.remount_restore = None;
+        st.last_offset = Some(offset);
+        self.handle.set_offset(offset);
+    }
 }
 
 // HERDR: optional editor UI surface and chrome color overrides.

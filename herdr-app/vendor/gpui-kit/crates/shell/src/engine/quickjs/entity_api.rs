@@ -1327,8 +1327,40 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             let scroll = alive(&ctx, &scroll_to_item)?
                 .entities().scroll(handle)
                 .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
-            scroll.pending.set(Some(index));
+            scroll.scroll_to_item(index);
             Ok(())
+        }),
+    )?;
+    let scroll_to_bottom = runtime.clone();
+    globals.set(
+        "__scroll_to_bottom",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<()> {
+            let scroll = alive(&ctx, &scroll_to_bottom)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            scroll.scroll_to_bottom();
+            Ok(())
+        }),
+    )?;
+    let scroll_set_stick_to_bottom = runtime.clone();
+    globals.set(
+        "__scroll_set_stick_to_bottom",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, stick: bool| -> JsResult<()> {
+            let scroll = alive(&ctx, &scroll_set_stick_to_bottom)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            scroll.set_stick_to_bottom(stick);
+            Ok(())
+        }),
+    )?;
+    let scroll_is_stick_to_bottom = runtime.clone();
+    globals.set(
+        "__scroll_is_stick_to_bottom",
+        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<bool> {
+            let scroll = alive(&ctx, &scroll_is_stick_to_bottom)?
+                .entities().scroll(handle)
+                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
+            Ok(scroll.is_stick_to_bottom())
         }),
     )?;
     let scroll_offset = runtime.clone();
@@ -1363,8 +1395,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             if !x.is_finite() || !y.is_finite() {
                 return Err(Exception::throw_type(&ctx, "set_offset(x, y) expects finite numbers"));
             }
-            scroll.pending.set(None);
-            scroll.handle.set_offset(gpui::point(
+            scroll.set_offset(gpui::point(
                 gpui::px((x as f32).min(0.0)),
                 gpui::px((y as f32).min(0.0)),
             ));

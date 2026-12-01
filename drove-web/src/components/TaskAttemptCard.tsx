@@ -93,10 +93,10 @@ export function TaskAttemptCard({
   const roundView = isReview
     ? board?.rounds.find((item) => item.attempt.id === attempt.id)
     : undefined;
-  const roundSummary = roundView?.summary ?? attempt.reviewRound?.summary;
-  const roundFindings = roundView?.findings ?? attempt.reviewRound?.findings ?? [];
-  const roundNum = roundView?.round ?? attempt.reviewRound?.round;
-  const maxRounds = board?.maxRounds ?? attempt.reviewRound?.maxRounds;
+  const roundSummary = isReview ? (roundView?.summary ?? attempt.reviewRound?.summary) : undefined;
+  const roundFindings = isReview ? (roundView?.findings ?? attempt.reviewRound?.findings ?? []) : [];
+  const roundNum = isReview ? (roundView?.round ?? attempt.reviewRound?.round) : undefined;
+  const maxRounds = isReview ? (board?.maxRounds ?? attempt.reviewRound?.maxRounds) : undefined;
   const reviewVerdict = isReview
     ? reviewVerdictText(roundView?.verdict ?? attempt.reviewRound?.verdict, attempt, t)
     : null;

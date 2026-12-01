@@ -853,7 +853,21 @@ fn pick_candidate(
             ranked.sort_by(|a, b| b.4.is_some().cmp(&a.4.is_some()).then_with(|| b.2.cmp(&a.2)));
         }
 
-        let chosen_pos = (failures as usize) % ranked.len();
+        let mut chosen_pos = (failures as usize) % ranked.len();
+        if failures > 0
+            && ranked.len() > 1
+            && let Some(prev) = task.assign.as_ref().filter(|a| a.source.as_deref() == Some("router"))
+            && let Some(prev_agent) = prev.agent.as_deref()
+        {
+            let same_as_prev = |cand: &RoleTarget| {
+                cand.agent == prev_agent && (prev.model.is_none() || cand.model == prev.model)
+            };
+            if same_as_prev(ranked[chosen_pos].1)
+                && let Some(alt_pos) = ranked.iter().position(|(_, c, _, _, _)| !same_as_prev(c))
+            {
+                chosen_pos = alt_pos;
+            }
+        }
         let (idx, cand, score, matched, ai_why) = &ranked[chosen_pos];
         let idx = *idx;
         let kind = if idx == 0 { "primary" } else { "fallback" };
@@ -1559,5 +1573,51 @@ mod tests {
         let affine = mk_worker("w_affine", 30_000, 100_000, 5, vec!["src/auth.rs".into()]);
         let picked = find_warm_worker(&[affine], "coder", "codex", Some("gpt-5.4"), "/tmp", &task);
         assert_eq!(picked.unwrap().id, "w_affine");
+    }
+
+    #[test]
+    fn retry_rotation_avoids_repeating_previous_failed_router_candidate_when_pool_expands() {
+        let mut cfg = DroveConfig::default();
+        cfg.roles.insert(
+            "tester".into(),
+            RoleConfig {
+                label: Some("Tester".into()),
+                summary: None,
+                access: Some(RoleAccessMode::ScopedWrite),
+                allowed_paths: vec!["tests/**".into()],
+                primary: RoleTarget {
+                    agent: "codex".into(),
+                    model: Some("gpt-5.4".into()),
+                    effort: Effort::High,
+                    fast: false,
+                    context: None,
+                    strengths: Vec::new(),
+                    note: None,
+                },
+                fallbacks: vec![RoleTarget {
+                    agent: "agy".into(),
+                    model: Some("gemini-4-carbon-high".into()),
+                    effort: Effort::High,
+                    fast: false,
+                    context: None,
+                    strengths: Vec::new(),
+                    note: None,
+                }],
+                prompt: None,
+            },
+        );
+        let mut task = sample_task("tester");
+        // Attempt 0 ran on `agy` (e.g. primary was skipped earlier) and failed once; now both candidates
+        // are healthy in `ranked = [codex, agy]`. Naive `failures % 2 == 1` would wrongly repeat `agy`.
+        task.failures = 1;
+        task.assign = Some(Assign {
+            role: Some("tester".into()),
+            agent: Some("agy".into()),
+            model: Some("gemini-4-carbon-high".into()),
+            source: Some("router".into()),
+            ..Assign::default()
+        });
+        let dec = route_task_with_quotas(&cfg, &task, "/tmp", &[], &ProbeSnapshot::default(), None);
+        assert_eq!(dec.agent, "codex", "retry 1 must rotate away from just-failed `agy`, reason={}", dec.reason);
     }
 }

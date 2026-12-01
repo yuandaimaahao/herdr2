@@ -1,7 +1,7 @@
 // Language detection, curated open-source IDE/Markdown themes, and Markdown helpers for Files.
 
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx", "mdown", "mkd"]);
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "tif", "tiff"]);
 
 const EXACT_FILES = {
   dockerfile: { language: "dockerfile", label: "Dockerfile" },
@@ -66,7 +66,6 @@ const EXT_LANGS = {
   cfg: { language: "ini", label: "Config" },
   conf: { language: "ini", label: "Config" },
   xml: { language: "xml", label: "XML" },
-  svg: { language: "svg", label: "SVG" },
   html: { language: "html", label: "HTML" },
   htm: { language: "html", label: "HTML" },
   vue: { language: "vue", label: "Vue" },
@@ -778,7 +777,9 @@ export function resolveRelativeFileLink(currentFile, href) {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target) || target.startsWith("//")) return null;
   const clean = target.split(/[?#]/)[0];
   if (!clean || clean.startsWith("/")) return null;
-  const baseParts = String(currentFile ?? "").split("/").filter(Boolean);
+  const curStr = String(currentFile ?? "").replace(/\\/g, "/");
+  const isPosixAbs = curStr.startsWith("/");
+  const baseParts = curStr.split("/").filter(Boolean);
   baseParts.pop();
   const segments = [...baseParts];
   for (const part of clean.split("/")) {
@@ -790,7 +791,8 @@ export function resolveRelativeFileLink(currentFile, href) {
       segments.push(part);
     }
   }
-  return segments.length ? segments.join("/") : null;
+  if (!segments.length) return null;
+  return isPosixAbs ? `/${segments.join("/")}` : segments.join("/");
 }
 
 export function resolveRelativeAssetPath(currentFile, rawHref) {

@@ -79,6 +79,7 @@ fn build_run_seed_context(core: &Arc<Core>, run_id: &str) -> Option<String> {
 async fn drove_complete(
     core: &Arc<Core>,
     run_id: &str,
+    task_id: Option<&str>,
     op: &str,
     tier: AiTaskTier,
     mode: AiConversationMode,
@@ -119,7 +120,7 @@ async fn drove_complete(
                 let tag = if resp.session_reused { " · session" } else { "" };
                 core.drove.store.append_daemon_event(NewDaemonEvent {
                     run_id: (!run_id.trim().is_empty()).then(|| run_id.to_string()),
-                    task_id: None,
+                    task_id: task_id.map(String::from),
                     attempt_id: None,
                     worker_id: None,
                     message_id: None,
@@ -139,7 +140,7 @@ async fn drove_complete(
             if !run_id.trim().is_empty() && !reason.contains("disabled") && !reason.contains("not configured") {
                 core.drove.store.append_daemon_event(NewDaemonEvent {
                     run_id: Some(run_id.to_string()),
-                    task_id: None,
+                    task_id: task_id.map(String::from),
                     attempt_id: None,
                     worker_id: None,
                     message_id: None,
@@ -170,6 +171,7 @@ pub fn spawn_auto_title(core: Arc<Core>, run_id: String, objective: String) {
         let Some(title) = drove_complete(
             &core,
             &run_id,
+            None,
             "auto_title",
             AiTaskTier::Nano,
             AiConversationMode::StatelessSharedPrefix,
@@ -213,9 +215,11 @@ pub fn spawn_verify_digest(core: Arc<Core>, run_id: String, attempt_id: String, 
         let user_prompt =
             format_op_user_message("verify_digest", lang, &json!({ "command": cmd_str, "tail": compact_tail }));
         let seed = build_run_seed_context(&core, &run_id);
+        let task_id = core.drove.store.get_attempt(&attempt_id).map(|a| a.task_id);
         let Some(digest) = drove_complete(
             &core,
             &run_id,
+            task_id.as_deref(),
             "verify_digest",
             AiTaskTier::Fast,
             run_seeded_mode(seed),
@@ -259,9 +263,11 @@ pub fn spawn_question_draft(
             }),
         );
         let seed = build_run_seed_context(&core, &run_id);
+        let task_id = core.drove.store.get_message(&message_id).and_then(|m| m.task_id);
         let Some(raw) = drove_complete(
             &core,
             &run_id,
+            task_id.as_deref(),
             "question_draft",
             AiTaskTier::Fast,
             run_seeded_mode(seed),
@@ -332,6 +338,7 @@ pub fn spawn_handover_compact(core: Arc<Core>, run_id: String, task_id: String, 
         let Some(compact) = drove_complete(
             &core,
             &run_id,
+            Some(&task_id),
             "handover_compact",
             AiTaskTier::Fast,
             AiConversationMode::StatelessSharedPrefix,
@@ -394,6 +401,7 @@ pub fn spawn_task_enrich(core: Arc<Core>, run_id: String, task_id: String) {
         let Some(raw) = drove_complete(
             &core,
             &run_id,
+            Some(&task_id),
             "task_enrich",
             AiTaskTier::Nano,
             run_seeded_mode(seed),
@@ -477,6 +485,7 @@ pub async fn generate_task_diagnosis(core: &Arc<Core>, diag: &mut Diagnosis, ref
     let Some(raw) = drove_complete(
         core,
         &run_id,
+        Some(&diag.task.id),
         "task_diagnose",
         AiTaskTier::Standard,
         run_seeded_mode(seed),
@@ -595,6 +604,7 @@ pub async fn pick_role_candidate(
         drove_complete(
             core,
             run_id,
+            Some(&task.id),
             "route_candidate",
             AiTaskTier::Nano,
             run_seeded_mode(seed),
@@ -675,6 +685,7 @@ pub async fn detect_semantic_loop(
         drove_complete(
             core,
             run_id,
+            Some(&task.id),
             "loop_detect",
             AiTaskTier::Standard,
             AiConversationMode::Session { key: format!("drove:loop:{attempt_id}"), seed_context: Some(seed_context) },
@@ -738,6 +749,7 @@ pub async fn assess_write_conflict(
         drove_complete(
             core,
             run_id,
+            Some(&candidate.id),
             "write_conflict",
             AiTaskTier::Nano,
             run_seeded_mode(seed),
@@ -1545,13 +1557,15 @@ pub(crate) fn parse_and_sanitize_ai_roles_with_note(
 }
 
 struct NarratorGuard {
-    drove: Arc<super::DroveRuntime>,
+    core: Arc<Core>,
     run_id: String,
 }
 
 impl Drop for NarratorGuard {
     fn drop(&mut self) {
-        self.drove.leave_narrator(&self.run_id);
+        if self.core.drove.leave_narrator(&self.run_id) && tokio::runtime::Handle::try_current().is_ok() {
+            spawn_run_narrator(self.core.clone(), self.run_id.clone());
+        }
     }
 }
 
@@ -1564,7 +1578,13 @@ fn verify_one_briefing_ref(
     contracts: &[ContractPost],
 ) -> Option<BriefingRef> {
     let kind = raw_ref.get("kind").and_then(Value::as_str)?.trim().to_ascii_lowercase();
-    let raw_target = raw_ref.get("target").and_then(Value::as_str)?.trim();
+    let raw_target_val = raw_ref.get("target").or_else(|| raw_ref.get("id"))?;
+    let raw_target_owned = match raw_target_val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let raw_target = raw_target_owned.as_str();
     if raw_target.is_empty() {
         return None;
     }
@@ -1589,7 +1609,11 @@ fn verify_one_briefing_ref(
             Some(BriefingRef { kind: "attempt".into(), target: att.id.clone(), label })
         }
         "message" => {
-            let clean = raw_target.strip_prefix("msg#").or_else(|| raw_target.strip_prefix('#')).unwrap_or(raw_target);
+            let clean = raw_target
+                .strip_prefix("message:")
+                .or_else(|| raw_target.strip_prefix("msg#"))
+                .or_else(|| raw_target.strip_prefix('#'))
+                .unwrap_or(raw_target);
             let msg = messages
                 .iter()
                 .find(|m| m.id == clean || clean.parse::<u64>().is_ok_and(|seq| m.seq == seq))?;
@@ -1600,7 +1624,11 @@ fn verify_one_briefing_ref(
             })
         }
         "event" => {
-            let clean = raw_target.strip_prefix("ev#").or_else(|| raw_target.strip_prefix('#')).unwrap_or(raw_target);
+            let clean = raw_target
+                .strip_prefix("event:")
+                .or_else(|| raw_target.strip_prefix("ev#"))
+                .or_else(|| raw_target.strip_prefix('#'))
+                .unwrap_or(raw_target);
             let id: u64 = clean.parse().ok()?;
             let ev = events.iter().find(|e| e.id == id)?;
             Some(BriefingRef {
@@ -1807,10 +1835,11 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
         return;
     };
     tokio::spawn(async move {
-        let _guard = NarratorGuard { drove: core.drove.clone(), run_id: run_id.clone() };
+        let _guard = NarratorGuard { core: core.clone(), run_id: run_id.clone() };
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        core.drove.clear_narrator_dirty(&run_id);
         let Some(run) = core.drove.store.get_run(&run_id) else { return };
         if run.trashed_at.is_some() {
             return;
@@ -1896,6 +1925,7 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
         let Some(raw) = drove_complete(
             &core,
             &run_id,
+            None,
             "run_briefing",
             AiTaskTier::Nano,
             run_seeded_mode(seed),
@@ -1912,8 +1942,8 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
 
         let latest_tasks = core.drove.store.list_tasks(&run_id);
         let latest_atts = core.drove.store.list_attempts(Some(&run_id), None, None);
-        let latest_msgs = core.drove.store.list_messages(&run_id, None, true, None);
-        let (latest_evs, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 30);
+        let latest_msgs = core.drove.store.list_messages(&run_id, None, false, None);
+        let (latest_evs, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 60);
         let latest_contracts = core.drove.store.list_contracts(&run_id, None);
         if let Some(verified) = sanitize_and_verify_run_briefing(
             &raw,
@@ -1926,6 +1956,22 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
         ) {
             let _ = core.drove.store.update_run(&run_id, |r| {
                 r.briefing = Some(verified.clone());
+            });
+        } else {
+            core.drove.store.append_daemon_event(NewDaemonEvent {
+                run_id: Some(run_id.clone()),
+                task_id: None,
+                attempt_id: None,
+                worker_id: None,
+                message_id: None,
+                category: "ai".into(),
+                kind: "run_briefing".into(),
+                status: "warn".into(),
+                title: "AI run_briefing rejected".into(),
+                detail: Some(raw.trim().chars().take(160).collect()),
+                duration_ms: None,
+                tokens: None,
+                cost: None,
             });
         }
     });
@@ -2335,5 +2381,74 @@ mod tests {
         assert_eq!(verified.attention.len(), 1);
         assert_eq!(verified.attention[0].refs[0].target, "msg_q1");
         assert!(verified.risks.is_empty());
+    }
+
+    #[test]
+    fn run_briefing_serializes_empty_arrays_and_accepts_numeric_or_id_refs() {
+        let empty = RunBriefing {
+            version: 1,
+            updated_at: now_iso(),
+            as_of_event_id: 7,
+            headline: "All tasks queued".into(),
+            running_summary: None,
+            threads: Vec::new(),
+            attention: Vec::new(),
+            risks: Vec::new(),
+        };
+        let serialized = serde_json::to_value(&empty).unwrap();
+        assert_eq!(serialized["threads"], json!([]));
+        assert_eq!(serialized["attention"], json!([]));
+        assert_eq!(serialized["risks"], json!([]));
+
+        let ev = DaemonEvent {
+            id: 99,
+            ts: now_iso(),
+            run_id: Some("run_1".into()),
+            task_id: None,
+            attempt_id: None,
+            worker_id: None,
+            message_id: None,
+            category: "review".into(),
+            kind: "breaker_r1".into(),
+            status: "warn".into(),
+            title: "Breaker rejected".into(),
+            detail: None,
+            duration_ms: None,
+            tokens: None,
+            cost: None,
+        };
+        let contract = ContractPost {
+            seq: 1,
+            run_id: "run_1".into(),
+            channel: "contract".into(),
+            key: "kvcache-api".into(),
+            author_task: "spec_audit".into(),
+            worker_id: None,
+            summary: "cache api".into(),
+            payload: None,
+            created_at: now_iso(),
+        };
+        let raw = r#"{
+            "headline": "Breaker flagged regression",
+            "runningSummary": null,
+            "threads": [{
+                "id": "th_1",
+                "title": "Contract verified",
+                "state": "running",
+                "now": "Watching breaker",
+                "refs": [
+                    { "kind": "event", "target": 99 },
+                    { "kind": "contract", "id": 1 }
+                ]
+            }],
+            "attention": [],
+            "risks": []
+        }"#;
+        let verified = sanitize_and_verify_run_briefing(raw, 99, &[], &[], &[], &[ev], &[contract])
+            .expect("numeric target and id alias refs should verify");
+        assert_eq!(verified.threads.len(), 1);
+        assert_eq!(verified.threads[0].refs.len(), 2);
+        assert_eq!(verified.threads[0].refs[0].target, "99");
+        assert_eq!(verified.threads[0].refs[1].target, "#contract:1");
     }
 }

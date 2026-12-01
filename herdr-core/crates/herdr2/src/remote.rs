@@ -1123,6 +1123,18 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "cron.output"
             | "cron.status"
             | "cron.tick"
+            | "im.status"
+            | "im.account.add"
+            | "im.account.update"
+            | "im.account.remove"
+            | "im.account.start"
+            | "im.account.stop"
+            | "im.account.login"
+            | "im.account.login.status"
+            | "im.account.login.cancel"
+            | "im.account.allowlist"
+            | "im.account.test"
+            | "im.logs"
     ) && !((method == "ai.polish_prompt" || method == "session.list" || method == "session.read")
         && params["on"].is_null())
     {

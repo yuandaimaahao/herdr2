@@ -253,6 +253,12 @@ function items(p, git) {
             ? [[tr("Copy path", "复制路径"), "clipboard.copy", { text: rawPath, notice: tr("Copied path", "已复制路径") }]]
             : []),
         ...(rel && rel !== abs ? [[tr("Copy relative path", "复制相对路径"), "clipboard.copy", { text: rel, notice: tr("Copied relative path", "已复制相对路径") }]] : []),
+        ...(tg.inFilesTree && rel
+          ? [
+              [tr("Rename", "重命名"), "files.rename", { path: rel, ...(tg.on ? { on: tg.on } : {}), ...(tg.cwd ? { cwd: tg.cwd } : {}) }],
+              [tr("Delete", "删除"), "files.delete", { path: rel, dir: Boolean(tg.dir), ...(tg.on ? { on: tg.on } : {}), ...(tg.cwd ? { cwd: tg.cwd } : {}) }],
+            ]
+          : []),
       ];
     }
     case "session": {
@@ -302,6 +308,12 @@ function menuIcon(command, args) {
   if (command === "files.new_folder") {
     return "mods/files/folder-plus.svg";
   }
+  if (command === "files.rename") {
+    return "mods/files/square-pen.svg";
+  }
+  if (command === "files.delete") {
+    return "mods/files/trash.svg";
+  }
   if (command === "files.open") {
     return "mods/workspace-chrome/file-text.svg";
   }
@@ -348,6 +360,9 @@ function shortcut(name, args) {
     const f2 = keys().find((b) => b.section === "global" && b.action === "tab.rename")?.keys;
     const shiftF2 = keys().find((b) => b.section === "global" && b.action === "space.rename")?.keys;
     return f2 || shiftF2 || "";
+  }
+  if (name === "files.rename") {
+    return keys().find((b) => b.section === "global" && b.action === "tab.rename")?.keys ?? "f2";
   }
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
@@ -419,6 +434,7 @@ export default class Menu extends View {
                 || (it[1] === "terminal.keep" && list[i - 1][1] === "agent.rename")
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
                 || ((it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))
+                || (it[1] === "files.rename" && list[i - 1][1] !== "files.rename")
                 || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))
                 || it[1] === "terminal.pin"
@@ -438,11 +454,11 @@ export default class Menu extends View {
               .rounded(7)
               .items_center()
               .justify_between()
-              .text_color(t.foreground)
+              .text_color(it[1] === "files.delete" ? (t.danger ?? t.ansi1 ?? t.foreground) : t.foreground)
               .when(i === this.at, (el) => el.bg(t.selected))
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => this.choose(i, cx))
-              .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
+              .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(it[1] === "files.delete" ? (t.danger ?? t.ansi1 ?? t.muted) : t.muted))
               .child(div().flex_1().min_w(0).truncate().child(it[0]))
               .when(hasToggle || Boolean(keyHint), (el) =>
                 el.child(

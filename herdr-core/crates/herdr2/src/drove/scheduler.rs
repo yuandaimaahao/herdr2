@@ -46,7 +46,7 @@ pub async fn tick_once(core: &Arc<Core>) {
             .list_workers(Some(&run.id))
             .iter()
             .any(|w| !matches!(w.state, WorkerState::Closed | WorkerState::Dead));
-        if run.trashed_at.is_some() {
+        if run.trashed_at.is_some() || matches!(run.status, RunStatus::Done | RunStatus::Archived) {
             if has_open_workers {
                 super::pool::stop_run_workers(core, &run.id).await;
             }
@@ -477,6 +477,10 @@ fn extract_foreach_array(task: &Task, path: Option<&str>) -> Option<Vec<Value>> 
 }
 
 pub(super) fn promote_pending_tasks(core: &Arc<Core>, tasks: &[Task]) {
+    promote_pending_tasks_in_store(&core.drove.store, tasks);
+}
+
+fn promote_pending_tasks_in_store(store: &super::store::Store, tasks: &[Task]) {
     for task in tasks {
         if task.status != TaskStatus::Pending || task.template == Some(true) {
             continue;
@@ -535,19 +539,21 @@ pub(super) fn promote_pending_tasks(core: &Arc<Core>, tasks: &[Task]) {
                 }
             }
             TriggerRule::AnySuccess => {
-                if dep_statuses.contains(&TaskStatus::Succeeded) {
-                    if when_matches(task.when.as_ref(), tasks) { (false, true) } else { (true, false) }
-                } else if !unresolved {
-                    (true, false)
+                if !unresolved {
+                    if dep_statuses.contains(&TaskStatus::Succeeded) && when_matches(task.when.as_ref(), tasks) {
+                        (false, true)
+                    } else {
+                        (true, false)
+                    }
                 } else {
                     (false, false)
                 }
             }
         };
         if should_skip {
-            let _ = core.drove.store.update_task(&task.id, |t| t.status = TaskStatus::Skipped);
+            let _ = store.update_task(&task.id, |t| t.status = TaskStatus::Skipped);
         } else if should_ready {
-            let _ = core.drove.store.update_task(&task.id, |t| t.status = TaskStatus::Ready);
+            let _ = store.update_task(&task.id, |t| t.status = TaskStatus::Ready);
         }
     }
 }
@@ -910,6 +916,7 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
                 });
                 let _ = core.drove.store.update_task(&task.id, |t| {
                     t.status = TaskStatus::Succeeded;
+                    t.exec_phase = None;
                     t.result = Some(tr);
                 });
             } else {
@@ -1145,5 +1152,107 @@ mod tests {
         assert_eq!(deterministic_write_conflict(&cfg, &writer, &src).map(|x| x.0), Some(true));
         // Two vague writable coders -> None (needs AI or conservative fallback).
         assert_eq!(deterministic_write_conflict(&cfg, &vague, &src), None);
+    }
+
+    #[test]
+    fn any_success_waits_for_all_dependencies_to_reach_terminal_state() {
+        let dir = std::env::temp_dir().join(format!("herdr2-sched-any-{}", super::super::crypto::rand_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::paths::Paths {
+            state: dir.clone(),
+            config: dir.join("config.toml"),
+            socket: dir.join("core.sock"),
+            holder_socket: dir.join("core.holder.sock"),
+        };
+        let dpaths = super::super::config::DrovePaths::from_paths(&paths);
+        let store = super::super::store::Store::open(&dpaths).unwrap();
+        let run = store.create_run(super::super::store::CreateRunInput {
+            objective: "any_success gate".into(),
+            cwd: dir.display().to_string(),
+            host: "herdr2".into(),
+            host_session: "t1".into(),
+            agent: None,
+            model: None,
+            host_pid: None,
+            session_bound: None,
+            max_concurrency: 2,
+            budget: None,
+            verify: None,
+            goal: None,
+        });
+        let mk_input = |key: &str, deps: Vec<String>, status: TaskStatus, rule: Option<TriggerRule>| {
+            super::super::store::CreateTaskInput {
+                run_id: run.id.clone(),
+                key: key.into(),
+                title: key.into(),
+                phase: None,
+                spec: Spec {
+                    target: "x".into(),
+                    change: "y".into(),
+                    constraints: None,
+                    ownership: None,
+                    acceptance: "z".into(),
+                    verify: None,
+                },
+                tags: Vec::new(),
+                files: Vec::new(),
+                deps,
+                output_schema: None,
+                isolation: Isolation::None,
+                timeout_sec: None,
+                stall_warn_sec: None,
+                stall_kill_sec: None,
+                when: None,
+                assign: None,
+                status,
+                result: None,
+                kind: None,
+                trigger_rule: rule,
+                context: None,
+                exec: None,
+                foreach_from: None,
+                template: None,
+                expanded_from: None,
+                review: None,
+                cache: None,
+                cached_from: None,
+                retry_on_worker_reported: None,
+                fork_from: None,
+                fork_mode: None,
+                channels: Vec::new(),
+            }
+        };
+        let d1 = store.create_task(mk_input("dep1", vec![], TaskStatus::Succeeded, None));
+        let d2 = store.create_task(mk_input("dep2", vec![], TaskStatus::Running, None));
+        let gate = store.create_task(mk_input(
+            "final_gate",
+            vec![d1.key.clone(), d2.key.clone()],
+            TaskStatus::Pending,
+            Some(TriggerRule::AnySuccess),
+        ));
+
+        // While dep2 is still Running, final_gate MUST stay Pending even though dep1 Succeeded.
+        let snap1 = store.list_tasks(&run.id);
+        promote_pending_tasks_in_store(&store, &snap1);
+        assert_eq!(store.get_task(&gate.id).unwrap().status, TaskStatus::Pending);
+
+        // Once dep2 reaches a terminal state (Failed), >=1 dep Succeeded -> promote to Ready.
+        store.update_task(&d2.id, |t| t.status = TaskStatus::Failed);
+        let snap2 = store.list_tasks(&run.id);
+        promote_pending_tasks_in_store(&store, &snap2);
+        assert_eq!(store.get_task(&gate.id).unwrap().status, TaskStatus::Ready);
+
+        // If all deps are terminal with zero Succeeded, any_success task is Skipped.
+        let gate2 = store.create_task(mk_input(
+            "all_failed_gate",
+            vec![d2.key.clone()],
+            TaskStatus::Pending,
+            Some(TriggerRule::AnySuccess),
+        ));
+        let snap3 = store.list_tasks(&run.id);
+        promote_pending_tasks_in_store(&store, &snap3);
+        assert_eq!(store.get_task(&gate2.id).unwrap().status, TaskStatus::Skipped);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -6729,6 +6729,9 @@ globalThis.__gpui = (() => {
       }
       __scroll_to_item(handle, index);
     },
+    scroll_to_bottom: () => __scroll_to_bottom(handle),
+    set_stick_to_bottom: (stick) => __scroll_set_stick_to_bottom(handle, Boolean(stick)),
+    is_stick_to_bottom: () => __scroll_is_stick_to_bottom(handle),
     offset: () => {
       const [x, y] = __scroll_offset(handle);
       return { x, y };

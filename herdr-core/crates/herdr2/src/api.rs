@@ -28,6 +28,7 @@ pub const FEATURES: &[&str] = &[
     "ai",
     "multimodal",
     "cron",
+    "im",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Agent and terminal identity variables stripped unless explicitly passed by a caller.
@@ -42,11 +43,13 @@ pub const IDENTITY_VARS: &[&str] = &[
 
 mod doc;
 pub(crate) mod handoff;
+mod im;
 mod pty;
 mod review;
 pub(crate) mod run;
 mod types;
 use doc::*;
+use im::*;
 use pty::*;
 pub(crate) use pty::{pty_child_env, terminal_env};
 mod waiting;
@@ -380,6 +383,42 @@ methods! { Ctx<'_>;
     "cron.tick" => cron_tick, crate::cron::types::CronTickParams => crate::cron::types::CronTickResult,
         "Evaluate due scheduled jobs immediately (optionally waiting for dispatched runs to finish).",
         errors ["invalid_params", "machine_unknown", "unavailable"];
+    "im.status" => im_status, ImOnParams => crate::im::ImStatusResult,
+        "Inspect native IM Bot accounts (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram), connection status, and bound sessions.",
+        errors ["machine_unknown", "unavailable"];
+    "im.account.add" => im_account_add, ImAccountAddParams => crate::im::platform::ImAccountStatus,
+        "Create a new IM Bot account with 0600 secret storage and optionally connect immediately.",
+        errors ["invalid_params", "config", "machine_unknown", "unavailable"];
+    "im.account.update" => im_account_update, ImAccountUpdateParams => crate::im::platform::ImAccountStatus,
+        "Update an IM Bot account's configuration, allowlist, or secrets and optionally reconnect.",
+        errors ["not_found", "invalid_params", "config", "machine_unknown", "unavailable"];
+    "im.account.remove" => im_account_remove, ImAccountIdParams => ImAccountRemoveResult,
+        "Stop and delete an IM Bot account and its stored credentials.",
+        errors ["not_found", "machine_unknown", "unavailable"];
+    "im.account.start" => im_account_start, ImAccountIdParams => crate::im::platform::ImAccountStatus,
+        "Connect an IM Bot account to its platform gateway.",
+        errors ["not_found", "config", "machine_unknown", "unavailable"];
+    "im.account.stop" => im_account_stop, ImAccountIdParams => crate::im::platform::ImAccountStatus,
+        "Disconnect an IM Bot account from its platform gateway.",
+        errors ["not_found", "machine_unknown", "unavailable"];
+    "im.account.login" => im_account_login, ImAccountIdParams => crate::im::platform::LoginState,
+        "Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu/Lark).",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "im.account.login.status" => im_account_login_status, ImAccountIdParams => crate::im::platform::LoginState,
+        "Poll current QR login or app registration progress for an IM Bot account.",
+        errors ["not_found", "machine_unknown", "unavailable"];
+    "im.account.login.cancel" => im_account_login_cancel, ImAccountIdParams => crate::im::platform::LoginState,
+        "Cancel an in-progress QR login flow.",
+        errors ["not_found", "machine_unknown", "unavailable"];
+    "im.account.allowlist" => im_account_allowlist, ImAllowlistParams => crate::im::platform::ImAccountStatus,
+        "Add, remove, or clear authorized sender IDs in an IM Bot account's allowlist.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "im.account.test" => im_account_test, ImTestParams => ImTestResult,
+        "Send a test message to the last active peer of an online IM Bot account.",
+        errors ["not_found", "invalid_state", "unavailable", "machine_unknown"];
+    "im.logs" => im_logs, ImLogsParams => ImLogsResult,
+        "Read recent IM diagnostics log lines.",
+        errors ["machine_unknown", "unavailable"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];
@@ -1078,7 +1117,7 @@ async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, Rp
     Ok(AnswerResult { agent: crate::agents::address(id), request_id, outcome })
 }
 
-async fn agent_config(core: Ctx<'_>, p: ConfigParams) -> Result<Public, RpcError> {
+pub(crate) async fn agent_config(core: Ctx<'_>, p: ConfigParams) -> Result<Public, RpcError> {
     if p.config_id.trim().is_empty() {
         return Err(RpcError::invalid_params("--id cannot be empty"));
     }
@@ -1334,7 +1373,7 @@ async fn agent_put(core: Ctx<'_>, p: PutParams) -> Result<PutResult, RpcError> {
     }
 }
 
-async fn agent_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
+pub(crate) async fn agent_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
     match resolve_any(core, &p.agent)? {
         TargetKey::Terminal(id) => {
             let r = terminal_interrupt(

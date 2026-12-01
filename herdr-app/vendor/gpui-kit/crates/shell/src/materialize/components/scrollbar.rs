@@ -120,7 +120,15 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     }
     let mut element = element;
     let handle = if let Some(owned) = owned {
-        if let Some(index) = owned.pending.take() {
+        let (pending_item, go_bottom) = {
+            let mut st = owned.state.borrow_mut();
+            let pending_bottom = std::mem::take(&mut st.pending_bottom);
+            (st.pending.take(), pending_bottom || st.stick_to_bottom)
+        };
+        if go_bottom {
+            owned.handle.scroll_to_bottom();
+        }
+        if let Some(index) = pending_item {
             let requested = owned.handle.clone();
             // Native scrolling needs the viewport and overflow from a completed layout.
             element = element.on_prepaint(move |_, window, _| {

@@ -260,37 +260,122 @@ function normalizeCreateInputName(rawName) {
   return parts.join("/");
 }
 
+const isMac = () => typeof window === "function" && window()?.platform === "macos";
+const modKeyLabel = () => (isMac() ? "⌘" : "Ctrl+");
+
+function offsetToLineCol(text, offset) {
+  const s = String(text ?? "");
+  const clamped = Math.max(0, Math.min(s.length, Number(offset) || 0));
+  let line = 1;
+  let lastNl = -1;
+  for (let i = 0; i < clamped; i++) {
+    if (s.charCodeAt(i) === 10) {
+      line++;
+      lastNl = i;
+    }
+  }
+  return { line, col: clamped - lastNl };
+}
+
+function lineColToOffset(text, targetLine, targetCol = 1) {
+  const s = String(text ?? "");
+  const wantLine = Math.max(1, Number(targetLine) || 1);
+  const wantCol = Math.max(1, Number(targetCol) || 1);
+  let line = 1;
+  let lineStart = 0;
+  for (let i = 0; i <= s.length; i++) {
+    if (i === s.length || s.charCodeAt(i) === 10) {
+      if (line === wantLine || i === s.length) {
+        const lineLen = i - lineStart;
+        return lineStart + Math.min(lineLen, wantCol - 1);
+      }
+      line++;
+      lineStart = i + 1;
+    }
+  }
+  return 0;
+}
+
+function findAllMatches(text, query, caseSensitive = false) {
+  const q = String(query ?? "");
+  if (!q) return [];
+  const hay = caseSensitive ? String(text ?? "") : String(text ?? "").toLowerCase();
+  const needle = caseSensitive ? q : q.toLowerCase();
+  const out = [];
+  let from = 0;
+  while (from <= hay.length - needle.length) {
+    const idx = hay.indexOf(needle, from);
+    if (idx < 0) break;
+    out.push({ start: idx, end: idx + needle.length });
+    from = idx + Math.max(1, needle.length);
+    if (out.length >= 5000) break;
+  }
+  return out;
+}
+
 function formatCreateError(err) {
   const raw = String(err?.message ?? err ?? "").trim();
   if (/changed outside Herdr|changed while saving|Already exists|File already exists|File exists|EEXIST|Is a directory|EISDIR|os error 17|os error 80|os error 183/i.test(raw)) {
     return tr("A file or folder with that name already exists", "同名文件或文件夹已存在");
   }
-  return raw || tr("Could not create item", "创建失败");
+  return raw || tr("Could not complete operation", "操作失败");
+}
+
+function psSingleQuote(s) {
+  return String(s ?? "").replace(/['‘’‚‛]/g, "$&$&");
+}
+
+async function execShellOrPowershell(script, shTag, shArgs, psCommand, on, fallbackErr) {
+  const runPs = async () => {
+    const r = await exec(
+      "powershell",
+      ["-NoProfile", "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ${psCommand}`],
+      { on },
+    );
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout || fallbackErr).trim());
+  };
+  if (!on && window()?.platform === "windows") return runPs();
+  let r;
+  try {
+    r = await exec("sh", ["-c", script, shTag, ...shArgs], { on });
+  } catch (e) {
+    if (on && String(e).includes("cannot start sh: program not found")) return runPs();
+    throw e;
+  }
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || fallbackErr).trim());
 }
 
 async function createDirectory(path, on) {
-  const windowsMkdir = async () => {
-    const r = await exec(
-      "powershell",
-      [
-        "-NoProfile",
-        "-Command",
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) if (Test-Path -LiteralPath $p) { throw 'Already exists' }; New-Item -ItemType Directory -Path $p -Force -ErrorAction Stop | Out-Null } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'",
-      ],
-      { on },
-    );
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot create folder").trim());
-  };
-  if (!on && window()?.platform === "windows") return windowsMkdir();
-  const script = 'if [ -e "$1" ] || [ -L "$1" ]; then echo "Already exists" >&2; exit 2; fi; mkdir -p -- "$1"';
-  let r;
-  try {
-    r = await exec("sh", ["-c", script, "files-mkdir", path], { on });
-  } catch (e) {
-    if (on && String(e).includes("cannot start sh: program not found")) return windowsMkdir();
-    throw e;
-  }
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot create folder").trim());
+  await execShellOrPowershell(
+    'if [ -e "$1" ] || [ -L "$1" ]; then echo "Already exists" >&2; exit 2; fi; mkdir -p -- "$1"',
+    "files-mkdir",
+    [path],
+    `& { param($p) if (Test-Path -LiteralPath $p) { throw 'Already exists' }; New-Item -ItemType Directory -Path $p -Force -ErrorAction Stop | Out-Null } '${psSingleQuote(path)}'`,
+    on,
+    "Cannot create folder",
+  );
+}
+
+async function renamePathOnDisk(oldPath, newPath, on) {
+  await execShellOrPowershell(
+    'if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "Source path not found" >&2; exit 2; fi; if [ -e "$2" ] || [ -L "$2" ]; then echo "Already exists" >&2; exit 2; fi; parent=$(dirname -- "$2"); mkdir -p -- "$parent" && mv -- "$1" "$2"',
+    "files-mv",
+    [oldPath, newPath],
+    `& { param($s,$d) if (-not (Test-Path -LiteralPath $s)) { throw 'Source path not found' }; if (Test-Path -LiteralPath $d) { throw 'Already exists' }; $p = [IO.Path]::GetDirectoryName($d); if ($p -and -not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }; Move-Item -LiteralPath $s -Destination $d -ErrorAction Stop } '${psSingleQuote(oldPath)}' '${psSingleQuote(newPath)}'`,
+    on,
+    "Cannot rename path",
+  );
+}
+
+async function deletePathOnDisk(path, on) {
+  await execShellOrPowershell(
+    'if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "Path not found" >&2; exit 2; fi; rm -rf -- "$1"',
+    "files-rm",
+    [path],
+    `& { param($p) if (-not (Test-Path -LiteralPath $p)) { throw 'Path not found' }; Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop } '${psSingleQuote(path)}'`,
+    on,
+    "Cannot delete path",
+  );
 }
 
 export default class Files extends View {
@@ -319,6 +404,10 @@ export default class Files extends View {
     this.loadingTimer = null;
     this.mdPumpTask = null;
     this.mdRenderLimit = INITIAL_MD_BLOCKS;
+    this.mdScrollHandle = ScrollHandle.new();
+    this.previewJumpRange = null;
+    this.pendingPreviewJumpLine = null;
+    this.pendingPreviewJumpEndLine = null;
     this.fileCache = new Map();
     this.svgRenderCache = new Map();
     this.mermaidSourceBlocks = new Set();
@@ -334,11 +423,28 @@ export default class Files extends View {
     this.hoveredTreePath = null;
     this.creating = null;
     this.createInput = null;
+    this.renaming = null;
+    this.renameInput = null;
+    this.findOpen = false;
+    this.replaceOpen = false;
+    this.findCaseSensitive = false;
+    this.findQuery = "";
+    this.findMatches = [];
+    this.findMatchIndex = -1;
+    this.findInput = null;
+    this.replaceInput = null;
+    this.gotoOpen = false;
+    this.gotoInput = null;
+    this.shortcutsOpen = false;
     this.showSeq = 0;
     this.lastHandledOpenSeq = 0;
     this.pendingOpenTask = false;
     this.lastHandledCreateSeq = 0;
     this.pendingCreateTask = false;
+    this.lastHandledRenameSeq = 0;
+    this.pendingRenameTask = false;
+    this.lastHandledDeleteSeq = 0;
+    this.pendingDeleteTask = false;
     this.lastExternalOpenAt = 0;
     this.pendingJumpLine = null;
     this.pendingJumpEndLine = null;
@@ -384,6 +490,7 @@ export default class Files extends View {
     this.lastHandledReviewResultId = null;
     this.hoveredMdBlock = null;
     this.handle = cx.focus_handle();
+    this.treeHandle = cx.focus_handle();
     if (!checking()) {
       try {
         cx.bind_keys([
@@ -391,6 +498,29 @@ export default class Files extends View {
           { keystroke: "shift-tab", action: "files.tablePrev", context: "FilesMdTable && Input" },
           { keystroke: "enter", action: "files.tableEnter", context: "FilesMdTable && Input" },
           { keystroke: "escape", action: "files.tableEscape", context: "FilesMdTable && Input" },
+          { keystroke: "ctrl-s", action: "files.save", context: "FilesPanel" },
+          { keystroke: "cmd-s", action: "files.save", context: "FilesPanel" },
+          { keystroke: "ctrl-f", action: "files.find", context: "FilesPanel" },
+          { keystroke: "cmd-f", action: "files.find", context: "FilesPanel" },
+          { keystroke: "ctrl-h", action: "files.replace", context: "FilesPanel" },
+          { keystroke: "cmd-alt-f", action: "files.replace", context: "FilesPanel" },
+          { keystroke: "ctrl-g", action: "files.gotoLine", context: "FilesPanel" },
+          { keystroke: "cmd-g", action: "files.gotoLine", context: "FilesPanel" },
+          { keystroke: "alt-z", action: "files.toggleWrap", context: "FilesPanel" },
+          { keystroke: "ctrl-\\", action: "files.toggleTree", context: "FilesPanel" },
+          { keystroke: "cmd-\\", action: "files.toggleTree", context: "FilesPanel" },
+          { keystroke: "ctrl-n", action: "files.newFileKey", context: "FilesPanel" },
+          { keystroke: "cmd-n", action: "files.newFileKey", context: "FilesPanel" },
+          { keystroke: "alt-n", action: "files.newFolderKey", context: "FilesPanel" },
+          { keystroke: "f2", action: "files.renameSelected", context: "FilesPanel && !Input" },
+          { keystroke: "f2", action: "files.renameSelected", context: "FilesTree && !Input" },
+          { keystroke: "delete", action: "files.deleteSelected", context: "FilesTree && !Input" },
+          { keystroke: "cmd-backspace", action: "files.deleteSelected", context: "FilesTree && !Input" },
+          { keystroke: "up", action: "files.treeUp", context: "FilesTree && !Input" },
+          { keystroke: "down", action: "files.treeDown", context: "FilesTree && !Input" },
+          { keystroke: "left", action: "files.treeLeft", context: "FilesTree && !Input" },
+          { keystroke: "right", action: "files.treeRight", context: "FilesTree && !Input" },
+          { keystroke: "enter", action: "files.treeOpen", context: "FilesTree && !Input" },
         ]);
       } catch {}
     }
@@ -419,6 +549,22 @@ export default class Files extends View {
     } else {
       this.consumeCreateRequest(cx);
     }
+    if (initialProps?.rename && typeof initialProps.rename === "object") {
+      let currentRenameSeq = 0;
+      try { currentRenameSeq = Number(shared("files.rename_request")?.seq ?? 0) || 0; } catch {}
+      if (currentRenameSeq > this.lastHandledRenameSeq) this.lastHandledRenameSeq = currentRenameSeq;
+      this.openRenameRequest(initialProps.rename, cx);
+    } else {
+      this.consumeRenameRequest(cx);
+    }
+    if (initialProps?.delete && typeof initialProps.delete === "object") {
+      let currentDeleteSeq = 0;
+      try { currentDeleteSeq = Number(shared("files.delete_request")?.seq ?? 0) || 0; } catch {}
+      if (currentDeleteSeq > this.lastHandledDeleteSeq) this.lastHandledDeleteSeq = currentDeleteSeq;
+      this.openDeleteRequest(initialProps.delete, cx);
+    } else {
+      this.consumeDeleteRequest(cx);
+    }
     if (!checking() && typeof nextCommand === "function") {
       cx.spawn(async cx => {
         for (;;) {
@@ -428,6 +574,10 @@ export default class Files extends View {
               this.consumeOpenRequest(cx);
             } else if (cmd === "create_request") {
               this.consumeCreateRequest(cx);
+            } else if (cmd === "rename_request") {
+              this.consumeRenameRequest(cx);
+            } else if (cmd === "delete_request") {
+              this.consumeDeleteRequest(cx);
             }
           } catch {
             break;
@@ -486,10 +636,12 @@ export default class Files extends View {
       if (this.on) this.prefetchRemoteImages(cx);
     } else if (next === "split") {
       this.applyMarkdownDoc(this.liveText, cx, this.doc?.blocks?.length ? this.doc : null, { preserveRenderLimit: true });
-      if (this.on) this.prefetchRemoteImages(cx);
+      if (this.activeFileOn()) this.prefetchRemoteImages(cx);
+      if (this.pendingPreviewJumpLine) this.applyPendingPreviewLineJump(cx);
       if (this.file) this.rebuildEditor();
     } else if (this.file) {
       this.rebuildEditor();
+      if (this.findOpen && this.findQuery) this.recomputeFindMatches(false);
     }
     cx.notify();
   }
@@ -503,7 +655,28 @@ export default class Files extends View {
   }
 
   softWrap() {
-    return true;
+    return readBool("files.softWrap", true);
+  }
+
+  toggleSoftWrap(cx) {
+    setShared("files.softWrap", !this.softWrap());
+    if (this.file) this.rebuildEditor();
+    cx.notify();
+  }
+
+  autoSaveEnabled() {
+    return readBool("files.autoSave", true);
+  }
+
+  toggleAutoSave(cx) {
+    const next = !this.autoSaveEnabled();
+    setShared("files.autoSave", next);
+    if (next && this.dirty && !this.saving && !this.truncated) {
+      this.saveFile(cx, { keepEditor: true });
+    } else {
+      if (!next) this.cancelAutoSave();
+      cx.notify();
+    }
   }
 
   watch(root, cx) {
@@ -553,6 +726,10 @@ export default class Files extends View {
       }
       const saved = this.saved.get(next);
       this.cancelCreate();
+      this.cancelRename();
+      this.closeGotoLine();
+      this.closeFind();
+      this.shortcutsOpen = false;
       this.selectedTreePath = null;
       this.selectedTreeDir = false;
       this.hoveredTreePath = null;
@@ -720,13 +897,13 @@ export default class Files extends View {
     }
   }
 
-  scheduleAutoSave(cx, delayMs = 900) {
+  scheduleAutoSave(cx, delayMs = 750) {
     this.cancelAutoSave();
-    if (!this.dirty || checking() || !this.file || this.truncated || detectFileKind(this.file).isImage) return;
+    if (!this.autoSaveEnabled() || !this.dirty || checking() || !this.file || this.truncated || detectFileKind(this.file).isImage) return;
     const targetFile = this.file;
     this.autoSaveTask = cx.timer.after(delayMs, cx => {
       this.autoSaveTask = null;
-      if (this.file === targetFile && this.dirty && !this.saving && !this.truncated) {
+      if (this.autoSaveEnabled() && this.file === targetFile && this.dirty && !this.saving && !this.truncated) {
         this.saveFile(cx, { keepEditor: true });
       }
     });
@@ -734,7 +911,7 @@ export default class Files extends View {
 
   markDirty(cx) {
     this.dirty = this.liveText !== this.diskText;
-    if (this.dirty) {
+    if (this.dirty && this.autoSaveEnabled()) {
       this.scheduleAutoSave(cx);
     } else {
       this.cancelAutoSave();
@@ -983,9 +1160,29 @@ export default class Files extends View {
     this.cancelAutoSave();
     this.cancelLoadingTimer();
     this.cancelMdPump();
+    this.flushActiveInlineToDoc();
+    if (
+      !checking() &&
+      this.autoSaveEnabled() &&
+      this.file &&
+      this.dirty &&
+      !this.saving &&
+      !this.truncated &&
+      (this.root || isAbsolutePath(this.file)) &&
+      !detectFileKind(this.file).isImage
+    ) {
+      const diskPath = resolveDiskPath(this.file, this.root);
+      const on = this.activeFileOn();
+      Promise.resolve(writeTextFile(diskPath, this.liveText, this.diskText, { on })).catch(() => {});
+    }
     this.cancelCreate();
+    this.cancelRename();
+    this.closeGotoLine();
+    this.closeFind();
     this.code?.release();
     this.code = null;
+    try { this.mdScrollHandle?.release?.(); } catch {}
+    this.mdScrollHandle = null;
     this.releaseInlineEditors();
   }
 
@@ -1049,6 +1246,12 @@ export default class Files extends View {
         cx.notify();
       }
     });
+    state.on("blur", (_event, cx) => {
+      if (this.code !== state) return;
+      if (this.autoSaveEnabled() && this.dirty && !this.saving && !this.truncated) {
+        this.saveFile(cx, { keepEditor: true });
+      }
+    });
     if (!readonly) {
       state.on("change", (_event, cx) => {
         if (this.suppressCodeChange || this.code !== state || !this.file) return;
@@ -1056,6 +1259,9 @@ export default class Files extends View {
         this.liveText = state.value();
         this.shiftAnnotationsAfterEdit(prevText, this.liveText);
         this.markDirty(cx);
+        if (this.findOpen && this.findQuery) {
+          this.recomputeFindMatches(false);
+        }
         if (detectFileKind(this.file).isMarkdown) {
           this.applyMarkdownDoc(this.liveText, cx, null, { preserveRenderLimit: true });
         }
@@ -1126,28 +1332,91 @@ export default class Files extends View {
     this.openExternalRequest(req, cx);
   }
 
+  applyPendingPreviewLineJump(cx) {
+    if (!this.file || !this.pendingPreviewJumpLine) return;
+    const blocks = this.doc?.blocks ?? [];
+    if (!blocks.length) return;
+    const startLine = Number(this.pendingPreviewJumpLine) || 0;
+    if (startLine <= 0) return;
+    const endLine = Math.max(startLine, Number(this.pendingPreviewJumpEndLine) || startLine);
+    this.pendingPreviewJumpLine = null;
+    this.pendingPreviewJumpEndLine = null;
+    this.previewJumpRange = { file: this.file, startLine, endLine };
+    const ranges = computeMarkdownBlockRanges(this.doc);
+    let targetIdx = ranges.findIndex((r) => r.endLine >= startLine && r.startLine <= endLine);
+    if (targetIdx < 0) {
+      targetIdx = ranges.findIndex((r) => r.startLine >= startLine);
+    }
+    if (targetIdx < 0) targetIdx = Math.max(0, blocks.length - 1);
+    const minLimit = Math.min(blocks.length, targetIdx + 24);
+    if ((this.mdRenderLimit ?? 0) < minLimit) {
+      this.mdRenderLimit = minLimit;
+      if (this.mdRenderLimit < blocks.length && cx) {
+        this.pumpMarkdownBlocks(cx);
+      } else if (this.mdRenderLimit >= blocks.length) {
+        this.cancelMdPump();
+      }
+    }
+    const targetFile = this.file;
+    const scrollToBlock = () => {
+      if (this.file !== targetFile || !this.mdScrollHandle) return;
+      try { this.mdScrollHandle.scroll_to_item(targetIdx); } catch {}
+    };
+    scrollToBlock();
+    if (cx && !checking()) {
+      cx.timer.after(24, () => scrollToBlock());
+      cx.timer.after(90, () => scrollToBlock());
+    }
+    cx?.notify?.();
+  }
+
   openExternalRequest(req, cx) {
-    const rawPath = String(req?.path ?? "").trim();
+    let rawPath = String(req?.path ?? "").trim();
     if (!rawPath) return;
+    if (/^(?:file|herdr-file):\/\//i.test(rawPath)) {
+      let rest = rawPath.replace(/^(?:file|herdr-file):\/\//i, "");
+      if (/^localhost\//i.test(rest)) rest = rest.slice("localhost".length);
+      try {
+        rest = rest.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+          try { return decodeURIComponent(seq); } catch { return seq; }
+        });
+      } catch {}
+      if (/^\/[A-Za-z]:[\\/]/.test(rest)) rest = rest.slice(1);
+      rawPath = rest.trim();
+      if (!rawPath) return;
+    }
     const reqOn = req.on ?? null;
     const prevOn = this.activeFileOn() ?? null;
     const sameMachine = (reqOn ?? null) === (this.on ?? null);
     const targetPath = sameMachine ? relativizeToRoot(rawPath, this.root) : rawPath;
     const line = Number(req.line ?? 0) > 0 ? Number(req.line) : null;
     const endLine = Number(req.end_line ?? 0) > 0 ? Number(req.end_line) : line;
+    const isMd = detectFileKind(targetPath).isMarkdown;
     this.lastExternalOpenAt = Date.now();
     this.fileOnOverride = sameMachine ? null : reqOn;
     this.pendingJumpLine = line;
     this.pendingJumpEndLine = endLine;
-    if (line && detectFileKind(targetPath).isMarkdown && this.mdMode() === "preview") {
-      setShared("files.mdMode", "code");
+    if (line && isMd) {
+      this.pendingPreviewJumpLine = line;
+      this.pendingPreviewJumpEndLine = endLine;
+      this.previewJumpRange = { file: targetPath, startLine: line, endLine };
+    } else {
+      this.pendingPreviewJumpLine = null;
+      this.pendingPreviewJumpEndLine = null;
+      this.previewJumpRange = null;
     }
     if (targetPath === this.file && prevOn === (reqOn ?? null) && !this.fileError && !this.loadingFile) {
       this.themeMenuOpen = false;
       if (cx && this.treeOpen() && !isAbsolutePath(targetPath)) this.expandParents(targetPath, cx);
       if (line) {
-        if (!this.code) this.rebuildEditor();
-        else this.applyPendingLineJump();
+        if (isMd && this.mdMode() !== "code") {
+          this.applyPendingPreviewLineJump(cx);
+        }
+        if (this.code) {
+          this.applyPendingLineJump();
+        } else if (!isMd || this.mdMode() !== "preview") {
+          this.rebuildEditor();
+        }
       }
       cx?.notify?.();
       return;
@@ -1374,6 +1643,681 @@ export default class Files extends View {
         }
       }
     });
+  }
+
+  hasPendingRenameRequest() {
+    let req = null;
+    try { req = shared("files.rename_request"); } catch {}
+    if (!req || typeof req !== "object") return false;
+    const seq = Number(req.seq ?? 0);
+    return Boolean(seq && seq > this.lastHandledRenameSeq);
+  }
+
+  consumeRenameRequest(cx) {
+    let req = null;
+    try { req = shared("files.rename_request"); } catch {}
+    if (!req || typeof req !== "object") return;
+    const seq = Number(req.seq ?? 0);
+    if (!seq || seq <= this.lastHandledRenameSeq) return;
+    this.lastHandledRenameSeq = seq;
+    this.openRenameRequest(req, cx);
+  }
+
+  cycleRenameSelection() {
+    if (!this.renaming || !this.renameInput) return;
+    const val = String(this.renameInput.value?.() ?? "");
+    const dot = !this.renaming.isDir ? val.lastIndexOf(".") : -1;
+    const stemEnd = dot > 0 ? dot : val.length;
+    let nextEnd = stemEnd;
+    try {
+      const sel = this.renameInput.selected_range?.();
+      if (sel && sel.start === 0 && sel.end === stemEnd && stemEnd < val.length) {
+        nextEnd = val.length;
+      }
+      this.renameInput.focus();
+      this.renameInput.set_selected_range({ start: 0, end: nextEnd });
+    } catch {}
+  }
+
+  openRenameRequest(req, cx) {
+    const reqCwd = req?.cwd ? String(req.cwd) : null;
+    if (!this.root && reqCwd) this.root = reqCwd;
+    if (!this.root) return;
+    const rawPath = String(req?.path ?? "").trim();
+    if (!rawPath && this.renaming && this.renameInput) {
+      this.cycleRenameSelection();
+      cx?.notify?.();
+      return;
+    }
+    if (!rawPath && this.creating) return;
+    const targetRel = rawPath
+      ? (isAbsolutePath(rawPath) ? relativizeToRoot(rawPath, this.root) : rawPath).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+      : (this.selectedTreePath || (this.file && !isAbsolutePath(this.file) ? this.file : ""));
+    if (!targetRel || isAbsolutePath(targetRel)) return;
+    const explicitName = typeof req?.name === "string" ? req.name.trim() : "";
+    if (explicitName) {
+      this.renameEntry(targetRel, explicitName, cx);
+      return;
+    }
+    const parent = parentDirOf(targetRel);
+    const leaf = targetRel.split("/").pop() ?? targetRel;
+    const entry = (this.entries.get(parent) ?? []).find(e => e.name === leaf);
+    const isDir = Boolean(entry?.dir ?? (this.selectedTreePath === targetRel && this.selectedTreeDir));
+    this.selectedTreePath = targetRel;
+    this.selectedTreeDir = isDir;
+    this.startRename(targetRel, isDir, cx);
+  }
+
+  cancelRename(cx = null, restoreTreeFocus = false) {
+    this.renameInput?.release();
+    this.renameInput = null;
+    this.renaming = null;
+    if (restoreTreeFocus && !checking()) {
+      try { this.treeHandle.focus(); } catch {}
+    }
+    if (cx) cx.notify();
+  }
+
+  startRename(relPath, isDir = false, cx) {
+    const cleanRel = String(relPath ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!this.root || !cleanRel || !cx) return;
+    if (this.file && !this.treeOpen()) this.setTreeOpen(true, cx);
+    this.cancelCreate();
+    this.renameInput?.release();
+    this.renameInput = null;
+    const parentRel = parentDirOf(cleanRel);
+    const oldName = cleanRel.split("/").pop() ?? cleanRel;
+    this.selectedTreePath = cleanRel;
+    this.selectedTreeDir = Boolean(isDir);
+    if (parentRel) this.expandFolderChain(parentRel, cx);
+    const input = InputState.new({
+      value: oldName,
+      placeholder: tr("New name", "输入新名称"),
+    });
+    const dot = !isDir ? oldName.lastIndexOf(".") : -1;
+    const selEnd = dot > 0 ? dot : oldName.length;
+    this.renaming = { path: cleanRel, isDir: Boolean(isDir), parentRel, oldName, busy: false, error: null };
+    this.renameInput = input;
+    input.on("change", (_event, cx) => {
+      if (this.renameInput !== input || !this.renaming) return;
+      if (this.renaming.error) {
+        this.renaming.error = null;
+        cx.notify();
+      }
+    });
+    input.on("submit", (_event, cx) => {
+      if (this.renameInput !== input) return;
+      this.commitRename(cx);
+    });
+    input.focus();
+    try { input.set_selected_range({ start: 0, end: selEnd }); } catch {}
+    if (!checking()) {
+      cx.timer.after(40, () => {
+        if (this.renameInput === input) {
+          input.focus();
+          if (input.value() === oldName) {
+            try { input.set_selected_range({ start: 0, end: selEnd }); } catch {}
+          }
+        }
+      });
+    }
+    cx.notify();
+  }
+
+  commitRename(cx) {
+    if (!this.renaming || this.renaming.busy || !this.renameInput) return;
+    this.renameEntry(this.renaming.path, this.renameInput.value(), cx);
+  }
+
+  renameEntry(oldRelRaw, rawNewName, cx) {
+    if (!this.root) return;
+    const oldRel = String(oldRelRaw ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!oldRel) return;
+    const parentRel = parentDirOf(oldRel);
+    const oldName = oldRel.split("/").pop() ?? oldRel;
+    const cleanNew = normalizeCreateInputName(rawNewName);
+    if (!cleanNew) {
+      if (this.renaming) {
+        this.renaming.error = String(rawNewName ?? "").trim()
+          ? tr("Invalid name", "名称不合法")
+          : tr("Name cannot be empty", "名称不能为空");
+        this.renameInput?.focus?.();
+        cx?.notify?.();
+      }
+      return;
+    }
+    const newRel = parentRel ? `${parentRel}/${cleanNew}` : cleanNew;
+    if (newRel === oldRel) {
+      this.cancelRename(cx);
+      return;
+    }
+    if (newRel.startsWith(`${oldRel}/`)) {
+      const msg = tr("Cannot move a folder into itself", "不能将文件夹移动到自身内部");
+      if (this.renaming) {
+        this.renaming.error = msg;
+        this.renameInput?.focus?.();
+        cx?.notify?.();
+      }
+      return;
+    }
+    const directSeg = cleanNew.includes("/") ? null : cleanNew;
+    if (directSeg && (this.entries.get(parentRel) ?? []).some(e => e.name === directSeg)) {
+      const msg = tr("A file or folder with that name already exists", "同名文件或文件夹已存在");
+      if (this.renaming) {
+        this.renaming.error = msg;
+        this.renameInput?.focus?.();
+        cx?.notify?.();
+      } else {
+        notify({ title: tr("Could not rename", "重命名失败"), body: msg, level: "error" });
+      }
+      return;
+    }
+    const oldDiskPath = formatAbsolutePath(this.root, oldRel);
+    const newDiskPath = formatAbsolutePath(this.root, newRel);
+    const context = this.context;
+    const on = this.on;
+    if (this.renaming) {
+      this.renaming.busy = true;
+      this.renaming.error = null;
+      cx?.notify?.();
+    }
+    if (checking()) return;
+    const wasOpenAffected = Boolean(this.file && (this.file === oldRel || this.file.startsWith(`${oldRel}/`)));
+    const nextOpenFile = wasOpenAffected
+      ? (this.file === oldRel ? newRel : `${newRel}${this.file.slice(oldRel.length)}`)
+      : this.file;
+    cx.spawn(async cx => {
+      try {
+        await renamePathOnDisk(oldDiskPath, newDiskPath, on);
+        if (!this.current(context)) return;
+        this.cancelRename(null, true);
+        // Rebase expanded folders and cache entries.
+        const nextFolders = new Set();
+        for (const f of this.folders) {
+          if (f === oldRel || f.startsWith(`${oldRel}/`)) {
+            nextFolders.add(`${newRel}${f.slice(oldRel.length)}`);
+          } else {
+            nextFolders.add(f);
+          }
+        }
+        this.folders = nextFolders;
+        const prefixOld = `${this.activeFileOn() ?? ""}\0${resolveDiskPath(oldRel, this.root)}`;
+        for (const ck of [...this.fileCache.keys()]) {
+          if (ck === prefixOld || ck.startsWith(`${prefixOld}/`)) {
+            this.fileCache.delete(ck);
+          }
+        }
+        if (this.selectedTreePath === oldRel || this.selectedTreePath?.startsWith(`${oldRel}/`)) {
+          this.selectedTreePath = `${newRel}${this.selectedTreePath.slice(oldRel.length)}`;
+        }
+        if (wasOpenAffected) {
+          const prevKind = detectFileKind(this.file);
+          const nextKind = detectFileKind(nextOpenFile);
+          this.file = nextOpenFile;
+          this.selectedFile = nextOpenFile;
+          if (prevKind.language !== nextKind.language || prevKind.isMarkdown !== nextKind.isMarkdown) {
+            this.editorSig = null;
+            if (nextKind.isMarkdown) this.doc = parseMarkdownBlocks(this.liveText);
+            this.rebuildEditor();
+          }
+        }
+        this.expandParents(newRel, cx);
+        await this.loadFolder(parentRel, context).catch(() => {});
+        const newParent = parentDirOf(newRel);
+        if (newParent !== parentRel) {
+          await this.loadFolder(newParent, context).catch(() => {});
+        }
+        if (!this.current(context)) return;
+        this.refresh(cx);
+        cx.notify();
+      } catch (e) {
+        if (!this.current(context)) return;
+        const msg = formatCreateError(e);
+        if (this.renaming) {
+          this.renaming.busy = false;
+          this.renaming.error = msg;
+          this.renameInput?.focus?.();
+          cx.notify();
+        } else {
+          notify({ title: tr("Could not rename", "重命名失败"), body: msg, level: "error" });
+        }
+      }
+    });
+  }
+
+  hasPendingDeleteRequest() {
+    let req = null;
+    try { req = shared("files.delete_request"); } catch {}
+    if (!req || typeof req !== "object") return false;
+    const seq = Number(req.seq ?? 0);
+    return Boolean(seq && seq > this.lastHandledDeleteSeq && typeof req.path === "string" && req.path.trim());
+  }
+
+  consumeDeleteRequest(cx) {
+    let req = null;
+    try { req = shared("files.delete_request"); } catch {}
+    if (!req || typeof req !== "object") return;
+    const seq = Number(req.seq ?? 0);
+    if (!seq || seq <= this.lastHandledDeleteSeq) return;
+    if (typeof req.path !== "string" || !req.path.trim()) return;
+    this.lastHandledDeleteSeq = seq;
+    this.openDeleteRequest(req, cx);
+  }
+
+  openDeleteRequest(req, cx) {
+    const reqCwd = req?.cwd ? String(req.cwd) : null;
+    if (!this.root && reqCwd) this.root = reqCwd;
+    if (!this.root) return;
+    const rawPath = String(req?.path ?? "").trim();
+    if (!rawPath) return;
+    const rel = (isAbsolutePath(rawPath) ? relativizeToRoot(rawPath, this.root) : rawPath)
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    if (!rel || isAbsolutePath(rel)) return;
+    this.deleteEntry(rel, cx);
+  }
+
+  confirmDeletePath(relPath, isDir = false) {
+    const cleanRel = String(relPath ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!this.root || !cleanRel) return;
+    const baseName = cleanRel.split("/").pop() ?? cleanRel;
+    const hasUnsaved = Boolean(
+      this.dirty &&
+      this.file &&
+      (this.file === cleanRel || this.file.startsWith(`${cleanRel}/`)),
+    );
+    const title = isDir
+      ? tr(`Delete folder "${baseName}"?`, `删除文件夹「${baseName}」？`)
+      : tr(`Delete file "${baseName}"?`, `删除文件「${baseName}」？`);
+    const detail = isDir
+      ? tr(
+          `This will permanently delete the folder and all of its contents. This cannot be undone:\n${cleanRel}${hasUnsaved ? "\n\nWarning: Contains unsaved changes." : ""}`,
+          `将永久删除该文件夹及其中的所有内容，此操作无法撤销：\n${cleanRel}${hasUnsaved ? "\n\n注意：包含尚未保存的修改。" : ""}`,
+        )
+      : tr(
+          `This will permanently delete the file. This cannot be undone:\n${cleanRel}${hasUnsaved ? "\n\nWarning: This file has unsaved changes." : ""}`,
+          `将永久删除该文件，此操作无法撤销：\n${cleanRel}${hasUnsaved ? "\n\n注意：该文件有尚未保存的修改。" : ""}`,
+        );
+    openOverlay({
+      mod: "confirm",
+      kind: "dialog",
+      width: 440,
+      props: {
+        title,
+        detail,
+        confirmLabel: tr("Delete", "确认删除"),
+        confirmDanger: true,
+        command: {
+          name: "files.delete",
+          args: {
+            path: cleanRel,
+            dir: Boolean(isDir),
+            confirmed: true,
+            ...(this.on ? { on: this.on } : {}),
+            ...(this.root ? { cwd: this.root } : {}),
+          },
+        },
+      },
+    });
+  }
+
+  deleteEntry(relPathRaw, cx) {
+    if (!this.root) return;
+    const cleanRel = String(relPathRaw ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!cleanRel || cleanRel === "." || cleanRel === ".." || isAbsolutePath(cleanRel)) return;
+    const diskPath = formatAbsolutePath(this.root, cleanRel);
+    if (!diskPath || normalizePathSlashes(diskPath) === normalizePathSlashes(this.root)) return;
+    const context = this.context;
+    const on = this.on;
+    if (checking()) return;
+    cx.spawn(async cx => {
+      try {
+        await deletePathOnDisk(diskPath, on);
+        if (!this.current(context)) return;
+        for (const f of [...this.folders]) {
+          if (f === cleanRel || f.startsWith(`${cleanRel}/`)) {
+            this.folders.delete(f);
+            this.entries.delete(f);
+          }
+        }
+        const prefixDisk = `${this.activeFileOn() ?? ""}\0${resolveDiskPath(cleanRel, this.root)}`;
+        for (const ck of [...this.fileCache.keys()]) {
+          if (ck === prefixDisk || ck.startsWith(`${prefixDisk}/`)) {
+            this.fileCache.delete(ck);
+          }
+        }
+        if (this.file && (this.file === cleanRel || this.file.startsWith(`${cleanRel}/`))) {
+          this.show(null);
+        }
+        const parentRel = parentDirOf(cleanRel);
+        if (this.selectedTreePath === cleanRel || this.selectedTreePath?.startsWith(`${cleanRel}/`)) {
+          this.selectedTreePath = parentRel || null;
+          this.selectedTreeDir = Boolean(parentRel);
+        }
+        if (this.renaming && (this.renaming.path === cleanRel || this.renaming.path.startsWith(`${cleanRel}/`))) {
+          this.cancelRename();
+        }
+        await this.loadFolder(parentRel, context).catch(() => {});
+        if (!this.current(context)) return;
+        this.refresh(cx);
+        cx.notify();
+      } catch (e) {
+        notify({ title: tr("Could not delete item", "删除失败"), body: String(e?.message ?? e), level: "error" });
+      }
+    });
+  }
+
+  visibleTreeEntries(prefix = "", out = []) {
+    if (out.length >= TOTAL) return out;
+    for (const entry of this.entries.get(prefix) ?? []) {
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      out.push({ path, dir: Boolean(entry.dir), parent: prefix, name: entry.name });
+      if (entry.dir && this.folders.has(path)) {
+        this.visibleTreeEntries(path, out);
+      }
+    }
+    return out;
+  }
+
+  stepTreeSelection(delta, cx) {
+    const items = this.visibleTreeEntries();
+    if (!items.length) return;
+    const curPath = this.selectedTreePath || (!this.selectedTreeDir ? this.file : null);
+    let idx = curPath ? items.findIndex(it => it.path === curPath) : -1;
+    if (idx < 0) idx = delta > 0 ? 0 : items.length - 1;
+    else idx = Math.max(0, Math.min(items.length - 1, idx + delta));
+    const next = items[idx];
+    if (!next) return;
+    this.selectedTreePath = next.path;
+    this.selectedTreeDir = next.dir;
+    cx.notify();
+  }
+
+  treeLeft(cx) {
+    const cur = this.selectedTreePath;
+    if (!cur) return;
+    if (this.selectedTreeDir && this.folders.has(cur)) {
+      this.toggle(cur, cx);
+      return;
+    }
+    const parent = parentDirOf(cur);
+    if (parent) {
+      this.selectedTreePath = parent;
+      this.selectedTreeDir = true;
+      cx.notify();
+    }
+  }
+
+  treeRight(cx) {
+    const cur = this.selectedTreePath;
+    if (!cur) {
+      this.stepTreeSelection(1, cx);
+      return;
+    }
+    if (this.selectedTreeDir) {
+      if (!this.folders.has(cur)) {
+        this.toggle(cur, cx);
+        return;
+      }
+      const children = this.entries.get(cur) ?? [];
+      if (children.length > 0) {
+        const first = children[0];
+        this.selectedTreePath = `${cur}/${first.name}`;
+        this.selectedTreeDir = Boolean(first.dir);
+        cx.notify();
+      }
+      return;
+    }
+    this.fileOnOverride = null;
+    this.show(cur, cx);
+  }
+
+  treeActivate(cx) {
+    const cur = this.selectedTreePath;
+    if (!cur) return;
+    if (this.selectedTreeDir) {
+      this.toggle(cur, cx);
+    } else {
+      this.fileOnOverride = null;
+      this.show(cur, cx);
+      if (this.code) {
+        try { this.code.focus(); } catch {}
+      }
+    }
+  }
+
+  renameSelected(cx) {
+    if (this.renaming && this.renameInput) {
+      this.cycleRenameSelection();
+      cx?.notify?.();
+      return;
+    }
+    if (this.creating) return;
+    const target = this.selectedTreePath || (this.file && !isAbsolutePath(this.file) ? this.file : "");
+    if (!target) return;
+    const isDir = this.selectedTreePath === target ? Boolean(this.selectedTreeDir) : false;
+    this.startRename(target, isDir, cx);
+  }
+
+  deleteSelected() {
+    if (!this.selectedTreePath) return;
+    this.confirmDeletePath(this.selectedTreePath, this.selectedTreeDir);
+  }
+
+  openFind(replaceMode = false, cx) {
+    if (!this.file || this.fileError || this.loadingFile || detectFileKind(this.file).isImage) return;
+    this.closeGotoLine();
+    if (detectFileKind(this.file).isMarkdown && this.mdMode() === "preview") {
+      this.setMdMode("code", cx);
+    }
+    let initialQuery = this.findQuery;
+    if (this.code) {
+      try {
+        const sel = this.code.selected_range();
+        if (sel && sel.end > sel.start && sel.end - sel.start <= 200) {
+          const picked = this.liveText.slice(sel.start, sel.end);
+          if (picked && !picked.includes("\n")) initialQuery = picked;
+        }
+      } catch {}
+    }
+    this.findOpen = true;
+    this.replaceOpen = Boolean(replaceMode && !this.truncated);
+    this.findQuery = initialQuery;
+    if (!this.findInput) {
+      const input = InputState.new({
+        value: initialQuery,
+        placeholder: tr("Find", "查找"),
+      });
+      this.findInput = input;
+      input.on("change", (_e, cx) => {
+        if (this.findInput !== input) return;
+        this.findQuery = input.value();
+        this.recomputeFindMatches(true);
+        cx.notify();
+      });
+      input.on("submit", (e, cx) => {
+        if (this.findInput !== input) return;
+        this.stepFindMatch(e?.shift ? -1 : 1, cx);
+      });
+    } else if (initialQuery && this.findInput.value() !== initialQuery) {
+      this.findInput.set_value(initialQuery);
+    }
+    if (this.replaceOpen && !this.replaceInput) {
+      const rep = InputState.new({
+        value: "",
+        placeholder: tr("Replace", "替换为"),
+      });
+      this.replaceInput = rep;
+      rep.on("submit", (_e, cx) => {
+        if (this.replaceInput !== rep) return;
+        this.replaceCurrentMatch(cx);
+      });
+    }
+    if (initialQuery) {
+      try { this.findInput.set_selected_range({ start: 0, end: initialQuery.length }); } catch {}
+    }
+    this.recomputeFindMatches(true);
+    this.findInput.focus();
+    cx.notify();
+  }
+
+  closeFind(cx = null) {
+    const wasOpen = this.findOpen;
+    this.findOpen = false;
+    this.replaceOpen = false;
+    this.findMatches = [];
+    this.findMatchIndex = -1;
+    this.findInput?.release();
+    this.findInput = null;
+    this.replaceInput?.release();
+    this.replaceInput = null;
+    if (wasOpen && cx) {
+      try { this.code?.focus(); } catch {}
+      cx.notify();
+    }
+  }
+
+  recomputeFindMatches(selectNearest = false) {
+    this.findMatches = findAllMatches(this.liveText, this.findQuery, this.findCaseSensitive);
+    if (!this.findMatches.length) {
+      this.findMatchIndex = -1;
+      return;
+    }
+    if (selectNearest && this.code) {
+      let cursor = 0;
+      try { cursor = this.code.selected_range()?.start ?? 0; } catch {}
+      const idx = this.findMatches.findIndex(m => m.start >= cursor);
+      this.findMatchIndex = idx >= 0 ? idx : 0;
+      const m = this.findMatches[this.findMatchIndex];
+      try { this.code.set_selected_range({ start: m.start, end: m.end }); } catch {}
+    } else if (this.findMatchIndex < 0 || this.findMatchIndex >= this.findMatches.length) {
+      this.findMatchIndex = 0;
+    }
+  }
+
+  stepFindMatch(delta, cx) {
+    if (!this.findMatches.length) {
+      this.recomputeFindMatches(true);
+      cx.notify();
+      return;
+    }
+    const len = this.findMatches.length;
+    const cur = this.findMatchIndex < 0 ? 0 : this.findMatchIndex;
+    this.findMatchIndex = (cur + delta + len) % len;
+    const m = this.findMatches[this.findMatchIndex];
+    if (m && this.code) {
+      try { this.code.set_selected_range({ start: m.start, end: m.end }); } catch {}
+    }
+    cx.notify();
+  }
+
+  replaceCurrentMatch(cx) {
+    if (!this.code || this.truncated || !this.findMatches.length) return;
+    if (this.findMatchIndex < 0 || this.findMatchIndex >= this.findMatches.length) {
+      this.findMatchIndex = 0;
+    }
+    const m = this.findMatches[this.findMatchIndex];
+    if (!m) return;
+    const replacement = String(this.replaceInput?.value?.() ?? "");
+    try {
+      this.code.set_selected_range({ start: m.start, end: m.end });
+      this.code.replace(replacement);
+    } catch {}
+    this.recomputeFindMatches(true);
+    cx.notify();
+  }
+
+  replaceAllMatches(cx) {
+    if (!this.code || this.truncated || !this.findQuery) return;
+    const matches = findAllMatches(this.liveText, this.findQuery, this.findCaseSensitive);
+    if (!matches.length) return;
+    const replacement = String(this.replaceInput?.value?.() ?? "");
+    let out = "";
+    let last = 0;
+    for (const m of matches) {
+      out += this.liveText.slice(last, m.start) + replacement;
+      last = m.end;
+    }
+    out += this.liveText.slice(last);
+    try {
+      this.code.set_selected_range({ start: 0, end: this.liveText.length });
+      this.code.replace(out);
+    } catch {}
+    this.recomputeFindMatches(false);
+    cx.notify();
+  }
+
+  openGotoLine(cx) {
+    if (!this.file || this.fileError || this.loadingFile || detectFileKind(this.file).isImage) return;
+    this.closeFind();
+    if (detectFileKind(this.file).isMarkdown && this.mdMode() === "preview") {
+      this.setMdMode("code", cx);
+    }
+    this.gotoOpen = true;
+    const totalLines = Math.max(1, this.liveText ? this.liveText.split("\n").length : 1);
+    if (!this.gotoInput) {
+      const input = InputState.new({
+        value: "",
+        placeholder: tr(`Line (1–${totalLines}) or line:col`, `输入行号 (1–${totalLines}) 或 行:列`),
+      });
+      this.gotoInput = input;
+      input.on("submit", (_e, cx) => {
+        if (this.gotoInput !== input) return;
+        this.commitGotoLine(cx);
+      });
+    } else {
+      this.gotoInput.set_value("");
+    }
+    this.gotoInput.focus();
+    cx.notify();
+  }
+
+  closeGotoLine(cx = null) {
+    const wasOpen = this.gotoOpen;
+    this.gotoOpen = false;
+    this.gotoInput?.release();
+    this.gotoInput = null;
+    if (wasOpen && cx) {
+      try { this.code?.focus(); } catch {}
+      cx.notify();
+    }
+  }
+
+  commitGotoLine(cx) {
+    if (!this.gotoInput) return;
+    const raw = String(this.gotoInput.value() ?? "").trim();
+    if (!raw) {
+      this.closeGotoLine(cx);
+      return;
+    }
+    const [lStr, cStr] = raw.split(":");
+    const line = Math.max(1, Number(lStr) || 1);
+    const col = Math.max(1, Number(cStr) || 1);
+    const offset = lineColToOffset(this.liveText, line, col);
+    this.closeGotoLine();
+    if (this.code) {
+      try {
+        this.code.set_selected_range({ start: offset, end: offset });
+        this.code.focus();
+      } catch {}
+    }
+    cx.notify();
+  }
+
+  cursorLocationInfo() {
+    if (!this.code) return null;
+    try {
+      const sel = this.code.selected_range();
+      if (!sel) return null;
+      const start = Math.max(0, Number(sel.start) || 0);
+      const end = Math.max(start, Number(sel.end) || start);
+      const pos = offsetToLineCol(this.liveText, end);
+      const selChars = end > start ? end - start : 0;
+      const selLines = selChars > 0 ? this.liveText.slice(start, end).split("\n").length : 0;
+      return { line: pos.line, col: pos.col, selChars, selLines };
+    } catch {
+      return null;
+    }
   }
 
   setBlockCursor(state, text, placement = "end") {
@@ -1646,7 +2590,7 @@ export default class Files extends View {
     this.syncCodeFromLiveText();
     this.markDirty(cx);
     this.doc = parseMarkdownBlocks(this.liveText);
-    if (this.on) this.prefetchRemoteImages(cx);
+    if (this.activeFileOn()) this.prefetchRemoteImages(cx);
     if (notifyView) cx.notify();
   }
 
@@ -1759,18 +2703,25 @@ export default class Files extends View {
   }
 
   prefetchRemoteImages(cx) {
-    if (!this.on || !this.file || !this.root) return;
+    const on = this.activeFileOn();
+    if (!on || !this.file || (!this.root && !isAbsolutePath(this.file))) return;
     const kind = detectFileKind(this.file);
     if (!kind.isMarkdown) return;
     const urls = extractMarkdownImageUrls(this.liveText);
-    const context = this.context, path = this.file, root = this.root, on = this.on;
+    const context = this.context, path = this.file, root = this.root;
     for (const rawUrl of urls) {
       const rel = resolveRelativeAssetPath(path, rawUrl);
       if (!rel || this.remoteImages.has(rel) || this.remoteAttempted.has(rel)) continue;
       this.remoteAttempted.add(rel);
+      const rawTrim = String(rawUrl ?? "").trim().replace(/^<|>$/g, "");
+      const imgDiskPath = rawTrim.startsWith("/")
+        ? `/${rel}`
+        : isAbsolutePath(path)
+          ? (/^[A-Za-z]:\//.test(rel) ? rel : `/${rel}`)
+          : resolveDiskPath(rel, root);
       cx.spawn(async cx => {
         try {
-          const dataUrl = await readImageDataUrl(`${root}/${rel}`, { on });
+          const dataUrl = await readImageDataUrl(imgDiskPath, { on });
           if (dataUrl && this.file === path && this.current(context)) {
             this.remoteImages.set(rel, dataUrl);
             this.remoteImageRev++;
@@ -1797,6 +2748,9 @@ export default class Files extends View {
       this.editorSig = null;
     }
     this.file = path;
+    if (this.previewJumpRange && this.previewJumpRange.file !== path) {
+      this.previewJumpRange = null;
+    }
     this.fileError = null;
     this.diskText = "";
     this.liveText = "";
@@ -1821,7 +2775,10 @@ export default class Files extends View {
     this.fileError = null;
     if (kind.isMarkdown) {
       this.applyMarkdownDoc(bounded, cx);
-      if (this.on) this.prefetchRemoteImages(cx);
+      if (this.pendingPreviewJumpLine && this.mdMode() !== "code") {
+        this.applyPendingPreviewLineJump(cx);
+      }
+      if (this.activeFileOn()) this.prefetchRemoteImages(cx);
     } else {
       this.cancelMdPump();
       this.doc = parseMarkdownBlocks("");
@@ -1835,11 +2792,15 @@ export default class Files extends View {
       kind.isMarkdown ? this.remoteImages : null
     );
     if (rebuild) this.rebuildEditor();
+    if (this.findOpen && this.findQuery) this.recomputeFindMatches(false);
   }
 
   applyCachedEntry(path, kind, entry, cx) {
     this.releaseInlineEditors();
     this.file = path;
+    if (this.previewJumpRange && this.previewJumpRange.file !== path) {
+      this.previewJumpRange = null;
+    }
     this.fileError = null;
     this.loadingFile = false;
     this.dirty = false;
@@ -1866,12 +2827,16 @@ export default class Files extends View {
       if (this.remoteImages.size > 0) this.remoteImageRev++;
       if (kind.isMarkdown) {
         this.applyMarkdownDoc(entry.diskText, cx, entry.doc);
-        if (this.on) this.prefetchRemoteImages(cx);
+        if (this.pendingPreviewJumpLine && this.mdMode() !== "code") {
+          this.applyPendingPreviewLineJump(cx);
+        }
+        if (this.activeFileOn()) this.prefetchRemoteImages(cx);
       } else {
         this.doc = parseMarkdownBlocks("");
         this.mdRenderLimit = 0;
       }
       this.rebuildEditor();
+      if (this.findOpen && this.findQuery) this.recomputeFindMatches(false);
     }
     cx.notify();
   }
@@ -2050,6 +3015,7 @@ export default class Files extends View {
       this.selectedTreeDir = false;
     }
     this.themeMenuOpen = false;
+    this.closeGotoLine();
     const wasShowingFile = Boolean(this.file);
     if (!wasShowingFile && this.treeOpen() && !checking()) this.ensurePanelRoom();
 
@@ -3004,12 +3970,11 @@ export default class Files extends View {
     });
   }
 
-  renderCreateRow(depth, t) {
-    const c = this.creating;
-    if (!c || !this.createInput) return null;
+  renderInlineTreeInputRow({ idPrefix, depth, iconPath, inputState, error, busy, confirmTitle, onConfirm, onCancel }, t) {
+    if (!inputState) return null;
     const accent = t.accent ?? "#3b82f6";
     return v_flex()
-      .id("files-create-row")
+      .id(`${idPrefix}-row`)
       .w_full()
       .flex_none()
       .pl(6 + depth * 15)
@@ -3017,15 +3982,27 @@ export default class Files extends View {
       .py(2)
       .gap(3)
       .on_mouse_down("left", stopMouse)
+      .on_click((_e, cx) => cx.stop_propagation())
       .on_mouse_down_out((_e, cx) => {
-        if (!c.busy && !String(this.createInput?.value?.() ?? "").trim()) {
-          this.cancelCreate(cx);
+        if (busy) return;
+        const val = String(inputState?.value?.() ?? "").trim();
+        if (idPrefix === "files-rename") {
+          if (val && this.renaming && val !== this.renaming.oldName) {
+            onConfirm(cx);
+          } else {
+            onCancel(cx);
+          }
+        } else if (!val) {
+          onCancel(cx);
         }
       })
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           cx.stop_propagation();
-          this.cancelCreate(cx);
+          onCancel(cx);
+        } else if (e.keystroke === "f2" && idPrefix === "files-rename") {
+          cx.stop_propagation();
+          this.cycleRenameSelection();
         }
       })
       .child(
@@ -3035,12 +4012,12 @@ export default class Files extends View {
           .gap(5)
           .items_center()
           .child(div().w(12).flex_none())
-          .child(svg(`mods/files/${c.kind === "folder" ? "folder" : "file"}.svg`).size(13).flex_none().text_color(accent))
+          .child(svg(iconPath).size(13).flex_none().text_color(accent))
           .child(
             div()
-              .id("files-create-input")
+              .id(`${idPrefix}-input`)
               .flex_1()
-              .min_w(60)
+              .min_w(0)
               .h(22)
               .px(6)
               .flex()
@@ -3048,9 +4025,9 @@ export default class Files extends View {
               .rounded(4)
               .bg(t.background)
               .border_1()
-              .border_color(c.error ? (t.ansi1 ?? "#ef4444") : accent)
+              .border_color(error ? (t.ansi1 ?? "#ef4444") : accent)
               .child(
-                Input.new(this.createInput)
+                Input.new(inputState)
                   .w_full()
                   .h(18)
                   .text_size(12)
@@ -3059,7 +4036,7 @@ export default class Files extends View {
           )
           .child(
             div()
-              .id("files-create-confirm")
+              .id(`${idPrefix}-confirm`)
               .w(18)
               .h(18)
               .flex_none()
@@ -3071,13 +4048,13 @@ export default class Files extends View {
               .text_size(11)
               .text_color(t.muted)
               .hover(s => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(tr("Create (Enter)", "确认创建 (Enter)"))
-              .on_click((_e, cx) => this.commitCreate(cx))
+              .tooltip(confirmTitle)
+              .on_click((_e, cx) => { cx.stop_propagation(); onConfirm(cx); })
               .child("✓"),
           )
           .child(
             div()
-              .id("files-create-cancel")
+              .id(`${idPrefix}-cancel`)
               .w(18)
               .h(18)
               .flex_none()
@@ -3090,21 +4067,59 @@ export default class Files extends View {
               .text_color(t.dim)
               .hover(s => s.bg(t.hover).text_color(t.foreground))
               .tooltip(tr("Cancel (Esc)", "取消 (Esc)"))
-              .on_click((_e, cx) => this.cancelCreate(cx))
+              .on_click((_e, cx) => { cx.stop_propagation(); onCancel(cx); })
               .child("×"),
           ),
       )
-      .when(Boolean(c.error), el =>
+      .when(Boolean(error), el =>
         el.child(
           div()
-            .id("files-create-error")
+            .id(`${idPrefix}-error`)
             .pl(17)
             .text_size(10.5)
             .text_color(t.ansi1 ?? "#ef4444")
             .whitespace_normal()
-            .child(c.error),
+            .child(error),
         ),
       );
+  }
+
+  renderCreateRow(depth, t) {
+    const c = this.creating;
+    if (!c || !this.createInput) return null;
+    return this.renderInlineTreeInputRow(
+      {
+        idPrefix: "files-create",
+        depth,
+        iconPath: `mods/files/${c.kind === "folder" ? "folder" : "file"}.svg`,
+        inputState: this.createInput,
+        error: c.error,
+        busy: c.busy,
+        confirmTitle: tr("Create (Enter)", "确认创建 (Enter)"),
+        onConfirm: (cx) => this.commitCreate(cx),
+        onCancel: (cx) => this.cancelCreate(cx),
+      },
+      t,
+    );
+  }
+
+  renderRenameRow(depth, t) {
+    const r = this.renaming;
+    if (!r || !this.renameInput) return null;
+    return this.renderInlineTreeInputRow(
+      {
+        idPrefix: "files-rename",
+        depth,
+        iconPath: `mods/files/${r.isDir ? "folder" : "file"}.svg`,
+        inputState: this.renameInput,
+        error: r.error,
+        busy: r.busy,
+        confirmTitle: tr("Rename (Enter)", "确认重命名 (Enter)"),
+        onConfirm: (cx) => this.commitRename(cx),
+        onCancel: (cx) => this.cancelRename(cx, true),
+      },
+      t,
+    );
   }
 
   rows(prefix, depth, out, t, commentCountByPath = null) {
@@ -3118,9 +4133,15 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const open = this.folders.has(path);
+      if (this.renaming && this.renaming.path === path) {
+        const renameRow = this.renderRenameRow(depth, t);
+        if (renameRow) out.push(renameRow);
+        if (entry.dir && open) this.rows(path, depth + 1, out, t, commentCountByPath);
+        continue;
+      }
       const selected = entry.dir
         ? (this.selectedTreeDir && this.selectedTreePath === path)
-        : ((this.selectedFile ?? this.file) === path);
+        : (this.selectedTreePath === path || (this.selectedTreePath == null && (this.selectedFile ?? this.file) === path));
       const hovered = this.hoveredTreePath === path;
       const mark = this.marks[`${this.root}/${path}`];
       const cCount = !entry.dir && commentCountByPath ? (commentCountByPath.get(this.repoPathFor(path)) ?? 0) : 0;
@@ -3141,6 +4162,8 @@ export default class Files extends View {
           this.openPathMenu(path, entry.dir, this.on, { inFilesTree: true });
         })
         .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.treeHandle.focus();
           if (entry.dir) {
             this.selectedTreePath = path;
             this.selectedTreeDir = true;
@@ -3149,6 +4172,9 @@ export default class Files extends View {
             this.selectedTreePath = path;
             this.selectedTreeDir = false;
             this.fileOnOverride = null;
+            this.pendingPreviewJumpLine = null;
+            this.pendingPreviewJumpEndLine = null;
+            this.previewJumpRange = null;
             this.show(path, cx);
           }
         })
@@ -3204,11 +4230,11 @@ export default class Files extends View {
       .child(label);
   }
 
-  iconButton(id, iconPath, active, title, t, onClick) {
+  iconButton(id, iconPath, active, title, t, onClick, compact = false) {
     return div()
       .id(id)
-      .w(24)
-      .h(24)
+      .w(compact ? 20 : 24)
+      .h(compact ? 20 : 24)
       .flex()
       .items_center()
       .justify_center()
@@ -3220,7 +4246,7 @@ export default class Files extends View {
       .tooltip(title)
       .on_mouse_down("left", stopMouse)
       .on_click(onClick)
-      .child(svg(iconPath).size(14));
+      .child(svg(iconPath).size(compact ? 13 : 14));
   }
 
   renderThemePicker(t, kind, mdMode) {
@@ -3392,8 +4418,41 @@ export default class Files extends View {
             .child(this.pillButton("files-md-code", tr("Code", "源码"), mdMode === "code", t, (_e, cx) => this.setMdMode("code", cx)))
             .child(this.pillButton("files-md-split", tr("Split", "分栏"), mdMode === "split", t, (_e, cx) => this.setMdMode("split", cx)))
           )
+          .when(!kind.isImage && !this.truncated, el =>
+            el.child(
+              div()
+                .id("files-autosave-toggle")
+                .px(6)
+                .py(2)
+                .rounded(5)
+                .cursor_pointer()
+                .text_size(10.5)
+                .font_medium()
+                .bg(this.autoSaveEnabled() ? (withAlpha(accent, "1c") ?? t.selected ?? t.raised) : "#00000000")
+                .border_1()
+                .border_color(this.autoSaveEnabled() ? (withAlpha(accent, "66") ?? t.border) : t.border)
+                .text_color(this.autoSaveEnabled() ? (t.accent ?? t.foreground) : t.dim)
+                .hover(s => s.bg(t.hover).text_color(t.foreground))
+                .tooltip(this.autoSaveEnabled()
+                  ? tr("Auto Save is ON (saves on edit pause & blur). Click to turn off.", "默认自动保存已开启（编辑停顿或失焦时自动保存），点击关闭")
+                  : tr("Auto Save is OFF. Click to turn on.", "自动保存已关闭，点击开启"))
+                .on_mouse_down("left", stopMouse)
+                .on_click((_e, cx) => this.toggleAutoSave(cx))
+                .child(this.autoSaveEnabled() ? tr("Auto Save", "自动保存") : tr("Manual", "手动保存")),
+            ),
+          )
           .when(!kind.isImage && this.dirty && !this.truncated, el =>
             el.child(this.pillButton("files-save", this.saving ? tr("Saving…", "保存中…") : tr("Save", "保存"), true, t, (_e, cx) => this.saveFile(cx)))
+          )
+          .when(!kind.isImage && !this.loadingFile && !this.fileError, el =>
+            el.child(this.iconButton(
+              "files-find-btn",
+              "mods/files/search.svg",
+              this.findOpen,
+              tr(`Find in file (${modKeyLabel()}F)`, `文件内查找 (${modKeyLabel()}F)`),
+              t,
+              (_e, cx) => (this.findOpen ? this.closeFind(cx) : this.openFind(false, cx)),
+            )),
           )
           .when(!kind.isImage, el => el.child(
             h_flex()
@@ -4520,12 +5579,26 @@ export default class Files extends View {
       const showBtn = isHovered || composerHere || blockComments.length > 0;
       const lineLabel = range.endLine > range.startLine ? `L${range.startLine}–L${range.endLine}` : `L${range.startLine}`;
 
+      const isJumpHit = Boolean(
+        this.previewJumpRange &&
+        this.previewJumpRange.file === this.file &&
+        range.endLine >= this.previewJumpRange.startLine &&
+        range.startLine <= this.previewJumpRange.endLine,
+      );
+
       items.push(
         v_flex()
           .id(`files-md-wrap-${idx}`)
           .w_full()
           .min_w(0)
           .relative()
+          .when(isJumpHit, (wrap) =>
+            wrap
+              .rounded(6)
+              .border_l(2)
+              .border_color(accent)
+              .bg(withAlpha(accent, "12") ?? blockHover),
+          )
           .on_hover((hovered, cx) => {
             if (hovered && this.hoveredMdBlock !== idx) { this.hoveredMdBlock = idx; cx.notify(); }
             else if (!hovered && this.hoveredMdBlock === idx) { this.hoveredMdBlock = null; cx.notify(); }
@@ -4733,6 +5806,7 @@ export default class Files extends View {
       .min_h(0)
       .w_full()
       .overflow_y_scrollbar()
+      .when(Boolean(this.mdScrollHandle), (el) => el.track_scroll(this.mdScrollHandle))
       .bg(mdTheme.background)
       .text_color(mdTheme.textView.foreground)
       .px(14)
@@ -4966,6 +6040,329 @@ export default class Files extends View {
     return this.renderCodePane(t, codeTheme);
   }
 
+  renderFindBar(t) {
+    if (!this.findOpen || !this.findInput) return null;
+    const accent = t.accent ?? "#3b82f6";
+    const total = this.findMatches.length;
+    const countLabel = !this.findQuery
+      ? ""
+      : total === 0
+        ? tr("No results", "无结果")
+        : `${Math.max(1, this.findMatchIndex + 1)} / ${total}`;
+    const btn = (id, label, active, title, onClick) =>
+      div()
+        .id(id)
+        .h(22)
+        .px(6)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(4)
+        .cursor_pointer()
+        .text_size(11)
+        .bg(active ? (t.selected ?? t.raised) : "#00000000")
+        .border_1()
+        .border_color(active ? accent : "#00000000")
+        .text_color(active ? t.foreground : t.muted)
+        .hover(s => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(title)
+        .on_mouse_down("left", stopMouse)
+        .on_click(onClick)
+        .child(label);
+
+    return v_flex()
+      .id("files-find-bar")
+      .flex_none()
+      .px(10)
+      .py(6)
+      .gap(5)
+      .bg(t.surface ?? t.raised)
+      .border_b(1)
+      .border_color(t.border)
+      .on_mouse_down("left", stopMouse)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          cx.stop_propagation();
+          this.closeFind(cx);
+        }
+      })
+      .child(
+        h_flex()
+          .gap(5)
+          .items_center()
+          .when(!this.truncated, el => el.child(
+            btn(
+              "files-find-toggle-replace",
+              this.replaceOpen ? "▾" : "▸",
+              this.replaceOpen,
+              tr("Toggle Replace", "展开/收起替换"),
+              (_e, cx) => {
+                if (!this.replaceOpen) this.openFind(true, cx);
+                else { this.replaceOpen = false; cx.notify(); }
+              },
+            ),
+          ))
+          .child(
+            div()
+              .id("files-find-input")
+              .flex_1()
+              .min_w(120)
+              .h(24)
+              .px(7)
+              .flex()
+              .items_center()
+              .rounded(5)
+              .bg(t.background)
+              .border_1()
+              .border_color(this.findQuery && total === 0 ? (t.ansi1 ?? "#ef4444") : accent)
+              .child(Input.new(this.findInput).w_full().h(18).text_size(12).text_color(t.foreground)),
+          )
+          .when(Boolean(countLabel), el =>
+            el.child(div().flex_none().px(4).text_size(11).text_color(total === 0 ? (t.ansi1 ?? t.dim) : t.dim).child(countLabel)),
+          )
+          .child(btn("files-find-case", "Aa", this.findCaseSensitive, tr("Match Case", "区分大小写"), (_e, cx) => {
+            this.findCaseSensitive = !this.findCaseSensitive;
+            this.recomputeFindMatches(true);
+            cx.notify();
+          }))
+          .child(btn("files-find-prev", "↑", false, tr("Previous Match (Shift+Enter)", "上一个匹配 (Shift+Enter)"), (_e, cx) => this.stepFindMatch(-1, cx)))
+          .child(btn("files-find-next", "↓", false, tr("Next Match (Enter)", "下一个匹配 (Enter)"), (_e, cx) => this.stepFindMatch(1, cx)))
+          .child(btn("files-find-close", "×", false, tr("Close (Esc)", "关闭 (Esc)"), (_e, cx) => this.closeFind(cx))),
+      )
+      .when(this.replaceOpen && Boolean(this.replaceInput) && !this.truncated, el =>
+        el.child(
+          h_flex()
+            .gap(5)
+            .items_center()
+            .pl(27)
+            .child(
+              div()
+                .id("files-replace-input")
+                .flex_1()
+                .min_w(120)
+                .h(24)
+                .px(7)
+                .flex()
+                .items_center()
+                .rounded(5)
+                .bg(t.background)
+                .border_1()
+                .border_color(t.border)
+                .child(Input.new(this.replaceInput).w_full().h(18).text_size(12).text_color(t.foreground)),
+            )
+            .child(btn("files-replace-one", tr("Replace", "替换"), false, tr("Replace Current Match", "替换当前匹配"), (_e, cx) => this.replaceCurrentMatch(cx)))
+            .child(btn("files-replace-all", tr("All", "全部替换"), false, tr("Replace All Matches", "替换全部匹配"), (_e, cx) => this.replaceAllMatches(cx))),
+        ),
+      );
+  }
+
+  renderGotoBar(t) {
+    if (!this.gotoOpen || !this.gotoInput) return null;
+    const accent = t.accent ?? "#3b82f6";
+    return h_flex()
+      .id("files-goto-bar")
+      .flex_none()
+      .px(10)
+      .py(6)
+      .gap(6)
+      .items_center()
+      .bg(t.surface ?? t.raised)
+      .border_b(1)
+      .border_color(t.border)
+      .on_mouse_down("left", stopMouse)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          cx.stop_propagation();
+          this.closeGotoLine(cx);
+        }
+      })
+      .child(div().text_size(11.5).font_medium().text_color(t.muted).child(tr("Go to Line", "跳转到行")))
+      .child(
+        div()
+          .id("files-goto-input")
+          .flex_1()
+          .min_w(100)
+          .max_w(260)
+          .h(24)
+          .px(7)
+          .flex()
+          .items_center()
+          .rounded(5)
+          .bg(t.background)
+          .border_1()
+          .border_color(accent)
+          .child(Input.new(this.gotoInput).w_full().h(18).text_size(12).text_color(t.foreground)),
+      )
+      .child(
+        div()
+          .id("files-goto-confirm")
+          .px(8)
+          .py(3)
+          .rounded(5)
+          .bg(t.solid)
+          .text_size(11)
+          .font_medium()
+          .text_color(t.solid_foreground)
+          .cursor_pointer()
+          .on_click((_e, cx) => this.commitGotoLine(cx))
+          .child(tr("Go", "跳转")),
+      )
+      .child(
+        div()
+          .id("files-goto-close")
+          .px(5)
+          .py(2)
+          .rounded(4)
+          .cursor_pointer()
+          .text_size(11)
+          .text_color(t.dim)
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.closeGotoLine(cx))
+          .child("×"),
+      );
+  }
+
+  renderShortcutsPanel(t) {
+    const mod = modKeyLabel();
+    const pairs = [
+      [`${mod}S`, tr("Save", "保存")],
+      [`${mod}F`, tr("Find", "查找")],
+      [isMac() ? "⌘⌥F" : "Ctrl+H", tr("Replace", "替换")],
+      [`${mod}G`, tr("Go to Line", "跳转行")],
+      ["Alt+Z", tr("Word Wrap", "自动换行")],
+      [`${mod}\\`, tr("Toggle Tree", "显隐目录")],
+      [`${mod}N`, tr("New File", "新建文件")],
+      ["Alt+N", tr("New Folder", "新建文件夹")],
+      ["F2", tr("Rename (Tree)", "重命名 (目录)")],
+      [isMac() ? "Del / ⌘⌫" : "Del", tr("Delete (Tree)", "删除 (目录)")],
+    ];
+    return h_flex()
+      .id("files-shortcuts-panel")
+      .flex_none()
+      .flex_wrap()
+      .px(10)
+      .py(6)
+      .gap(8)
+      .bg(t.surface ?? t.background)
+      .border_t(1)
+      .border_color(t.border)
+      .children(
+        pairs.map(([k, label]) =>
+          h_flex()
+            .gap(4)
+            .items_center()
+            .child(
+              div()
+                .px(4)
+                .py(1)
+                .rounded(4)
+                .bg(t.raised ?? t.background)
+                .border_1()
+                .border_color(t.border)
+                .text_size(10)
+                .font_medium()
+                .text_color(t.foreground)
+                .child(k),
+            )
+            .child(div().text_size(10.5).text_color(t.muted).child(label)),
+        ),
+      );
+  }
+
+  renderStatusBar(t, kind, mdMode) {
+    if (!this.file || kind.isImage || this.loadingFile || this.fileError) return null;
+    const cursor = this.cursorLocationInfo();
+    const wrap = kind.isMarkdown ? true : this.softWrap();
+    const autoSave = this.autoSaveEnabled();
+    const mod = modKeyLabel();
+    const statusChip = (id, label, title, onClick, active = false) =>
+      div()
+        .id(id)
+        .px(5)
+        .py(1)
+        .rounded(4)
+        .cursor_pointer()
+        .text_size(10.5)
+        .text_color(active ? t.foreground : t.muted)
+        .hover(s => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(title)
+        .on_mouse_down("left", stopMouse)
+        .on_click(onClick)
+        .child(label);
+
+    return h_flex()
+      .id("files-status-bar")
+      .h(24)
+      .flex_none()
+      .px(8)
+      .gap(8)
+      .items_center()
+      .justify_between()
+      .bg(t.raised ?? t.surface)
+      .border_t(1)
+      .border_color(t.border)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .min_w(0)
+          .child(
+            div()
+              .text_size(10.5)
+              .text_color(this.dirty ? (t.accent ?? t.working) : t.dim)
+              .child(
+                this.truncated
+                  ? tr("Read-only (truncated)", "只读（已截断）")
+                  : autoSave
+                    ? tr("Auto Save: On", "自动保存: 开")
+                    : tr("Auto Save: Off", "自动保存: 关"),
+              ),
+          )
+          .child(div().text_size(10.5).text_color(t.dim).child("UTF-8")),
+      )
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .flex_none()
+          .when(Boolean(cursor), el =>
+            el.child(
+              statusChip(
+                "files-status-cursor",
+                cursor.selChars > 0
+                  ? tr(`Ln ${cursor.line}, Col ${cursor.col} (${cursor.selChars} selected)`, `第 ${cursor.line} 行，第 ${cursor.col} 列（已选 ${cursor.selChars} 字）`)
+                  : tr(`Ln ${cursor.line}, Col ${cursor.col}`, `第 ${cursor.line} 行，第 ${cursor.col} 列`),
+                tr(`Go to Line (${mod}G)`, `跳转到行 (${mod}G)`),
+                (_e, cx) => this.openGotoLine(cx),
+              ),
+            ),
+          )
+          .when(!kind.isMarkdown || mdMode !== "preview", el =>
+            el.child(
+              statusChip(
+                "files-status-wrap",
+                wrap ? tr("Wrap: On", "换行: 开") : tr("Wrap: Off", "换行: 关"),
+                tr("Toggle Word Wrap (Alt+Z)", "切换自动换行 (Alt+Z)"),
+                (_e, cx) => this.toggleSoftWrap(cx),
+                wrap,
+              ),
+            ),
+          )
+          .child(
+            statusChip(
+              "files-status-shortcuts",
+              tr("Shortcuts", "快捷键"),
+              tr("Show / hide keyboard shortcuts", "显示/隐藏快捷键说明"),
+              (_e, cx) => {
+                this.shortcutsOpen = !this.shortcutsOpen;
+                cx.notify();
+              },
+              this.shortcutsOpen,
+            ),
+          ),
+      );
+  }
+
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     if (this.hasPendingOpenRequest() && !this.pendingOpenTask) {
@@ -4982,6 +6379,22 @@ export default class Files extends View {
         await Promise.resolve();
         this.pendingCreateTask = false;
         this.consumeCreateRequest(cx);
+      });
+    }
+    if (this.hasPendingRenameRequest() && !this.pendingRenameTask) {
+      this.pendingRenameTask = true;
+      cx.spawn(async cx => {
+        await Promise.resolve();
+        this.pendingRenameTask = false;
+        this.consumeRenameRequest(cx);
+      });
+    }
+    if (this.hasPendingDeleteRequest() && !this.pendingDeleteTask) {
+      this.pendingDeleteTask = true;
+      cx.spawn(async cx => {
+        await Promise.resolve();
+        this.pendingDeleteTask = false;
+        this.consumeDeleteRequest(cx);
       });
     }
     this.syncLastReviewResult();
@@ -5030,18 +6443,19 @@ export default class Files extends View {
         h_flex()
           .h(36)
           .flex_none()
-          .px(10)
+          .px(8)
           .gap(4)
           .items_center()
           .justify_between()
           .border_b(1)
           .border_color(t.border)
           .child(
-            h_flex().id("files-root-header").gap(6).items_center().min_w(0).flex_1()
+            h_flex().id("files-root-header").gap(5).items_center().min_w(0).flex_1()
               .when(Boolean(this.root), el =>
                 el
                   .cursor_pointer()
                   .on_click((_e, cx) => {
+                    this.treeHandle.focus();
                     this.selectedTreePath = "";
                     this.selectedTreeDir = true;
                     cx.notify();
@@ -5057,10 +6471,11 @@ export default class Files extends View {
               .child(div().min_w(0).truncate().font_semibold().text_size(12).text_color(t.foreground).child(rootName))
           )
           .child(
-            h_flex().gap(2).items_center().flex_none()
+            h_flex().gap(1).items_center().flex_none()
               .when(Boolean(this.root), el => el
-                .child(this.iconButton("files-new-file", "mods/files/file-plus.svg", Boolean(this.creating?.kind === "file"), tr("New file", "新建文件"), t, (_e, cx) => this.startCreate("file", this.targetCreateFolder(), cx)))
-                .child(this.iconButton("files-new-folder", "mods/files/folder-plus.svg", Boolean(this.creating?.kind === "folder"), tr("New folder", "新建文件夹"), t, (_e, cx) => this.startCreate("folder", this.targetCreateFolder(), cx)))
+                .child(this.iconButton("files-new-file", "mods/files/file-plus.svg", Boolean(this.creating?.kind === "file"), tr(`New file (${modKeyLabel()}N)`, `新建文件 (${modKeyLabel()}N)`), t, (_e, cx) => this.startCreate("file", this.targetCreateFolder(), cx), true))
+                .child(this.iconButton("files-new-folder", "mods/files/folder-plus.svg", Boolean(this.creating?.kind === "folder"), tr("New folder (Alt+N)", "新建文件夹 (Alt+N)"), t, (_e, cx) => this.startCreate("folder", this.targetCreateFolder(), cx), true))
+                .child(this.iconButton("files-refresh-tree", "mods/files/refresh-cw.svg", false, tr("Refresh directory", "刷新目录"), t, (_e, cx) => this.refresh(cx), true))
                 .when(!this.on, btn => btn.child(
                   this.iconButton(
                     "files-tree-reveal",
@@ -5069,27 +6484,51 @@ export default class Files extends View {
                     revealTarget.isDir ? tr("Open folder in file manager", "在文件管理器中打开文件夹") : tr("Reveal file in file manager", "在文件管理器中显示文件"),
                     t,
                     () => this.revealPath(revealTarget.relPath),
+                    true,
                   ),
                 ))
               )
               .when(Boolean(this.file), el => el.child(
-                this.iconButton("files-collapse-tree", "mods/files/panel-right.svg", false, tr("Collapse file tree", "收起文件目录"), t, (_e, cx) => this.setTreeOpen(false, cx))
+                this.iconButton("files-collapse-tree", "mods/files/panel-right.svg", false, tr("Collapse file tree", "收起文件目录"), t, (_e, cx) => this.setTreeOpen(false, cx), true)
               )),
           )
       )
       .child(
         v_flex()
           .id("files-tree")
+          .key_context("FilesTree")
+          .track_focus(this.treeHandle)
+          .on_action("files.renameSelected", (_e, cx) => this.renameSelected(cx))
+          .on_action("files.deleteSelected", () => this.deleteSelected())
+          .on_action("files.treeUp", (_e, cx) => this.stepTreeSelection(-1, cx))
+          .on_action("files.treeDown", (_e, cx) => this.stepTreeSelection(1, cx))
+          .on_action("files.treeLeft", (_e, cx) => this.treeLeft(cx))
+          .on_action("files.treeRight", (_e, cx) => this.treeRight(cx))
+          .on_action("files.treeOpen", (_e, cx) => this.treeActivate(cx))
+          .on_key_down((e, cx) => {
+            if (e.keystroke === "f2" && !this.creating) {
+              cx.stop_propagation();
+              this.renameSelected(cx);
+            }
+          })
           .flex_1()
           .min_h(0)
           .overflow_y_scrollbar()
           .p(6)
-          .when(Boolean(this.root), el => el.on_mouse_down("right", (e, cx) => {
-            stopMouse(e, cx);
-            this.selectedTreePath = "";
-            this.selectedTreeDir = true;
-            this.openPathMenu("", true, this.on, { inFilesTree: true });
-          }))
+          .when(Boolean(this.root), el => el
+            .on_click((_e, cx) => {
+              this.treeHandle.focus();
+              this.selectedTreePath = "";
+              this.selectedTreeDir = true;
+              cx.notify();
+            })
+            .on_mouse_down("right", (e, cx) => {
+              stopMouse(e, cx);
+              this.selectedTreePath = "";
+              this.selectedTreeDir = true;
+              this.openPathMenu("", true, this.on, { inFilesTree: true });
+            }),
+          )
           .children(this.rows("", 0, [], t, commentCountByPath))
           .when(Boolean(this.error) || (!this.entries.get("")?.length && !this.creating), el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? tr("Loading files…", "正在加载文件…") : this.root ? tr("No files", "暂无文件") : tr("No folder", "无工作目录")))))
           .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child(tr("File list limited to 500 entries per folder and 5,000 total", "文件列表限制为每目录最多 500 项，总计 5,000 项"))))
@@ -5107,9 +6546,13 @@ export default class Files extends View {
           .min_h(0)
           .child(this.renderToolbar(t, kind, mdMode, treeOpen))
           .when(this.themeMenuOpen && !kind.isImage, panel => panel.child(this.renderThemePicker(t, kind, mdMode)))
+          .when(this.findOpen && !kind.isImage, panel => panel.child(this.renderFindBar(t)))
+          .when(this.gotoOpen && !kind.isImage, panel => panel.child(this.renderGotoBar(t)))
           .child(this.renderFileBody(t, kind, mdMode))
           .when(Boolean(activeDockedComposer), panel => panel.child(this.renderReviewComposerCard(activeDockedComposer, t)))
           .when(allDrafts.length > 0 || Boolean(this.reviewError), panel => panel.child(this.renderReviewBar(t, allDrafts)))
+          .when(this.shortcutsOpen, panel => panel.child(this.renderShortcutsPanel(t)))
+          .when(!kind.isImage && !this.loadingFile && !this.fileError, panel => panel.child(this.renderStatusBar(t, kind, mdMode)))
       : v_flex()
           .size_full()
           .min_w(0)
@@ -5129,6 +6572,7 @@ export default class Files extends View {
 
     return v_flex()
       .id("files")
+      .key_context("FilesPanel")
       .size_full()
       .min_h(0)
       .rounded(10)
@@ -5139,6 +6583,17 @@ export default class Files extends View {
       .text_color(t.foreground)
       .text_size(13)
       .track_focus(this.handle)
+      .on_action("files.save", (_e, cx) => {
+        if (this.file && !detectFileKind(this.file).isImage && !this.truncated) this.saveFile(cx);
+      })
+      .on_action("files.find", (_e, cx) => this.openFind(false, cx))
+      .on_action("files.replace", (_e, cx) => this.openFind(true, cx))
+      .on_action("files.gotoLine", (_e, cx) => this.openGotoLine(cx))
+      .on_action("files.toggleWrap", (_e, cx) => this.toggleSoftWrap(cx))
+      .on_action("files.toggleTree", (_e, cx) => this.setTreeOpen(!this.treeOpen(), cx))
+      .on_action("files.newFileKey", (_e, cx) => this.startCreate("file", this.targetCreateFolder(), cx))
+      .on_action("files.newFolderKey", (_e, cx) => this.startCreate("folder", this.targetCreateFolder(), cx))
+      .on_action("files.renameSelected", (_e, cx) => this.renameSelected(cx))
       .when(Boolean(this.mermaidPan), (el) =>
         el
           .on_mouse_move((e, cx) => this.updateMermaidPan(e, cx))
@@ -5152,9 +6607,26 @@ export default class Files extends View {
           cx.stop_propagation();
           this.openCommentForSelection(cx);
         } else if (e.key === "escape") {
-          if (this.creating) {
+          if (this.renaming) {
+            this.cancelRename(cx, true);
+            cx.stop_propagation();
+          } else if (this.creating) {
             this.cancelCreate(cx);
             cx.stop_propagation();
+          } else if (this.gotoOpen) {
+            this.closeGotoLine(cx);
+            cx.stop_propagation();
+          } else if (this.findOpen) {
+            this.closeFind(cx);
+            cx.stop_propagation();
+          } else if (this.shortcutsOpen) {
+            this.shortcutsOpen = false;
+            cx.stop_propagation();
+            cx.notify();
+          } else if (this.themeMenuOpen) {
+            this.themeMenuOpen = false;
+            cx.stop_propagation();
+            cx.notify();
           } else if (this.reviewTargetPopupOpen) {
             this.reviewTargetPopupOpen = false;
             cx.stop_propagation();

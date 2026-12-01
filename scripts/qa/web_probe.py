@@ -527,7 +527,7 @@ def main() -> int:
     if not sse_events.get("ok"):
         report["ok"] = False
     if first_run_id:
-        sse_run = check_sse(base_url, f"/api/runs/{urllib.parse.quote(str(first_run_id), safe='')}/events", headers=auth_headers)
+        sse_run = check_sse(base_url, f"/api/events?run={urllib.parse.quote(str(first_run_id), safe='')}", headers=auth_headers)
         report["checks"]["sse_run_events"] = sse_run
         if not sse_run.get("ok"):
             report["ok"] = False

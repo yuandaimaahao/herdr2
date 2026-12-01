@@ -19,6 +19,7 @@ pub mod foreground;
 pub mod handoff;
 pub mod holder;
 pub mod holder_proto;
+pub mod im;
 pub mod input;
 mod kept;
 pub mod keys;

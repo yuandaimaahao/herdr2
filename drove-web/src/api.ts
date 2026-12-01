@@ -170,8 +170,39 @@ export function normalizeSnapshot(snap: RunSnapshot): RunSnapshot {
     return w;
   });
 
-  if (!changed && !workersChanged) return snap;
-  return { ...snap, tasks: changed ? tasks : snap.tasks, workers: workersChanged ? workers : snap.workers };
+  let runChanged = false;
+  let run = snap.run;
+  if (snap.run.briefing) {
+    const b = snap.run.briefing;
+    const threads = Array.isArray(b.threads)
+      ? b.threads.map((th) => (Array.isArray(th.refs) ? th : { ...th, refs: [] }))
+      : [];
+    const attention = Array.isArray(b.attention)
+      ? b.attention.map((al) => (Array.isArray(al.refs) ? al : { ...al, refs: [] }))
+      : [];
+    const risks = Array.isArray(b.risks)
+      ? b.risks.map((rk) => (Array.isArray(rk.refs) ? rk : { ...rk, refs: [] }))
+      : [];
+    if (
+      !Array.isArray(b.threads)
+      || !Array.isArray(b.attention)
+      || !Array.isArray(b.risks)
+      || b.threads.some((th) => !Array.isArray(th.refs))
+      || b.attention.some((al) => !Array.isArray(al.refs))
+      || b.risks.some((rk) => !Array.isArray(rk.refs))
+    ) {
+      runChanged = true;
+      run = { ...snap.run, briefing: { ...b, threads, attention, risks } };
+    }
+  }
+
+  if (!changed && !workersChanged && !runChanged) return snap;
+  return {
+    ...snap,
+    run: runChanged ? run : snap.run,
+    tasks: changed ? tasks : snap.tasks,
+    workers: workersChanged ? workers : snap.workers,
+  };
 }
 
 export async function fetchSnapshot(runId: string, signal?: AbortSignal): Promise<RunSnapshot> {

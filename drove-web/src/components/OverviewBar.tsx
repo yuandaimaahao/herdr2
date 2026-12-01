@@ -191,10 +191,10 @@ export const OverviewBar = memo(function OverviewBar({
             {briefing.headline}
           </span>
           <div className="overview__briefing-items">
-            {briefing.attention.slice(0, 2).map((alert) => (
+            {(briefing.attention ?? []).slice(0, 2).map((alert) => (
               <span key={alert.id} className={`overview__briefing-chip overview__briefing-chip--${alert.severity}`} title={alert.why || alert.title}>
                 <span>{alert.title}</span>
-                {alert.refs.map((ref) => (
+                {(alert.refs ?? []).map((ref) => (
                   <button
                     key={`${ref.kind}:${ref.target}`}
                     type="button"
@@ -207,10 +207,10 @@ export const OverviewBar = memo(function OverviewBar({
                 ))}
               </span>
             ))}
-            {briefing.threads.slice(0, 3).map((th) => (
+            {(briefing.threads ?? []).slice(0, 3).map((th) => (
               <span key={th.id} className={`overview__briefing-chip overview__briefing-chip--${th.state}`} title={th.now}>
                 <span>{th.title}: {th.now}</span>
-                {th.refs.slice(0, 2).map((ref) => (
+                {(th.refs ?? []).slice(0, 2).map((ref) => (
                   <button
                     key={`${ref.kind}:${ref.target}`}
                     type="button"

@@ -436,9 +436,12 @@ pub(super) async fn run_adversarial_review_gate(
         core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
 
     // 1. Capture candidate patch (`<artifact>.patch`) and tree SHA.
+    // On isolated worktrees or post-handoff retries (where Coordinator edits were synced into the
+    // worktree before `author_baseline` was captured), fall back to diffing against `HEAD` if the
+    // incremental attempt baseline shows no delta so reviewers never receive `"No workspace changes"`.
     let author_baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
     let tree_sha = git_tree_sha(work_cwd);
-    let patch_text = capture_candidate_patch(work_cwd, &author_baseline);
+    let patch_text = capture_review_patch(work_cwd, &run.cwd, &author_baseline, is_post_handoff);
     let artifact_id = format!("review-{}-r{round}", attempt.id);
     let _ = core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes());
 
@@ -506,7 +509,7 @@ pub(super) async fn run_adversarial_review_gate(
         }
     }
 
-    let mut chosen_eval: Option<(String, Option<ReviewVerdict>, String)> = None;
+    let mut chosen_eval: Option<(String, String, Option<ReviewVerdict>, String)> = None;
     let mut last_agent_err = String::from("No reviewer candidates configured");
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
@@ -723,6 +726,21 @@ pub(super) async fn run_adversarial_review_gate(
                 w.h2_agent = Some(spawn.address.clone());
                 w.pid = spawn.pid;
             });
+            core.drove.store.append_daemon_event(NewDaemonEvent {
+                run_id: Some(run.id.clone()),
+                task_id: Some(task.id.clone()),
+                attempt_id: Some(rev_att_id.clone()),
+                worker_id: Some(rev_worker_id.clone()),
+                message_id: None,
+                category: "worker".into(),
+                kind: "spawn".into(),
+                status: "ok".into(),
+                title: format!("Spawned {rev_agent} reviewer as {}", spawn.address),
+                detail: Some(format!("role=reviewer sandbox={}", super::sandbox::sandbox_backend())),
+                duration_ms: None,
+                tokens: None,
+                cost: None,
+            });
             (rev_worker_id, spawn.agent_id, false)
         };
         let _ = reused_worker;
@@ -880,11 +898,11 @@ pub(super) async fn run_adversarial_review_gate(
         });
 
         mark_worker_idle(core, &rev_worker_id);
-        chosen_eval = Some((rev_worker_id, Some(parsed), assistant_text));
+        chosen_eval = Some((rev_worker_id, rev_att_id, Some(parsed), assistant_text));
         break;
     }
 
-    let Some((rev_worker_id, parsed_opt, assistant_text)) = chosen_eval else {
+    let Some((rev_worker_id, rev_att_id, parsed_opt, assistant_text)) = chosen_eval else {
         let msg = format!("All reviewer candidates failed: {last_agent_err}");
         let _ = core.drove.store.update_attempt(&attempt.id, |a| {
             a.outcome = Some(Outcome::Failed);
@@ -922,6 +940,7 @@ pub(super) async fn run_adversarial_review_gate(
         findings: parsed.findings.clone(),
     };
     let approved = parsed.verdict.eq_ignore_ascii_case("approve") || parsed.verdict.eq_ignore_ascii_case("approved");
+    let _ = core.drove.store.update_attempt(&rev_att_id, |a| a.review_round = Some(round_info.clone()));
     let _ = core.drove.store.update_attempt(&attempt.id, |a| a.review_round = Some(round_info));
     let _ = core.drove.store.update_task(&task.id, |t| {
         t.review_state = Some(ReviewState {
@@ -943,7 +962,7 @@ pub(super) async fn run_adversarial_review_gate(
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(run.id.clone()),
         task_id: Some(task.id.clone()),
-        attempt_id: Some(attempt.id.clone()),
+        attempt_id: Some(rev_att_id),
         worker_id: Some(rev_worker_id),
         message_id: None,
         category: "review".into(),
@@ -960,6 +979,7 @@ pub(super) async fn run_adversarial_review_gate(
         record_review_passed(&core.drove.store, &task.id);
         return Ok(());
     }
+    super::ai::spawn_run_narrator(core.clone(), run.id.clone());
 
     let key_findings = extract_key_findings(None, parsed.findings.as_deref(), &parsed.summary);
     let (updated_task_opt, circuit_outcome) = record_review_non_pass(
@@ -1238,7 +1258,7 @@ async fn run_adversarial_breaker_pass(
         ""
     };
 
-    let mut chosen: Option<(String, ReviewVerdict, Vec<String>)> = None;
+    let mut chosen: Option<(String, String, ReviewVerdict, Vec<String>)> = None;
     for (cand_idx, cand) in candidates.iter().enumerate() {
         // Ensure clean throwaway tree before each breaker candidate attempt.
         if cand_idx > 0 {
@@ -1366,6 +1386,21 @@ async fn run_adversarial_breaker_pass(
             w.state = WorkerState::Busy;
             w.h2_agent = Some(spawn.address.clone());
             w.pid = spawn.pid;
+        });
+        core.drove.store.append_daemon_event(NewDaemonEvent {
+            run_id: Some(run.id.clone()),
+            task_id: Some(task.id.clone()),
+            attempt_id: Some(brk_att_id.clone()),
+            worker_id: Some(brk_worker_id.clone()),
+            message_id: None,
+            category: "worker".into(),
+            kind: "spawn".into(),
+            status: "ok".into(),
+            title: format!("Spawned {} breaker as {}", cand.agent, spawn.address),
+            detail: Some(format!("role=reviewer sandbox={}", super::sandbox::sandbox_backend())),
+            duration_ms: None,
+            tokens: None,
+            cost: None,
         });
 
         let breaker_prompt = format!(
@@ -1504,11 +1539,11 @@ async fn run_adversarial_breaker_pass(
                 output_file_hashes: None,
             });
         });
-        chosen = Some((brk_worker_id, parsed, touched));
+        chosen = Some((brk_worker_id, brk_att_id, parsed, touched));
         break;
     }
 
-    let Some((brk_worker_id, parsed, touched)) = chosen else {
+    let Some((brk_worker_id, brk_att_id, parsed, touched)) = chosen else {
         return Ok(false);
     };
 
@@ -1528,12 +1563,13 @@ async fn run_adversarial_breaker_pass(
                 max_rounds: Some(max_rounds),
                 base_tree_sha: None,
                 tree_sha: tree_sha.clone(),
-                patch_artifact_id: Some(artifact_id.to_string()),
-                delta_patch_artifact_id: delta_artifact_id,
+                patch_artifact_id: Some(brk_art_id.clone()),
+                delta_patch_artifact_id: delta_artifact_id.or_else(|| Some(artifact_id.to_string())),
                 verdict: Some("changes_requested".into()),
                 summary: Some(summary.clone()),
                 findings: parsed.findings.clone(),
             };
+            let _ = core.drove.store.update_attempt(&brk_att_id, |a| a.review_round = Some(round_info.clone()));
             let _ = core.drove.store.update_attempt(&attempt.id, |a| a.review_round = Some(round_info));
             let _ = core.drove.store.update_task(&task.id, |t| {
                 t.review_state = Some(ReviewState {
@@ -1552,7 +1588,7 @@ async fn run_adversarial_breaker_pass(
             core.drove.store.append_daemon_event(NewDaemonEvent {
                 run_id: Some(run.id.clone()),
                 task_id: Some(task.id.clone()),
-                attempt_id: Some(attempt.id.clone()),
+                attempt_id: Some(brk_att_id),
                 worker_id: Some(brk_worker_id),
                 message_id: None,
                 category: "review".into(),
@@ -1564,6 +1600,7 @@ async fn run_adversarial_breaker_pass(
                 tokens: None,
                 cost: None,
             });
+            super::ai::spawn_run_narrator(core.clone(), run.id.clone());
 
             let key_findings = extract_key_findings(None, parsed.findings.as_deref(), &summary);
             let (updated_task_opt, circuit_outcome) = record_review_non_pass(
@@ -1645,6 +1682,7 @@ async fn run_adversarial_breaker_pass(
             summary: Some(pass_summary.clone()),
             findings: None,
         };
+        let _ = core.drove.store.update_attempt(&brk_att_id, |a| a.review_round = Some(round_info.clone()));
         let _ = core.drove.store.update_attempt(&attempt.id, |a| a.review_round = Some(round_info));
         let _ = core.drove.store.update_task(&task.id, |t| {
             t.review_state = Some(ReviewState {
@@ -1662,13 +1700,43 @@ async fn run_adversarial_breaker_pass(
         core.drove.store.append_daemon_event(NewDaemonEvent {
             run_id: Some(run.id.clone()),
             task_id: Some(task.id.clone()),
-            attempt_id: Some(attempt.id.clone()),
+            attempt_id: Some(brk_att_id),
             worker_id: Some(brk_worker_id),
             message_id: None,
             category: "review".into(),
             kind: format!("breaker_r{round}"),
             status: "ok".into(),
             title: format!("Breaker R{round} on `{}`: pass", task.key),
+            detail: Some(parsed.summary),
+            duration_ms: None,
+            tokens: None,
+            cost: None,
+        });
+    } else {
+        // Hybrid mode: record the passing Breaker round on its own review attempt before static review runs.
+        let pass_summary = format!("Breaker R{round} passed (`{verify_cmd}`); proceeding to static review: {}", parsed.summary);
+        let round_info = AttemptReview {
+            round,
+            max_rounds: Some(max_rounds),
+            base_tree_sha: None,
+            tree_sha,
+            patch_artifact_id: Some(artifact_id.to_string()),
+            delta_patch_artifact_id: delta_artifact_id,
+            verdict: Some("approved".into()),
+            summary: Some(pass_summary),
+            findings: None,
+        };
+        let _ = core.drove.store.update_attempt(&brk_att_id, |a| a.review_round = Some(round_info));
+        core.drove.store.append_daemon_event(NewDaemonEvent {
+            run_id: Some(run.id.clone()),
+            task_id: Some(task.id.clone()),
+            attempt_id: Some(brk_att_id),
+            worker_id: Some(brk_worker_id),
+            message_id: None,
+            category: "review".into(),
+            kind: format!("breaker_r{round}"),
+            status: "ok".into(),
+            title: format!("Breaker R{round} on `{}`: pass (hybrid -> static)", task.key),
             detail: Some(parsed.summary),
             duration_ms: None,
             tokens: None,
@@ -1759,7 +1827,8 @@ fn build_reviewer_candidates(
 
     list.sort_by_key(|c| {
         let failed_rank = u8::from(is_failed_cand(c));
-        let same_agent_rank = if spec.different_agent == Some(true) { u8::from(c.agent == author_agent) } else { 0 };
+        let prefer_different = spec.different_agent.unwrap_or(true);
+        let same_agent_rank = if prefer_different { u8::from(c.agent == author_agent) } else { 0 };
         let cold_rank = u8::from(!has_warm_reviewer(c));
         (failed_rank, same_agent_rank, cold_rank)
     });
@@ -1972,6 +2041,22 @@ pub fn parse_review_verdict(raw: &str) -> ReviewVerdict {
     }
 }
 
+fn capture_review_patch(
+    work_cwd: &str,
+    run_cwd: &str,
+    baseline: &super::roles::DirtyBaseline,
+    is_post_handoff: bool,
+) -> String {
+    let mut patch_text = capture_candidate_patch(work_cwd, baseline);
+    if patch_text.trim() == "No workspace changes" && (work_cwd != run_cwd || is_post_handoff) {
+        let head_patch = capture_candidate_patch(work_cwd, &super::roles::DirtyBaseline::default());
+        if head_patch.trim() != "No workspace changes" {
+            patch_text = head_patch;
+        }
+    }
+    patch_text
+}
+
 fn capture_candidate_patch(work_cwd: &str, baseline: &super::roles::DirtyBaseline) -> String {
     if let Some(cur_tree) = git_tree_sha(work_cwd) {
         let base_tree = baseline.tree_sha.clone().or_else(|| {
@@ -2125,6 +2210,65 @@ mod tests {
         );
         assert_eq!(cands_after_fail[0].agent, "agy");
         assert_eq!(cands_after_fail[1].agent, "codex");
+
+        // Default (`different_agent: None`) prefers heterogeneous reviewer over author's agent.
+        let cands_default_diff = build_reviewer_candidates(
+            &cfg,
+            &ReviewSpec { max_rounds: Some(1), ..Default::default() },
+            "codex",
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(cands_default_diff[0].agent, "agy");
+        assert_eq!(cands_default_diff[1].agent, "codex");
+
+        // Explicit `different_agent: Some(false)` keeps primary agent first.
+        let cands_same_ok = build_reviewer_candidates(
+            &cfg,
+            &ReviewSpec { different_agent: Some(false), max_rounds: Some(1), ..Default::default() },
+            "codex",
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(cands_same_ok[0].agent, "codex");
+    }
+
+    #[test]
+    fn capture_review_patch_falls_back_to_head_on_post_handoff_or_isolated_worktree() {
+        let dir = std::env::temp_dir().join(format!("herdr2-review-patch-{}", super::super::crypto::rand_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = super::super::bg_std_command("git").args(args).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(dir.join("cache.py"), "x = 1\n").unwrap();
+        run_git(&["add", "cache.py"]);
+        run_git(&["commit", "-m", "init"]);
+
+        // Coordinator edits file before retry baseline is captured (simulating post-handoff worktree sync).
+        std::fs::write(dir.join("cache.py"), "x = 2\n").unwrap();
+        let cwd_str = dir.to_string_lossy().to_string();
+        let baseline = super::super::roles::DirtyBaseline {
+            tree_sha: git_tree_sha(&cwd_str),
+            ..Default::default()
+        };
+
+        // Direct baseline diff reports no changes since baseline already contains the synced edit.
+        assert_eq!(capture_candidate_patch(&cwd_str, &baseline).trim(), "No workspace changes");
+
+        // On post-handoff or isolated worktree, `capture_review_patch` falls back to `HEAD` and captures the real diff.
+        let patch_post = capture_review_patch(&cwd_str, &cwd_str, &baseline, true);
+        assert!(patch_post.contains("-x = 1") && patch_post.contains("+x = 2"), "got: {patch_post}");
+
+        let patch_wt = capture_review_patch(&cwd_str, "/different/run/root", &baseline, false);
+        assert!(patch_wt.contains("+x = 2"), "got: {patch_wt}");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -704,10 +704,18 @@ pub(super) async fn worker_done_http(
         a.ended_at = Some(ended);
         a.result = Some(result.clone());
     });
+    let is_standalone_rev = super::review::is_standalone_reviewer_task(&refreshed_task);
     let mut upd_task = core.drove.store.update_task(&refreshed_task.id, |t| {
         t.status = TaskStatus::Succeeded;
         t.exec_phase = None;
         t.result = Some(result.clone());
+        if !is_standalone_rev
+            && let Some(rc) = t.review_circuit.as_mut()
+            && rc.stage != ReviewCircuitStage::Cleared
+        {
+            rc.stage = ReviewCircuitStage::Cleared;
+            rc.awaiting_user_decision = false;
+        }
     });
     let mut review_escalated = false;
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
@@ -1267,12 +1275,15 @@ fn extract_review_verdicts(tasks: &[Task]) -> Vec<Value> {
 fn extract_review_circuits(tasks: &[Task]) -> Vec<Value> {
     let mut out = Vec::new();
     for t in tasks {
-        if t.template == Some(true) {
+        if t.template == Some(true) || t.status == TaskStatus::Cancelled {
             continue;
         }
         let Some(rc) = &t.review_circuit else {
             continue;
         };
+        if rc.stage == ReviewCircuitStage::PostHandoffReview && t.status == TaskStatus::Succeeded {
+            continue;
+        }
         if matches!(
             rc.stage,
             ReviewCircuitStage::HandoffToCoordinator
@@ -1513,6 +1524,7 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             log_artifact_id: verify_log_id,
         });
     });
+    stop_run_workers(core, &run.id).await;
     let _ = core.drove.store.post_message(PostMessageInput {
         run_id: run.id.clone(),
         kind: MessageType::RunDone,
@@ -1731,6 +1743,7 @@ pub(super) async fn retry_task_http(
     }
     let all_tasks_before = core.drove.store.list_tasks(&task.run_id);
     let initial_status = initial_retried_task_status(&all_tasks_before, &task);
+    let no_review_req = body["noReview"].as_bool() == Some(true);
     let updated = core.drove.store.update_task(&task.id, |t| {
         t.status = initial_status;
         if t.template == Some(true) {
@@ -1739,25 +1752,29 @@ pub(super) async fn retry_task_http(
         t.failures = 0;
         t.exec_phase = None;
         t.review_state = None;
-        if let Some(rc) = t.review_circuit.as_mut() {
-            match circuit_transition {
-                Some("post_handoff_review") => {
-                    rc.stage = ReviewCircuitStage::PostHandoffReview;
-                    rc.post_handoff_review_used = true;
-                    rc.awaiting_user_decision = false;
-                }
-                Some("user_override") => {
-                    rc.user_overrides = rc.user_overrides.saturating_add(1);
-                    rc.stage = ReviewCircuitStage::PostHandoffReview;
-                    rc.post_handoff_review_used = true;
-                    rc.awaiting_user_decision = false;
-                }
-                _ => {}
-            }
-        }
-        if body["noReview"].as_bool() == Some(true) {
+        if no_review_req {
             t.review = None;
+            if let Some(rc) = t.review_circuit.as_mut() {
+                rc.stage = ReviewCircuitStage::Cleared;
+                rc.awaiting_user_decision = false;
+            }
         } else {
+            if let Some(rc) = t.review_circuit.as_mut() {
+                match circuit_transition {
+                    Some("post_handoff_review") => {
+                        rc.stage = ReviewCircuitStage::PostHandoffReview;
+                        rc.post_handoff_review_used = true;
+                        rc.awaiting_user_decision = false;
+                    }
+                    Some("user_override") => {
+                        rc.user_overrides = rc.user_overrides.saturating_add(1);
+                        rc.stage = ReviewCircuitStage::PostHandoffReview;
+                        rc.post_handoff_review_used = true;
+                        rc.awaiting_user_decision = false;
+                    }
+                    _ => {}
+                }
+            }
             let rev_agent = body["reviewAgent"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let rev_model = body["reviewModel"].as_str().map(str::trim).filter(|s| !s.is_empty());
             if rev_agent.is_some() || rev_model.is_some() {
@@ -1804,7 +1821,7 @@ pub(super) async fn retry_task_http(
         }
         t.assign = Some(a);
     });
-    if let Some(kind) = circuit_transition {
+    if !no_review_req && let Some(kind) = circuit_transition {
         let (event_kind, status, title, detail) = if kind == "user_override" {
             let n = updated.as_ref().and_then(|t| t.review_circuit.as_ref()).map_or(1, |rc| rc.user_overrides);
             (
@@ -1912,7 +1929,7 @@ fn initial_retried_task_status(tasks: &[Task], task: &Task) -> TaskStatus {
             }
         }
         TriggerRule::AnySuccess => {
-            if dep_statuses.contains(&TaskStatus::Succeeded) {
+            if !has_non_terminal && dep_statuses.contains(&TaskStatus::Succeeded) {
                 TaskStatus::Ready
             } else {
                 TaskStatus::Pending
@@ -2450,5 +2467,87 @@ mod tests {
         )
         .unwrap();
         assert_eq!(explicit_ok.id, "att_new");
+    }
+
+    #[test]
+    fn initial_retried_task_status_and_extract_review_circuits_handle_any_success_and_stale_circuits() {
+        let mk_task = |id: &str, key: &str, status: TaskStatus, deps: Vec<&str>, rule: Option<TriggerRule>| {
+            serde_json::from_value::<Task>(json!({
+                "id": id,
+                "runId": "run_1",
+                "key": key,
+                "title": key,
+                "status": status,
+                "deps": deps,
+                "triggerRule": rule,
+                "spec": { "target": "x", "change": "y", "acceptance": "z" },
+                "files": [],
+                "tags": [],
+                "isolation": "none",
+                "failures": 0,
+                "createdAt": now_iso(),
+                "updatedAt": now_iso(),
+            }))
+            .unwrap()
+        };
+
+        let dep_ok = mk_task("t_ok", "dep_ok", TaskStatus::Succeeded, vec![], None);
+        let dep_run = mk_task("t_run", "dep_run", TaskStatus::Running, vec![], None);
+        let dep_fail = mk_task("t_fail", "dep_fail", TaskStatus::Failed, vec![], None);
+        let gate = mk_task("t_gate", "final_gate", TaskStatus::Failed, vec!["dep_ok", "dep_run"], Some(TriggerRule::AnySuccess));
+        assert_eq!(
+            initial_retried_task_status(&[dep_ok.clone(), dep_run.clone(), gate.clone()], &gate),
+            TaskStatus::Pending
+        );
+        let gate_ready = mk_task("t_gate2", "final_gate", TaskStatus::Failed, vec!["dep_ok", "dep_fail"], Some(TriggerRule::AnySuccess));
+        assert_eq!(
+            initial_retried_task_status(&[dep_ok.clone(), dep_fail.clone(), gate_ready.clone()], &gate_ready),
+            TaskStatus::Ready
+        );
+
+        let mut stale_post = mk_task("t_stale", "impl_cache", TaskStatus::Succeeded, vec![], None);
+        stale_post.review_circuit = Some(ReviewCircuit {
+            stage: ReviewCircuitStage::PostHandoffReview,
+            review_rounds: 2,
+            max_normal_rounds: 2,
+            handoff_to_coordinator: true,
+            post_handoff_review_used: true,
+            awaiting_user_decision: false,
+            user_overrides: 0,
+            handoff_at: None,
+            tripped_at: None,
+            history: Vec::new(),
+        });
+        let mut cancelled_await = mk_task("t_cancel", "old_task", TaskStatus::Cancelled, vec![], None);
+        cancelled_await.review_circuit = Some(ReviewCircuit {
+            stage: ReviewCircuitStage::AwaitingUserDecision,
+            review_rounds: 3,
+            max_normal_rounds: 2,
+            handoff_to_coordinator: true,
+            post_handoff_review_used: true,
+            awaiting_user_decision: true,
+            user_overrides: 0,
+            handoff_at: None,
+            tripped_at: None,
+            history: Vec::new(),
+        });
+        let mut live_handoff = mk_task("t_rev", "final_review", TaskStatus::Succeeded, vec![], None);
+        live_handoff.review_circuit = Some(ReviewCircuit {
+            stage: ReviewCircuitStage::HandoffToCoordinator,
+            review_rounds: 2,
+            max_normal_rounds: 2,
+            handoff_to_coordinator: true,
+            post_handoff_review_used: false,
+            awaiting_user_decision: false,
+            user_overrides: 0,
+            handoff_at: None,
+            tripped_at: None,
+            history: Vec::new(),
+        });
+
+        let circuits = extract_review_circuits(&[stale_post, cancelled_await, live_handoff]);
+        assert_eq!(circuits.len(), 1);
+        assert_eq!(circuits[0]["taskKey"], "final_review");
+        assert_eq!(circuits[0]["stage"], "handoff_to_coordinator");
     }
 }
