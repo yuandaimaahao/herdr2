@@ -125,20 +125,40 @@ publish() {
   gh release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1 \
     || { echo "Release $TAG not found — push the tag and let the macOS CI workflow create it first" >&2; exit 1; }
 
+  # Same proxy fallback as build(): direct GitHub connectivity can be flaky.
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q '127.0.0.1:7890 '; then
+    export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:7890}"
+    export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:7890}"
+    log "Using local proxy 127.0.0.1:7890 for GitHub transfers"
+  fi
+
+  # uploads.github.com is flaky from some networks; retry every transfer.
+  retry() {
+    local attempt=1
+    until "$@"; do
+      if [ "$attempt" -ge 4 ]; then
+        echo "command failed after $attempt attempts: $*" >&2
+        return 1
+      fi
+      log "retry $((++attempt))/4: $*"
+      sleep 10
+    done
+  }
+
   log "1/5 Upload Linux installers to $TAG"
-  gh release upload "$TAG" dist/installers/herdr2_"$VERSION"_amd64.deb \
+  retry gh release upload "$TAG" dist/installers/herdr2_"$VERSION"_amd64.deb \
     dist/installers/herdr2-"$VERSION"-linux-x86_64.tar.gz --repo "$REPO_SLUG" --clobber
 
   log "2/5 Regenerate SHA256SUMS over the full asset set"
   rm -rf dist/release-assets && mkdir -p dist/release-assets
-  gh release download "$TAG" --repo "$REPO_SLUG" --dir dist/release-assets --clobber
+  retry gh release download "$TAG" --repo "$REPO_SLUG" --dir dist/release-assets --clobber
   (cd dist/release-assets && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
-  gh release upload "$TAG" dist/release-assets/SHA256SUMS.txt --repo "$REPO_SLUG" --clobber
+  retry gh release upload "$TAG" dist/release-assets/SHA256SUMS.txt --repo "$REPO_SLUG" --clobber
 
   log "3/5 Merge local OTA archives with macOS archives from $OTA_TAG"
   rm -rf dist/ota-all && mkdir -p dist/ota-all
   cp dist/ota/herdr2-app-* dist/ota/herdr2-core-* dist/ota-all/
-  gh release download "$OTA_TAG" --repo "$REPO_SLUG" --dir dist/ota-all --clobber \
+  retry gh release download "$OTA_TAG" --repo "$REPO_SLUG" --dir dist/ota-all --clobber \
     --pattern 'herdr2-app-macos-*' --pattern 'herdr2-core-macos-*'
 
   log "4/5 Generate OTA notes + complete manifests (all platforms)"
@@ -156,14 +176,14 @@ publish() {
     --notes "$OTA_NOTES"
 
   log "5/5 Upload archives & install scripts first, manifests last"
-  gh release upload "$OTA_TAG" \
+  retry gh release upload "$OTA_TAG" \
     dist/ota-all/herdr2-app-* \
     dist/ota-all/herdr2-core-* \
     dist/ota-all/app-install.* \
     dist/ota-all/core-install.* \
     dist/ota-all/core-*-manifest.json \
     --repo "$REPO_SLUG" --clobber
-  gh release upload "$OTA_TAG" \
+  retry gh release upload "$OTA_TAG" \
     dist/ota-all/app-latest.json \
     dist/ota-all/core-latest.json \
     --repo "$REPO_SLUG" --clobber
@@ -175,7 +195,7 @@ publish() {
     python3 scripts/release.py ui --github-release \
       --version "$VERSION-ui.0" --base-url "$OTA_BASE_URL" \
       --out dist/ota-ui --notes "$OTA_NOTES"
-    gh release upload "$OTA_TAG" dist/ota-ui/herdr2-ui-bundle.tar.gz dist/ota-ui/ui-latest.json \
+    retry gh release upload "$OTA_TAG" dist/ota-ui/herdr2-ui-bundle.tar.gz dist/ota-ui/ui-latest.json \
       --repo "$REPO_SLUG" --clobber
   fi
 
