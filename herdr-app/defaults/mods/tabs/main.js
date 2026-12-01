@@ -1107,7 +1107,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", tr("Changes", "变更"), "mods/changes/changes.svg")))
       .when(enabled.includes("checkpoints"), el => el.child(panelButton("checkpoints", tr("Checkpoints", "快照"), "mods/checkpoints/checkpoints.svg")))
       .when(enabled.includes("sessions") && hasCliAgent, el => el.child(panelButton("sessions", tr("Sessions", "会话"), "mods/sessions/sessions.svg")))
-      .when(enabled.includes("cron"), el => el.child(panelButton("cron", tr("Cron", "定时任务"), "mods/cron/cron.svg")))
+      .when(enabled.includes("cron"), el => el.child(panelButton("cron", tr("Tasks", "任务"), "mods/cron/cron.svg")))
       .when(enabled.includes("side-chat") && hasSideChats, el => el.child(panelButton("side-chat", tr("Side Chat", "旁路"), "mods/peek/messages-square.svg")))
       .when(Boolean(updateBtn), el => el.child(updateBtn))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

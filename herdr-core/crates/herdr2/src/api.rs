@@ -372,7 +372,19 @@ methods! { Ctx<'_>;
         "Remove a scheduled job and its archived outputs.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "cron.runs" => cron_runs, crate::cron::types::CronRunsParams => crate::cron::types::CronRunsResult,
-        "List durable execution history across all jobs or filtered by one job.",
+        "List durable execution history (or recycle bin with `trash: true`) across all jobs or filtered by one job.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.run_trash" => cron_run_trash, crate::cron::types::CronRunTrashParams => crate::cron::types::CronRunMutationResult,
+        "Move one finished run, all finished runs of a job, or all finished runs into the recycle bin.",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.run_restore" => cron_run_restore, crate::cron::types::CronRunRestoreParams => crate::cron::types::CronRunMutationResult,
+        "Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin.",
+        errors ["not_found", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.run_purge" => cron_run_purge, crate::cron::types::CronRunPurgeParams => crate::cron::types::CronRunMutationResult,
+        "Permanently delete a trashed run record (or any finished run with `force: true`) and its archived Markdown output file.",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "cron.runs_empty_trash" => cron_runs_empty_trash, crate::cron::types::CronRunsEmptyTrashParams => crate::cron::types::CronRunMutationResult,
+        "Permanently delete all trashed run records (optionally scoped to one job) and their archived Markdown output files.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "cron.output" => cron_output, crate::cron::types::CronOutputParams => crate::cron::types::CronOutputResult,
         "Read the full archived Markdown output of a scheduled run or a job's latest run.",
@@ -2628,6 +2640,34 @@ async fn cron_rm(core: Ctx<'_>, p: crate::cron::types::CronRemoveParams) -> Resu
 
 async fn cron_runs(core: Ctx<'_>, p: crate::cron::types::CronRunsParams) -> Result<crate::cron::types::CronRunsResult, RpcError> {
     core.cron.runs(p)
+}
+
+async fn cron_run_trash(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunTrashParams,
+) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
+    core.cron.trash_runs(core, p)
+}
+
+async fn cron_run_restore(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunRestoreParams,
+) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
+    core.cron.restore_runs(core, p)
+}
+
+async fn cron_run_purge(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunPurgeParams,
+) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
+    core.cron.purge_run(core, p)
+}
+
+async fn cron_runs_empty_trash(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunsEmptyTrashParams,
+) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
+    core.cron.empty_runs_trash(core, p)
 }
 
 async fn cron_output(core: Ctx<'_>, p: crate::cron::types::CronOutputParams) -> Result<crate::cron::types::CronOutputResult, RpcError> {

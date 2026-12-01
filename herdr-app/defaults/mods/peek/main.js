@@ -4,8 +4,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
-import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
+import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
+import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "./mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "./math_svg.js";
 import { escapeXml } from "./svg_utils.js";
@@ -185,6 +185,7 @@ export default class Peek extends View {
     this.completionDismissedKey = null;
     this.completionLastQueryKey = null;
     this.workspaceFilesCache = new Map();
+    this.tasksCache = new Map();
     this.loadedOnce = false;
     this.error = null;
     this.busyAction = false;
@@ -1210,6 +1211,88 @@ export default class Peek extends View {
     const text = (this.input?.value?.() ?? "").trim();
     const attachments = Array.isArray(this.draftAttachments) ? [...this.draftAttachments] : [];
     if (!terminal || (!text && attachments.length === 0) || checking() || this.busyAction) return;
+
+    // Handle `/task #<no> [--new|--current] [extra note]` directly in the Agent composer.
+    const taskCmd = attachments.length === 0 && text ? parseTaskSlashCommand(text) : null;
+    if (taskCmd) {
+      if (taskCmd.invalid || !taskCmd.jobRef) {
+        this.error = tr(
+          "Usage: /task #1 [--new] [extra note] (runs in current Agent by default; add --new to spawn a new Agent)",
+          "用法：/task #1 [--new] [补充说明]（默认在当前 Agent 执行，加 --new 新开 Agent 执行）",
+        );
+        this.cx?.notify?.();
+        return;
+      }
+      this.recordPromptHistory(terminal, text);
+      this.resetPromptHistoryNav();
+      this.applyComposerText("", 0);
+      this.writeSavedDraft(terminal, "");
+      this.polishUndoText = null;
+      this.polishSummary = null;
+      this.polishApplied = false;
+      this.error = null;
+      this.followBottom();
+      const machine = this.activeMachine();
+      const args = ["cron", "run", taskCmd.jobRef, "--mode", taskCmd.mode];
+      if (taskCmd.mode === "current") {
+        args.push("--target", terminal);
+      }
+      if (taskCmd.extraPrompt) {
+        args.push("--prompt", taskCmd.extraPrompt);
+      }
+      if (machine) {
+        args.push("--on", machine);
+      }
+      args.push("--json");
+      this.busyAction = "task";
+      this.cx?.notify?.();
+      try {
+        const res = await h2(args, { timeout: 30000 });
+        if (res?.code !== 0) {
+          let msg = String(res?.stderr || res?.stdout || "").trim();
+          try {
+            const parsed = JSON.parse(msg);
+            if (parsed?.error?.message) msg = parsed.error.message;
+          } catch {}
+          throw new Error(msg || tr("Failed to run task", "运行任务失败"));
+        }
+        let parsed = {};
+        try { parsed = res.stdout ? JSON.parse(res.stdout) : {}; } catch {}
+        const job = parsed?.job ?? {};
+        const runRec = parsed?.run ?? {};
+        const code = Number(job?.seq) > 0 ? `#${job.seq}` : taskCmd.jobRef;
+        const label = [code, job?.name].filter(Boolean).join(" ");
+        if (typeof notify === "function") {
+          try {
+            if (taskCmd.mode === "new") {
+              const targetNote = runRec?.target ? ` [${runRec.target}]` : "";
+              notify({
+                title: tr("Started task in new Agent", "已新开 Agent 执行任务"),
+                body: `${label}${targetNote}`,
+                level: "info",
+              });
+            } else {
+              notify({
+                title: tr("Running task in current Agent", "已在当前 Agent 执行任务"),
+                body: `${label} [${terminal}]`,
+                level: "info",
+              });
+            }
+          } catch {}
+        }
+      } catch (err) {
+        this.error = String(err?.message || err);
+        if (this.activeTerminal() === terminal && !(this.input?.value?.() ?? "").trim()) {
+          this.applyComposerText(text, text.length);
+          this.writeSavedDraft(terminal, text);
+        }
+      } finally {
+        this.busyAction = null;
+        this.cx?.notify?.();
+      }
+      return;
+    }
+
     if (text) this.recordPromptHistory(terminal, text);
     this.resetPromptHistoryNav();
     this.applyComposerText("", 0);
@@ -1691,6 +1774,39 @@ export default class Peek extends View {
     return { files: entry.files, loading: true };
   }
 
+  ensureTasks(cx) {
+    if (checking() || typeof h2 !== "function") return { tasks: [], loading: false };
+    const on = this.activeMachine();
+    const cacheKey = on ?? "local";
+    const existing = this.tasksCache.get(cacheKey);
+    const now = Date.now();
+    if (existing && (existing.loading || now - existing.fetchedAt < 8000)) {
+      return { tasks: existing.tasks, loading: existing.loading };
+    }
+    const entry = { tasks: existing?.tasks ?? [], fetchedAt: existing?.fetchedAt ?? 0, loading: true };
+    this.tasksCache.set(cacheKey, entry);
+    const notifyCx = cx ?? this.cx;
+    const runFetch = async (taskCx) => {
+      let tasks = [];
+      try {
+        const args = ["cron", "ls", "--all", "--json", ...(on ? ["--on", on] : [])];
+        const res = await h2(args, { timeout: 4000 });
+        if (res?.code === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+          const parsed = JSON.parse(res.stdout);
+          tasks = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+        }
+      } catch {}
+      this.tasksCache.set(cacheKey, { tasks, fetchedAt: Date.now(), loading: false });
+      try { (taskCx ?? notifyCx)?.notify?.(); } catch {}
+    };
+    if (notifyCx?.spawn) {
+      notifyCx.spawn(runFetch);
+    } else {
+      Promise.resolve().then(() => runFetch(notifyCx));
+    }
+    return { tasks: entry.tasks, loading: true };
+  }
+
   activeCompletionState(k = this.term(), cx = null) {
     const st = this.status();
     if (st === "ended" || k?.state === "finished") return null;
@@ -1719,13 +1835,18 @@ export default class Peek extends View {
     const isCodex = isCodexAgentRecord(k) || isCodexAgentRecord(this.agentDetail);
     const commands = this.availableCommandsFor(k);
     let files = [];
+    let tasks = [];
     let loadingFiles = false;
     if (triggerState.trigger === "@") {
       const ws = this.ensureWorkspaceFiles(k, cx);
       files = ws.files;
       loadingFiles = ws.loading;
+    } else if (triggerState.trigger === "#") {
+      const ts = this.ensureTasks(cx);
+      tasks = ts.tasks;
+      loadingFiles = ts.loading;
     }
-    const items = buildCompletionItems(triggerState, { commands, files, isCodex, maxItems: 50 });
+    const items = buildCompletionItems(triggerState, { commands, files, tasks, includeTaskCommand: true, isCodex, isZh: isZh(), maxItems: 50 });
     if (items.length === 0 && !loadingFiles) return null;
     if (this.completionIdx >= items.length) this.completionIdx = Math.max(0, items.length - 1);
     return { triggerState, items, loadingFiles, isCodex };
@@ -6041,17 +6162,21 @@ export default class Peek extends View {
       ? tr("Commands & Skills", "命令与技能")
       : triggerState.trigger === "$"
         ? tr("Skills", "技能")
-        : isCodex
-          ? tr("Commands, Skills & Files", "命令、技能与文件")
-          : tr("Workspace Files", "工作区文件");
+        : triggerState.trigger === "#"
+          ? tr("Tasks (#no — current Agent by default, --new for new Agent)", "任务（按编号调用，默认当前 Agent，--new 新开 Agent）")
+          : isCodex
+            ? tr("Commands, Skills & Files", "命令、技能与文件")
+            : tr("Workspace Files", "工作区文件");
 
     const badgeMeta = (kind) => {
+      if (kind === "task") return { label: tr("Task", "任务"), color: "#f59e0b" };
       if (kind === "skill") return { label: tr("Skill", "技能"), color: "#a855f7" };
       if (kind === "mcp") return { label: "MCP", color: "#14b8a6" };
       if (kind === "file") return { label: tr("File", "文件"), color: t.muted };
       return { label: tr("Cmd", "命令"), color: accentSolid };
     };
     const rowIcon = (kind) => {
+      if (kind === "task") return ICONS.listTodo;
       if (kind === "skill") return ICONS.sparkles;
       if (kind === "mcp") return ICONS.wrench;
       if (kind === "file") return ICONS.fileText;
@@ -6148,7 +6273,11 @@ export default class Peek extends View {
           .text_size(12)
           .text_color(t.muted)
           .child(svg(ICONS.spinner).size(12).spin(900).text_color(t.dim))
-          .child(tr("Indexing workspace files…", "正在索引工作区文件…")),
+          .child(
+            triggerState.trigger === "#"
+              ? tr("Loading tasks…", "正在加载任务…")
+              : tr("Indexing workspace files…", "正在索引工作区文件…"),
+          ),
       );
     }
 

@@ -339,7 +339,7 @@ const PANELS = [
   ["files", "Files", "文件", "The folder you're in as a tree, with highlighted file preview.", "以树形结构浏览当前目录，支持语法高亮只读预览。"],
   ["changes", "Changes", "变更", "Every file changed in git, its diff, and a commit box.", "查看 Git 工作区改动、逐行 diff 并直接提交。"],
   ["checkpoints", "Checkpoints", "快照", "Turn-by-turn snapshots with diff preview and session/workspace restore.", "按对话轮次查看快照时间轴、对比 diff 并一键恢复会话或工作区。"],
-  ["cron", "Cron", "定时任务", "Schedule recurring or one-shot ACP and CLI agent tasks and inspect run history.", "按计划定时调度 ACP 或 CLI Agent 执行任务，查看执行历史与归档输出。"],
+  ["cron", "Tasks", "任务", "Create manual or scheduled ACP and CLI agent tasks, run them by number in agents, and inspect run history.", "管理手动或定时执行的 ACP / CLI Agent 任务，支持在 Agent 中按编号编排执行并查看执行历史与归档输出。"],
 ];
 
 function resolveEnabledPanels(defaultIds) {

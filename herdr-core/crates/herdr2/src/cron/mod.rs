@@ -7,7 +7,7 @@ pub mod schedule;
 pub mod store;
 pub mod types;
 
-use crate::cron::runner::{assemble_prompt, execute_job};
+use crate::cron::runner::{RunDispatchOptions, assemble_prompt, execute_job};
 use crate::cron::schedule::{
     MAX_GRACE_MINUTES, TimeZone, compute_grace_secs, compute_next_run_ms, format_iso_ms, normalize_timezone,
     parse_iso_timestamp_ms, parse_schedule,
@@ -206,6 +206,7 @@ impl CronRuntime {
 
         let repeat_times = match schedule.kind {
             CronScheduleKind::Once => Some(1),
+            CronScheduleKind::Manual => None,
             _ => p.repeat.filter(|&r| r > 0),
         };
         let catch_up = p.catch_up.unwrap_or_else(|| schedule.is_recurring());
@@ -215,6 +216,8 @@ impl CronRuntime {
 
         let (enabled, state, paused_at_ms, paused_reason, next_run_at_ms) = if p.paused {
             (false, CronJobState::Paused, Some(now), clean_opt(p.paused_reason), None)
+        } else if schedule.is_manual() {
+            (true, CronJobState::Scheduled, None, None, None)
         } else {
             let next_ms = compute_next_run_ms(&schedule, now, &tz).ok_or_else(|| {
                 RpcError::invalid_params("schedule has no upcoming run time (one-shot timestamp is in the past)")
@@ -222,8 +225,9 @@ impl CronRuntime {
             (true, CronJobState::Scheduled, None, None, Some(next_ms))
         };
 
-        let job = CronJob {
+        let mut job = CronJob {
             id,
+            seq: 0,
             name,
             schedule,
             timezone: tz_name,
@@ -274,6 +278,7 @@ impl CronRuntime {
 
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            job.seq = inner.store.allocate_seq();
             inner.store.jobs.push(job.clone());
             inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
         }
@@ -327,11 +332,15 @@ impl CronRuntime {
             }
 
             if let Some(sched) = resolved_schedule {
-                job.schedule = sched;
-                if job.schedule.kind == CronScheduleKind::Once {
-                    job.repeat_times = Some(1);
+                if sched != job.schedule {
+                    job.schedule = sched;
+                    match job.schedule.kind {
+                        CronScheduleKind::Once => job.repeat_times = Some(1),
+                        CronScheduleKind::Manual => job.repeat_times = None,
+                        _ => {}
+                    }
+                    schedule_changed = true;
                 }
-                schedule_changed = true;
             }
             if let Some(prompt) = p.prompt {
                 job.prompt = prompt;
@@ -449,11 +458,31 @@ impl CronRuntime {
                 job.target.as_deref(),
             )?;
 
-            if schedule_changed && job.is_runnable() {
-                let next_ms = compute_next_run_ms(&job.schedule, now, &tz)
-                    .ok_or_else(|| RpcError::invalid_params("updated schedule has no upcoming run time"))?;
-                job.next_run_at_ms = Some(next_ms);
-                job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+            if schedule_changed {
+                if job.schedule.is_manual() {
+                    job.next_run_at_ms = None;
+                    job.next_run_at = None;
+                    if matches!(job.state, CronJobState::Completed | CronJobState::Error) && job.paused_at_ms.is_none()
+                    {
+                        job.enabled = true;
+                        job.state = CronJobState::Scheduled;
+                        job.repeat_completed = 0;
+                    }
+                } else if job.is_runnable() {
+                    let next_ms = compute_next_run_ms(&job.schedule, now, &tz)
+                        .ok_or_else(|| RpcError::invalid_params("updated schedule has no upcoming run time"))?;
+                    job.next_run_at_ms = Some(next_ms);
+                    job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+                } else if matches!(job.state, CronJobState::Completed | CronJobState::Error)
+                    && job.paused_at_ms.is_none()
+                    && let Some(next_ms) = compute_next_run_ms(&job.schedule, now, &tz)
+                {
+                    job.enabled = true;
+                    job.state = CronJobState::Scheduled;
+                    job.repeat_completed = 0;
+                    job.next_run_at_ms = Some(next_ms);
+                    job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+                }
             }
             job.updated_at_ms = now;
             let decorated = Self::decorate(&job, &inner.active);
@@ -497,21 +526,23 @@ impl CronRuntime {
             let tz = TimeZone::parse(job.timezone.as_deref())?;
 
             let next_ms = if p.run_now {
-                now
+                Some(now)
             } else if let Some(at) = p.at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                parse_iso_timestamp_ms(at, &tz)?
+                Some(parse_iso_timestamp_ms(at, &tz)?)
+            } else if job.schedule.is_manual() {
+                None
             } else {
-                compute_next_run_ms(&job.schedule, now, &tz).ok_or_else(|| {
+                Some(compute_next_run_ms(&job.schedule, now, &tz).ok_or_else(|| {
                     RpcError::invalid_params("cannot compute next run for this job; pass --at <ISO> or --run-now")
-                })?
+                })?)
             };
 
             job.enabled = true;
             job.state = CronJobState::Scheduled;
             job.paused_at_ms = None;
             job.paused_reason = None;
-            job.next_run_at_ms = Some(next_ms);
-            job.next_run_at = Some(format_iso_ms(next_ms, &tz));
+            job.next_run_at_ms = next_ms;
+            job.next_run_at = next_ms.map(|ms| format_iso_ms(ms, &tz));
             job.updated_at_ms = now;
             let job_snap = job.clone();
             let decorated = Self::decorate(&job_snap, &inner.active);
@@ -567,44 +598,314 @@ impl CronRuntime {
         let limit = p.limit.unwrap_or(20).clamp(1, 500);
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let filter_id = match p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(r) => Some(inner.store.jobs[inner.store.resolve_index(r)?].id.clone()),
+            Some(r) => Some(inner.store.resolve_job_filter(r)?),
             None => None,
         };
-        let runs: Vec<CronRunRecord> = inner
+        let trashed_count = inner.store.trashed_count_for(filter_id.as_deref());
+        let mut runs: Vec<CronRunRecord> = inner
             .store
             .runs
             .iter()
             .rev()
-            .filter(|r| filter_id.as_deref().is_none_or(|id| r.job_id == id))
-            .take(limit)
+            .filter(|r| r.is_trashed() == p.trash && filter_id.as_deref().is_none_or(|id| r.job_id == id))
             .cloned()
             .collect();
-        Ok(CronRunsResult { runs })
+        if p.trash {
+            runs.sort_by(|a, b| {
+                b.trashed_at_ms
+                    .unwrap_or(0)
+                    .cmp(&a.trashed_at_ms.unwrap_or(0))
+                    .then_with(|| b.started_at_ms.cmp(&a.started_at_ms))
+            });
+        }
+        runs.truncate(limit);
+        Ok(CronRunsResult { runs, trashed_count })
+    }
+
+    pub fn trash_runs(&self, core: &Core, p: CronRunTrashParams) -> Result<CronRunMutationResult, RpcError> {
+        let now = now_ms();
+        let trashed_iso = format_iso_ms(now, &TimeZone::Local);
+        let res = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut affected_ids: Vec<String> = Vec::new();
+            let mut touched_jobs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let scope_job_id: Option<String>;
+
+            if let Some(run_ref) = p.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let idx = inner.store.resolve_run_index(run_ref)?;
+                let run = &mut inner.store.runs[idx];
+                if !run.status.is_terminal() {
+                    return Err(RpcError::new(
+                        "busy",
+                        format!("cannot move running cron execution {} to recycle bin", run.run_id),
+                        "cancel it first with `h2 cron cancel`",
+                    ));
+                }
+                if run.is_trashed() {
+                    return Err(RpcError::new(
+                        "invalid_state",
+                        format!("cron run {} is already in the recycle bin", run.run_id),
+                        "use `h2 cron run-purge` to delete permanently or `h2 cron run-restore` to restore",
+                    ));
+                }
+                run.trashed_at_ms = Some(now);
+                run.trashed_at = Some(trashed_iso);
+                affected_ids.push(run.run_id.clone());
+                scope_job_id = Some(run.job_id.clone());
+                touched_jobs.insert(run.job_id.clone());
+            } else if let Some(job_ref) = p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let job_id = inner.store.resolve_job_filter(job_ref)?;
+                for run in inner.store.runs.iter_mut() {
+                    if run.job_id == job_id && !run.is_trashed() && run.status.is_terminal() {
+                        run.trashed_at_ms = Some(now);
+                        run.trashed_at = Some(trashed_iso.clone());
+                        affected_ids.push(run.run_id.clone());
+                    }
+                }
+                if !affected_ids.is_empty() {
+                    touched_jobs.insert(job_id.clone());
+                }
+                scope_job_id = Some(job_id);
+            } else if p.all {
+                for run in inner.store.runs.iter_mut() {
+                    if !run.is_trashed() && run.status.is_terminal() {
+                        run.trashed_at_ms = Some(now);
+                        run.trashed_at = Some(trashed_iso.clone());
+                        affected_ids.push(run.run_id.clone());
+                        touched_jobs.insert(run.job_id.clone());
+                    }
+                }
+                scope_job_id = None;
+            } else {
+                return Err(RpcError::invalid_params("give `run_id`, `job`, or `all: true`"));
+            }
+
+            let mut jobs_dirty = false;
+            for jid in &touched_jobs {
+                if inner.store.sync_job_last_run(jid) {
+                    jobs_dirty = true;
+                }
+            }
+            if !affected_ids.is_empty() {
+                inner.store.save_runs().map_err(|e| RpcError::internal(format!("failed to save cron runs: {e}")))?;
+                if jobs_dirty {
+                    inner
+                        .store
+                        .save_jobs(now)
+                        .map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+                }
+            }
+            let trashed_count = inner.store.trashed_count_for(scope_job_id.as_deref());
+            CronRunMutationResult {
+                count: affected_ids.len(),
+                run_ids: affected_ids,
+                deleted_files: 0,
+                trashed_count,
+            }
+        };
+        if res.count > 0 {
+            self.notify_change(core);
+        }
+        Ok(res)
+    }
+
+    pub fn restore_runs(&self, core: &Core, p: CronRunRestoreParams) -> Result<CronRunMutationResult, RpcError> {
+        let now = now_ms();
+        let res = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut affected_ids: Vec<String> = Vec::new();
+            let mut touched_jobs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let scope_job_id: Option<String>;
+
+            if let Some(run_ref) = p.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let idx = inner.store.resolve_run_index(run_ref)?;
+                let run = &mut inner.store.runs[idx];
+                if !run.is_trashed() {
+                    return Err(RpcError::new(
+                        "invalid_state",
+                        format!("cron run {} is not in the recycle bin", run.run_id),
+                        "",
+                    ));
+                }
+                run.trashed_at_ms = None;
+                run.trashed_at = None;
+                affected_ids.push(run.run_id.clone());
+                scope_job_id = Some(run.job_id.clone());
+                touched_jobs.insert(run.job_id.clone());
+            } else if let Some(job_ref) = p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let job_id = inner.store.resolve_job_filter(job_ref)?;
+                for run in inner.store.runs.iter_mut() {
+                    if run.job_id == job_id && run.is_trashed() {
+                        run.trashed_at_ms = None;
+                        run.trashed_at = None;
+                        affected_ids.push(run.run_id.clone());
+                    }
+                }
+                if !affected_ids.is_empty() {
+                    touched_jobs.insert(job_id.clone());
+                }
+                scope_job_id = Some(job_id);
+            } else if p.all {
+                for run in inner.store.runs.iter_mut() {
+                    if run.is_trashed() {
+                        run.trashed_at_ms = None;
+                        run.trashed_at = None;
+                        affected_ids.push(run.run_id.clone());
+                        touched_jobs.insert(run.job_id.clone());
+                    }
+                }
+                scope_job_id = None;
+            } else {
+                return Err(RpcError::invalid_params("give `run_id`, `job`, or `all: true`"));
+            }
+
+            let mut jobs_dirty = false;
+            for jid in &touched_jobs {
+                if inner.store.sync_job_last_run(jid) {
+                    jobs_dirty = true;
+                }
+            }
+            if !affected_ids.is_empty() {
+                inner.store.save_runs().map_err(|e| RpcError::internal(format!("failed to save cron runs: {e}")))?;
+                if jobs_dirty {
+                    inner
+                        .store
+                        .save_jobs(now)
+                        .map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+                }
+            }
+            let trashed_count = inner.store.trashed_count_for(scope_job_id.as_deref());
+            CronRunMutationResult {
+                count: affected_ids.len(),
+                run_ids: affected_ids,
+                deleted_files: 0,
+                trashed_count,
+            }
+        };
+        if res.count > 0 {
+            self.notify_change(core);
+        }
+        Ok(res)
+    }
+
+    pub fn purge_run(&self, core: &Core, p: CronRunPurgeParams) -> Result<CronRunMutationResult, RpcError> {
+        let now = now_ms();
+        let res = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_run_index(&p.run_id)?;
+            let run = &inner.store.runs[idx];
+            if !run.status.is_terminal() {
+                return Err(RpcError::new(
+                    "busy",
+                    format!("cannot delete running cron execution {}", run.run_id),
+                    "cancel it first with `h2 cron cancel`",
+                ));
+            }
+            if !run.is_trashed() && !p.force {
+                return Err(RpcError::new(
+                    "invalid_state",
+                    format!("cron run {} is not in the recycle bin", run.run_id),
+                    "move it to the recycle bin with `h2 cron run-trash` first, or pass `--force`",
+                ));
+            }
+            let removed = inner.store.runs.remove(idx);
+            let deleted_files = usize::from(inner.store.remove_run_output_file(removed.output_path.as_deref()));
+            let jobs_dirty = inner.store.sync_job_last_run(&removed.job_id);
+            inner.store.save_runs().map_err(|e| RpcError::internal(format!("failed to save cron runs: {e}")))?;
+            if jobs_dirty {
+                inner.store.save_jobs(now).map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+            }
+            let trashed_count = inner.store.trashed_count_for(Some(&removed.job_id));
+            CronRunMutationResult {
+                run_ids: vec![removed.run_id],
+                count: 1,
+                deleted_files,
+                trashed_count,
+            }
+        };
+        self.notify_change(core);
+        Ok(res)
+    }
+
+    pub fn empty_runs_trash(&self, core: &Core, p: CronRunsEmptyTrashParams) -> Result<CronRunMutationResult, RpcError> {
+        let now = now_ms();
+        let res = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let scope_job_id = match p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(r) => Some(inner.store.resolve_job_filter(r)?),
+                None => None,
+            };
+            let mut kept: Vec<CronRunRecord> = Vec::with_capacity(inner.store.runs.len());
+            let mut removed_ids: Vec<String> = Vec::new();
+            let mut removed_paths: Vec<Option<String>> = Vec::new();
+            let mut touched_jobs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            for run in inner.store.runs.drain(..) {
+                if run.is_trashed() && scope_job_id.as_deref().is_none_or(|id| run.job_id == id) {
+                    removed_ids.push(run.run_id);
+                    removed_paths.push(run.output_path);
+                    touched_jobs.insert(run.job_id);
+                } else {
+                    kept.push(run);
+                }
+            }
+            inner.store.runs = kept;
+            let mut deleted_files = 0usize;
+            for path in removed_paths {
+                if inner.store.remove_run_output_file(path.as_deref()) {
+                    deleted_files += 1;
+                }
+            }
+            let mut jobs_dirty = false;
+            for jid in &touched_jobs {
+                if inner.store.sync_job_last_run(jid) {
+                    jobs_dirty = true;
+                }
+            }
+            if !removed_ids.is_empty() {
+                inner.store.save_runs().map_err(|e| RpcError::internal(format!("failed to save cron runs: {e}")))?;
+                if jobs_dirty {
+                    inner
+                        .store
+                        .save_jobs(now)
+                        .map_err(|e| RpcError::internal(format!("failed to save cron jobs: {e}")))?;
+                }
+            }
+            let trashed_count = inner.store.trashed_count_for(scope_job_id.as_deref());
+            CronRunMutationResult {
+                count: removed_ids.len(),
+                run_ids: removed_ids,
+                deleted_files,
+                trashed_count,
+            }
+        };
+        if res.count > 0 {
+            self.notify_change(core);
+        }
+        Ok(res)
     }
 
     pub fn read_output(&self, p: CronOutputParams) -> Result<CronOutputResult, RpcError> {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let run = if let Some(run_id) = p.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = inner.store.resolve_run_index(run_id)?;
+            inner.store.runs[idx].clone()
+        } else if let Some(job_ref) = p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = inner.store.resolve_index(job_ref)?;
+            let job_id = inner.store.jobs[idx].id.clone();
             inner
                 .store
                 .runs
                 .iter()
                 .rev()
-                .find(|r| r.run_id == run_id || r.run_id.starts_with(run_id))
+                .find(|r| r.job_id == job_id && !r.is_trashed() && r.output_path.is_some())
                 .cloned()
-                .ok_or_else(|| RpcError::new("not_found", format!("no cron run {run_id:?}"), "see `h2 cron runs`"))?
-        } else if let Some(job_ref) = p.job.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let idx = inner.store.resolve_index(job_ref)?;
-            let job_id = inner.store.jobs[idx].id.clone();
-            inner.store.runs.iter().rev().find(|r| r.job_id == job_id && r.output_path.is_some()).cloned().ok_or_else(
-                || {
+                .ok_or_else(|| {
                     RpcError::new(
                         "not_found",
                         format!("no archived output yet for job {job_ref:?}"),
                         "run the job first",
                     )
-                },
-            )?
+                })?
         } else {
             return Err(RpcError::invalid_params("give either `run_id` or `job`"));
         };
@@ -625,9 +926,168 @@ impl CronRuntime {
         })
     }
 
-    /// Manually trigger a job now (supports synchronous `wait: true` or background dispatch).
+    /// Manually trigger a task now (supports `mode: current` for in-agent / target execution
+    /// or `mode: new` for spawning a fresh Agent, plus synchronous `wait: true`).
     pub async fn run_manual(self: &Arc<Self>, core: &Arc<Core>, p: CronRunParams) -> Result<CronRunResult, RpcError> {
         let extra = clean_opt(p.prompt);
+        let target_override = clean_opt(p.target);
+        let caller = clean_opt(p.caller);
+
+        enum ResolvedExec {
+            Inline { caller_addr: String },
+            Dispatch { mode: CronExecutionMode, opts: RunDispatchOptions },
+        }
+
+        let exec_plan = match p.mode {
+            Some(CronExecutionMode::New) => ResolvedExec::Dispatch {
+                mode: CronExecutionMode::New,
+                opts: RunDispatchOptions { force_new: true, override_target: None },
+            },
+            Some(CronExecutionMode::Current) => {
+                if let Some(t) = target_override {
+                    if caller.as_deref() == Some(t.as_str()) {
+                        ResolvedExec::Inline { caller_addr: t }
+                    } else {
+                        ResolvedExec::Dispatch {
+                            mode: CronExecutionMode::Current,
+                            opts: RunDispatchOptions { force_new: false, override_target: Some(t) },
+                        }
+                    }
+                } else if let Some(c) = caller {
+                    ResolvedExec::Inline { caller_addr: c }
+                } else {
+                    return Err(RpcError::invalid_params(
+                        "execution mode 'current' requires an active Agent context (pass `--target <a*|t*>` or run from inside an Agent)",
+                    ));
+                }
+            }
+            None => {
+                if let Some(t) = target_override {
+                    if caller.as_deref() == Some(t.as_str()) {
+                        ResolvedExec::Inline { caller_addr: t }
+                    } else {
+                        ResolvedExec::Dispatch {
+                            mode: CronExecutionMode::Current,
+                            opts: RunDispatchOptions { force_new: false, override_target: Some(t) },
+                        }
+                    }
+                } else if let Some(c) = caller {
+                    // Default when invoked from inside an Agent: execute inline in the current Agent.
+                    ResolvedExec::Inline { caller_addr: c }
+                } else {
+                    ResolvedExec::Dispatch {
+                        mode: CronExecutionMode::New,
+                        opts: RunDispatchOptions::default(),
+                    }
+                }
+            }
+        };
+
+        if let ResolvedExec::Inline { caller_addr } = exec_plan {
+            let (job_snapshot, run_record, assembled_prompt, task_cwd, instruction) = {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let idx = inner.store.resolve_index(&p.job)?;
+                let job = inner.store.jobs[idx].clone();
+                let now = now_ms();
+                let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
+                let run_id = generate_id("r");
+                let continuity_body = if job.continuity {
+                    inner.store.read_latest_output_body(&job.id).map(|(_, body)| body)
+                } else {
+                    None
+                };
+                let upstream_contexts: Vec<(String, String)> = job
+                    .context_from
+                    .iter()
+                    .filter(|r| r.as_str() != job.id.as_str())
+                    .filter_map(|r| inner.store.read_latest_output_body(r))
+                    .collect();
+                let mut assembled = assemble_prompt(
+                    &job,
+                    now,
+                    &tz,
+                    continuity_body.as_deref(),
+                    &upstream_contexts,
+                    extra.as_deref(),
+                );
+                if assembled.is_empty()
+                    && let Some(line) = job.line.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let seq_tag = if job.seq > 0 { format!(" #{}", job.seq) } else { String::new() };
+                    assembled = format!(
+                        "[Task{seq_tag}: {} ({})]\n[Run Time: {}]\n\nRun shell command:\n```\n{line}\n```",
+                        job.name,
+                        job.id,
+                        format_iso_ms(now, &tz),
+                    );
+                }
+                let iso = format_iso_ms(now, &tz);
+                let preview = format!("Dispatched inline to current agent {caller_addr}");
+                let rec = CronRunRecord {
+                    run_id: run_id.clone(),
+                    job_id: job.id.clone(),
+                    job_seq: (job.seq > 0).then_some(job.seq),
+                    job_name: job.name.clone(),
+                    trigger: CronTrigger::Manual,
+                    status: CronRunStatus::Completed,
+                    kind: job.kind,
+                    agent: job.agent.clone().or_else(|| job.argv.first().cloned()),
+                    target: Some(caller_addr.clone()),
+                    scheduled_at_ms: None,
+                    started_at_ms: now,
+                    started_at: iso.clone(),
+                    finished_at_ms: Some(now),
+                    finished_at: Some(iso.clone()),
+                    duration_ms: Some(0),
+                    exit_reason: Some("inline_current".into()),
+                    error: None,
+                    output_path: None,
+                    output_preview: Some(preview),
+                    trashed_at_ms: None,
+                    trashed_at: None,
+                };
+                inner.store.runs.push(rec.clone());
+                if let Some(j) = inner.store.jobs.get_mut(idx) {
+                    j.last_run_at_ms = Some(now);
+                    j.last_run_at = Some(iso);
+                    j.last_status = Some(CronRunStatus::Completed);
+                    j.last_run_id = Some(run_id);
+                    j.last_error = None;
+                    j.updated_at_ms = now;
+                }
+                let _ = inner.store.save_jobs(now);
+                let _ = inner.store.save_runs();
+                let decorated = Self::decorate(&inner.store.jobs[idx], &inner.active);
+                let code = if job.seq > 0 { format!("#{}", job.seq) } else { job.id.clone() };
+                let cwd_note = job
+                    .cwd
+                    .as_deref()
+                    .map(|d| format!(" (working directory: `{d}`)"))
+                    .unwrap_or_default();
+                let instruction = format!(
+                    "Execute task {code} ({}) directly in your current Agent session{cwd_note} following the `prompt` field. \
+                     Use `mode: \"new\"` only when you want to spawn a separate Agent session.",
+                    job.name
+                );
+                (decorated, rec, assembled, job.cwd, instruction)
+            };
+            self.notify_change(core);
+            return Ok(CronRunResult {
+                job: job_snapshot,
+                run: run_record,
+                output: None,
+                execution_mode: Some(CronExecutionMode::Current),
+                inline: true,
+                prompt: Some(assembled_prompt),
+                cwd: task_cwd,
+                instruction: Some(instruction),
+            });
+        }
+
+        let ResolvedExec::Dispatch { mode: exec_mode, opts: dispatch_opts } = exec_plan else {
+            unreachable!()
+        };
+
         let (job_snapshot, run_record, handle) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let idx = inner.store.resolve_index(&p.job)?;
@@ -635,13 +1095,21 @@ impl CronRuntime {
             if inner.active.contains_key(&job.id) {
                 return Err(RpcError::new(
                     "busy",
-                    format!("scheduled job {} ({}) is already running", job.name, job.id),
+                    format!("task {} ({}) is already running", job.name, job.id),
                     "wait for it or cancel with `h2 cron cancel`",
                 ));
             }
             let now = now_ms();
-            let (run_rec, handle) =
-                self.spawn_execution_locked(&mut inner, core, job.clone(), CronTrigger::Manual, None, now, extra)?;
+            let (run_rec, handle) = self.spawn_execution_locked(
+                &mut inner,
+                core,
+                job.clone(),
+                CronTrigger::Manual,
+                None,
+                now,
+                extra,
+                dispatch_opts,
+            )?;
             let decorated = Self::decorate(&inner.store.jobs[idx], &inner.active);
             (decorated, run_rec, handle)
         };
@@ -651,9 +1119,27 @@ impl CronRuntime {
             let (final_run, output) =
                 handle.await.map_err(|e| RpcError::internal(format!("cron task panicked: {e}")))?;
             let final_job = self.get(&job_snapshot.id).unwrap_or(job_snapshot);
-            Ok(CronRunResult { job: final_job, run: final_run, output: Some(output) })
+            Ok(CronRunResult {
+                job: final_job,
+                run: final_run,
+                output: Some(output),
+                execution_mode: Some(exec_mode),
+                inline: false,
+                prompt: None,
+                cwd: None,
+                instruction: None,
+            })
         } else {
-            Ok(CronRunResult { job: job_snapshot, run: run_record, output: None })
+            Ok(CronRunResult {
+                job: job_snapshot,
+                run: run_record,
+                output: None,
+                execution_mode: Some(exec_mode),
+                inline: false,
+                prompt: None,
+                cwd: None,
+                instruction: None,
+            })
         }
     }
 
@@ -675,7 +1161,7 @@ impl CronRuntime {
                 let Some(idx) = inner.store.jobs.iter().position(|j| j.id == job_id) else {
                     continue;
                 };
-                if !inner.store.jobs[idx].is_runnable() {
+                if !inner.store.jobs[idx].is_runnable() || inner.store.jobs[idx].schedule.is_manual() {
                     continue;
                 }
                 let Some(due_ms) = inner.store.jobs[idx].next_run_at_ms else {
@@ -754,8 +1240,16 @@ impl CronRuntime {
                             }
                             j.updated_at_ms = now;
                         }
-                        let (rec, handle) =
-                            self.spawn_execution_locked(&mut inner, core, job, trigger, Some(due_ms), now, None)?;
+                        let (rec, handle) = self.spawn_execution_locked(
+                            &mut inner,
+                            core,
+                            job,
+                            trigger,
+                            Some(due_ms),
+                            now,
+                            None,
+                            RunDispatchOptions::default(),
+                        )?;
                         dispatched.push(job_id.clone());
                         runs.push(rec);
                         handles.push(handle);
@@ -801,6 +1295,7 @@ impl CronRuntime {
         scheduled_at_ms: Option<u64>,
         started_ms: u64,
         extra_prompt: Option<String>,
+        dispatch_opts: RunDispatchOptions,
     ) -> Result<(CronRunRecord, tokio::task::JoinHandle<(CronRunRecord, String)>), RpcError> {
         let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
         let run_id = generate_id("r");
@@ -824,15 +1319,21 @@ impl CronRuntime {
             extra_prompt.as_deref(),
         );
 
+        let initial_target = dispatch_opts
+            .override_target
+            .clone()
+            .or_else(|| (!dispatch_opts.force_new).then(|| job.target.clone()).flatten());
+
         let initial_record = CronRunRecord {
             run_id: run_id.clone(),
             job_id: job.id.clone(),
+            job_seq: (job.seq > 0).then_some(job.seq),
             job_name: job.name.clone(),
             trigger,
             status: CronRunStatus::Running,
             kind: job.kind,
             agent: job.agent.clone().or_else(|| job.argv.first().cloned()),
-            target: job.target.clone(),
+            target: initial_target.clone(),
             scheduled_at_ms,
             started_at_ms: started_ms,
             started_at: format_iso_ms(started_ms, &tz),
@@ -843,12 +1344,14 @@ impl CronRuntime {
             error: None,
             output_path: None,
             output_preview: None,
+            trashed_at_ms: None,
+            trashed_at: None,
         };
 
         let (cancel_tx, cancel_rx) = watch::channel(None);
         inner
             .active
-            .insert(job.id.clone(), ActiveRun { run_id: run_id.clone(), target: job.target.clone(), cancel_tx });
+            .insert(job.id.clone(), ActiveRun { run_id: run_id.clone(), target: initial_target, cancel_tx });
         inner.store.runs.push(initial_record.clone());
         let _ = inner.store.save_runs();
 
@@ -878,7 +1381,7 @@ impl CronRuntime {
                 this_target.notify_change(&core_target);
             });
 
-            let outcome = execute_job(&core_bg, &job, &run_id_bg, &prompt, cancel_rx, on_target).await;
+            let outcome = execute_job(&core_bg, &job, &run_id_bg, &prompt, dispatch_opts, cancel_rx, on_target).await;
             let fin_ms = now_ms();
             let tz = TimeZone::parse(job.timezone.as_deref()).unwrap_or(TimeZone::Local);
 
@@ -974,6 +1477,7 @@ fn make_missed_record(job: &CronJob, scheduled_ms: u64, now: u64, tz: &TimeZone,
     CronRunRecord {
         run_id: generate_id("r"),
         job_id: job.id.clone(),
+        job_seq: (job.seq > 0).then_some(job.seq),
         job_name: job.name.clone(),
         trigger: CronTrigger::Scheduled,
         status: CronRunStatus::Missed,
@@ -990,6 +1494,8 @@ fn make_missed_record(job: &CronJob, scheduled_ms: u64, now: u64, tz: &TimeZone,
         error: Some(reason.to_string()),
         output_path: None,
         output_preview: None,
+        trashed_at_ms: None,
+        trashed_at: None,
     }
 }
 

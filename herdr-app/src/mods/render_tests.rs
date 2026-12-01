@@ -829,7 +829,11 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                     let payload = match sub {
                         "ls" | "list" => json!({"jobs": [], "running_count": 0, "scheduler_running": true}),
                         "status" => json!({"scheduler_running": true, "total_jobs": 0, "enabled_jobs": 0, "paused_jobs": 0, "running_jobs": 0, "max_parallel_jobs": 4}),
-                        "runs" => json!({"runs": []}),
+                        "runs" => json!({"runs": [], "trashed_count": 0}),
+                        "run-trash" => json!({"run_ids": ["r1111111"], "count": 1, "deleted_files": 0, "trashed_count": 1}),
+                        "run-restore" => json!({"run_ids": ["r1111111"], "count": 1, "deleted_files": 0, "trashed_count": 0}),
+                        "run-purge" => json!({"run_ids": ["r1111111"], "count": 1, "deleted_files": 1, "trashed_count": 0}),
+                        "runs-empty-trash" => json!({"run_ids": ["r1111111"], "count": 1, "deleted_files": 1, "trashed_count": 0}),
                         "output" => json!({"run_id": "r1", "job_id": "c1", "job_name": "job", "status": "completed", "path": "/tmp/out.md", "content": ""}),
                         "create" => json!({"id": "c9999999", "name": "created-job", "kind": "acp", "agent": "claude", "state": "scheduled", "enabled": true}),
                         "edit" => json!({"id": "c1234567", "name": "edited-job", "kind": "acp", "agent": "claude", "state": "scheduled", "enabled": true}),
@@ -1365,7 +1369,12 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
     assert!(form_tree.contains("cron-eff-default"), "{form_tree}");
     assert!(form_tree.contains("cron-eff-disabled"), "{form_tree}");
     assert!(form_tree.contains("cron-eff-enabled"), "{form_tree}");
-    // Natural language schedule guide, preview, and AI optimize buttons for both schedule and prompt
+    // Two-column schedule editor (Parsed Rule + Natural Language input), guide, preview, and AI optimize buttons
+    assert!(form_tree.contains("cron-schedule-columns"), "{form_tree}");
+    assert!(form_tree.contains("cron-schedule-rule-col"), "{form_tree}");
+    assert!(form_tree.contains("cron-schedule-rule-box"), "{form_tree}");
+    assert!(form_tree.contains("cron-schedule-input-col"), "{form_tree}");
+    assert!(form_tree.contains("0 9 * * 1-5"), "{form_tree}");
     assert!(form_tree.contains("cron-schedule-guide"), "{form_tree}");
     assert!(form_tree.contains("cron-schedule-preview"), "{form_tree}");
     assert!(form_tree.contains("cron-schedule-optimize"), "{form_tree}");
@@ -1451,6 +1460,133 @@ fn cron_panel_optimizes_schedule_and_prompt_and_submits_model_and_effort(cx: &mu
     assert!(create_args.contains("Polished prompt with clear constraints"), "{create_args}");
     assert!(tree.contains("cron-form"), "{tree}");
     assert!(!tree.contains("spinner.svg"), "AI optimize spinner should stop: {tree}");
+    visual.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn cron_panel_run_history_delete_and_recycle_bin_lifecycle(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref as _;
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1) Active view renders delete button on finished run, Clear button, Recycle bin button, and output viewer delete button.
+    let active_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.selectedJobId = 'c1234567'; \
+             this.trashedCount = 2; \
+             this.runs = [ \
+               { run_id: 'r0000000', job_id: 'c1234567', status: 'running', trigger: 'manual', started_at: '2026-12-01T10:00:00+08:00' }, \
+               { run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', target: 'a1', started_at: '2026-11-30T09:00:00+08:00', duration_ms: 4200, output_preview: 'All green' } \
+             ]; \
+             this.selectedRunId = 'r1111111'; \
+             this.outputContent = '# Archived Run\\nAll checks passed';",
+        ),
+    )
+    .unwrap();
+    assert!(active_tree.contains("cron-runs-recycle"), "{active_tree}");
+    assert!(active_tree.contains("cron-runs-clear"), "{active_tree}");
+    assert!(active_tree.contains("cron-run-trash-r1111111"), "{active_tree}");
+    assert!(!active_tree.contains("cron-run-trash-r0000000"), "{active_tree}");
+    assert!(active_tree.contains("cron-output-trash"), "{active_tree}");
+
+    // 1b) Open edit/create form sits inside a 3-panel vertical resizable split (`cron-split-with-form`)
+    //     and job list displays structured rule & next-run rows (`cron-job-rule-*`, `cron-job-next-*`).
+    let form_split_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.formOpen = true; \
+             this.jobs = [{ id: 'c1234567', name: 'Weekday Brief', kind: 'acp', agent: 'claude', \
+             state: 'scheduled', enabled: true, running: false, \
+             schedule: { kind: 'cron', display: '0 9 * * 1-5', expr: '0 9 * * 1-5' }, \
+             next_run_at: '2026-12-02T09:00:00+08:00', next_run_at_ms: 1796173200000 }];",
+        ),
+    )
+    .unwrap();
+    assert!(form_split_tree.contains("cron-split-with-form"), "{form_split_tree}");
+    assert!(form_split_tree.contains("cron-form"), "{form_split_tree}");
+    assert!(form_split_tree.contains("cron-job-rule-c1234567"), "{form_split_tree}");
+    assert!(form_split_tree.contains("cron-job-next-c1234567"), "{form_split_tree}");
+
+    // 2) Recycle bin view renders trashed runs, restore/purge controls, empty button, and archived output viewer.
+    let trash_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.selectedJobId = 'c1234567'; \
+             this.runsViewMode = 'trash'; \
+             this.trashedCount = 1; \
+             this.trashedRuns = [{ run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', \
+             target: 'a1', started_at: '2026-11-30T09:00:00+08:00', duration_ms: 4200, output_preview: 'All green', trashed_at_ms: Date.now() - 60000 }]; \
+             this.selectedRunId = 'r1111111'; \
+             this.outputContent = '# Trashed Run Output\\nStill inspectable';",
+        ),
+    )
+    .unwrap();
+    assert!(trash_tree.contains("cron-runs-back"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-trash-row-r1111111"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-trash-restore-r1111111"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-trash-purge-r1111111"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-trash-restore-all"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-trash-empty"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-output-restore"), "{trash_tree}");
+    assert!(trash_tree.contains("cron-output-purge"), "{trash_tree}");
+
+    // 3) Interactive trash -> restore -> purge -> empty-trash dispatch exact h2 CLI commands.
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let values = fixture(true, props(), updates("current", "current"));
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-cron-trash.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(module(values, calls.clone()))
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let root = staged.wrapper(
+        "mods/cron",
+        "this.selectedJobId = 'c1234567'; \
+         const r1 = { run_id: 'r1111111', job_id: 'c1234567', status: 'completed' }; \
+         this.runs = [r1]; \
+         cx.spawn(async (acx) => { \
+           await this.performTrashRun(r1, acx); \
+           this.trashedRuns = [r1]; \
+           await this.performRestoreRun(r1, acx); \
+           this.trashedRuns = [r1]; \
+           await this.performPurgeRun(r1, acx); \
+           this.trashedRuns = [r1]; \
+           await this.performEmptyRunsTrash(acx); \
+           acx.notify(); \
+         });",
+    );
+    let win = cx.add_window(|window, cx| RootedView(runtime.try_load(&root, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    let effects = calls.borrow().effects.clone();
+    assert!(effects.iter().any(|(k, _)| k == "h2.cron.run-trash"), "missing run-trash: {effects:?}");
+    assert!(effects.iter().any(|(k, _)| k == "h2.cron.run-restore"), "missing run-restore: {effects:?}");
+    assert!(effects.iter().any(|(k, _)| k == "h2.cron.run-purge"), "missing run-purge: {effects:?}");
+    assert!(effects.iter().any(|(k, _)| k == "h2.cron.runs-empty-trash"), "missing runs-empty-trash: {effects:?}");
     visual.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }

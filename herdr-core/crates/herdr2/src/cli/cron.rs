@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use crate::api::Label;
-use crate::cron::types::CronAgentKind;
+use crate::client;
+use crate::cron::types::{CronAgentKind, CronExecutionMode};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
@@ -222,13 +223,22 @@ pub enum CronSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Trigger a scheduled job immediately.
+    /// Trigger a task immediately (by task number `#1`/`1`, job ID, prefix, or exact name).
     Run {
-        /// Job ID, unique ID prefix, or exact name.
+        /// Task number (e.g. `#1` or `1`), job ID, unique ID prefix, or exact name.
         job: String,
         /// Optional one-off extra prompt appended for this run.
         #[arg(long)]
         prompt: Option<String>,
+        /// Execution mode: `current` (run in current Agent, default inside an Agent) or `new` (spawn a fresh Agent).
+        #[arg(long, value_enum)]
+        mode: Option<CronExecutionMode>,
+        /// Shorthand for `--mode new`: spawn a brand-new Agent session for this task.
+        #[arg(long = "new")]
+        new_agent: bool,
+        /// Explicit live Agent (`a*`) or Terminal (`t*`) target when executing in `current` mode.
+        #[arg(long)]
+        target: Option<String>,
         /// Wait synchronously for this run to complete and print its output.
         #[arg(long)]
         wait: bool,
@@ -256,7 +266,7 @@ pub enum CronSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Show durable execution history across all jobs or for one job.
+    /// Show durable execution history across all jobs or for one job (use `--trash` for recycle bin).
     #[command(visible_alias = "history")]
     Runs {
         /// Optional job ID, prefix, or name filter.
@@ -264,6 +274,57 @@ pub enum CronSub {
         /// Maximum rows to display (1..=500, default 20).
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Show trashed runs in the recycle bin instead of active history.
+        #[arg(long)]
+        trash: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Move one finished run, all finished runs of a job, or all finished runs into the recycle bin.
+    RunTrash {
+        /// Run ID (or unique prefix) to move to the recycle bin.
+        run_id: Option<String>,
+        /// Move all finished runs of this job ID, prefix, or name to the recycle bin.
+        #[arg(long)]
+        job: Option<String>,
+        /// Move all finished runs across all jobs to the recycle bin.
+        #[arg(long)]
+        all: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin.
+    RunRestore {
+        /// Trashed run ID (or unique prefix) to restore.
+        run_id: Option<String>,
+        /// Restore all trashed runs belonging to this job ID, prefix, or name.
+        #[arg(long)]
+        job: Option<String>,
+        /// Restore all trashed runs across all jobs.
+        #[arg(long)]
+        all: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Permanently delete a trashed run record and its archived Markdown output file.
+    RunPurge {
+        /// Run ID (or unique prefix) to delete permanently.
+        run_id: String,
+        /// Allow deleting an active (non-trashed) finished run directly without moving it to the recycle bin first.
+        #[arg(long)]
+        force: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Permanently delete all trashed runs (or one job's trashed runs) and their archived output files.
+    RunsEmptyTrash {
+        /// Optional job ID, prefix, or name filter (omit to empty the entire recycle bin).
+        #[arg(long)]
+        job: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -572,10 +633,23 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             let human = format!("resumed {}", render_job_one_line(&r));
             Ok(Out { json: r, human })
         }
-        CronSub::Run { job, prompt, wait, on } => {
+        CronSub::Run { job, prompt, mode, new_agent, target, wait, on } => {
+            let effective_mode = if new_agent { Some(CronExecutionMode::New) } else { mode };
             let mut params = json!({ "job": job, "wait": wait });
             if let Some(v) = prompt {
                 params["prompt"] = json!(v);
+            }
+            if let Some(m) = effective_mode {
+                params["mode"] = json!(m);
+            }
+            if let Some(t) = target {
+                params["target"] = json!(t);
+            }
+            // Auto-populate caller when invoked from inside an ACP Agent (or explicitly requesting `--mode current`).
+            let caller = client::agent_id()
+                .or_else(|| (effective_mode == Some(CronExecutionMode::Current)).then(client::terminal_id).flatten());
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
             }
             if let Some(m) = on {
                 params["on"] = json!(m);
@@ -584,16 +658,28 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             let run = &r["run"];
             let status = run["status"].as_str().unwrap_or("?");
             let run_id = run["run_id"].as_str().unwrap_or("?");
-            let mut human = format!("{} ({}) -> {status}", run["job_name"].as_str().unwrap_or("?"), run_id,);
+            let seq_tag = r["job"]["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n} ")).unwrap_or_default();
+            let mut human = format!("{seq_tag}{} ({}) -> {status}", run["job_name"].as_str().unwrap_or("?"), run_id);
             if let Some(target) = run["target"].as_str() {
                 human.push_str(&format!(" [{target}]"));
             }
-            if let Some(err) = run["error"].as_str() {
-                human.push_str(&format!(" — {err}"));
-            }
-            if let Some(out) = r["output"].as_str().filter(|s| !s.trim().is_empty()) {
-                human.push_str("\n\n");
-                human.push_str(out.trim_end());
+            if r["inline"] == true {
+                human.push_str(" (current agent)");
+                if let Some(cwd) = r["cwd"].as_str().filter(|s| !s.is_empty()) {
+                    human.push_str(&format!("\nCWD: {cwd}"));
+                }
+                if let Some(p) = r["prompt"].as_str().filter(|s| !s.trim().is_empty()) {
+                    human.push_str("\n\n");
+                    human.push_str(p.trim_end());
+                }
+            } else {
+                if let Some(err) = run["error"].as_str() {
+                    human.push_str(&format!(" — {err}"));
+                }
+                if let Some(out) = r["output"].as_str().filter(|s| !s.trim().is_empty()) {
+                    human.push_str("\n\n");
+                    human.push_str(out.trim_end());
+                }
             }
             Ok(Out { json: r, human })
         }
@@ -627,8 +713,8 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
                 format!("removed {} ({})", r["removed"].as_str().unwrap_or("?"), r["name"].as_str().unwrap_or("?"));
             Ok(Out { json: r, human })
         }
-        CronSub::Runs { job, limit, on } => {
-            let mut params = json!({ "limit": limit });
+        CronSub::Runs { job, limit, trash, on } => {
+            let mut params = json!({ "limit": limit, "trash": trash });
             if let Some(j) = job {
                 params["job"] = json!(j);
             }
@@ -636,7 +722,66 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = super::call(paths, "cron.runs", params)?;
-            let human = render_runs(&r);
+            let human = render_runs(&r, trash);
+            Ok(Out { json: r, human })
+        }
+        CronSub::RunTrash { run_id, job, all, on } => {
+            let mut params = json!({ "all": all });
+            if let Some(rid) = run_id {
+                params["run_id"] = json!(rid);
+            }
+            if let Some(j) = job {
+                params["job"] = json!(j);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = super::call(paths, "cron.run_trash", params)?;
+            let count = r["count"].as_u64().unwrap_or(0);
+            let remaining = r["trashed_count"].as_u64().unwrap_or(0);
+            let human = format!("moved {count} run(s) to recycle bin ({remaining} in bin)");
+            Ok(Out { json: r, human })
+        }
+        CronSub::RunRestore { run_id, job, all, on } => {
+            let mut params = json!({ "all": all });
+            if let Some(rid) = run_id {
+                params["run_id"] = json!(rid);
+            }
+            if let Some(j) = job {
+                params["job"] = json!(j);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = super::call(paths, "cron.run_restore", params)?;
+            let count = r["count"].as_u64().unwrap_or(0);
+            let remaining = r["trashed_count"].as_u64().unwrap_or(0);
+            let human = format!("restored {count} run(s) from recycle bin ({remaining} remaining)");
+            Ok(Out { json: r, human })
+        }
+        CronSub::RunPurge { run_id, force, on } => {
+            let mut params = json!({ "run_id": run_id, "force": force });
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = super::call(paths, "cron.run_purge", params)?;
+            let count = r["count"].as_u64().unwrap_or(0);
+            let files = r["deleted_files"].as_u64().unwrap_or(0);
+            let human = format!("permanently deleted {count} run(s) ({files} output file(s) removed)");
+            Ok(Out { json: r, human })
+        }
+        CronSub::RunsEmptyTrash { job, on } => {
+            let mut params = json!({});
+            if let Some(j) = job {
+                params["job"] = json!(j);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = super::call(paths, "cron.runs_empty_trash", params)?;
+            let count = r["count"].as_u64().unwrap_or(0);
+            let files = r["deleted_files"].as_u64().unwrap_or(0);
+            let human = format!("emptied recycle bin: {count} run(s) permanently deleted ({files} output file(s) removed)");
             Ok(Out { json: r, human })
         }
         CronSub::Output { id, job, on } => {
@@ -690,30 +835,39 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
 }
 
 fn render_job_one_line(j: &Value) -> String {
+    let seq = j["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n} ")).unwrap_or_default();
     let id = j["id"].as_str().unwrap_or("?");
     let name = j["name"].as_str().unwrap_or("?");
     let kind = j["kind"].as_str().unwrap_or("acp");
     let agent = j["agent"].as_str().or_else(|| j["argv"][0].as_str()).or_else(|| j["target"].as_str()).unwrap_or("-");
     let sched = j["schedule"]["display"].as_str().unwrap_or("?");
     let next = j["next_run_at"].as_str().unwrap_or("-");
-    format!("{id} ({name}) [{kind}:{agent}] {sched}  next={next}")
+    format!("{seq}{id} ({name}) [{kind}:{agent}] {sched}  next={next}")
 }
 
 fn render_list(r: &Value) -> String {
     let Some(jobs) = r["jobs"].as_array() else {
-        return "no scheduled jobs".into();
+        return "no tasks".into();
     };
     if jobs.is_empty() {
-        return "no scheduled jobs (use `h2 cron create` or `--all`)".into();
+        return "no tasks (use `h2 cron create` or `--all`)".into();
     }
     let mut lines = Vec::with_capacity(jobs.len() + 1);
     lines.push(format!(
-        "{:<10} {:<10} {:<14} {:<18} {:<24} {}",
-        "ID", "STATE", "PLANE/AGENT", "SCHEDULE", "NEXT RUN", "NAME"
+        "{:<6} {:<10} {:<10} {:<14} {:<18} {:<24} {}",
+        "NO", "ID", "STATE", "PLANE/AGENT", "SCHEDULE", "NEXT RUN", "NAME"
     ));
     for j in jobs {
+        let no = j["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n}")).unwrap_or_else(|| "-".into());
         let id = j["id"].as_str().unwrap_or("?");
-        let state = if j["running"] == true { "running" } else { j["state"].as_str().unwrap_or("?") };
+        let is_manual = j["schedule"]["kind"].as_str() == Some("manual");
+        let state = if j["running"] == true {
+            "running"
+        } else if is_manual && j["state"].as_str() == Some("scheduled") {
+            "manual"
+        } else {
+            j["state"].as_str().unwrap_or("?")
+        };
         let kind = j["kind"].as_str().unwrap_or("acp");
         let agent = j["agent"]
             .as_str()
@@ -725,14 +879,15 @@ fn render_list(r: &Value) -> String {
         let sched = j["schedule"]["display"].as_str().unwrap_or("?");
         let next = j["next_run_at"].as_str().unwrap_or("-");
         let name = j["name"].as_str().unwrap_or("?");
-        lines.push(format!("{id:<10} {state:<10} {plane:<14} {sched:<18} {next:<24} {name}"));
+        lines.push(format!("{no:<6} {id:<10} {state:<10} {plane:<14} {sched:<18} {next:<24} {name}"));
     }
     lines.join("\n")
 }
 
 fn render_job_detail(j: &Value) -> String {
+    let seq = j["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n} ")).unwrap_or_default();
     let mut lines = vec![
-        format!("Job:      {} ({})", j["name"].as_str().unwrap_or("?"), j["id"].as_str().unwrap_or("?")),
+        format!("Task:     {seq}{} ({})", j["name"].as_str().unwrap_or("?"), j["id"].as_str().unwrap_or("?")),
         format!(
             "State:    {}{}",
             j["state"].as_str().unwrap_or("?"),
@@ -779,17 +934,23 @@ fn render_job_detail(j: &Value) -> String {
     lines.join("\n")
 }
 
-fn render_runs(r: &Value) -> String {
+fn render_runs(r: &Value, trash: bool) -> String {
     let Some(runs) = r["runs"].as_array() else {
-        return "no run history".into();
+        return if trash { "recycle bin is empty".into() } else { "no run history".into() };
     };
     if runs.is_empty() {
-        return "no run history".into();
+        return if trash { "recycle bin is empty".into() } else { "no run history".into() };
     }
     let mut lines = Vec::with_capacity(runs.len() + 1);
     lines.push(format!(
         "{:<10} {:<10} {:<10} {:<10} {:<8} {:<24} {}",
-        "RUN", "JOB", "STATUS", "TRIGGER", "TARGET", "STARTED", "DETAIL"
+        "RUN",
+        "JOB",
+        "STATUS",
+        "TRIGGER",
+        "TARGET",
+        if trash { "TRASHED" } else { "STARTED" },
+        "DETAIL"
     ));
     for run in runs {
         let rid = run["run_id"].as_str().unwrap_or("?");
@@ -797,7 +958,11 @@ fn render_runs(r: &Value) -> String {
         let status = run["status"].as_str().unwrap_or("?");
         let trigger = run["trigger"].as_str().unwrap_or("?");
         let target = run["target"].as_str().unwrap_or("-");
-        let started = run["started_at"].as_str().unwrap_or("-");
+        let ts = if trash {
+            run["trashed_at"].as_str().or_else(|| run["started_at"].as_str()).unwrap_or("-")
+        } else {
+            run["started_at"].as_str().unwrap_or("-")
+        };
         let detail = run["error"]
             .as_str()
             .or_else(|| run["output_preview"].as_str())
@@ -808,7 +973,7 @@ fn render_runs(r: &Value) -> String {
             .chars()
             .take(56)
             .collect::<String>();
-        lines.push(format!("{rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {started:<24} {detail}"));
+        lines.push(format!("{rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
     }
     lines.join("\n")
 }

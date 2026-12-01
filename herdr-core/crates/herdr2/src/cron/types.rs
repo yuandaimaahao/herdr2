@@ -111,12 +111,33 @@ pub enum CronScheduleKind {
     Once,
     Interval,
     Cron,
+    Manual,
+}
+
+/// Execution target mode when manually triggering a task from an Agent or UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CronExecutionMode {
+    /// Execute inside the current Agent session/context (default when invoked from an Agent).
+    #[default]
+    Current,
+    /// Spawn a fresh Agent session according to the task's own configuration.
+    New,
+}
+
+impl CronExecutionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::New => "new",
+        }
+    }
 }
 
 /// Parsed schedule specification persisted on a job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CronSchedule {
-    /// Schedule category: `once`, `interval`, or `cron`.
+    /// Schedule category: `once`, `interval`, `cron`, or `manual`.
     pub kind: CronScheduleKind,
     /// Human-readable original or canonical schedule label.
     pub display: String,
@@ -138,14 +159,21 @@ impl CronSchedule {
     pub fn is_recurring(&self) -> bool {
         matches!(self.kind, CronScheduleKind::Interval | CronScheduleKind::Cron)
     }
+
+    pub fn is_manual(&self) -> bool {
+        self.kind == CronScheduleKind::Manual
+    }
 }
 
-/// Persistent scheduled job definition + scheduler state.
+/// Persistent task definition + scheduler state.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CronJob {
     /// Stable short job identifier (e.g. `c1a2b3d4`).
     pub id: String,
-    /// Human-friendly job name.
+    /// Unique monotonic numeric task number (e.g. `1`, `2`, `3`, addressed as `#1` or `1`).
+    #[serde(default)]
+    pub seq: u32,
+    /// Human-friendly task name.
     pub name: String,
     /// Parsed schedule definition.
     pub schedule: CronSchedule,
@@ -293,6 +321,9 @@ impl CronJob {
 pub struct CronRunRecord {
     pub run_id: String,
     pub job_id: String,
+    /// Numeric task number snapshot at run time (e.g. `1` for `#1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_seq: Option<u32>,
     pub job_name: String,
     pub trigger: CronTrigger,
     pub status: CronRunStatus,
@@ -319,6 +350,18 @@ pub struct CronRunRecord {
     pub output_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_preview: Option<String>,
+    /// Epoch milliseconds when this run was moved to the recycle bin (absent = active history).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at_ms: Option<u64>,
+    /// Formatted ISO-8601 timestamp when this run was moved to the recycle bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<String>,
+}
+
+impl CronRunRecord {
+    pub fn is_trashed(&self) -> bool {
+        self.trashed_at_ms.is_some()
+    }
 }
 
 fn default_true() -> bool {
@@ -545,11 +588,20 @@ pub struct CronResumeParams {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CronRunParams {
-    /// Job ID, unique ID prefix, or exact job name.
+    /// Task number (e.g. `#1` or `1`), job ID, unique ID prefix, or exact name.
     pub job: String,
     /// Optional one-off extra prompt appended for this manual run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Execution mode: `current` (run in current Agent, default when called from an Agent) or `new` (spawn a fresh Agent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<CronExecutionMode>,
+    /// Optional live Agent (`a*`) or Terminal (`t*`) target to execute in when `mode` is `current`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Calling Agent (`H2_AGENT_ID`) or Terminal (`H2_TERMINAL_ID`), auto-populated by MCP/CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     /// Wait synchronously for this manual run to finish and return the completed run record.
     #[serde(default)]
     pub wait: bool,
@@ -565,6 +617,21 @@ pub struct CronRunResult {
     /// Full captured output when `wait: true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Effective execution mode used for this trigger (`current` or `new`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<CronExecutionMode>,
+    /// True when the task should be executed inline by the calling Agent itself using `prompt` and `cwd`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
+    /// Assembled task prompt (including continuity/context_from/extra note) returned for inline execution in current Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Working directory configured on the task (returned for inline execution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Guidance for the calling Agent when `inline: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -612,6 +679,9 @@ pub struct CronRunsParams {
     /// Maximum rows to return (1..=500, default 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// List trashed runs in the recycle bin instead of active history.
+    #[serde(default)]
+    pub trash: bool,
     /// Target remote machine (`h2 machine ls`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
@@ -620,6 +690,76 @@ pub struct CronRunsParams {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CronRunsResult {
     pub runs: Vec<CronRunRecord>,
+    /// Number of trashed runs in the recycle bin for the same `job` filter (or total when unfiltered).
+    #[serde(default)]
+    pub trashed_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CronRunTrashParams {
+    /// Specific run ID (or unique prefix) to move to the recycle bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Move all finished runs of this job ID, prefix, or name to the recycle bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// Move all finished runs across all jobs to the recycle bin (when `run_id` and `job` are omitted).
+    #[serde(default)]
+    pub all: bool,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CronRunRestoreParams {
+    /// Specific trashed run ID (or unique prefix) to restore to active history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Restore all trashed runs belonging to this job ID, prefix, or name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// Restore all trashed runs across all jobs (when `run_id` and `job` are omitted).
+    #[serde(default)]
+    pub all: bool,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CronRunPurgeParams {
+    /// Specific run ID (or unique prefix) to permanently delete along with its archived output file.
+    pub run_id: String,
+    /// Allow permanently deleting an active (non-trashed) finished run directly without moving it to the recycle bin first.
+    #[serde(default)]
+    pub force: bool,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CronRunsEmptyTrashParams {
+    /// Optional job ID, prefix, or name filter (omit to empty the entire run recycle bin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CronRunMutationResult {
+    /// Run IDs affected by this operation.
+    pub run_ids: Vec<String>,
+    /// Number of run records affected.
+    pub count: usize,
+    /// Number of archived Markdown output files removed from disk.
+    #[serde(default)]
+    pub deleted_files: usize,
+    /// Remaining trashed runs in the recycle bin for the affected job scope (or total when global).
+    pub trashed_count: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

@@ -34,6 +34,7 @@ import {
   detectComposerTrigger,
   buildCompletionItems,
   applyComposerCompletion,
+  parseTaskSlashCommand,
   isQuestionTool,
   formatAskingTitle,
   normalizePendingQuestion,
@@ -1683,5 +1684,59 @@ describe("peek LaTeX math block splitting and SVG rendering", () => {
     expect(rewritten).toContain("<img src=\"data:image/svg+xml,");
     expect(rewritten).not.toContain("$\\alpha = 0.80$");
     expect(rewritten).toContain("$5 and $10");
+  });
+});
+
+describe("peek composer task (#) completion and /task orchestration command", () => {
+  test("detects # trigger, ranks tasks by number/name, and includes /task in slash completions", () => {
+    const t1 = detectComposerTrigger("#", 1);
+    expect(t1).toEqual({ trigger: "#", query: "", start: 0, end: 1, atPromptStart: true });
+
+    const t2 = detectComposerTrigger("先执行 #12", 7);
+    expect(t2).toEqual({ trigger: "#", query: "12", start: 4, end: 7, atPromptStart: false });
+
+    const tasks = [
+      { id: "c111", seq: 1, name: "每日巡检", kind: "acp", agent: "claude", schedule: { kind: "cron", display: "每天早上9点" }, prompt: "Check CI" },
+      { id: "c222", seq: 2, name: "代码审查", kind: "acp", agent: "codex", schedule: { kind: "manual", display: "手动执行" }, prompt: "Review diff" },
+      { id: "c333", seq: 12, name: "发布回归", kind: "cli", agent: "claude", schedule: { kind: "manual", display: "手动执行" }, prompt: "Run release smoke" },
+    ];
+
+    const allItems = buildCompletionItems(t1, { tasks, isZh: true });
+    expect(allItems.map((i: any) => i.label)).toEqual(["#1", "#2", "#12"]);
+    expect(allItems[1].description).toContain("手动");
+    expect(allItems[1].hint).toBe("代码审查");
+
+    const filtered = buildCompletionItems(t2, { tasks, isZh: true });
+    expect(filtered[0].label).toBe("#12");
+
+    const slashTrig = detectComposerTrigger("/ta", 3);
+    const slashItems = buildCompletionItems(slashTrig, { commands: [], includeTaskCommand: true, isZh: true });
+    expect(slashItems.some((i: any) => i.label === "/task" && i.insertText === "/task #")).toBe(true);
+  });
+
+  test("parses /task commands with default current-Agent mode and --new Agent mode", () => {
+    expect(parseTaskSlashCommand("hello #1")).toBeNull();
+    expect(parseTaskSlashCommand("/task")).toEqual({ jobRef: "", mode: "current", extraPrompt: "", invalid: true });
+    expect(parseTaskSlashCommand("/task #1")).toEqual({ jobRef: "#1", mode: "current", extraPrompt: "", invalid: false });
+    expect(parseTaskSlashCommand("/task 2")).toEqual({ jobRef: "#2", mode: "current", extraPrompt: "", invalid: false });
+    expect(parseTaskSlashCommand("/task #3 --new")).toEqual({ jobRef: "#3", mode: "new", extraPrompt: "", invalid: false });
+    expect(parseTaskSlashCommand("/task --new #4 重点检查性能")).toEqual({
+      jobRef: "#4",
+      mode: "new",
+      extraPrompt: "重点检查性能",
+      invalid: false,
+    });
+    expect(parseTaskSlashCommand("/task 5 new focus tests")).toEqual({
+      jobRef: "#5",
+      mode: "new",
+      extraPrompt: "focus tests",
+      invalid: false,
+    });
+    expect(parseTaskSlashCommand("/task #6 仅检查 src/cron")).toEqual({
+      jobRef: "#6",
+      mode: "current",
+      extraPrompt: "仅检查 src/cron",
+      invalid: false,
+    });
   });
 });

@@ -265,16 +265,27 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
                 "edit" | "update" => "cron.edit",
                 "pause" => "cron.pause",
                 "resume" => "cron.resume",
-                "run" => "cron.run",
+                "run" => {
+                    if let Some(caller) = &me
+                        && !obj.contains_key("caller")
+                    {
+                        obj.insert("caller".into(), json!(caller));
+                    }
+                    "cron.run"
+                }
                 "cancel" => "cron.cancel",
                 "remove" | "rm" | "delete" => "cron.rm",
                 "runs" | "history" => "cron.runs",
+                "run_trash" => "cron.run_trash",
+                "run_restore" => "cron.run_restore",
+                "run_purge" => "cron.run_purge",
+                "runs_empty_trash" => "cron.runs_empty_trash",
                 "output" => "cron.output",
                 "status" => "cron.status",
                 "optimize_schedule" => "cron.optimize_schedule",
                 other => {
                     return tool_error(format!(
-                        "unknown h2_cron action {other:?} (use list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status, optimize_schedule)"
+                        "unknown h2_cron action {other:?} (use list, get, create, edit, pause, resume, run, cancel, remove, runs, run_trash, run_restore, run_purge, runs_empty_trash, output, status, optimize_schedule)"
                     ));
                 }
             };
@@ -779,11 +790,11 @@ fn cron_tool_definition() -> Value {
     let props = json!({
         "action": {
             "type": "string",
-            "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "output", "status", "optimize_schedule"]
+            "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "run_trash", "run_restore", "run_purge", "runs_empty_trash", "output", "status", "optimize_schedule"]
         },
-        "job": { "type": "string", "description": "Job ID, unique prefix, or name (for get/edit/pause/resume/run/cancel/remove/runs/output)" },
-        "schedule": { "type": "string", "description": "Schedule: natural language ('每天早上9点', '工作日 9:30', 'every monday 9am', 'every 2h', 'in 15m'), 5-field cron ('0 9 * * *'), or ISO-8601 timestamp" },
-        "prompt": { "type": "string", "description": "Task prompt delivered to the scheduled agent" },
+        "job": { "type": "string", "description": "Unique task number (e.g. '#1' or '1'), task ID, unique prefix, or exact name (for get/edit/pause/resume/run/cancel/remove/runs/output)" },
+        "schedule": { "type": "string", "description": "Schedule: 'manual'/'手动执行' (manual trigger only), natural language ('每天早上9点', '工作日 9:30', 'every monday 9am', 'every 2h', 'in 15m'), 5-field cron ('0 9 * * *'), or ISO-8601 timestamp" },
+        "prompt": { "type": "string", "description": "Task prompt (or optional extra note when action='run')" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["acp", "cli"], "description": "Execution plane: acp (default) or cli" },
         "agent": { "type": "string", "description": "Preset (claude, codex, agy, hermes, zcode, ...) or template name" },
@@ -792,6 +803,7 @@ fn cron_tool_definition() -> Value {
         "cwd": { "type": "string" },
         "model": { "type": "string" },
         "effort": { "type": "string" },
+        "mode": { "type": "string", "description": "For action='run': 'current' (default, execute inline in the current Agent session) or 'new' (spawn a fresh Agent session for multi-task orchestration). For create/edit: optional ACP session mode override." },
         "target": { "type": "string", "description": "Existing live agent (a*) or terminal (t*) to dispatch into" },
         "keep_session": { "type": "boolean" },
         "reuse_session": { "type": "boolean" },
@@ -806,6 +818,8 @@ fn cron_tool_definition() -> Value {
         "run_now": { "type": "boolean" },
         "wait": { "type": "boolean" },
         "all": { "type": "boolean" },
+        "trash": { "type": "boolean" },
+        "force": { "type": "boolean" },
         "run_id": { "type": "string" },
         "limit": { "type": "integer" },
         "reason": { "type": "string" },
@@ -813,7 +827,7 @@ fn cron_tool_definition() -> Value {
     });
     json!({
         "name": "h2_cron",
-        "description": "Manage scheduled recurring or one-shot tasks for ACP (`acp`) or CLI (`cli`) agents: list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status.",
+        "description": "Manage manual, recurring, or one-shot tasks for ACP (`acp`) or CLI (`cli`) agents: list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status. Every task has a unique number (`#1`, `#2`, ...) accepted by `job`. When calling `action: \"run\"`, `mode` defaults to `\"current\"` (returns the assembled task prompt/context to execute inline in your current Agent session) or set `mode: \"new\"` to spawn a separate Agent session for parallel/isolated multi-task orchestration.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],

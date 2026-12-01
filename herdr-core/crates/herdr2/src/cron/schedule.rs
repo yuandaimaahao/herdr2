@@ -339,6 +339,7 @@ pub fn canonical_schedule_str(schedule: &CronSchedule) -> String {
             schedule.every_secs.map(format_interval_display).unwrap_or_else(|| schedule.display.clone())
         }
         CronScheduleKind::Once => schedule.run_at.clone().unwrap_or_else(|| schedule.display.clone()),
+        CronScheduleKind::Manual => "manual".to_string(),
     }
 }
 
@@ -1405,7 +1406,7 @@ pub fn parse_iso_timestamp_ms(raw: &str, tz: &TimeZone) -> Result<u64, RpcError>
     Ok((utc_secs as u64) * 1000 + frac_ms)
 }
 
-/// Parse any supported schedule string (interval, one-shot delay, Chinese/English natural language,
+/// Parse any supported schedule string (manual-only, interval, one-shot delay, Chinese/English natural language,
 /// 5-field cron or `@alias`, or ISO-8601 timestamp).
 pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSchedule, RpcError> {
     let original = raw.trim();
@@ -1413,6 +1414,34 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
         return Err(RpcError::invalid_params("schedule cannot be empty"));
     }
     let lower = original.to_ascii_lowercase();
+    let compact_lower: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact_zh: String = original.chars().filter(|c| !c.is_whitespace()).collect();
+
+    // Manual-only trigger (no automatic execution time).
+    if matches!(
+        compact_lower.as_str(),
+        "manual"
+            | "manually"
+            | "manual only"
+            | "manual-only"
+            | "manual_only"
+            | "on-demand"
+            | "on demand"
+            | "ondemand"
+            | "none"
+    ) || matches!(
+        compact_zh.as_str(),
+        "手动" | "手动执行" | "仅手动" | "仅手动执行" | "手动触发" | "仅手动触发" | "按需" | "按需执行" | "不定时" | "无定时"
+    ) {
+        return Ok(CronSchedule {
+            kind: CronScheduleKind::Manual,
+            display: original.to_string(),
+            expr: None,
+            every_secs: None,
+            run_at_ms: None,
+            run_at: None,
+        });
+    }
 
     // Standard cron macro aliases & single-word cadence aliases.
     if let Some(expr) = match lower.as_str() {
@@ -1438,9 +1467,10 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
     if let Some(ts) = lower.strip_prefix("once at ") {
         let run_at_ms = parse_iso_timestamp_ms(ts.trim(), tz)?;
         let run_at = format_iso_ms(run_at_ms, tz);
+        let disp_len = if run_at.get(17..19) == Some("00") { 16 } else { 19 };
         return Ok(CronSchedule {
             kind: CronScheduleKind::Once,
-            display: format!("once at {}", &run_at[..16].replace('T', " ")),
+            display: format!("once at {}", &run_at[..disp_len.min(run_at.len())].replace('T', " ")),
             expr: None,
             every_secs: None,
             run_at_ms: Some(run_at_ms),
@@ -1515,9 +1545,10 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
     if original.len() >= 10 && original.as_bytes()[4] == b'-' && original.as_bytes()[7] == b'-' {
         let run_at_ms = parse_iso_timestamp_ms(original, tz)?;
         let run_at = format_iso_ms(run_at_ms, tz);
+        let disp_len = if run_at.get(17..19) == Some("00") { 16 } else { 19 };
         return Ok(CronSchedule {
             kind: CronScheduleKind::Once,
-            display: format!("once at {}", &run_at[..16].replace('T', " ")),
+            display: format!("once at {}", &run_at[..disp_len.min(run_at.len())].replace('T', " ")),
             expr: None,
             every_secs: None,
             run_at_ms: Some(run_at_ms),
@@ -1553,7 +1584,7 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
     }
 
     Err(RpcError::invalid_params(format!(
-        "invalid schedule {original:?}: use natural language ('每天早上9点', '工作日 9:30', '每30分钟', '10分钟后', \
+        "invalid schedule {original:?}: use 'manual'/'手动执行', natural language ('每天早上9点', '工作日 9:30', '每30分钟', '10分钟后', \
          'weekdays at 9am', 'every 2h', 'tomorrow at 9am'), 5-field cron ('0 9 * * *'), or ISO-8601 ('2026-12-01T09:00:00')"
     )))
 }
@@ -1783,6 +1814,7 @@ fn parse_cron_field(field: &str, min: u8, max: u8, kind: FieldKind) -> Result<Cr
 /// Compute the next fire instant (epoch ms) for `schedule` after `base_ms`.
 pub fn compute_next_run_ms(schedule: &CronSchedule, base_ms: u64, tz: &TimeZone) -> Option<u64> {
     match schedule.kind {
+        CronScheduleKind::Manual => None,
         CronScheduleKind::Once => {
             schedule.run_at_ms.filter(|&t| t.saturating_add(ONESHOT_GRACE_SECS * 1000) >= base_ms)
         }
@@ -1803,7 +1835,7 @@ pub fn compute_next_run_ms(schedule: &CronSchedule, base_ms: u64, tz: &TimeZone)
 /// Approximate cadence of a recurring schedule in seconds (for grace window calculation).
 pub fn schedule_cadence_secs(schedule: &CronSchedule, now_ms: u64, tz: &TimeZone) -> Option<u64> {
     match schedule.kind {
-        CronScheduleKind::Once => None,
+        CronScheduleKind::Once | CronScheduleKind::Manual => None,
         CronScheduleKind::Interval => schedule.every_secs.filter(|&s| s > 0),
         CronScheduleKind::Cron => {
             let expr = CronExpr::parse(schedule.expr.as_deref()?).ok()?;
@@ -1818,7 +1850,7 @@ pub fn schedule_cadence_secs(schedule: &CronSchedule, now_ms: u64, tz: &TimeZone
 /// How late (in seconds) a scheduled slot may be and still fire as on-time/within-grace
 /// rather than triggering catch-up/skip logic. Mirrors Hermes's grace window semantics.
 pub fn compute_grace_secs(schedule: &CronSchedule, grace_minutes: Option<u32>, now_ms: u64, tz: &TimeZone) -> u64 {
-    if schedule.kind == CronScheduleKind::Once {
+    if matches!(schedule.kind, CronScheduleKind::Once | CronScheduleKind::Manual) {
         return ONESHOT_GRACE_SECS;
     }
     if let Some(mins) = grace_minutes {
@@ -2008,5 +2040,20 @@ mod tests {
         let e7 = parse_schedule("once at 2026-12-02 09:00", now_ms, &tz).unwrap();
         assert_eq!(e7.kind, CronScheduleKind::Once);
         assert_eq!(e7.run_at.as_deref(), Some("2026-12-02T09:00:00+08:00"));
+    }
+
+    #[test]
+    fn parses_manual_only_schedules_without_next_run_time() {
+        let tz = TimeZone::Fixed(8 * 3600);
+        let now_ms = 1_764_480_000_000;
+        for raw in ["manual", "Manual Only", "on-demand", "手动", "手动执行", "仅手动执行", "按需执行", "不定时"] {
+            let s = parse_schedule(raw, now_ms, &tz).unwrap();
+            assert_eq!(s.kind, CronScheduleKind::Manual, "raw={raw}");
+            assert!(s.is_manual());
+            assert!(!s.is_recurring());
+            assert_eq!(canonical_schedule_str(&s), "manual");
+            assert_eq!(compute_next_run_ms(&s, now_ms, &tz), None);
+            assert_eq!(schedule_cadence_secs(&s, now_ms, &tz), None);
+        }
     }
 }

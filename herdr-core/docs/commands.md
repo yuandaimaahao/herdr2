@@ -551,10 +551,14 @@ Commands:
   edit               Edit an existing scheduled job
   pause              Pause a scheduled job without deleting it
   resume             Resume a paused or completed job
-  run                Trigger a scheduled job immediately
+  run                Trigger a task immediately (by task number `#1`/`1`, job ID, prefix, or exact name)
   cancel             Cancel a job's live in-flight run without modifying its schedule
   rm                 Remove a scheduled job and its archived outputs [aliases: remove, delete]
-  runs               Show durable execution history across all jobs or for one job [alias: history]
+  runs               Show durable execution history across all jobs or for one job (use `--trash` for recycle bin) [alias: history]
+  run-trash          Move one finished run, all finished runs of a job, or all finished runs into the recycle bin
+  run-restore        Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin
+  run-purge          Permanently delete a trashed run record and its archived Markdown output file
+  runs-empty-trash   Permanently delete all trashed runs (or one job's trashed runs) and their archived output files
   output             Print the full archived Markdown output of a run (or a job's latest run)
   status             Check scheduler status, active runs, and next due job
   tick               Evaluate due jobs once right now (optionally waiting for dispatched runs to finish)
@@ -911,25 +915,101 @@ Options:
 ## h2 cron run
 
 ```text
-Trigger a scheduled job immediately
+Trigger a task immediately (by task number `#1`/`1`, job ID, prefix, or exact name)
 
 Usage: h2 cron run [OPTIONS] <JOB>
 
 Arguments:
-  <JOB>  Job ID, unique ID prefix, or exact name
+  <JOB>
+          Task number (e.g. `#1` or `1`), job ID, unique ID prefix, or exact name
 
 Options:
-      --json             JSON output even in a terminal
-      --prompt <PROMPT>  Optional one-off extra prompt appended for this run
-      --wait             Wait synchronously for this run to complete and print its output
-      --on <MACHINE>     Target remote machine (`h2 machine ls`)
-  -h, --help             Print help
+      --json
+          JSON output even in a terminal
+
+      --prompt <PROMPT>
+          Optional one-off extra prompt appended for this run
+
+      --mode <MODE>
+          Execution mode: `current` (run in current Agent, default inside an Agent) or `new` (spawn a fresh Agent)
+
+          Possible values:
+          - current: Execute inside the current Agent session/context (default when invoked from an Agent)
+          - new:     Spawn a fresh Agent session according to the task's own configuration
+
+      --new
+          Shorthand for `--mode new`: spawn a brand-new Agent session for this task
+
+      --target <TARGET>
+          Explicit live Agent (`a*`) or Terminal (`t*`) target when executing in `current` mode
+
+      --wait
+          Wait synchronously for this run to complete and print its output
+
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## h2 cron run-purge
+
+```text
+Permanently delete a trashed run record and its archived Markdown output file
+
+Usage: h2 cron run-purge [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>  Run ID (or unique prefix) to delete permanently
+
+Options:
+      --force         Allow deleting an active (non-trashed) finished run directly without moving it to the recycle bin first
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron run-restore
+
+```text
+Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin
+
+Usage: h2 cron run-restore [OPTIONS] [RUN_ID]
+
+Arguments:
+  [RUN_ID]  Trashed run ID (or unique prefix) to restore
+
+Options:
+      --job <JOB>     Restore all trashed runs belonging to this job ID, prefix, or name
+      --json          JSON output even in a terminal
+      --all           Restore all trashed runs across all jobs
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 cron run-trash
+
+```text
+Move one finished run, all finished runs of a job, or all finished runs into the recycle bin
+
+Usage: h2 cron run-trash [OPTIONS] [RUN_ID]
+
+Arguments:
+  [RUN_ID]  Run ID (or unique prefix) to move to the recycle bin
+
+Options:
+      --job <JOB>     Move all finished runs of this job ID, prefix, or name to the recycle bin
+      --json          JSON output even in a terminal
+      --all           Move all finished runs across all jobs to the recycle bin
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
 ```
 
 ## h2 cron runs
 
 ```text
-Show durable execution history across all jobs or for one job
+Show durable execution history across all jobs or for one job (use `--trash` for recycle bin)
 
 Usage: h2 cron runs [OPTIONS] [JOB]
 
@@ -939,8 +1019,23 @@ Arguments:
 Options:
       --json           JSON output even in a terminal
       --limit <LIMIT>  Maximum rows to display (1..=500, default 20) [default: 20]
+      --trash          Show trashed runs in the recycle bin instead of active history
       --on <MACHINE>   Target remote machine (`h2 machine ls`)
   -h, --help           Print help
+```
+
+## h2 cron runs-empty-trash
+
+```text
+Permanently delete all trashed runs (or one job's trashed runs) and their archived output files
+
+Usage: h2 cron runs-empty-trash [OPTIONS]
+
+Options:
+      --job <JOB>     Optional job ID, prefix, or name filter (omit to empty the entire recycle bin)
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
 ```
 
 ## h2 cron status

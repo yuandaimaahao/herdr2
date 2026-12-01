@@ -10,6 +10,18 @@ import {
   catalogForPreset,
   previewScheduleInput,
   buildCronPromptContext,
+  formatTrashAge,
+  formatDateTime,
+  formatScheduleRule,
+  formatJobNextRun,
+  formatRelativeCountdown,
+  describeCronExpr,
+  formatIntervalRule,
+  parseNaturalSchedulePreview,
+  extractInitialScheduleInput,
+  resolveFormScheduleRule,
+  isManualScheduleInput,
+  formatTaskCode,
 } from "../defaults/mods/cron/model.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
@@ -58,6 +70,7 @@ function collectTexts(root: any, out: string[] = []): string[] {
 
 async function loadCronPanel(opts: {
   lang?: string;
+  focused?: Record<string, any>;
   h2Handler?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 } = {}) {
   const src = readFileSync(MOD_PATH, "utf8");
@@ -110,7 +123,7 @@ async function loadCronPanel(opts: {
   const notify = () => {};
   const checking = () => true;
   const spaces = () => [{ id: "s1", active: true, folder: "/tmp/demo-repo", machine: null }];
-  const focused = () => ({ space: "s1" });
+  const focused = () => opts.focused ?? { space: "s1" };
   const settings = () => ({ language: opts.lang ?? "zh-CN" });
   const theme = () => ({
     background: "#111", raised: "#1a1a1a", border: "#333", foreground: "#eee",
@@ -127,7 +140,9 @@ async function loadCronPanel(opts: {
     "InputState", "Input", "TextareaState", "Textarea", "Scrollbar",
     "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
     "AGENT_CATALOG_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
-    "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext",
+    "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext", "formatTrashAge",
+    "formatDateTime", "formatScheduleRule", "formatJobNextRun",
+    "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
@@ -135,7 +150,9 @@ async function loadCronPanel(opts: {
     InputState, Input, TextareaState, Textarea, Scrollbar,
     spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
     AGENT_CATALOG_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
-    normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext,
+    normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext, formatTrashAge,
+    formatDateTime, formatScheduleRule, formatJobNextRun,
+    extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
@@ -180,7 +197,8 @@ describe("mods/cron panel", () => {
 
     const tree = panel.render(cx);
     const texts = collectTexts(tree);
-    expect(texts).toContain("定时任务");
+    expect(texts).toContain("任务");
+    expect(texts).not.toContain("定时任务");
     expect(texts).toContain("每日 CI 简报");
     expect(texts).toContain("ACP:claude");
     expect(texts).toContain("All checks green");
@@ -212,5 +230,393 @@ describe("mods/cron panel", () => {
       "--cwd", "/tmp/demo-repo",
       "--json",
     ]);
+  });
+
+  test("supports run history delete, recycle bin view, restore, purge, and empty trash", async () => {
+    const { panel, cx, h2Calls } = await loadCronPanel({
+      lang: "zh-CN",
+      h2Handler: async (args) => {
+        const sub = args[1];
+        if (sub === "run-trash") {
+          return { code: 0, stdout: JSON.stringify({ run_ids: ["r1111111"], count: 1, deleted_files: 0, trashed_count: 1 }), stderr: "" };
+        }
+        if (sub === "run-restore") {
+          return { code: 0, stdout: JSON.stringify({ run_ids: ["r1111111"], count: 1, deleted_files: 0, trashed_count: 0 }), stderr: "" };
+        }
+        if (sub === "run-purge") {
+          return { code: 0, stdout: JSON.stringify({ run_ids: ["r2222222"], count: 1, deleted_files: 1, trashed_count: 0 }), stderr: "" };
+        }
+        if (sub === "runs-empty-trash") {
+          return { code: 0, stdout: JSON.stringify({ run_ids: ["r1111111", "r2222222"], count: 2, deleted_files: 2, trashed_count: 0 }), stderr: "" };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    });
+
+    const now = Date.now();
+    expect(formatTrashAge(now - 20_000, now, true)).toBe("刚刚");
+    expect(formatTrashAge(now - 5 * 60_000, now, false)).toBe("5m ago");
+    expect(formatTrashAge(now - 2 * 3600_000, now, true)).toBe("2 小时前");
+
+    panel.selectedJobId = "c1234567";
+    panel.runs = [
+      {
+        run_id: "r0000000",
+        job_id: "c1234567",
+        status: "running",
+        trigger: "manual",
+        started_at: "2026-12-01T10:00:00+08:00",
+      },
+      {
+        run_id: "r1111111",
+        job_id: "c1234567",
+        status: "completed",
+        trigger: "scheduled",
+        started_at: "2026-11-30T09:00:00+08:00",
+        duration_ms: 4200,
+        output_path: "/tmp/r1111111.md",
+        output_preview: "All checks green",
+      },
+    ];
+    panel.selectedRunId = "r1111111";
+    panel.outputContent = "# Archived Run Output";
+    panel.trashedCount = 0;
+
+    // Active mode: running row has no trash button; finished row & output viewer have trash buttons; header has Clear & Recycle bin.
+    const activeTree = panel.render(cx);
+    expect(findById(activeTree, "cron-run-trash-r0000000")).toBeNull();
+    expect(findById(activeTree, "cron-run-trash-r1111111")).not.toBeNull();
+    expect(findById(activeTree, "cron-runs-clear")).not.toBeNull();
+    expect(findById(activeTree, "cron-runs-recycle")).not.toBeNull();
+    expect(findById(activeTree, "cron-output-trash")).not.toBeNull();
+
+    // Move r1111111 to recycle bin.
+    await findById(activeTree, "cron-run-trash-r1111111").calls.on_click[0]({}, cx);
+    expect(h2Calls[0]).toEqual(["cron", "run-trash", "r1111111", "--json"]);
+    expect(panel.runs.map((r: any) => r.run_id)).toEqual(["r0000000"]);
+    expect(panel.trashedCount).toBe(1);
+
+    // Switch to Recycle Bin mode with 2 trashed runs.
+    panel.trashedRuns = [
+      {
+        run_id: "r1111111",
+        job_id: "c1234567",
+        status: "completed",
+        trigger: "scheduled",
+        started_at: "2026-11-30T09:00:00+08:00",
+        output_path: "/tmp/r1111111.md",
+        output_preview: "All checks green",
+        trashed_at_ms: now - 120_000,
+      },
+      {
+        run_id: "r2222222",
+        job_id: "c1234567",
+        status: "failed",
+        trigger: "manual",
+        started_at: "2026-11-29T09:00:00+08:00",
+        output_path: "/tmp/r2222222.md",
+        error: "exit code 1",
+        trashed_at_ms: now - 3600_000,
+      },
+    ];
+    panel.trashedCount = 2;
+    panel.setRunsViewMode("trash", cx);
+    panel.outputContent = "# Trashed Run Output";
+
+    const trashTree = panel.render(cx);
+    expect(findById(trashTree, "cron-runs-back")).not.toBeNull();
+    expect(findById(trashTree, "cron-trash-row-r1111111")).not.toBeNull();
+    expect(findById(trashTree, "cron-trash-restore-r1111111")).not.toBeNull();
+    expect(findById(trashTree, "cron-trash-purge-r2222222")).not.toBeNull();
+    expect(findById(trashTree, "cron-trash-restore-all")).not.toBeNull();
+    expect(findById(trashTree, "cron-trash-empty")).not.toBeNull();
+    expect(findById(trashTree, "cron-output-restore")).not.toBeNull();
+    expect(findById(trashTree, "cron-output-purge")).not.toBeNull();
+
+    // Two-step purge confirmation for r2222222.
+    findById(trashTree, "cron-trash-purge-r2222222").calls.on_click[0]({}, cx);
+    expect(panel.confirmPurgeRunId).toBe("r2222222");
+    const confirmPurgeTree = panel.render(cx);
+    expect(findById(confirmPurgeTree, "cron-trash-purge-confirm-r2222222")).not.toBeNull();
+    await findById(confirmPurgeTree, "cron-trash-purge-confirm-r2222222").calls.on_click[0]({}, cx);
+    expect(h2Calls[1]).toEqual(["cron", "run-purge", "r2222222", "--json"]);
+    expect(panel.trashedRuns.map((r: any) => r.run_id)).toEqual(["r1111111"]);
+
+    // Restore r1111111 from recycle bin.
+    const afterPurgeTree = panel.render(cx);
+    await findById(afterPurgeTree, "cron-trash-restore-r1111111").calls.on_click[0]({}, cx);
+    expect(h2Calls[2]).toEqual(["cron", "run-restore", "r1111111", "--json"]);
+    expect(panel.trashedRuns.length).toBe(0);
+
+    // Empty trash two-step confirmation.
+    panel.trashedRuns = [
+      { run_id: "r3333333", job_id: "c1234567", status: "completed", trigger: "manual", started_at: "2026-11-28T09:00:00+08:00", trashed_at_ms: now },
+    ];
+    panel.trashedCount = 1;
+    const beforeEmptyTree = panel.render(cx);
+    findById(beforeEmptyTree, "cron-trash-empty").calls.on_click[0]({}, cx);
+    expect(panel.confirmEmptyTrash).toBe(true);
+    const confirmEmptyTree = panel.render(cx);
+    await findById(confirmEmptyTree, "cron-trash-empty-confirm").calls.on_click[0]({}, cx);
+    expect(h2Calls[3]).toEqual(["cron", "runs-empty-trash", "--job", "c1234567", "--json"]);
+    expect(panel.trashedRuns.length).toBe(0);
+    expect(panel.trashedCount).toBe(0);
+  });
+
+  test("formats schedule rules and next run times accurately and supports resizing edit form vs job list", async () => {
+    // 1) Pure formatter checks: once, interval, cron, seconds precision, relative countdown.
+    expect(formatIntervalRule(300, true)).toBe("每 5 分钟");
+    expect(formatIntervalRule(3600, true)).toBe("每小时");
+    expect(formatIntervalRule(5400, true)).toBe("每 1 小时 30 分钟");
+    expect(formatIntervalRule(30, false)).toBe("Every 30s");
+
+    expect(describeCronExpr("0 9 * * 1-5", true)).toBe("每个工作日 09:00");
+    expect(describeCronExpr("0 9-18/2 * * 1-5", true)).toBe("每个工作日 09:00-18:00 每 2 小时");
+    expect(describeCronExpr("30 14 * * 1,3,5", true)).toBe("每周一、三、五 14:30");
+    expect(describeCronExpr("0 9,21 * * *", true)).toBe("每天 09:00、21:00");
+    expect(describeCronExpr("0 9 * * 1-5", false)).toBe("Weekdays 09:00");
+
+    const baseMs = Date.parse("2026-12-01T14:01:50+08:00");
+    const fireMs = baseMs + 5 * 60_000; // 14:06:50+08:00
+    const onceFormatted = formatDateTime("2026-12-01T14:06:50+08:00", fireMs);
+    expect(onceFormatted).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:50$/);
+
+    const onceJob = {
+      id: "c_once",
+      name: "提交代码",
+      state: "scheduled",
+      enabled: true,
+      running: false,
+      schedule: { kind: "once", display: "5分钟钟后执行", run_at: "2026-12-01T14:06:50+08:00", run_at_ms: fireMs },
+      next_run_at: "2026-12-01T14:06:50+08:00",
+      next_run_at_ms: fireMs,
+    };
+    const onceRule = formatScheduleRule(onceJob, true);
+    expect(onceRule.label).toBe(`单次 · ${onceFormatted}`);
+    expect(onceRule.label).not.toContain("5分钟钟后执行");
+
+    const onceNext = formatJobNextRun(onceJob, baseMs, true);
+    expect(onceNext.text).toBe(`下次: ${onceFormatted} (5分钟后)`);
+    expect(formatRelativeCountdown(baseMs + 95_000, baseMs, true)).toBe("1分35秒后");
+
+    const completedOnce = { ...onceJob, state: "completed", enabled: false, next_run_at: null, next_run_at_ms: null, last_run_at_ms: fireMs };
+    expect(formatJobNextRun(completedOnce, fireMs + 60_000, true).text).toContain("已结束");
+
+    const pausedJob = { ...onceJob, state: "paused", enabled: false, next_run_at: null, next_run_at_ms: null };
+    expect(formatJobNextRun(pausedJob, baseMs, true).text).toBe("下次: 已暂停");
+
+    // 2) Resizable split between edit form, job list, and run history.
+    const { panel, cx, h2Calls } = await loadCronPanel({ lang: "zh-CN" });
+    panel.jobs = [
+      {
+        id: "c_cron1",
+        name: "每日巡检",
+        kind: "acp",
+        agent: "claude",
+        state: "scheduled",
+        enabled: true,
+        running: false,
+        schedule: { kind: "cron", display: "0 9 * * 1-5", expr: "0 9 * * 1-5" },
+        next_run_at: "2026-12-02T09:00:00+08:00",
+        next_run_at_ms: Date.parse("2026-12-02T09:00:00+08:00"),
+      },
+    ];
+
+    const closedTree = panel.render(cx);
+    expect(findById(closedTree, "cron-split")).not.toBeNull();
+    expect(findById(closedTree, "cron-split-with-form")).toBeNull();
+    expect(findById(closedTree, "cron-job-rule-c_cron1")).not.toBeNull();
+    expect(findById(closedTree, "cron-job-next-c_cron1")).not.toBeNull();
+    expect(collectTexts(findById(closedTree, "cron-job-rule-c_cron1"))).toContain("每个工作日 09:00");
+
+    panel.openEditForm(panel.jobs[0], cx);
+    const openTree = panel.render(cx);
+    const formSplit = findById(openTree, "cron-split-with-form");
+    expect(formSplit).not.toBeNull();
+    expect(formSplit.kids.length).toBe(3);
+    // Simulate dragging divider between edit form and job list.
+    formSplit.calls.on_resize[0]([420, 210, 180]);
+    expect(panel.formHeight).toBe(420);
+    expect(panel.topHeight).toBe(210);
+
+    // Editing prompt only (without modifying schedule) omits `--schedule` to avoid shifting next_run_at.
+    panel.promptInput.set_value("Updated prompt");
+    await panel.submitForm(cx);
+    expect(h2Calls[0]).not.toContain("--schedule");
+  });
+
+  test("splits schedule edit UI into Parsed Rule column and Natural Language input column", async () => {
+    const baseMs = Date.parse("2026-12-01T14:00:00+08:00");
+    // 1) Pure deterministic local parser checks
+    const zhWorkday = parseNaturalSchedulePreview("每个工作日早上9点", true, baseMs);
+    expect(zhWorkday.status).toBe("parsed");
+    expect(zhWorkday.kind).toBe("cron");
+    expect(zhWorkday.expr).toBe("0 9 * * 1-5");
+    expect(zhWorkday.label).toBe("每个工作日 09:00");
+
+    const zhWindow = parseNaturalSchedulePreview("工作日 9:00-18:00 每2小时", true, baseMs);
+    expect(zhWindow.status).toBe("parsed");
+    expect(zhWindow.expr).toBe("0 9-18/2 * * 1-5");
+    expect(zhWindow.label).toBe("每个工作日 09:00-18:00 每 2 小时");
+
+    const zhInterval = parseNaturalSchedulePreview("每15分钟", true, baseMs);
+    expect(zhInterval.status).toBe("parsed");
+    expect(zhInterval.kind).toBe("interval");
+    expect(zhInterval.label).toBe("每 15 分钟");
+    expect(zhInterval.expr).toBe("every 15m");
+
+    const zhDelay = parseNaturalSchedulePreview("10分钟后", true, baseMs);
+    expect(zhDelay.status).toBe("parsed");
+    expect(zhDelay.kind).toBe("once");
+    expect(zhDelay.label).toBe(formatDateTime(null, baseMs + 600_000));
+
+    const freeForm = parseNaturalSchedulePreview("等我下班前提醒我检查部署", true, baseMs);
+    expect(freeForm.status).toBe("needs_ai");
+
+    // 2) Edit form on a one-shot job with raw ISO timestamp: Parsed Rule shows readable time, NL input is clean
+    const fireMs = Date.parse("2026-12-01T14:06:50+08:00");
+    const onceIsoJob = {
+      id: "c_once_iso",
+      name: "一次性发布检查",
+      kind: "acp",
+      agent: "claude",
+      state: "scheduled",
+      enabled: true,
+      running: false,
+      schedule: {
+        kind: "once",
+        display: "once at 2026-12-01 14:06:50",
+        run_at: "2026-12-01T14:06:50+08:00",
+        run_at_ms: fireMs,
+      },
+      next_run_at: "2026-12-01T14:06:50+08:00",
+      next_run_at_ms: fireMs,
+      prompt: "Check release",
+    };
+    expect(extractInitialScheduleInput(onceIsoJob)).toBe("");
+
+    const onceNlJob = {
+      ...onceIsoJob,
+      id: "c_once_nl",
+      schedule: {
+        kind: "once",
+        display: "10分钟后",
+        run_at: "2026-12-01T14:06:50+08:00",
+        run_at_ms: fireMs,
+      },
+    };
+    expect(extractInitialScheduleInput(onceNlJob)).toBe("10分钟后");
+
+    const { panel, cx, h2Calls } = await loadCronPanel({ lang: "zh-CN" });
+    panel.openEditForm(onceIsoJob, cx);
+    expect(panel.scheduleInput.value()).toBe("");
+
+    const editTree = panel.render(cx);
+    expect(findById(editTree, "cron-schedule-columns")).not.toBeNull();
+    expect(findById(editTree, "cron-schedule-rule-col")).not.toBeNull();
+    expect(findById(editTree, "cron-schedule-input-col")).not.toBeNull();
+    expect(findById(editTree, "cron-input-schedule")).not.toBeNull();
+
+    const ruleTexts = collectTexts(findById(editTree, "cron-schedule-rule-box"));
+    expect(ruleTexts).toContain("单次");
+    expect(ruleTexts).toContain(formatDateTime("2026-12-01T14:06:50+08:00", fireMs));
+
+    // Typing a new natural-language schedule live-updates the Parsed Rule column and submits `--schedule`.
+    panel.scheduleInput.set_value("每个工作日早上9点");
+    const updatedTree = panel.render(cx);
+    const updatedRuleTexts = collectTexts(findById(updatedTree, "cron-schedule-rule-box"));
+    expect(updatedRuleTexts).toContain("Cron");
+    expect(updatedRuleTexts).toContain("每个工作日 09:00");
+    expect(updatedRuleTexts).toContain("0 9 * * 1-5");
+
+    await panel.submitForm(cx);
+    expect(h2Calls[0]).toContain("--schedule");
+    expect(h2Calls[0]).toContain("每个工作日早上9点");
+
+    // Verify resolveFormScheduleRule handles AI result cleanly
+    const aiRule = resolveFormScheduleRule({
+      input: "每个工作日 09:00-18:00 每2小时",
+      aiResult: {
+        schedule: "0 9-18/2 * * 1-5",
+        description: "每个工作日 09:00-18:00 每2小时",
+        nextRunAt: "2026-12-01T16:00:00+08:00",
+        summary: "已优化为工作日每2小时",
+        appliedText: "每个工作日 09:00-18:00 每2小时",
+      },
+      isZh: true,
+      nowMs: baseMs,
+    });
+    expect(aiRule.status).toBe("ai");
+    expect(aiRule.kindTag).toBe("AI · Cron");
+    expect(aiRule.primary).toBe("每个工作日 09:00-18:00 每 2 小时");
+    expect(aiRule.expr).toBe("0 9-18/2 * * 1-5");
+  });
+
+  test("supports manual-only schedule rule, unique task number badges, and current vs new Agent run actions", async () => {
+    expect(isManualScheduleInput("手动执行")).toBe(true);
+    expect(isManualScheduleInput("manual")).toBe(true);
+    expect(isManualScheduleInput("every 5m")).toBe(false);
+    expect(SCHEDULE_PRESETS[0].zh).toBe("手动执行");
+    expect(SCHEDULE_PRESETS[0].label).toBe("Manual");
+
+    const parsedManual = parseNaturalSchedulePreview("手动执行", true);
+    expect(parsedManual.status).toBe("parsed");
+    expect(parsedManual.kind).toBe("manual");
+    expect(parsedManual.label).toBe("手动执行");
+
+    const manualJob = {
+      id: "c_manual1",
+      seq: 7,
+      name: "按需代码审查",
+      kind: "acp",
+      agent: "claude",
+      state: "scheduled",
+      enabled: true,
+      running: false,
+      schedule: { kind: "manual", display: "手动执行" },
+      next_run_at: null,
+      next_run_at_ms: null,
+      prompt: "Review staged diff",
+    };
+    expect(formatTaskCode(manualJob)).toBe("#7");
+    expect(formatScheduleRule(manualJob, true).label).toBe("手动执行");
+    expect(formatJobNextRun(manualJob, Date.now(), true).text).toContain("仅手动触发");
+
+    const { panel, cx, h2Calls } = await loadCronPanel({
+      lang: "zh-CN",
+      focused: { space: "s1", agent: "a2", terminal: "a2" },
+    });
+    panel.jobs = [manualJob];
+
+    const tree = panel.render(cx);
+    const texts = collectTexts(tree);
+    expect(texts).toContain("任务");
+    expect(texts).toContain("#7");
+    expect(texts).toContain("手动");
+    expect(texts).toContain("手动执行");
+    expect(findById(tree, "cron-job-code-c_manual1")).not.toBeNull();
+    // Manual tasks have no timer to pause.
+    expect(findById(tree, "cron-pause-c_manual1")).toBeNull();
+    // With an active Agent focused (`a2`), both "当前 Agent 执行" and "新开 Agent 执行" actions are rendered.
+    const runCurBtn = findById(tree, "cron-run-current-c_manual1");
+    const runNewBtn = findById(tree, "cron-run-c_manual1");
+    expect(runCurBtn).not.toBeNull();
+    expect(runNewBtn).not.toBeNull();
+
+    await runCurBtn.calls.on_click[0]({}, cx);
+    expect(h2Calls[0]).toEqual(["cron", "run", "c_manual1", "--mode", "current", "--target", "a2", "--json"]);
+
+    await runNewBtn.calls.on_click[0]({}, cx);
+    expect(h2Calls[1]).toEqual(["cron", "run", "c_manual1", "--mode", "new", "--json"]);
+
+    // Clicking the "手动执行" preset in the create form populates manual schedule and renders "手动" tag.
+    panel.openCreateForm(cx);
+    const formTree = panel.render(cx);
+    findById(formTree, "cron-sched-0").calls.on_click[0]({}, cx);
+    expect(panel.scheduleInput.value()).toBe("手动执行");
+    const manualFormTree = panel.render(cx);
+    const ruleTexts = collectTexts(findById(manualFormTree, "cron-schedule-rule-box"));
+    expect(ruleTexts).toContain("手动");
+    expect(ruleTexts).toContain("手动执行");
   });
 });

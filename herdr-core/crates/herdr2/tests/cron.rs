@@ -401,3 +401,259 @@ fn cron_supports_natural_language_schedules_and_model_effort_configuration() {
     assert_eq!(opt["schedule"], "30 9 * * *");
     assert!(opt["nextRunAt"].as_str().is_some(), "{opt}");
 }
+
+#[test]
+fn cron_run_history_trash_restore_purge_and_empty_trash_lifecycle() {
+    let s = Session::new();
+    let spec = fake_acp_spec();
+
+    let created = s.json(&[
+        "cron",
+        "create",
+        "every 1h",
+        "audit-report",
+        "--name",
+        "audit-job",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+    ]);
+    let job_id = created["id"].as_str().unwrap().to_string();
+
+    // Execute 3 runs so we have distinct run records and archived Markdown output files.
+    let r1 = s.json(&["cron", "run", &job_id, "--prompt", "run-one", "--wait"])["run"].clone();
+    let r2 = s.json(&["cron", "run", &job_id, "--prompt", "run-two", "--wait"])["run"].clone();
+    let r3 = s.json(&["cron", "run", &job_id, "--prompt", "run-three", "--wait"])["run"].clone();
+    let r1_id = r1["run_id"].as_str().unwrap().to_string();
+    let r2_id = r2["run_id"].as_str().unwrap().to_string();
+    let r3_id = r3["run_id"].as_str().unwrap().to_string();
+    let r1_path = r1["output_path"].as_str().unwrap().to_string();
+    let r2_path = r2["output_path"].as_str().unwrap().to_string();
+    let r3_path = r3["output_path"].as_str().unwrap().to_string();
+    assert!(std::path::Path::new(&r1_path).exists());
+    assert!(std::path::Path::new(&r2_path).exists());
+    assert!(std::path::Path::new(&r3_path).exists());
+
+    let active_before = s.json(&["cron", "runs", &job_id]);
+    assert_eq!(active_before["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(active_before["trashed_count"], 0);
+
+    // 1) Move the latest run (r3) to the recycle bin.
+    let trashed_r3 = s.json(&["cron", "run-trash", &r3_id]);
+    assert_eq!(trashed_r3["count"], 1, "{trashed_r3}");
+    assert_eq!(trashed_r3["trashed_count"], 1, "{trashed_r3}");
+
+    let active_after = s.json(&["cron", "runs", &job_id]);
+    assert_eq!(active_after["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(active_after["trashed_count"], 1);
+    assert_eq!(active_after["runs"][0]["run_id"], r2_id);
+
+    let bin_list = s.json(&["cron", "runs", &job_id, "--trash"]);
+    assert_eq!(bin_list["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(bin_list["runs"][0]["run_id"], r3_id);
+    assert!(bin_list["runs"][0]["trashed_at_ms"].is_u64());
+
+    // Archived output of r3 stays readable by run_id while in recycle bin,
+    // while job-latest output & job summary fall back to r2!
+    assert!(std::path::Path::new(&r3_path).exists());
+    let trashed_out = s.json(&["cron", "output", &r3_id]);
+    assert!(trashed_out["content"].as_str().unwrap().contains("run-three"), "{trashed_out}");
+    let job_latest_out = s.json(&["cron", "output", "--job", &job_id]);
+    assert_eq!(job_latest_out["run_id"], r2_id);
+    let job_state = s.json(&["cron", "get", &job_id]);
+    assert_eq!(job_state["last_run_id"], r2_id);
+    assert_eq!(job_state["last_output_path"], r2_path);
+
+    // 2) Recycle bin state persists across daemon restart.
+    s.h2(&["server", "restart"]);
+    s.json(&["server", "status"]);
+    let bin_after_restart = s.json(&["cron", "runs", &job_id, "--trash"]);
+    assert_eq!(bin_after_restart["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(bin_after_restart["runs"][0]["run_id"], r3_id);
+
+    // 3) Restore r3 back to active history; job summary syncs back to r3.
+    let restored = s.json(&["cron", "run-restore", &r3_id]);
+    assert_eq!(restored["count"], 1, "{restored}");
+    assert_eq!(restored["trashed_count"], 0, "{restored}");
+    assert_eq!(s.json(&["cron", "runs", &job_id])["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(s.json(&["cron", "get", &job_id])["last_run_id"], r3_id);
+
+    // 4) Purging a non-trashed run without --force is rejected.
+    let (code, _) = s.err(&["cron", "run-purge", &r1_id]);
+    assert_ne!(code, 0);
+
+    // 5) Batch-trash all finished runs for the job, then verify job summary cleared.
+    let batch_trash = s.json(&["cron", "run-trash", "--job", &job_id]);
+    assert_eq!(batch_trash["count"], 3, "{batch_trash}");
+    assert_eq!(batch_trash["trashed_count"], 3, "{batch_trash}");
+    assert_eq!(s.json(&["cron", "runs", &job_id])["runs"].as_array().unwrap().len(), 0);
+    let job_cleared = s.json(&["cron", "get", &job_id]);
+    assert!(job_cleared.get("last_run_id").is_none() || job_cleared["last_run_id"].is_null());
+
+    // 6) Permanently delete r1 from recycle bin: removes record AND its .md output file.
+    let purged = s.json(&["cron", "run-purge", &r1_id]);
+    assert_eq!(purged["count"], 1, "{purged}");
+    assert_eq!(purged["deleted_files"], 1, "{purged}");
+    assert_eq!(purged["trashed_count"], 2, "{purged}");
+    assert!(!std::path::Path::new(&r1_path).exists(), "purged run output file must be removed");
+    let (out_code, _) = s.err(&["cron", "output", &r1_id]);
+    assert_eq!(out_code, 3);
+
+    // 7) Restore r3, then empty remaining recycle bin (r2) and confirm only r2 file is removed.
+    s.json(&["cron", "run-restore", &r3_id]);
+    let emptied = s.json(&["cron", "runs-empty-trash", "--job", &job_id]);
+    assert_eq!(emptied["count"], 1, "{emptied}");
+    assert_eq!(emptied["deleted_files"], 1, "{emptied}");
+    assert_eq!(emptied["trashed_count"], 0, "{emptied}");
+    assert!(!std::path::Path::new(&r2_path).exists(), "emptied run output file must be removed");
+    assert!(std::path::Path::new(&r3_path).exists(), "restored run output file must stay intact");
+    let final_active = s.json(&["cron", "runs", &job_id]);
+    assert_eq!(final_active["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(final_active["runs"][0]["run_id"], r3_id);
+
+    // 8) Running execution cannot be moved to recycle bin.
+    let slow = s.json(&["cron", "create", "every 1h", "--name", "slow-trash-guard", "--kind", "cli", "--line", "sleep 20"]);
+    let slow_id = slow["id"].as_str().unwrap().to_string();
+    let live_run = s.json(&["cron", "run", &slow_id])["run"]["run_id"].as_str().unwrap().to_string();
+    wait_until("slow job running", || s.json(&["cron", "get", &slow_id])["running"] == true);
+    let (busy_code, _) = s.err(&["cron", "run-trash", &live_run]);
+    assert_ne!(busy_code, 0, "must refuse trashing an actively running execution");
+    s.json(&["cron", "cancel", &slow_id]);
+}
+
+#[test]
+fn cron_supports_manual_schedule_unique_numbers_and_agent_orchestration_modes() {
+    let s = Session::new();
+    let spec = fake_acp_spec();
+
+    // 1) Create manual-only tasks (Chinese & English) and a timed task; verify unique monotonic task numbers (`seq`).
+    let t1 = s.json(&[
+        "cron",
+        "create",
+        "手动执行",
+        "collect repo metrics",
+        "--name",
+        "manual-metrics",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+    ]);
+    assert_eq!(t1["seq"], 1, "{t1}");
+    assert_eq!(t1["schedule"]["kind"], "manual", "{t1}");
+    assert!(t1.get("next_run_at_ms").is_none() || t1["next_run_at_ms"].is_null(), "{t1}");
+    assert_eq!(t1["enabled"], true);
+    assert_eq!(t1["state"], "scheduled");
+
+    let t2 = s.json(&[
+        "cron",
+        "create",
+        "manual",
+        "deep security audit",
+        "--name",
+        "manual-audit",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+    ]);
+    assert_eq!(t2["seq"], 2, "{t2}");
+    assert_eq!(t2["schedule"]["kind"], "manual");
+
+    let t3 = s.json(&[
+        "cron",
+        "create",
+        "every 1h",
+        "hourly digest",
+        "--name",
+        "hourly-digest",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+    ]);
+    assert_eq!(t3["seq"], 3, "{t3}");
+
+    // Background tick must NEVER auto-fire manual tasks.
+    let tick_res = s.json(&["cron", "tick", "--wait"]);
+    assert!(tick_res["dispatched"].as_array().unwrap().is_empty(), "manual jobs must not auto-fire: {tick_res}");
+
+    // Tasks can be resolved by `#N`, `N`, and `任务N`.
+    assert_eq!(s.json(&["cron", "get", "#1"])["name"], "manual-metrics");
+    assert_eq!(s.json(&["cron", "get", "2"])["name"], "manual-audit");
+    assert_eq!(s.json(&["cron", "get", "任务3"])["name"], "hourly-digest");
+
+    // Switching a timed task (#3) to manual clears `next_run_at_ms`, and pause/resume on a manual task works cleanly.
+    let edited_manual = s.json(&["cron", "edit", "#3", "--schedule", "手动执行"]);
+    assert_eq!(edited_manual["schedule"]["kind"], "manual");
+    assert!(edited_manual.get("next_run_at_ms").is_none() || edited_manual["next_run_at_ms"].is_null());
+    let paused = s.json(&["cron", "pause", "#3"]);
+    assert_eq!(paused["state"], "paused");
+    let resumed = s.json(&["cron", "resume", "#3"]);
+    assert_eq!(resumed["state"], "scheduled");
+    assert!(resumed.get("next_run_at_ms").is_none() || resumed["next_run_at_ms"].is_null());
+
+    // Deleting #3 and restarting server preserves monotonic numbering (next created task gets seq=4, never reusing 3!).
+    s.json(&["cron", "rm", "#3"]);
+    s.h2(&["server", "restart"]);
+    s.json(&["server", "status"]);
+    let t4 = s.json(&[
+        "cron",
+        "create",
+        "manual",
+        "post-restart task",
+        "--name",
+        "after-restart",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+    ]);
+    assert_eq!(t4["seq"], 4, "task number must stay monotonically unique across deletion & restart: {t4}");
+
+    // 2) Dispatch into an existing live Agent via `--mode current --target <a*>`: keeps target Agent alive & captures output.
+    let live_agent = run_fake(&s, &[]);
+    let cur_run = s.json(&["cron", "run", "#1", "--mode", "current", "--target", &live_agent, "--wait"]);
+    assert_eq!(cur_run["execution_mode"], "current", "{cur_run}");
+    assert_eq!(cur_run["run"]["status"], "completed", "{cur_run}");
+    assert_eq!(cur_run["run"]["target"], live_agent, "{cur_run}");
+    assert_eq!(cur_run["run"]["job_seq"], 1, "{cur_run}");
+    assert!(cur_run["output"].as_str().unwrap().contains("collect repo metrics"), "{cur_run}");
+    assert!(cur_run["output"].as_str().unwrap().contains("[Task #1: manual-metrics"), "{cur_run}");
+
+    // 3) Agent-side multi-task orchestration via MCP `h2_cron`:
+    //    - Default (omitting `mode`) runs inline in current Agent (`execution_mode: "current"`, `inline: true`) and returns prompt.
+    let inline_prompt = format!(
+        "MCP_CALL:h2_cron:{}",
+        json!({
+            "action": "run",
+            "job": "#1",
+            "prompt": "focus on perf"
+        })
+    );
+    s.json(&["send", "--wait", &live_agent, &inline_prompt]);
+    let inline_hist = s.json(&["read", "--lines", "120", &live_agent])["text"].as_str().unwrap().to_string();
+    assert!(inline_hist.contains("\"execution_mode\": \"current\""), "{inline_hist}");
+    assert!(inline_hist.contains("\"inline\": true"), "{inline_hist}");
+    assert!(inline_hist.contains("collect repo metrics"), "{inline_hist}");
+    assert!(inline_hist.contains("focus on perf"), "{inline_hist}");
+
+    //    - Explicit `mode: "new"` spawns a brand-new Agent (`target != live_agent`) and runs `#2` in isolation.
+    let new_agent_prompt = format!(
+        "MCP_CALL:h2_cron:{}",
+        json!({
+            "action": "run",
+            "job": "#2",
+            "mode": "new",
+            "wait": true
+        })
+    );
+    s.json(&["send", "--wait", &live_agent, &new_agent_prompt]);
+    let new_hist = s.json(&["read", "--lines", "120", &live_agent])["text"].as_str().unwrap().to_string();
+    assert!(new_hist.contains("\"execution_mode\": \"new\""), "{new_hist}");
+    assert!(new_hist.contains("deep security audit"), "{new_hist}");
+    let t2_runs = s.json(&["cron", "runs", "#2"]);
+    let spawned_target = t2_runs["runs"][0]["target"].as_str().unwrap();
+    assert_ne!(spawned_target, live_agent, "mode=new must spawn a separate Agent");
+}

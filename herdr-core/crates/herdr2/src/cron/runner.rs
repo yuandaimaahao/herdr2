@@ -29,7 +29,16 @@ pub struct RunOutcome {
 /// Callback invoked as soon as a spawned/reused target address (`a*` or `t*`) is known.
 pub type TargetHook = Box<dyn Fn(String) + Send + Sync>;
 
-/// Assemble the prompt delivered to the scheduled agent (context header, optional
+/// Per-trigger execution routing options overriding a task's default target/reuse behavior.
+#[derive(Clone, Debug, Default)]
+pub struct RunDispatchOptions {
+    /// Force spawning a brand-new Agent session (ignoring `job.target` and `job.reuse_session`).
+    pub force_new: bool,
+    /// Dispatch directly into an explicit live ACP agent (`a*`) or CLI terminal (`t*`).
+    pub override_target: Option<String>,
+}
+
+/// Assemble the prompt delivered to the agent (context header, optional
 /// previous run continuity, optional `context_from` upstream outputs, task prompt).
 pub fn assemble_prompt(
     job: &CronJob,
@@ -45,12 +54,12 @@ pub fn assemble_prompt(
         return String::new();
     }
     let mut sections: Vec<String> = Vec::new();
-    sections.push(format!(
-        "[Scheduled Task: {} ({})]\n[Run Time: {}]",
-        job.name,
-        job.id,
-        format_iso_ms(run_started_ms, tz)
-    ));
+    let task_header = if job.seq > 0 {
+        format!("[Task #{}: {} ({})]\n[Run Time: {}]", job.seq, job.name, job.id, format_iso_ms(run_started_ms, tz))
+    } else {
+        format!("[Task: {} ({})]\n[Run Time: {}]", job.name, job.id, format_iso_ms(run_started_ms, tz))
+    };
+    sections.push(task_header);
     if let Some(prev) = continuity_body.map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(format!("[Previous Run Output]\n{prev}"));
     }
@@ -122,6 +131,9 @@ fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str>, effort: 
 fn build_cron_env(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
     let mut env = job.env.clone();
     env.insert("H2_CRON_JOB_ID".into(), job.id.clone());
+    if job.seq > 0 {
+        env.insert("H2_CRON_JOB_SEQ".into(), job.seq.to_string());
+    }
     env.insert("H2_CRON_RUN_ID".into(), run_id.to_string());
     env.insert("H2_CRON_JOB_NAME".into(), job.name.clone());
     env
@@ -131,6 +143,9 @@ fn build_cron_labels(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
     let mut labels = job.labels.clone();
     labels.insert("herdr.cron".into(), "true".into());
     labels.insert("herdr.cron_job".into(), job.id.clone());
+    if job.seq > 0 {
+        labels.insert("herdr.cron_seq".into(), job.seq.to_string());
+    }
     labels.insert("herdr.cron_run".into(), run_id.to_string());
     labels.insert("herdr.cron_name".into(), job.name.clone());
     labels
@@ -141,12 +156,13 @@ async fn call_api(core: &Arc<Core>, method: &str, params: Value) -> Result<Value
     crate::api::dispatch(&ctx, method, params).await
 }
 
-/// Execute one scheduled job run on either the ACP plane or the CLI PTY plane.
+/// Execute one task run on either the ACP plane or the CLI PTY plane.
 pub async fn execute_job(
     core: &Arc<Core>,
     job: &CronJob,
     run_id: &str,
     prompt: &str,
+    opts: RunDispatchOptions,
     cancel_rx: watch::Receiver<Option<String>>,
     on_target: TargetHook,
 ) -> RunOutcome {
@@ -162,9 +178,26 @@ pub async fn execute_job(
         };
     }
 
+    if let Some(ref explicit_target) = opts.override_target {
+        if live_agent_id(core, explicit_target).is_some() {
+            return execute_acp(core, job, run_id, prompt, &opts, cancel_rx, on_target).await;
+        }
+        if live_terminal_id(core, explicit_target).is_some() {
+            return execute_cli(core, job, run_id, prompt, &opts, cancel_rx, on_target).await;
+        }
+        return RunOutcome {
+            status: CronRunStatus::Failed,
+            target: Some(explicit_target.clone()),
+            exit_reason: Some("target_unavailable".into()),
+            error: Some(format!("target {explicit_target:?} is not a live ACP agent or CLI terminal")),
+            output: String::new(),
+            warm_target: job.warm_target.clone(),
+        };
+    }
+
     match job.kind {
-        CronAgentKind::Acp => execute_acp(core, job, run_id, prompt, cancel_rx, on_target).await,
-        CronAgentKind::Cli => execute_cli(core, job, run_id, prompt, cancel_rx, on_target).await,
+        CronAgentKind::Acp => execute_acp(core, job, run_id, prompt, &opts, cancel_rx, on_target).await,
+        CronAgentKind::Cli => execute_cli(core, job, run_id, prompt, &opts, cancel_rx, on_target).await,
     }
 }
 
@@ -185,15 +218,31 @@ async fn execute_acp(
     job: &CronJob,
     run_id: &str,
     prompt: &str,
+    opts: &RunDispatchOptions,
     mut cancel_rx: watch::Receiver<Option<String>>,
     on_target: TargetHook,
 ) -> RunOutcome {
     let timeout = job.effective_timeout_secs().map(Duration::from_secs);
     let mut warm_target = job.warm_target.clone();
 
-    // Determine whether to send into an existing live target (`target` or warm `reuse_session`)
+    // Determine whether to send into an existing live target (`override_target`, `target`, or warm `reuse_session`)
     // or spawn a fresh ACP agent.
-    let existing_addr: Option<String> = if let Some(explicit) = job.target.as_deref() {
+    let existing_addr: Option<String> = if let Some(explicit) = opts.override_target.as_deref() {
+        if live_agent_id(core, explicit).is_some() {
+            Some(explicit.to_string())
+        } else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(explicit.to_string()),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some(format!("target ACP agent {explicit:?} is not live")),
+                output: String::new(),
+                warm_target,
+            };
+        }
+    } else if opts.force_new {
+        None
+    } else if let Some(explicit) = job.target.as_deref() {
         if live_agent_id(core, explicit).is_some() {
             Some(explicit.to_string())
         } else {
@@ -260,7 +309,7 @@ async fn execute_acp(
             "no_mcp": job.no_mcp,
             "env": env,
             "labels": labels,
-            "keep": job.keep_session || job.reuse_session,
+            "keep": job.keep_session || (!opts.force_new && job.reuse_session),
             "outlive_parent": true,
             "no_notify": true,
             "wait": false,
@@ -316,7 +365,7 @@ async fn execute_acp(
             };
         };
         on_target(addr.clone());
-        if job.reuse_session {
+        if job.reuse_session && !opts.force_new {
             warm_target = Some(addr.clone());
         }
         let after_turn = started["first_message"]["turn"].as_u64();
@@ -347,7 +396,7 @@ async fn execute_acp(
     let output = read_acp_output(core, &addr).await;
 
     // Lifecycle cleanup: ephemeral fresh runs are killed & removed after archiving output.
-    let should_cleanup = spawned_fresh && !job.keep_session && !job.reuse_session;
+    let should_cleanup = spawned_fresh && !job.keep_session && (opts.force_new || !job.reuse_session);
     if should_cleanup
         || matches!(status, CronRunStatus::Cancelled | CronRunStatus::Timeout) && spawned_fresh && !job.keep_session
     {
@@ -365,13 +414,29 @@ async fn execute_cli(
     job: &CronJob,
     run_id: &str,
     prompt: &str,
+    opts: &RunDispatchOptions,
     mut cancel_rx: watch::Receiver<Option<String>>,
     on_target: TargetHook,
 ) -> RunOutcome {
     let timeout = job.effective_timeout_secs().map(Duration::from_secs);
     let mut warm_target = job.warm_target.clone();
 
-    let existing_addr: Option<String> = if let Some(explicit) = job.target.as_deref() {
+    let existing_addr: Option<String> = if let Some(explicit) = opts.override_target.as_deref() {
+        if live_terminal_id(core, explicit).is_some() {
+            Some(explicit.to_string())
+        } else {
+            return RunOutcome {
+                status: CronRunStatus::Failed,
+                target: Some(explicit.to_string()),
+                exit_reason: Some("target_unavailable".into()),
+                error: Some(format!("target CLI terminal {explicit:?} is not live")),
+                output: String::new(),
+                warm_target,
+            };
+        }
+    } else if opts.force_new {
+        None
+    } else if let Some(explicit) = job.target.as_deref() {
         if live_terminal_id(core, explicit).is_some() {
             Some(explicit.to_string())
         } else {
@@ -443,7 +508,7 @@ async fn execute_cli(
             "argv": spawn_argv,
             "env": env,
             "labels": labels,
-            "keep": job.keep_session || job.reuse_session,
+            "keep": job.keep_session || (!opts.force_new && job.reuse_session),
             "outlive_parent": true,
             "no_notify": true,
             "wait": false,
@@ -486,7 +551,7 @@ async fn execute_cli(
             };
         };
         on_target(addr.clone());
-        if job.reuse_session {
+        if job.reuse_session && !opts.force_new {
             warm_target = Some(addr.clone());
         }
 
@@ -548,7 +613,7 @@ async fn execute_cli(
 
     let output = read_cli_output(core, id, &addr).await;
 
-    let should_cleanup = spawned_fresh && !job.keep_session && !job.reuse_session;
+    let should_cleanup = spawned_fresh && !job.keep_session && (opts.force_new || !job.reuse_session);
     if should_cleanup
         || matches!(status, CronRunStatus::Cancelled | CronRunStatus::Timeout) && spawned_fresh && !job.keep_session
     {

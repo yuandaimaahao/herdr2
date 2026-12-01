@@ -2804,6 +2804,7 @@ export function normalizeAvailableCommands(rawCommands) {
  * - `/` at the start of the prompt (slash commands & skills)
  * - `$` at start of prompt or after whitespace (skills)
  * - `@` at start of prompt or after whitespace (workspace files, plus skills/commands in Codex)
+ * - `#` at start of prompt or after whitespace (tasks by unique number `#1` or name)
  */
 export function detectComposerTrigger(text, cursorOffset = null) {
   const full = String(text ?? "");
@@ -2825,7 +2826,7 @@ export function detectComposerTrigger(text, cursorOffset = null) {
     };
   }
 
-  const mentionMatch = /(?:^|[\s])([@$]([^\s]*))$/.exec(before);
+  const mentionMatch = /(?:^|[\s])([@$#]([^\s]*))$/.exec(before);
   if (mentionMatch) {
     const token = mentionMatch[1];
     const trigger = token[0];
@@ -2871,13 +2872,15 @@ function fuzzyScore(query, target) {
 }
 
 /**
- * Builds ranked composer autocomplete items for `/`, `$`, or `@` triggers.
+ * Builds ranked composer autocomplete items for `/`, `$`, `@`, or `#` triggers.
  */
 export function buildCompletionItems(triggerState, opts = {}) {
   if (!triggerState || !triggerState.trigger) return [];
   const commands = normalizeAvailableCommands(opts.commands);
   const files = Array.isArray(opts.files) ? opts.files : [];
+  const tasks = Array.isArray(opts.tasks) ? opts.tasks : [];
   const isCodex = Boolean(opts.isCodex);
+  const isZh = Boolean(opts.isZh);
   const maxItems = Number.isFinite(opts.maxItems) ? Math.max(1, opts.maxItems) : 40;
   const q = String(triggerState.query ?? "").trim();
   const trigger = triggerState.trigger;
@@ -2885,6 +2888,39 @@ export function buildCompletionItems(triggerState, opts = {}) {
   const candidates = [];
 
   if (trigger === "/") {
+    // Include built-in Herdr2 `/task` orchestration command when enabled by the composer or tasks list.
+    const showTaskCmd = Boolean(opts.includeTaskCommand || Array.isArray(opts.tasks));
+    const hasTaskCmd = commands.some((c) => c.bareName.toLowerCase() === "task");
+    if (showTaskCmd && !hasTaskCmd) {
+      const taskDesc = isZh
+        ? "按编号运行任务（默认在当前 Agent 执行，加 --new 新开 Agent 执行）"
+        : "Run task by number (current Agent by default; add --new to spawn a new Agent)";
+      const taskHint = isZh ? "#<编号> [--new] [说明]" : "#<no> [--new] [note]";
+      if (!q) {
+        candidates.push({
+          id: "cmd:task",
+          label: "/task",
+          insertText: "/task #",
+          description: taskDesc,
+          hint: taskHint,
+          kind: "task",
+          _score: 1,
+        });
+      } else {
+        const s = fuzzyScore(q, "task") ?? (isZh ? fuzzyScore(q, "任务") : null);
+        if (s != null) {
+          candidates.push({
+            id: "cmd:task",
+            label: "/task",
+            insertText: "/task #",
+            description: taskDesc,
+            hint: taskHint,
+            kind: "task",
+            _score: s + 210,
+          });
+        }
+      }
+    }
     const sourceRank = { command: 0, skill: 1, mcp: 2 };
     commands.forEach((c, idx) => {
       const isDollar = c.name.startsWith("$");
@@ -3029,10 +3065,146 @@ export function buildCompletionItems(triggerState, opts = {}) {
         });
       }
     });
+  } else if (trigger === "#") {
+    const sorted = [...tasks].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
+    sorted.forEach((task, idx) => {
+      const seq = Number(task?.seq ?? 0);
+      const code = Number.isInteger(seq) && seq > 0 ? `#${seq}` : String(task?.id ?? "");
+      if (!code) return;
+      const name = String(task?.name ?? "").trim();
+      const schedKind = task?.schedule?.kind;
+      const schedTag = schedKind === "manual"
+        ? (isZh ? "手动" : "Manual")
+        : String(task?.schedule?.display ?? "").trim();
+      const agentLabel = task?.agent || (Array.isArray(task?.argv) && task.argv[0]) || task?.target || "";
+      const planeTag = agentLabel ? `${String(task?.kind || "acp").toUpperCase()}:${agentLabel}` : "";
+      const promptSnippet = String(task?.prompt ?? "").replace(/\s+/g, " ").trim();
+      const description = [schedTag, planeTag, promptSnippet].filter(Boolean).join(" · ");
+      const insertText = `${code} `;
+
+      if (!q) {
+        candidates.push({
+          id: `task:${task.id ?? code}`,
+          label: code,
+          insertText,
+          description,
+          hint: name || null,
+          kind: "task",
+          _score: -idx,
+        });
+        return;
+      }
+
+      const numStr = seq > 0 ? String(seq) : "";
+      const exactNum = numStr && (q === numStr || q === code);
+      const numScore = numStr ? fuzzyScore(q, numStr) : null;
+      const codeScore = fuzzyScore(q, code);
+      const nameScore = name ? fuzzyScore(q, name) : null;
+      const idScore = task?.id ? fuzzyScore(q, String(task.id)) : null;
+      const promptScore = promptSnippet ? fuzzyScore(q, promptSnippet) : null;
+      const best = exactNum
+        ? 2000
+        : numScore != null
+          ? numScore + 500
+          : codeScore != null
+            ? codeScore + 450
+            : nameScore != null
+              ? nameScore + 260
+              : idScore != null
+                ? idScore + 180
+                : promptScore != null
+                  ? promptScore * 0.4
+                  : null;
+      if (best != null) {
+        candidates.push({
+          id: `task:${task.id ?? code}`,
+          label: code,
+          insertText,
+          description,
+          hint: name || null,
+          kind: "task",
+          _score: best,
+        });
+      }
+    });
   }
 
   candidates.sort((a, b) => b._score - a._score);
   return candidates.slice(0, maxItems).map(({ _score, ...rest }) => rest);
+}
+
+/**
+ * Parses a `/task` composer slash command into `{ jobRef, mode: "current" | "new", extraPrompt, invalid }`.
+ * Returns `null` if `raw` does not start with `/task`.
+ *
+ * Examples:
+ * - `/task #1`                     -> `{ jobRef: "#1", mode: "current", extraPrompt: "", invalid: false }`
+ * - `/task 1 --new`                -> `{ jobRef: "#1", mode: "new", extraPrompt: "", invalid: false }`
+ * - `/task --new #2 focus tests`   -> `{ jobRef: "#2", mode: "new", extraPrompt: "focus tests", invalid: false }`
+ * - `/task new #3`                 -> `{ jobRef: "#3", mode: "new", extraPrompt: "", invalid: false }`
+ * - `/task #1 仅检查 src/cron`     -> `{ jobRef: "#1", mode: "current", extraPrompt: "仅检查 src/cron", invalid: false }`
+ */
+export function parseTaskSlashCommand(raw) {
+  const s = String(raw ?? "").trim();
+  const headMatch = /^\/task(?:\s+([\s\S]*))?$/i.exec(s);
+  if (!headMatch) return null;
+  const rest = String(headMatch[1] ?? "").trim();
+  if (!rest) {
+    return { jobRef: "", mode: "current", extraPrompt: "", invalid: true };
+  }
+
+  let mode = "current";
+  let jobRef = "";
+  const extraParts = [];
+  const tokens = rest.split(/\s+/);
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const lower = tok.toLowerCase();
+    if (!jobRef) {
+      if (lower === "--new" || lower === "-n" || lower === "new" || lower === "--mode=new" || tok === "新开") {
+        mode = "new";
+        continue;
+      }
+      if (lower === "--current" || lower === "-c" || lower === "current" || lower === "--mode=current" || tok === "当前") {
+        mode = "current";
+        continue;
+      }
+      if (lower === "--mode" && i + 1 < tokens.length) {
+        const nextVal = tokens[++i].toLowerCase();
+        if (nextVal === "new") mode = "new";
+        else if (nextVal === "current") mode = "current";
+        continue;
+      }
+      jobRef = /^\d+$/.test(tok) ? `#${tok}` : tok;
+      continue;
+    }
+
+    if (extraParts.length === 0) {
+      if (lower === "--new" || lower === "-n" || lower === "--mode=new" || lower === "new") {
+        mode = "new";
+        continue;
+      }
+      if (lower === "--current" || lower === "-c" || lower === "--mode=current" || lower === "current") {
+        mode = "current";
+        continue;
+      }
+      if (lower === "--mode" && i + 1 < tokens.length) {
+        const nextVal = tokens[++i].toLowerCase();
+        if (nextVal === "new") mode = "new";
+        else if (nextVal === "current") mode = "current";
+        continue;
+      }
+    }
+    extraParts.push(tok);
+  }
+
+  return {
+    jobRef,
+    mode,
+    extraPrompt: extraParts.join(" ").trim(),
+    invalid: !jobRef,
+  };
 }
 
 /**

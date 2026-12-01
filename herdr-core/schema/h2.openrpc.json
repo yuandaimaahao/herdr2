@@ -2552,8 +2552,23 @@
         ],
         "type": "object"
       },
+      "CronExecutionMode": {
+        "description": "Execution target mode when manually triggering a task from an Agent or UI.",
+        "oneOf": [
+          {
+            "const": "current",
+            "description": "Execute inside the current Agent session/context (default when invoked from an Agent).",
+            "type": "string"
+          },
+          {
+            "const": "new",
+            "description": "Spawn a fresh Agent session according to the task's own configuration.",
+            "type": "string"
+          }
+        ]
+      },
       "CronJob": {
-        "description": "Persistent scheduled job definition + scheduler state.",
+        "description": "Persistent task definition + scheduler state.",
         "properties": {
           "active_run_id": {
             "description": "Live runtime indicator: active run ID while in flight.",
@@ -2731,7 +2746,7 @@
             ]
           },
           "name": {
-            "description": "Human-friendly job name.",
+            "description": "Human-friendly task name.",
             "type": "string"
           },
           "next_run_at": {
@@ -2812,6 +2827,13 @@
           "schedule": {
             "$ref": "#/components/schemas/CronSchedule",
             "description": "Parsed schedule definition."
+          },
+          "seq": {
+            "default": 0,
+            "description": "Unique monotonic numeric task number (e.g. `1`, `2`, `3`, addressed as `#1` or `1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "state": {
             "$ref": "#/components/schemas/CronJobState",
@@ -3006,6 +3028,42 @@
         ],
         "type": "object"
       },
+      "CronRunMutationResult": {
+        "properties": {
+          "count": {
+            "description": "Number of run records affected.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deleted_files": {
+            "default": 0,
+            "description": "Number of archived Markdown output files removed from disk.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_ids": {
+            "description": "Run IDs affected by this operation.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "trashed_count": {
+            "description": "Remaining trashed runs in the recycle bin for the affected job scope (or total when global).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_ids",
+          "count",
+          "trashed_count"
+        ],
+        "type": "object"
+      },
       "CronRunRecord": {
         "description": "Durable audit record of one scheduled or manual run attempt.",
         "properties": {
@@ -3055,6 +3113,15 @@
           "job_name": {
             "type": "string"
           },
+          "job_seq": {
+            "description": "Numeric task number snapshot at run time (e.g. `1` for `#1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/CronAgentKind"
           },
@@ -3098,6 +3165,22 @@
               "null"
             ]
           },
+          "trashed_at": {
+            "description": "Formatted ISO-8601 timestamp when this run was moved to the recycle bin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trashed_at_ms": {
+            "description": "Epoch milliseconds when this run was moved to the recycle bin (absent = active history).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "trigger": {
             "$ref": "#/components/schemas/CronTrigger"
           }
@@ -3116,11 +3199,47 @@
       },
       "CronRunResult": {
         "properties": {
+          "cwd": {
+            "description": "Working directory configured on the task (returned for inline execution).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "execution_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronExecutionMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Effective execution mode used for this trigger (`current` or `new`)."
+          },
+          "inline": {
+            "description": "True when the task should be executed inline by the calling Agent itself using `prompt` and `cwd`.",
+            "type": "boolean"
+          },
+          "instruction": {
+            "description": "Guidance for the calling Agent when `inline: true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "job": {
             "$ref": "#/components/schemas/CronJob"
           },
           "output": {
             "description": "Full captured output when `wait: true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "description": "Assembled task prompt (including continuity/context_from/extra note) returned for inline execution in current Agent.",
             "type": [
               "string",
               "null"
@@ -3155,6 +3274,13 @@
               "$ref": "#/components/schemas/CronRunRecord"
             },
             "type": "array"
+          },
+          "trashed_count": {
+            "default": 0,
+            "description": "Number of trashed runs in the recycle bin for the same `job` filter (or total when unfiltered).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -3187,7 +3313,7 @@
           },
           "kind": {
             "$ref": "#/components/schemas/CronScheduleKind",
-            "description": "Schedule category: `once`, `interval`, or `cron`."
+            "description": "Schedule category: `once`, `interval`, `cron`, or `manual`."
           },
           "run_at": {
             "description": "Formatted ISO-8601 one-shot timestamp (when `kind == \"once\"`).",
@@ -3217,7 +3343,8 @@
         "enum": [
           "once",
           "interval",
-          "cron"
+          "cron",
+          "manual"
         ],
         "type": "string"
       },
@@ -16727,12 +16854,40 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Job ID, unique ID prefix, or exact job name.",
+          "description": "Calling Agent (`H2_AGENT_ID`) or Terminal (`H2_TERMINAL_ID`), auto-populated by MCP/CLI.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Calling Agent (`H2_AGENT_ID`) or Terminal (`H2_TERMINAL_ID`), auto-populated by MCP/CLI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Task number (e.g. `#1` or `1`), job ID, unique ID prefix, or exact name.",
           "name": "job",
           "required": true,
           "schema": {
-            "description": "Job ID, unique ID prefix, or exact job name.",
+            "description": "Task number (e.g. `#1` or `1`), job ID, unique ID prefix, or exact name.",
             "type": "string"
+          }
+        },
+        {
+          "description": "Execution mode: `current` (run in current Agent, default when called from an Agent) or `new` (spawn a fresh Agent).",
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronExecutionMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Execution mode: `current` (run in current Agent, default when called from an Agent) or `new` (spawn a fresh Agent)."
           }
         },
         {
@@ -16753,6 +16908,18 @@
           "required": false,
           "schema": {
             "description": "Optional one-off extra prompt appended for this manual run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional live Agent (`a*`) or Terminal (`t*`) target to execute in when `mode` is `current`.",
+          "name": "target",
+          "required": false,
+          "schema": {
+            "description": "Optional live Agent (`a*`) or Terminal (`t*`) target to execute in when `mode` is `current`.",
             "type": [
               "string",
               "null"
@@ -16918,7 +17085,7 @@
       }
     },
     {
-      "description": "List durable execution history across all jobs or filtered by one job.",
+      "description": "List durable execution history (or recycle bin with `trash: true`) across all jobs or filtered by one job.",
       "errors": [
         {
           "code": -32000,
@@ -16989,12 +17156,376 @@
               "null"
             ]
           }
+        },
+        {
+          "description": "List trashed runs in the recycle bin instead of active history.",
+          "name": "trash",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "List trashed runs in the recycle bin instead of active history.",
+            "type": "boolean"
+          }
         }
       ],
       "result": {
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CronRunsResult"
+        }
+      }
+    },
+    {
+      "description": "Move one finished run, all finished runs of a job, or all finished runs into the recycle bin.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.run_trash",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Move all finished runs across all jobs to the recycle bin (when `run_id` and `job` are omitted).",
+          "name": "all",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Move all finished runs across all jobs to the recycle bin (when `run_id` and `job` are omitted).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Move all finished runs of this job ID, prefix, or name to the recycle bin.",
+          "name": "job",
+          "required": false,
+          "schema": {
+            "description": "Move all finished runs of this job ID, prefix, or name to the recycle bin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Specific run ID (or unique prefix) to move to the recycle bin.",
+          "name": "run_id",
+          "required": false,
+          "schema": {
+            "description": "Specific run ID (or unique prefix) to move to the recycle bin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunMutationResult"
+        }
+      }
+    },
+    {
+      "description": "Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.run_restore",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Restore all trashed runs across all jobs (when `run_id` and `job` are omitted).",
+          "name": "all",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Restore all trashed runs across all jobs (when `run_id` and `job` are omitted).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Restore all trashed runs belonging to this job ID, prefix, or name.",
+          "name": "job",
+          "required": false,
+          "schema": {
+            "description": "Restore all trashed runs belonging to this job ID, prefix, or name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Specific trashed run ID (or unique prefix) to restore to active history.",
+          "name": "run_id",
+          "required": false,
+          "schema": {
+            "description": "Specific trashed run ID (or unique prefix) to restore to active history.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunMutationResult"
+        }
+      }
+    },
+    {
+      "description": "Permanently delete a trashed run record (or any finished run with `force: true`) and its archived Markdown output file.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.run_purge",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Allow permanently deleting an active (non-trashed) finished run directly without moving it to the recycle bin first.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Allow permanently deleting an active (non-trashed) finished run directly without moving it to the recycle bin first.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Specific run ID (or unique prefix) to permanently delete along with its archived output file.",
+          "name": "run_id",
+          "required": true,
+          "schema": {
+            "description": "Specific run ID (or unique prefix) to permanently delete along with its archived output file.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunMutationResult"
+        }
+      }
+    },
+    {
+      "description": "Permanently delete all trashed run records (optionally scoped to one job) and their archived Markdown output files.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.runs_empty_trash",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Optional job ID, prefix, or name filter (omit to empty the entire run recycle bin).",
+          "name": "job",
+          "required": false,
+          "schema": {
+            "description": "Optional job ID, prefix, or name filter (omit to empty the entire run recycle bin).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronRunMutationResult"
         }
       }
     },
