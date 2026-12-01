@@ -868,6 +868,59 @@ function isGenericQuestionToolTitle(rawTitle) {
 }
 
 /**
+ * Returns true when a tool call represents an interactive user-question tool
+ * (`ask_question`, `AskUserQuestion`, `request_user_input`, or `Asking "..."`).
+ */
+export function isQuestionTool(toolKind, title = "") {
+  const kind = String(toolKind ?? "").trim().toLowerCase();
+  const label = String(title ?? "").trim().toLowerCase();
+  if (
+    kind === "ask_question" ||
+    kind === "ask_user_question" ||
+    kind === "askuserquestion" ||
+    kind === "request_user_input" ||
+    kind === "ask_user" ||
+    kind === "prompt_user"
+  ) {
+    return true;
+  }
+  return (
+    /\b(ask_question|ask_user_question|askuserquestion|request_user_input|ask_user|prompt_user)\b/.test(label) ||
+    /^asking\s+["'“]/.test(label)
+  );
+}
+
+/**
+ * Formats a compact `Asking "<question>"...` label matching Image-1's question step style.
+ */
+export function formatAskingTitle(questionText, maxChars = 110) {
+  const clean = String(questionText ?? "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^["“]+|["”]+$/g, "");
+  if (!clean) return "Asking a question";
+  if (clean.length <= maxChars) return `Asking "${clean}"`;
+  return `Asking "${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}"...`;
+}
+
+function isGenericQuestionToolTitle(rawTitle) {
+  const low = String(rawTitle ?? "").trim().toLowerCase();
+  return (
+    !low ||
+    low === "ask_question" ||
+    low === "run ask_question" ||
+    low === "askuserquestion" ||
+    low === "run askuserquestion" ||
+    low === "ask_user_question" ||
+    low === "request_user_input" ||
+    low === "asking for your input" ||
+    low === "asking question" ||
+    low === "tool call"
+  );
+}
+
+/**
  * Picks an existing shipped SVG icon matching a tool call kind or title.
  */
 export function toolIconPath(toolKind, title = "") {
