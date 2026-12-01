@@ -1833,7 +1833,9 @@ test("Drove strength picker keeps trigger anchored before chips, opens below tri
   expect(view.droveSaving).toBe(false);
 });
 
-test("IM Bots settings loads accounts, switches platforms, saves via --file --consume, and manages allowlist", async () => {
+test("IM Bots settings currently exposes Feishu only, saves via --file --consume, and manages allowlist", async () => {
+  expect(source).toContain('const IM_ENABLED_PLATFORMS = ["feishu"];');
+
   const calls: string[][] = [];
   const writtenPayloads: any[] = [];
   let accounts: any[] = [
@@ -1876,16 +1878,16 @@ test("IM Bots settings loads accounts, switches platforms, saves via --file --co
         disk.raw = null;
       }
       const created = {
-        id: "wechat",
+        id: "feishu_2",
         platform: args[2],
-        name: "微信 (ClawBot)",
+        name: "飞书 / Lark 2",
         enabled: true,
         configured: false,
         status: "idle",
         hasSecret: false,
         secretPreview: "",
         login: { phase: "idle" },
-        config: { allowFrom: [] },
+        config: { appId: "", domain: "feishu", allowFrom: [] },
       };
       accounts = [...accounts, created];
       return { code: 0, stdout: JSON.stringify(created), stderr: "" };
@@ -1922,6 +1924,8 @@ test("IM Bots settings loads accounts, switches platforms, saves via --file --co
 
     await view.loadIm();
     expect(view.imAccountsForPlatform("feishu").length).toBe(1);
+    // Disabled channels clamp back to Feishu so parked channels are never shown in Settings.
+    expect(view.imAccountsForPlatform("telegram").map((a: any) => a.id)).toEqual(["feishu"]);
     expect(view.imSelectedAccount().id).toBe("feishu");
 
     const pending: Promise<void>[] = [];
@@ -1937,10 +1941,212 @@ test("IM Bots settings loads accounts, switches platforms, saves via --file --co
     await Promise.all(pending.splice(0));
     expect(view.imSelectedAccount().config.allowFrom).toEqual(["ou_1", "ou_2"]);
 
-    view.addImAccount("wechat", cx);
+    view.addImAccount("feishu", cx);
     await Promise.all(pending.splice(0));
-    expect(view.imPlatform).toBe("wechat");
-    expect(view.imSelectedAccount().id).toBe("wechat");
+    expect(view.imPlatform).toBe("feishu");
+    expect(view.imSelectedAccount().id).toBe("feishu_2");
+  } finally {
+    disk.hcHandler = undefined;
+  }
+});
+
+test("startImQrLogin uses cx.sleep instead of setTimeout and syncs App ID when done", async () => {
+  expect(source).not.toMatch(/setTimeout\s*\(\s*r\s*,\s*1200/);
+
+  const calls: string[][] = [];
+  const sleepCalls: number[] = [];
+  let pollStep = 0;
+  let feishuAccount: any = {
+    id: "feishu",
+    platform: "feishu",
+    name: "飞书 / Lark",
+    enabled: true,
+    configured: false,
+    status: "idle",
+    hasSecret: false,
+    secretPreview: "",
+    login: { phase: "idle" },
+    config: { appId: "", domain: "feishu", allowFrom: [] },
+  };
+  disk.raw = null;
+  disk.fail = undefined;
+  disk.toasts = [];
+  disk.hcHandler = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "im" && args[1] === "login") {
+      feishuAccount = {
+        ...feishuAccount,
+        login: {
+          phase: "qr",
+          qrUrl: "https://accounts.feishu.cn/oauth/v1/app/registration?user_code=ABCD",
+          qrSvgDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+          message: "请扫码",
+        },
+      };
+      return { code: 0, stdout: JSON.stringify(feishuAccount.login), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "login-status") {
+      pollStep++;
+      if (pollStep === 1) {
+        return { code: 0, stdout: JSON.stringify(feishuAccount.login), stderr: "" };
+      }
+      feishuAccount = {
+        ...feishuAccount,
+        configured: true,
+        status: "online",
+        hasSecret: true,
+        secretPreview: "sec_****9999",
+        login: { phase: "done", message: "已创建应用 cli_qr_created" },
+        config: { ...feishuAccount.config, appId: "cli_qr_created", domain: "feishu" },
+      };
+      return { code: 0, stdout: JSON.stringify(feishuAccount.login), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "status") {
+      return { code: 0, stdout: JSON.stringify({ accounts: [feishuAccount], workspaces: [] }), stderr: "" };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+
+  try {
+    const view = new Settings();
+    view.section = "im";
+    view.imPlatform = "feishu";
+    let appIdVal = "";
+    const makeInput = (initial = "") => {
+      let val = initial;
+      return { value: () => val, set_value: (v: string) => { val = v; } };
+    };
+    view.imNameInput = makeInput("飞书 / Lark");
+    view.imAppIdInput = { value: () => appIdVal, set_value: (v: string) => { appIdVal = v; } };
+    view.imSecretInput = makeInput("");
+    view.imProxyInput = makeInput("");
+    view.imCwdInput = makeInput("");
+    view.imAllowInput = makeInput("");
+
+    await view.loadIm();
+    calls.length = 0;
+    const pending: Promise<void>[] = [];
+    const cx = {
+      notify() {},
+      sleep: async (ms: number) => {
+        sleepCalls.push(ms);
+      },
+      spawn(fn: (c: any) => Promise<void>) {
+        pending.push(fn(cx));
+      },
+    };
+
+    view.startImQrLogin(view.imSelectedAccount(), cx);
+    await Promise.all(pending.splice(0));
+
+    expect(calls[0]).toEqual(["im", "login", "feishu", "--no-wait", "--json"]);
+    expect(sleepCalls).toEqual([1200, 1200, 1000]);
+    expect(appIdVal).toBe("cli_qr_created");
+    expect(view.imError).toBeNull();
+    expect(disk.toasts.some((t) => t.level === "info")).toBe(true);
+    expect(disk.toasts.some((t) => t.level === "error")).toBe(false);
+  } finally {
+    disk.hcHandler = undefined;
+  }
+});
+
+test("toggleImConnection saves unsaved Feishu credentials and validates missing ones without wiping inputs on toggle", async () => {
+  const calls: string[][] = [];
+  const writtenPayloads: any[] = [];
+  let feishuAccount: any = {
+    id: "feishu",
+    platform: "feishu",
+    name: "飞书 / Lark",
+    enabled: true,
+    configured: false,
+    status: "idle",
+    hasSecret: false,
+    secretPreview: "",
+    login: { phase: "idle" },
+    config: { appId: "", domain: "feishu", proxy: "", defaultCwd: "", allowFrom: [], streamReply: true },
+  };
+  disk.raw = null;
+  disk.fail = undefined;
+  disk.toasts = [];
+  disk.hcHandler = async (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "im" && args[1] === "status") {
+      return { code: 0, stdout: JSON.stringify({ accounts: [feishuAccount], workspaces: [] }), stderr: "" };
+    }
+    if (args[0] === "im" && args[1] === "update") {
+      const patch = disk.raw ? JSON.parse(disk.raw) : {};
+      writtenPayloads.push(patch);
+      disk.raw = null;
+      const appId = patch.appId ?? feishuAccount.config.appId;
+      const hasSecret = Boolean(patch.appSecret) || feishuAccount.hasSecret;
+      feishuAccount = {
+        ...feishuAccount,
+        name: patch.name ?? feishuAccount.name,
+        hasSecret,
+        configured: Boolean(appId && hasSecret),
+        status: patch.reconnect && appId && hasSecret ? "online" : feishuAccount.status,
+        config: { ...feishuAccount.config, ...patch },
+      };
+      return { code: 0, stdout: JSON.stringify(feishuAccount), stderr: "" };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+
+  try {
+    const view = new Settings();
+    view.section = "im";
+    view.imPlatform = "feishu";
+    const makeInput = (initial = "") => {
+      let val = initial;
+      return { value: () => val, set_value: (v: string) => { val = v; } };
+    };
+    view.imNameInput = makeInput("飞书 / Lark");
+    view.imAppIdInput = makeInput("");
+    view.imSecretInput = makeInput("");
+    view.imProxyInput = makeInput("");
+    view.imCwdInput = makeInput("");
+    view.imAllowInput = makeInput("");
+
+    await view.loadIm();
+    calls.length = 0;
+    const pending: Promise<void>[] = [];
+    const cx = {
+      notify() {},
+      sleep: async () => {},
+      spawn(fn: (c: any) => Promise<void>) {
+        pending.push(fn(cx));
+      },
+    };
+
+    // 1. Clicking Connect with empty credentials shows a clear validation message and does NOT call `im start`.
+    view.toggleImConnection(view.imSelectedAccount(), true, cx);
+    await Promise.all(pending.splice(0));
+    expect(view.imError).toContain("App ID");
+    expect(calls.some((c) => c[1] === "start")).toBe(false);
+
+    // 2. Typing credentials then toggling region/behavior does NOT wipe unsaved App ID / Secret inputs.
+    view.imAppIdInput.set_value("cli_typed_123");
+    view.imSecretInput.set_value("sec_typed_456");
+    view.saveImAccount(view.imSelectedAccount(), { domain: "lark" }, false, cx, { syncInputs: false });
+    await Promise.all(pending.splice(0));
+    expect(view.imAppIdInput.value()).toBe("cli_typed_123");
+    expect(view.imSecretInput.value()).toBe("sec_typed_456");
+
+    // 3. Clicking Connect with unsaved typed credentials saves them via `im update` with reconnect: true!
+    view.imProxyInput.set_value("http://127.0.0.1:7890");
+    view.toggleImConnection(view.imSelectedAccount(), true, cx);
+    await Promise.all(pending.splice(0));
+    const lastPatch = writtenPayloads[writtenPayloads.length - 1];
+    expect(lastPatch).toEqual({
+      name: "飞书 / Lark",
+      defaultCwd: "",
+      appId: "cli_typed_123",
+      appSecret: "sec_typed_456",
+      proxy: "http://127.0.0.1:7890",
+      reconnect: true,
+    });
+    expect(view.imSelectedAccount().configured).toBe(true);
+    expect(view.imSelectedAccount().status).toBe("online");
   } finally {
     disk.hcHandler = undefined;
   }

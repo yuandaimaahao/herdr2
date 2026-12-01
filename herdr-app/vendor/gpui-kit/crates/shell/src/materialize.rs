@@ -1605,10 +1605,7 @@ fn materialize_component(
         Component::Image(path) => {
             warn_unhonoured_a11y(&behavior, "image", &[]);
             // HERDR: animated images need an identity to retain their frame state.
-            let mut source = gpui::ImageSource::from(path);
-            if let gpui::ImageSource::Resource(gpui::Resource::Embedded(path)) = &mut source {
-                *path = crate::AppAssets::cache_key(path);
-            }
+            let source = resolve_image_source(path);
             let mut image = gpui::img(source).id(element_id(id, behavior.key.clone()));
             image.style().refine(&refinement);
             image.into_any_element()
@@ -4010,6 +4007,87 @@ mod motion_identity_tests {
             assert!(behavior.disabled);
         }
     }
+
+    #[test]
+    fn resolve_image_source_decodes_inline_svg_and_png_data_urls() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#000"/></svg>"##;
+        let svg_b64 = base64_encode_test(svg.as_bytes());
+        let svg_url = format!("data:image/svg+xml;base64,{svg_b64}");
+
+        match resolve_image_source(svg_url) {
+            gpui::ImageSource::Image(img) => {
+                assert_eq!(img.format(), gpui::ImageFormat::Svg);
+                assert_eq!(img.bytes(), svg.as_bytes());
+            }
+            other => panic!("expected ImageSource::Image for SVG data URL, got {other:?}"),
+        }
+
+        // Minimal 1x1 PNG header bytes (just verifying MIME/base64 decoding path).
+        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let png_url = format!("DATA:image/png;base64,{}", base64_encode_test(&png_bytes));
+        match resolve_image_source(png_url) {
+            gpui::ImageSource::Image(img) => {
+                assert_eq!(img.format(), gpui::ImageFormat::Png);
+                assert_eq!(img.bytes(), &png_bytes);
+            }
+            other => panic!("expected ImageSource::Image for PNG data URL, got {other:?}"),
+        }
+
+        // Non-image or malformed data URLs should not decode as inline images.
+        assert!(decode_data_image_source("data:text/plain;base64,SGVsbG8=").is_none());
+        assert!(decode_data_image_source("data:image/svg+xml;base64,!!!invalid!!!").is_none());
+        assert!(decode_data_image_source("https://example.com/qr.png").is_none());
+    }
+
+    fn base64_encode_test(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        out
+    }
+}
+
+const MAX_DATA_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Decodes an inline `data:image/...` URI directly into an in-memory GPUI
+/// [`gpui::ImageSource::Image`] so `image("data:image/svg+xml;base64,...")`
+/// and similar inline images render without hitting the HTTP client (which
+/// rejects `data:` schemes).
+fn decode_data_image_source(raw: &str) -> Option<gpui::ImageSource> {
+    if !raw.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+        return None;
+    }
+    let parsed = data_url::DataUrl::process(raw).ok()?;
+    let mime = format!("{}/{}", parsed.mime_type().type_, parsed.mime_type().subtype);
+    let format = gpui::ImageFormat::from_mime_type(&mime)?;
+    let (bytes, _) = parsed.decode_to_vec().ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_DATA_IMAGE_BYTES {
+        return None;
+    }
+    Some(gpui::ImageSource::Image(std::sync::Arc::new(
+        gpui::Image::from_bytes(format, bytes),
+    )))
+}
+
+/// Resolves a script-provided image path or URI into a GPUI [`gpui::ImageSource`].
+pub(in crate::materialize) fn resolve_image_source(path: String) -> gpui::ImageSource {
+    if let Some(inline) = decode_data_image_source(&path) {
+        return inline;
+    }
+    let mut source = gpui::ImageSource::from(path);
+    if let gpui::ImageSource::Resource(gpui::Resource::Embedded(path)) = &mut source {
+        *path = crate::AppAssets::cache_key(path);
+    }
+    source
 }
 
 /// Hands a resizable group's panel sizes, in pixels, to the script.

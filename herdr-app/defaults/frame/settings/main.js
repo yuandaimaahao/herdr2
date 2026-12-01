@@ -30,6 +30,10 @@ const SECTIONS = () => [
   { id: "updates", title: "Updates", zh: "更新", icon: "refresh" },
 ];
 
+// IM channels currently exposed in Settings UI. Other gateways (wechat, qq, telegram)
+// stay implemented in herdr-core and can be re-enabled here once verified.
+const IM_ENABLED_PLATFORMS = ["feishu"];
+
 const DROVE_BUILTIN_ROLES = ["coder", "tester", "writer", "illustrator", "reviewer", "researcher"];
 const DROVE_DEFAULT_ROLE_SUMMARIES_EN = {
   "核心功能实现、模块重构与 Bug 修复": "Core feature implementation, module refactoring, and bug fixes",
@@ -1875,7 +1879,8 @@ export default class Settings extends View {
   }
 
   imAccountsForPlatform(platform = this.imPlatform) {
-    return (this.imStatus?.accounts ?? []).filter((a) => a.platform === platform);
+    const activePlatform = IM_ENABLED_PLATFORMS.includes(platform) ? platform : IM_ENABLED_PLATFORMS[0];
+    return (this.imStatus?.accounts ?? []).filter((a) => a.platform === activePlatform);
   }
 
   imSelectedAccount() {
@@ -1925,15 +1930,16 @@ export default class Settings extends View {
 
   addImAccount(platform, cx) {
     if (this.imSaving) return;
+    const targetPlatform = IM_ENABLED_PLATFORMS.includes(platform) ? platform : IM_ENABLED_PLATFORMS[0];
     this.imSaving = true;
     this.imError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const created = await this.imCallWithJsonFile(["im", "add", platform, "--no-start"], {});
+        const created = await this.imCallWithJsonFile(["im", "add", targetPlatform, "--no-start"], {});
         await this.loadIm();
         if (created?.id) {
-          this.imPlatform = platform;
+          this.imPlatform = targetPlatform;
           this.imSelectedId = created.id;
           const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === created.id) ?? created;
           this.syncImInputs(fresh);
@@ -1949,21 +1955,107 @@ export default class Settings extends View {
     });
   }
 
-  saveImAccount(account, extraPatch, reconnect, cx) {
+  collectImFormPatch(account) {
+    const patch = {};
+    const name = this.imNameInput?.value?.().trim();
+    if (name) patch.name = name;
+    const cwd = this.imCwdInput?.value?.().trim();
+    if (cwd !== undefined) patch.defaultCwd = cwd;
+    if (account.platform === "feishu" || account.platform === "qq") {
+      patch.appId = (this.imAppIdInput?.value?.() ?? "").trim();
+      const sec = (this.imSecretInput?.value?.() ?? "").trim();
+      if (sec) patch.appSecret = sec;
+      if (account.platform === "feishu") {
+        patch.proxy = (this.imProxyInput?.value?.() ?? "").trim();
+      }
+    } else if (account.platform === "telegram") {
+      const tok = (this.imSecretInput?.value?.() ?? "").trim();
+      if (tok) patch.botToken = tok;
+      patch.proxy = (this.imProxyInput?.value?.() ?? "").trim();
+    }
+    return patch;
+  }
+
+  validateImConnectReady(account, patch = {}) {
+    const cfg = account?.config ?? {};
+    if (account.platform === "feishu") {
+      const effectiveAppId = (patch.appId ?? cfg.appId ?? "").trim();
+      const effectiveHasSecret = Boolean((patch.appSecret ?? "").trim() || account.hasSecret);
+      if (!effectiveAppId || !effectiveHasSecret) {
+        return this.tr(
+          "Please fill in App ID and App Secret first, or click 'Scan QR to Create App' above.",
+          "请先填写 App ID 和 App Secret，或点击上方「扫码一键创建应用」。",
+        );
+      }
+    } else if (account.platform === "qq") {
+      const effectiveAppId = (patch.appId ?? cfg.appId ?? "").trim();
+      const effectiveHasSecret = Boolean((patch.appSecret ?? "").trim() || account.hasSecret);
+      if (!effectiveAppId || !effectiveHasSecret) {
+        return this.tr(
+          "Please fill in QQ AppID and AppSecret before connecting.",
+          "请先填写 QQ AppID 和 AppSecret 后再连接。",
+        );
+      }
+    } else if (account.platform === "telegram") {
+      const effectiveHasToken = Boolean((patch.botToken ?? "").trim() || account.hasSecret);
+      if (!effectiveHasToken) {
+        return this.tr(
+          "Please fill in Telegram Bot Token before connecting.",
+          "请先填写 Telegram Bot Token 后再连接。",
+        );
+      }
+    } else if (account.platform === "wechat") {
+      if (!account.hasSecret) {
+        return this.tr(
+          "Please scan the WeChat QR code above before connecting.",
+          "请先点击上方「扫码登录微信」完成扫码授权。",
+        );
+      }
+    }
+    return null;
+  }
+
+  imFormHasUnsavedChanges(account, patch) {
+    const cfg = account?.config ?? {};
+    if (patch.name && patch.name !== (account.name ?? "")) return true;
+    if (patch.defaultCwd !== undefined && patch.defaultCwd !== (cfg.defaultCwd ?? "")) return true;
+    if (patch.appId !== undefined && patch.appId !== (cfg.appId ?? "")) return true;
+    if (patch.appSecret || patch.botToken) return true;
+    if (patch.proxy !== undefined && patch.proxy !== (cfg.proxy ?? "")) return true;
+    return false;
+  }
+
+  saveImAccount(account, extraPatch, reconnect, cx, opts = {}) {
     if (!account || this.imSaving) return;
+    const { syncInputs = false, validateBeforeConnect = false } = opts;
     this.imSaving = true;
     this.imError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const patch = { ...(extraPatch ?? {}) };
-        if (reconnect) patch.reconnect = true;
+        const missing = reconnect && validateBeforeConnect ? this.validateImConnectReady(account, patch) : null;
+        if (reconnect && !missing) patch.reconnect = true;
         await this.imCallWithJsonFile(["im", "update", account.id], patch);
-        this.imSecretDirty = false;
-        await this.loadIm();
-        const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === account.id);
-        if (fresh) this.syncImInputs(fresh);
-        notify({ title: this.tr("IM bot saved", "IM 机器人配置已保存"), level: "info" });
+        if (syncInputs) this.imSecretDirty = false;
+        await this.loadIm(true);
+        if (syncInputs) {
+          const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === account.id);
+          if (fresh) this.syncImInputs(fresh);
+        }
+        if (missing) {
+          this.imError = missing;
+          notify({ title: this.tr("Incomplete IM credentials", "IM 凭证未填写完整"), body: missing, level: "error" });
+        } else if (reconnect) {
+          cx.notify();
+          if (typeof cx.sleep === "function") {
+            await cx.sleep(900);
+            await this.loadIm(true);
+          }
+          notify({ title: this.tr("IM bot saved", "IM 机器人配置已保存"), level: "info" });
+        } else {
+          notify({ title: this.tr("IM bot saved", "IM 机器人配置已保存"), level: "info" });
+        }
       } catch (e) {
         this.imError = String(e?.message ?? e);
         notify({ title: this.tr("Failed to save IM account", "保存 IM 配置失败"), body: this.imError, level: "error" });
@@ -1976,13 +2068,32 @@ export default class Settings extends View {
 
   toggleImConnection(account, start, cx) {
     if (!account || this.imSaving) return;
+    if (start) {
+      const patch = this.collectImFormPatch(account);
+      const missing = this.validateImConnectReady(account, patch);
+      if (missing) {
+        this.imError = missing;
+        notify({ title: this.tr("Cannot connect IM bot", "无法连接 IM 机器人"), body: missing, level: "error" });
+        cx.notify();
+        return;
+      }
+      if (!account.configured || this.imFormHasUnsavedChanges(account, patch)) {
+        this.saveImAccount(account, patch, true, cx, { syncInputs: true, validateBeforeConnect: true });
+        return;
+      }
+    }
     this.imSaving = true;
     this.imError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         await this.imHcJson(["im", start ? "start" : "stop", account.id]);
-        await this.loadIm();
+        await this.loadIm(true);
+        if (start && typeof cx.sleep === "function") {
+          cx.notify();
+          await cx.sleep(900);
+          await this.loadIm(true);
+        }
       } catch (e) {
         this.imError = String(e?.message ?? e);
         notify({ title: this.tr("IM connection error", "IM 连接操作失败"), body: this.imError, level: "error" });
@@ -2021,7 +2132,7 @@ export default class Settings extends View {
 
   startImQrLogin(account, cx) {
     if (!account) return;
-    const gen = ++this.imLoginPollGen;
+    const gen = (this.imLoginPollGen = (this.imLoginPollGen ?? 0) + 1);
     this.imError = null;
     cx.spawn(async (cx) => {
       try {
@@ -2030,15 +2141,24 @@ export default class Settings extends View {
         cx.notify();
         for (let i = 0; i < 360; i++) {
           if (this.imLoginPollGen !== gen || this.section !== "im") break;
-          await new Promise((r) => setTimeout(r, 1200));
+          await cx.sleep(1200);
           if (this.imLoginPollGen !== gen || this.section !== "im") break;
           const st = await this.imHcJson(["im", "login-status", account.id]);
           await this.loadIm(true);
-          cx.notify();
-          if (st?.phase === "done" || st?.phase === "error" || st?.phase === "idle") {
-            if (st?.phase === "done") {
-              notify({ title: this.tr("QR login completed", "扫码授权成功，正在自动连接"), level: "info" });
+          if (st?.phase === "done") {
+            const fresh = (this.imStatus?.accounts ?? []).find((a) => a.id === account.id);
+            if (fresh) this.syncImInputs(fresh);
+            cx.notify();
+            notify({ title: this.tr("QR login completed", "扫码授权成功，正在自动连接"), level: "info" });
+            await cx.sleep(1000);
+            if (this.imLoginPollGen === gen && this.section === "im") {
+              await this.loadIm(true);
+              cx.notify();
             }
+            break;
+          }
+          cx.notify();
+          if (st?.phase === "error" || st?.phase === "idle") {
             break;
           }
         }
@@ -2052,7 +2172,7 @@ export default class Settings extends View {
 
   cancelImQrLogin(account, cx) {
     if (!account) return;
-    this.imLoginPollGen++;
+    this.imLoginPollGen = (this.imLoginPollGen ?? 0) + 1;
     cx.spawn(async (cx) => {
       try {
         await this.imHcJson(["im", "login-cancel", account.id]);
@@ -2113,12 +2233,16 @@ export default class Settings extends View {
   }
 
   im(t, cx) {
-    const platforms = [
+    const allPlatforms = [
       { id: "feishu", label: this.tr("Feishu / Lark", "飞书 / Lark"), desc: this.tr("WS long connection · Card 2.0 approvals · Streaming cards · 1-click QR app", "官方 WS 长连接 · Card 2.0 一键审批 · 流式打字机卡片 · 扫码一键建应用") },
       { id: "wechat", label: this.tr("WeChat (ClawBot)", "微信 (ClawBot)"), desc: this.tr("Official iLink HTTP long-poll · QR login · No public IP required", "腾讯 iLink 官方通道 · 扫码登录个人号 · 无需公网与隧道") },
       { id: "qq", label: this.tr("QQ Bot", "QQ 机器人"), desc: this.tr("Official WS gateway · C2C & Group @bot · C2C stream_messages", "QQ 官方 WS 长连接 · 单聊/群聊 @机器人 · C2C 流式输出与审批按钮") },
       { id: "telegram", label: this.tr("Telegram", "Telegram"), desc: this.tr("Bot API long-poll · Inline keyboard buttons · Streaming edit · Proxy support", "Bot API 长轮询 · Inline 按钮审批 · 流式编辑 · 内置代理支持") },
     ];
+    const platforms = allPlatforms.filter((p) => IM_ENABLED_PLATFORMS.includes(p.id));
+    if (!platforms.some((p) => p.id === this.imPlatform)) {
+      this.imPlatform = platforms[0].id;
+    }
     const allAccounts = this.imStatus?.accounts ?? [];
     const curPlatformMeta = platforms.find((p) => p.id === this.imPlatform) ?? platforms[0];
     const accounts = this.imAccountsForPlatform(this.imPlatform);
@@ -2207,14 +2331,14 @@ export default class Settings extends View {
         .child(
           v_flex()
             .gap(3)
-            .child(div().text_size(17).font_semibold().text_color(t.foreground).child(this.tr("IM Bots", "IM 机器人矩阵")))
+            .child(div().text_size(17).font_semibold().text_color(t.foreground).child(this.tr("IM Bots", "IM 机器人")))
             .child(
               div()
                 .text_size(12.5)
                 .text_color(t.muted)
                 .child(this.tr(
-                  "Connect Feishu, WeChat, QQ, or Telegram directly to your local Herdr2 daemon — zero public IP, full ACP & PTY session control.",
-                  "内置纯 Rust 网关，免公网 IP 直连飞书 / 微信 / QQ / Telegram；随时在手机上调度 ACP 智能体与终端、审批操作和查看 Diff。",
+                  "Connect Feishu / Lark directly to your local Herdr2 daemon — zero public IP, full ACP & PTY session control.",
+                  "内置纯 Rust 飞书网关，免公网 IP 直连飞书 / Lark；随时在手机上调度 ACP 智能体与终端、审批操作和查看 Diff。",
                 )),
             ),
         )
@@ -2248,54 +2372,57 @@ export default class Settings extends View {
       );
     }
 
-    // Platform tabs
-    root.child(
-      h_flex()
-        .gap(6)
-        .children(
-          platforms.map((p) => {
-            const on = p.id === this.imPlatform;
-            const pAccs = allAccounts.filter((a) => a.platform === p.id);
-            const onlineCount = pAccs.filter((a) => a.status === "online").length;
-            return h_flex()
-              .id(`im-plat-${p.id}`)
-              .flex_1()
-              .px(10)
-              .py(8)
-              .rounded(8)
-              .border_1()
-              .border_color(on ? t.accent : t.border)
-              .bg(on ? t.raised : t.surface)
-              .items_center()
-              .justify_between()
-              .gap(6)
-              .cursor_pointer()
-              .hover((st) => st.bg(t.raised))
-              .on_click((_e, cx) => {
-                this.imPlatform = p.id;
-                const first = this.imAccountsForPlatform(p.id)[0] ?? null;
-                this.imSelectedId = first?.id ?? null;
-                if (first) this.syncImInputs(first);
-                cx.notify();
-              })
-              .child(div().text_size(12.5).font_medium().text_color(on ? t.foreground : t.muted).child(p.label))
-              .when(pAccs.length > 0, (el) =>
-                el.child(
-                  div()
-                    .px(6)
-                    .py(1)
-                    .rounded(99)
-                    .bg(onlineCount > 0 ? "#22c55e22" : t.background)
-                    .text_size(10.5)
-                    .text_color(onlineCount > 0 ? "#22c55e" : t.dim)
-                    .child(`${onlineCount}/${pAccs.length}`),
-                ),
-              );
-          }),
-        ),
-    );
+    // Platform tabs (shown when multiple channels are enabled)
+    if (platforms.length > 1) {
+      root.child(
+        h_flex()
+          .gap(6)
+          .children(
+            platforms.map((p) => {
+              const on = p.id === this.imPlatform;
+              const pAccs = allAccounts.filter((a) => a.platform === p.id);
+              const onlineCount = pAccs.filter((a) => a.status === "online").length;
+              return h_flex()
+                .id(`im-plat-${p.id}`)
+                .flex_1()
+                .px(10)
+                .py(8)
+                .rounded(8)
+                .border_1()
+                .border_color(on ? t.accent : t.border)
+                .bg(on ? t.raised : t.surface)
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .cursor_pointer()
+                .hover((st) => st.bg(t.raised))
+                .on_click((_e, cx) => {
+                  this.imPlatform = p.id;
+                  const first = this.imAccountsForPlatform(p.id)[0] ?? null;
+                  this.imSelectedId = first?.id ?? null;
+                  if (first) this.syncImInputs(first);
+                  cx.notify();
+                })
+                .child(div().text_size(12.5).font_medium().text_color(on ? t.foreground : t.muted).child(p.label))
+                .when(pAccs.length > 0, (el) =>
+                  el.child(
+                    div()
+                      .px(6)
+                      .py(1)
+                      .rounded(99)
+                      .bg(onlineCount > 0 ? "#22c55e22" : t.background)
+                      .text_size(10.5)
+                      .text_color(onlineCount > 0 ? "#22c55e" : t.dim)
+                      .child(`${onlineCount}/${pAccs.length}`),
+                  ),
+                );
+            }),
+          ),
+      );
+    }
 
     // Platform summary + account switcher bar
+    const onlineCount = accounts.filter((a) => a.status === "online").length;
     const accBar = h_flex().gap(6).items_center().flex_wrap();
     for (const acc of accounts) {
       const selected = active?.id === acc.id;
@@ -2334,6 +2461,27 @@ export default class Settings extends View {
         .border_color(t.border)
         .bg(t.surface)
         .gap(8)
+        .when(platforms.length === 1, (el) =>
+          el.child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .gap(8)
+              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(curPlatformMeta.label))
+              .when(accounts.length > 0, (row) =>
+                row.child(
+                  div()
+                    .px(7)
+                    .py(1)
+                    .rounded(99)
+                    .bg(onlineCount > 0 ? "#22c55e22" : t.background)
+                    .text_size(11)
+                    .text_color(onlineCount > 0 ? "#22c55e" : t.dim)
+                    .child(`${onlineCount}/${accounts.length}`),
+                ),
+              ),
+          ),
+        )
         .child(div().text_size(12).text_color(t.muted).child(curPlatformMeta.desc))
         .child(accBar),
     );
@@ -2455,6 +2603,35 @@ export default class Settings extends View {
               ),
           );
         }
+        if (login.qrUrl && qrActive) {
+          const isHttpUrl = /^https?:\/\//i.test(login.qrUrl);
+          qrBox.child(
+            h_flex()
+              .justify_center()
+              .gap(8)
+              .when(isHttpUrl, (el) =>
+                el.child(
+                  btn("im-qr-open", this.tr("Open in Browser", "在浏览器中打开授权页"), (_e, cx) => {
+                    try {
+                      cx.open_url(login.qrUrl);
+                    } catch (e) {
+                      notify({ title: this.tr("Failed to open browser", "打开浏览器失败"), body: String(e?.message ?? e), level: "error" });
+                    }
+                  }),
+                ),
+              )
+              .child(
+                btn("im-qr-copy", this.tr("Copy Link", "复制授权链接"), (_e, cx) => {
+                  try {
+                    cx.write_to_clipboard(login.qrUrl);
+                    notify({ title: this.tr("Authorization link copied", "已复制授权链接"), level: "info" });
+                  } catch (e) {
+                    notify({ title: this.tr("Copy failed", "复制失败"), body: String(e?.message ?? e), level: "error" });
+                  }
+                }),
+              ),
+          );
+        }
         detailCard.child(qrBox);
       }
 
@@ -2480,8 +2657,8 @@ export default class Settings extends View {
             .items_center()
             .gap(8)
             .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Region", "平台域名")))
-            .child(btn("im-dom-feishu", this.tr("Feishu (CN)", "飞书国内版"), (_e, cx) => this.saveImAccount(active, { domain: "feishu" }, true, cx), { primary: !isLark }))
-            .child(btn("im-dom-lark", this.tr("Lark (Intl)", "Lark 国际版"), (_e, cx) => this.saveImAccount(active, { domain: "lark" }, true, cx), { primary: isLark })),
+            .child(btn("im-dom-feishu", this.tr("Feishu (CN)", "飞书国内版"), (_e, cx) => this.saveImAccount(active, { domain: "feishu" }, Boolean(active.configured), cx, { syncInputs: false }), { primary: !isLark }))
+            .child(btn("im-dom-lark", this.tr("Lark (Intl)", "Lark 国际版"), (_e, cx) => this.saveImAccount(active, { domain: "lark" }, Boolean(active.configured), cx, { syncInputs: false }), { primary: isLark })),
         );
         form.child(fieldRow("App ID", Input.new(this.imAppIdInput).h(26).text_size(12.5).text_color(t.foreground)));
         form.child(
@@ -2489,6 +2666,13 @@ export default class Settings extends View {
             "App Secret",
             Input.new(this.imSecretInput).h(26).text_size(12.5).text_color(t.foreground),
             active.hasSecret ? `${this.tr("Saved", "已保存")}: ${active.secretPreview}` : this.tr("Not set", "未填写"),
+          ),
+        );
+        form.child(
+          fieldRow(
+            this.tr("Proxy URL (Optional)", "HTTP/HTTPS 代理（可选）"),
+            Input.new(this.imProxyInput).h(26).text_size(12.5).text_color(t.foreground),
+            this.tr("Leave empty for direct / system proxy", "留空则直连或沿用系统代理，如 http://127.0.0.1:7890"),
           ),
         );
       } else if (active.platform === "qq") {
@@ -2564,20 +2748,9 @@ export default class Settings extends View {
               "im-save-btn",
               this.imSaving ? this.tr("Saving…", "保存中…") : this.tr("Save & Connect", "保存配置并连接"),
               (_e, cx) => {
-                const patch = {
-                  name: this.imNameInput.value().trim() || active.name,
-                  defaultCwd: this.imCwdInput.value().trim(),
-                };
-                if (active.platform === "feishu" || active.platform === "qq") {
-                  patch.appId = this.imAppIdInput.value().trim();
-                  const sec = this.imSecretInput.value().trim();
-                  if (sec) patch.appSecret = sec;
-                } else if (active.platform === "telegram") {
-                  const tok = this.imSecretInput.value().trim();
-                  if (tok) patch.botToken = tok;
-                  patch.proxy = this.imProxyInput.value().trim();
-                }
-                this.saveImAccount(active, patch, true, cx);
+                const patch = this.collectImFormPatch(active);
+                if (!patch.name && active.name) patch.name = active.name;
+                this.saveImAccount(active, patch, true, cx, { syncInputs: true, validateBeforeConnect: true });
               },
               { primary: true },
             ),
@@ -2592,7 +2765,7 @@ export default class Settings extends View {
         toggleCard(
           "im-tog-stream",
           this.tr("Streaming Reply", "流式打字机输出"),
-          this.tr("Incrementally update Feishu cards, QQ C2C streams, and Telegram bubbles during turns.", "飞书流式卡片、QQ C2C stream_messages 与 Telegram 实时编辑气泡。"),
+          this.tr("Incrementally update Feishu streaming cards during turns.", "在执行过程中通过飞书流式卡片实时增量输出内容。"),
           cfg.streamReply !== false,
           (_e, cx) => this.saveImAccount(active, { streamReply: !(cfg.streamReply !== false) }, false, cx),
         ),

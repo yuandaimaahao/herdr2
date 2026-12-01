@@ -237,14 +237,19 @@ impl QqGateway {
                 }
             };
 
-            let Ok((ws_stream, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
-                on_status(ConnectionStatus::Reconnecting, Some("QQ WebSocket 连接失败，重试中…".into()), identity.clone());
-                tokio::select! {
-                    _ = self.stop_notify.notified() => break,
-                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+            let ws_stream = match crate::im::ws::connect_ws(&ws_url, None, Duration::from_secs(20)).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    let msg = format!("QQ WebSocket 连接失败: {err}");
+                    append_diagnostic(&self.paths, &self.account_id, "warn", &msg);
+                    on_status(ConnectionStatus::Reconnecting, Some(msg), identity.clone());
+                    tokio::select! {
+                        _ = self.stop_notify.notified() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                    }
+                    backoff_secs = (backoff_secs * 2).min(60);
+                    continue;
                 }
-                backoff_secs = (backoff_secs * 2).min(60);
-                continue;
             };
 
             backoff_secs = 3;

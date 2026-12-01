@@ -76,6 +76,7 @@ fn is_stale_session_ret(ret: i64, errcode: i64, errmsg: &str) -> bool {
 pub async fn run_wechat_qr_login(
     initial_base_url: &str,
     cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
     on_login: Arc<dyn Fn(LoginState) + Send + Sync>,
 ) -> Result<WechatQrCredentials, String> {
     let client = reqwest::Client::builder()
@@ -106,10 +107,10 @@ pub async fn run_wechat_qr_login(
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消扫码登录".into());
         }
-        let resp = fetch_qr(&client, &current_base)
-            .send()
-            .await
-            .map_err(|e| format!("获取微信二维码失败: {e}"))?;
+        let resp = tokio::select! {
+            _ = cancel_notify.notified() => return Err("已取消扫码登录".into()),
+            r = fetch_qr(&client, &current_base).send() => r.map_err(|e| format!("获取微信二维码失败: {e}"))?,
+        };
         let raw: Value = resp.json().await.map_err(|e| format!("解析微信二维码响应失败: {e}"))?;
         let token = raw["qrcode"].as_str().unwrap_or("").to_string();
         let img_content = raw["qrcode_img_content"].as_str().unwrap_or("").to_string();
@@ -137,18 +138,26 @@ pub async fn run_wechat_qr_login(
                 "{current_base}/ilink/bot/get_qrcode_status?qrcode={}",
                 url::form_urlencoded::byte_serialize(qrcode_token.as_bytes()).collect::<String>()
             );
-            let res = client
-                .get(&status_url)
-                .header("iLink-App-Id", ILINK_APP_ID)
-                .header("iLink-App-ClientVersion", ILINK_APP_CLIENT_VERSION.to_string())
-                .send()
-                .await;
+            let res = tokio::select! {
+                _ = cancel_notify.notified() => return Err("已取消扫码登录".into()),
+                r = client
+                    .get(&status_url)
+                    .header("iLink-App-Id", ILINK_APP_ID)
+                    .header("iLink-App-ClientVersion", ILINK_APP_CLIENT_VERSION.to_string())
+                    .send() => r,
+            };
             let Ok(resp) = res else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::select! {
+                    _ = cancel_notify.notified() => return Err("已取消扫码登录".into()),
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
                 continue;
             };
             let Ok(v) = resp.json::<Value>().await else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::select! {
+                    _ = cancel_notify.notified() => return Err("已取消扫码登录".into()),
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
                 continue;
             };
             let state = v["status"].as_str().unwrap_or("wait");
@@ -199,7 +208,10 @@ pub async fn run_wechat_qr_login(
                 }
                 _ => {}
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = cancel_notify.notified() => return Err("已取消扫码登录".into()),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
         }
         if !need_refresh {
             return Err("微信扫码登录超时（8 分钟）".into());

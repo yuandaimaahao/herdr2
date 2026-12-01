@@ -1,4 +1,4 @@
-//! `h2 im`: manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram).
+//! `h2 im`: manage native IM Bots (currently Feishu/Lark; other channels parked until verified).
 
 use super::Out;
 use crate::im::config::ImPlatformKind;
@@ -22,9 +22,9 @@ pub enum ImCmd {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Add a new IM bot account (feishu | wechat | qq | telegram).
+    /// Add a new IM bot account (currently: feishu).
     Add {
-        /// Platform: feishu, wechat, qq, or telegram.
+        /// Platform (currently: feishu).
         platform: Option<String>,
         /// JSON payload file (safe for passing secrets; combine with --consume).
         #[arg(long, value_name = "FILE")]
@@ -55,7 +55,7 @@ pub enum ImCmd {
     },
     /// Update an existing IM bot account's configuration or secrets.
     Update {
-        /// Account ID (e.g. feishu, wechat, qq, telegram).
+        /// Account ID (e.g. feishu).
         id: String,
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
@@ -100,7 +100,7 @@ pub enum ImCmd {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu).
+    /// Start one-click QR app registration (Feishu).
     Login {
         id: String,
         /// Start in background and return immediately without blocking for scan completion.
@@ -167,7 +167,7 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             let r = call("im.status", params)?;
             let accounts = r["accounts"].as_array().cloned().unwrap_or_default();
             let human = if accounts.is_empty() {
-                "No IM bot accounts configured. Run `h2 im add feishu|wechat|qq|telegram` or open Settings -> IM Bots.".into()
+                "No IM bot accounts configured. Run `h2 im add feishu` or open Settings -> IM Bots.".into()
             } else {
                 let mut rows = vec![format!("IM Bots ({} accounts):", accounts.len())];
                 for a in &accounts {

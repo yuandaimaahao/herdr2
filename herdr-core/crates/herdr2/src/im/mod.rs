@@ -13,6 +13,7 @@ pub mod platform;
 pub mod qq;
 pub mod telegram;
 pub mod wechat;
+pub mod ws;
 
 use crate::events::{Filter, Sink};
 use crate::im::bridge::{BridgeHost, ConversationBridge};
@@ -108,7 +109,10 @@ struct LiveAccount {
     bot: Option<BotIdentity>,
     login: LoginState,
     login_cancel: Option<Arc<AtomicBool>>,
+    login_cancel_notify: Option<Arc<Notify>>,
+    login_gen: u64,
     gateway: Option<Arc<dyn PlatformGateway>>,
+    gateway_gen: u64,
 }
 
 impl Default for LiveAccount {
@@ -119,7 +123,10 @@ impl Default for LiveAccount {
             bot: None,
             login: LoginState::idle(),
             login_cancel: None,
+            login_cancel_notify: None,
+            login_gen: 0,
             gateway: None,
+            gateway_gen: 0,
         }
     }
 }
@@ -164,8 +171,13 @@ impl ImRuntime {
         self.stop.notify_waiters();
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         for live in inner.live.values_mut() {
+            live.login_gen = live.login_gen.wrapping_add(1);
+            live.gateway_gen = live.gateway_gen.wrapping_add(1);
             if let Some(c) = live.login_cancel.take() {
                 c.store(true, Ordering::Relaxed);
+            }
+            if let Some(n) = live.login_cancel_notify.take() {
+                n.notify_waiters();
             }
             if let Some(gw) = live.gateway.take() {
                 gw.stop();
@@ -256,7 +268,7 @@ impl ImRuntime {
             let _ = self.stop_account(id);
         }
         if should_start {
-            let _ = self.start_account(id);
+            self.start_account(id)?;
         }
         self.account_status(id)
     }
@@ -274,6 +286,9 @@ impl ImRuntime {
             if let Some(c) = live.login_cancel.take() {
                 c.store(true, Ordering::Relaxed);
             }
+            if let Some(n) = live.login_cancel_notify.take() {
+                n.notify_waiters();
+            }
             if let Some(gw) = live.gateway.take() {
                 gw.stop();
             }
@@ -285,7 +300,7 @@ impl ImRuntime {
     }
 
     pub fn start_account(self: &Arc<Self>, id: &str) -> Result<ImAccountStatus, RpcError> {
-        let (cfg, secret, rt_state) = {
+        let (cfg, secret, rt_state, my_gen) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let cfg = inner
                 .config
@@ -298,14 +313,17 @@ impl ImRuntime {
             if !is_configured(&cfg, &secret) {
                 return Err(RpcError::new("config", format!("IM account {id:?} is not configured yet"), "fill credentials or run QR login first"));
             }
-            // Stop existing gateway if any
-            if let Some(live) = inner.live.get_mut(id)
-                && let Some(gw) = live.gateway.take()
-            {
+            // Stop existing gateway if any and advance generation so its async exit cannot clobber us.
+            let live = inner.live.entry(id.to_string()).or_default();
+            live.gateway_gen = live.gateway_gen.wrapping_add(1);
+            let my_gen = live.gateway_gen;
+            if let Some(gw) = live.gateway.take() {
                 gw.stop();
             }
+            live.status = ConnectionStatus::Starting;
+            live.error = None;
             let rt = inner.rt_state.accounts.get(id).cloned().unwrap_or_default();
-            (cfg, secret, rt)
+            (cfg, secret, rt, my_gen)
         };
 
         let this_status = Arc::clone(self);
@@ -313,7 +331,12 @@ impl ImRuntime {
         let on_status: crate::im::platform::StatusCallback =
             Arc::new(move |status, err, bot| {
                 let mut inner = this_status.inner.lock().unwrap_or_else(|p| p.into_inner());
-                let entry = inner.live.entry(id_status.clone()).or_default();
+                let Some(entry) = inner.live.get_mut(&id_status) else {
+                    return;
+                };
+                if entry.gateway_gen != my_gen {
+                    return;
+                }
                 entry.status = status;
                 entry.error = err;
                 if bot.is_some() {
@@ -399,8 +422,12 @@ impl ImRuntime {
             Ok(gw) => {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 let entry = inner.live.entry(id.to_string()).or_default();
-                entry.gateway = Some(gw);
-                entry.error = None;
+                if entry.gateway_gen == my_gen {
+                    entry.gateway = Some(gw);
+                    entry.error = None;
+                } else {
+                    gw.stop();
+                }
                 Ok(build_account_status(
                     inner.config.accounts.iter().find(|a| a.id == id).unwrap(),
                     &inner,
@@ -409,8 +436,10 @@ impl ImRuntime {
             Err(err) => {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 let entry = inner.live.entry(id.to_string()).or_default();
-                entry.status = ConnectionStatus::Error;
-                entry.error = Some(err.clone());
+                if entry.gateway_gen == my_gen {
+                    entry.status = ConnectionStatus::Error;
+                    entry.error = Some(err.clone());
+                }
                 Err(RpcError::new("config", err, ""))
             }
         }
@@ -422,6 +451,7 @@ impl ImRuntime {
             return Err(RpcError::new("not_found", format!("no IM account {id:?}"), ""));
         }
         if let Some(live) = inner.live.get_mut(id) {
+            live.gateway_gen = live.gateway_gen.wrapping_add(1);
             if let Some(gw) = live.gateway.take() {
                 gw.stop();
             }
@@ -433,7 +463,7 @@ impl ImRuntime {
 
     /// Starts background QR login (WeChat iLink QR or Feishu One-Click QR App Creation).
     pub fn start_qr_login(self: &Arc<Self>, id: &str) -> Result<LoginState, RpcError> {
-        let (platform, base_url, domain, cancel) = {
+        let (platform, base_url, domain, proxy, cancel, cancel_notify, my_login_gen) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let cfg = inner
                 .config
@@ -446,26 +476,42 @@ impl ImRuntime {
                 return Err(RpcError::invalid_params("only WeChat and Feishu support QR login/registration"));
             }
             let live = inner.live.entry(id.to_string()).or_default();
+            live.login_gen = live.login_gen.wrapping_add(1);
+            let my_login_gen = live.login_gen;
             if let Some(prev) = live.login_cancel.take() {
                 prev.store(true, Ordering::Relaxed);
             }
+            if let Some(prev_notify) = live.login_cancel_notify.take() {
+                prev_notify.notify_waiters();
+            }
             let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_notify = Arc::new(Notify::new());
             live.login_cancel = Some(Arc::clone(&cancel));
+            live.login_cancel_notify = Some(Arc::clone(&cancel_notify));
             live.login = LoginState {
                 phase: "starting".into(),
                 message: Some("正在生成二维码…".into()),
                 ..Default::default()
             };
-            (cfg.platform, cfg.base_url, cfg.domain, cancel)
+            (cfg.platform, cfg.base_url, cfg.domain, cfg.proxy, cancel, cancel_notify, my_login_gen)
         };
 
         let this = Arc::clone(self);
         let acc_id = id.to_string();
         let this_cb = Arc::clone(self);
         let acc_id_cb = id.to_string();
+        let cancel_cb = Arc::clone(&cancel);
         let on_login: Arc<dyn Fn(LoginState) + Send + Sync> = Arc::new(move |state| {
+            if cancel_cb.load(Ordering::Relaxed) {
+                return;
+            }
             let mut inner = this_cb.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let live = inner.live.entry(acc_id_cb.clone()).or_default();
+            let Some(live) = inner.live.get_mut(&acc_id_cb) else {
+                return;
+            };
+            if live.login_gen != my_login_gen {
+                return;
+            }
             // Keep QR payload visible during "scanned" phase if new state omitted it
             let prev_qr = live.login.qr_svg_data_url.clone();
             let prev_url = live.login.qr_url.clone();
@@ -478,59 +524,84 @@ impl ImRuntime {
             }
         });
 
+        let cancel_task = Arc::clone(&cancel);
         tokio::spawn(async move {
             match platform {
-                ImPlatformKind::Wechat => match wechat::run_wechat_qr_login(&base_url, cancel, on_login).await {
+                ImPlatformKind::Wechat => match wechat::run_wechat_qr_login(&base_url, Arc::clone(&cancel_task), cancel_notify, on_login).await {
                     Ok(creds) => {
-                        {
+                        let still_current = {
                             let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                            if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
-                                cfg.base_url = creds.base_url;
-                                cfg.wechat_account_id = creds.account_id;
-                                cfg.wechat_user_id = creds.user_id.clone();
-                                if !creds.user_id.is_empty() && !cfg.allow_from.contains(&creds.user_id) {
-                                    cfg.allow_from.push(creds.user_id);
+                            let current = inner.live.get(&acc_id).is_some_and(|l| l.login_gen == my_login_gen);
+                            if current {
+                                if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
+                                    cfg.base_url = creds.base_url;
+                                    cfg.wechat_account_id = creds.account_id;
+                                    cfg.wechat_user_id = creds.user_id.clone();
+                                    if !creds.user_id.is_empty() && !cfg.allow_from.contains(&creds.user_id) {
+                                        cfg.allow_from.push(creds.user_id);
+                                    }
                                 }
+                                let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
+                                sec.bot_token = creds.bot_token;
+                                let _ = save_config(&this.paths, &inner.config);
+                                let _ = save_secrets(&this.paths, &inner.secrets);
                             }
-                            let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
-                            sec.bot_token = creds.bot_token;
-                            let _ = save_config(&this.paths, &inner.config);
-                            let _ = save_secrets(&this.paths, &inner.secrets);
+                            current
+                        };
+                        if still_current {
+                            let _ = this.start_account(&acc_id);
                         }
-                        let _ = this.start_account(&acc_id);
                     }
                     Err(err) => {
+                        if cancel_task.load(Ordering::Relaxed) {
+                            return;
+                        }
                         let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        let live = inner.live.entry(acc_id.clone()).or_default();
-                        live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
-                        append_diagnostic(&this.paths, &acc_id, "warn", &err);
+                        if let Some(live) = inner.live.get_mut(&acc_id)
+                            && live.login_gen == my_login_gen
+                        {
+                            live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
+                            append_diagnostic(&this.paths, &acc_id, "warn", &err);
+                        }
                     }
                 },
-                ImPlatformKind::Feishu => match feishu::run_feishu_qr_register(&domain, cancel, on_login).await {
+                ImPlatformKind::Feishu => match feishu::run_feishu_qr_register(&domain, &proxy, Arc::clone(&cancel_task), cancel_notify, on_login).await {
                     Ok(reg) => {
-                        {
+                        let still_current = {
                             let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                            if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
-                                cfg.app_id = reg.app_id;
-                                cfg.domain = reg.domain;
-                                if let Some(owner) = reg.owner_open_id
-                                    && !cfg.allow_from.contains(&owner)
-                                {
-                                    cfg.allow_from.push(owner);
+                            let current = inner.live.get(&acc_id).is_some_and(|l| l.login_gen == my_login_gen);
+                            if current {
+                                if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
+                                    cfg.app_id = reg.app_id;
+                                    cfg.domain = reg.domain;
+                                    if let Some(owner) = reg.owner_open_id
+                                        && !cfg.allow_from.contains(&owner)
+                                    {
+                                        cfg.allow_from.push(owner);
+                                    }
                                 }
+                                let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
+                                sec.app_secret = reg.app_secret;
+                                let _ = save_config(&this.paths, &inner.config);
+                                let _ = save_secrets(&this.paths, &inner.secrets);
                             }
-                            let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
-                            sec.app_secret = reg.app_secret;
-                            let _ = save_config(&this.paths, &inner.config);
-                            let _ = save_secrets(&this.paths, &inner.secrets);
+                            current
+                        };
+                        if still_current {
+                            let _ = this.start_account(&acc_id);
                         }
-                        let _ = this.start_account(&acc_id);
                     }
                     Err(err) => {
+                        if cancel_task.load(Ordering::Relaxed) {
+                            return;
+                        }
                         let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        let live = inner.live.entry(acc_id.clone()).or_default();
-                        live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
-                        append_diagnostic(&this.paths, &acc_id, "warn", &err);
+                        if let Some(live) = inner.live.get_mut(&acc_id)
+                            && live.login_gen == my_login_gen
+                        {
+                            live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
+                            append_diagnostic(&this.paths, &acc_id, "warn", &err);
+                        }
                     }
                 },
                 _ => {}
@@ -554,8 +625,12 @@ impl ImRuntime {
             return Err(RpcError::new("not_found", format!("no IM account {id:?}"), ""));
         }
         if let Some(live) = inner.live.get_mut(id) {
+            live.login_gen = live.login_gen.wrapping_add(1);
             if let Some(c) = live.login_cancel.take() {
                 c.store(true, Ordering::Relaxed);
+            }
+            if let Some(n) = live.login_cancel_notify.take() {
+                n.notify_waiters();
             }
             live.login = LoginState::idle();
         }
@@ -908,5 +983,95 @@ fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImA
     if let Some(v) = &patch.proxy { cfg.proxy = v.trim().to_string(); }
     if let Some(v) = &patch.api_base && !v.trim().is_empty() {
         cfg.api_base = v.trim().trim_end_matches('/').to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_paths(label: &str) -> (TempDirGuard, Paths) {
+        let uniq = format!(
+            "herdr2-im-test-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(&root).expect("create temp test dir");
+        let paths = Paths {
+            socket: root.join("h2.sock"),
+            holder_socket: root.join("h2.holder.sock"),
+            state: root.join("state"),
+            config: root.join("config.toml"),
+        };
+        (TempDirGuard(root), paths)
+    }
+
+    #[tokio::test]
+    async fn start_account_sets_starting_synchronously_and_bumps_generation() {
+        let (_dir, paths) = test_paths("start-gen");
+        let rt = ImRuntime::start(&paths);
+        let acc = rt
+            .add_account(
+                ImPlatformKind::Feishu,
+                ImAccountPatch {
+                    app_id: Some("cli_test_sync".into()),
+                    app_secret: Some("sec_test_sync".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .expect("add account");
+        assert_eq!(acc.status, ConnectionStatus::Idle);
+
+        let started = rt.start_account(&acc.id).expect("start account");
+        assert_eq!(started.status, ConnectionStatus::Starting);
+
+        let gen1 = rt.inner.lock().unwrap().live.get(&acc.id).unwrap().gateway_gen;
+        assert!(gen1 >= 1);
+
+        let stopped = rt.stop_account(&acc.id).expect("stop account");
+        assert_eq!(stopped.status, ConnectionStatus::Offline);
+        let gen2 = rt.inner.lock().unwrap().live.get(&acc.id).unwrap().gateway_gen;
+        assert!(gen2 > gen1);
+    }
+
+    #[tokio::test]
+    async fn cancel_login_stays_idle_and_does_not_clobber_with_error() {
+        let (_dir, paths) = test_paths("cancel-qr");
+        let rt = ImRuntime::start(&paths);
+        let acc = rt
+            .add_account(ImPlatformKind::Feishu, ImAccountPatch::default(), false)
+            .expect("add feishu");
+
+        // Point proxy at an unreachable local port so any network attempt cannot succeed,
+        // or cancel immediately right after spawning.
+        let st = rt.start_qr_login(&acc.id).expect("start qr");
+        assert_eq!(st.phase, "starting");
+
+        let cancelled = rt.cancel_login(&acc.id).expect("cancel qr");
+        assert_eq!(cancelled.phase, "idle");
+        assert!(cancelled.error.is_none());
+
+        // Give the background task time to exit after notify_waiters()
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let after = rt.login_status(&acc.id).expect("login status");
+        assert_eq!(after.phase, "idle", "cancelled QR task must not overwrite login state to error");
+        assert!(after.error.is_none());
+        assert!(
+            rt.diagnostics(20).is_empty(),
+            "user-initiated QR cancel should not write a warning to diagnostics.log"
+        );
     }
 }

@@ -13186,3 +13186,47 @@ fn files_open_markdown_with_line_anchor_stays_in_preview_and_loads_remote_abs_im
         "files.mdMode must not be overwritten to code by #L link"
     );
 }
+
+#[gpui::test]
+fn inline_svg_data_url_qr_renders_without_http(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" width="188" height="188"><rect width="21" height="21" fill="#ffffff"/><rect x="2" y="2" width="7" height="7" fill="#111111"/></svg>"##;
+    let data_url = format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+    );
+    let script = format!(
+        r#"import {{ View, div, image }} from "gpui-kit";
+export default class QrPreview extends View {{
+  render() {{
+    return div().w(200).h(200).child(image("{data_url}").w(188).h(188));
+  }}
+}}
+"#
+    );
+    let qr_dir = staged.0.join("qr_preview");
+    std::fs::create_dir_all(&qr_dir).unwrap();
+    let script_path = qr_dir.join("main.js");
+    std::fs::write(&script_path, script).unwrap();
+
+    // `runtime.check` evaluates the QuickJS view and materializes the GPUI element tree
+    // through `materialize::resolve_image_source`.
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let w = cx.add_window(|_, _| Empty);
+    let tree = w
+        .update(cx, |_, window, cx| runtime.check(&qr_dir, window, cx))
+        .unwrap()
+        .unwrap();
+    gpui::AnyWindowHandle::from(w)
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        tree.contains("data:image/svg+xml;base64,"),
+        "QR preview should materialize inline SVG data URL image: {tree}"
+    );
+}

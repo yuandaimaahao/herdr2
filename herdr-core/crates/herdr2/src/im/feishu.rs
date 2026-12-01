@@ -15,6 +15,7 @@ use crate::im::platform::{
     InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities, PlatformGateway, SendOpts,
     SentCardHandle, StreamSession,
 };
+use crate::im::ws::{build_http_client, connect_ws};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::multipart::{Form, Part};
@@ -30,6 +31,7 @@ const FEISHU_OPEN_DOMAIN: &str = "https://open.feishu.cn";
 const LARK_OPEN_DOMAIN: &str = "https://open.larksuite.com";
 const FEISHU_ACCOUNTS_DOMAIN: &str = "https://accounts.feishu.cn";
 const LARK_ACCOUNTS_DOMAIN: &str = "https://accounts.larksuite.com";
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub type StatusCallback = Arc<dyn Fn(ConnectionStatus, Option<String>, Option<BotIdentity>) + Send + Sync>;
 
@@ -41,23 +43,48 @@ pub struct FeishuRegisteredApp {
     pub owner_open_id: Option<String>,
 }
 
+/// Builds the user-facing QR / browser authorization URL for Feishu CN or Lark International.
+///
+/// For Lark International (`domain_hint == "lark"`), uses `https://open.larksuite.com/page/cli?user_code=...`
+/// per official `larksuite/cli` guidance (Lark's legacy `/page/launcher` rejects newly issued codes as expired).
+pub(crate) fn build_feishu_qr_url(
+    domain_hint: &str,
+    verification_uri_complete: &str,
+    user_code: Option<&str>,
+) -> Result<String, String> {
+    let mut parsed_qr = if domain_hint.eq_ignore_ascii_case("lark")
+        && let Some(code) = user_code.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let mut u = url::Url::parse(&format!("{LARK_OPEN_DOMAIN}/page/cli"))
+            .map_err(|e| format!("构造 Lark 扫码链接失败: {e}"))?;
+        u.query_pairs_mut().append_pair("user_code", code);
+        u
+    } else {
+        url::Url::parse(verification_uri_complete).map_err(|e| format!("无效扫码链接: {e}"))?
+    };
+
+    parsed_qr
+        .query_pairs_mut()
+        .append_pair("from", "sdk")
+        .append_pair("source", "node-sdk/herdr2")
+        .append_pair("tp", "sdk")
+        .append_pair("name", "Herdr2 AI 助手");
+    Ok(parsed_qr.to_string())
+}
+
 /// Runs Feishu/Lark official OAuth 2.0 device-code one-click QR app creation.
 pub async fn run_feishu_qr_register(
     domain_hint: &str,
+    proxy: &str,
     cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
     on_login: Arc<dyn Fn(LoginState) + Send + Sync>,
 ) -> Result<FeishuRegisteredApp, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+    let client = build_http_client(Some(proxy), Duration::from_secs(15), Some(Duration::from_secs(30)))?;
 
-    let mut accounts_base = if domain_hint.eq_ignore_ascii_case("lark") {
-        LARK_ACCOUNTS_DOMAIN.to_string()
-    } else {
-        FEISHU_ACCOUNTS_DOMAIN.to_string()
-    };
+    // Per official `larksuite/cli`, registration always bootstraps `action=begin` on `accounts.feishu.cn`
+    // and switches polling to `accounts.larksuite.com` when `tenant_brand == "lark"`.
+    let mut accounts_base = FEISHU_ACCOUNTS_DOMAIN.to_string();
 
     on_login(LoginState {
         phase: "starting".into(),
@@ -65,56 +92,77 @@ pub async fn run_feishu_qr_register(
         ..Default::default()
     });
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消飞书扫码创建应用".into());
+    }
+
     let begin_url = format!("{accounts_base}/oauth/v1/app/registration");
-    let begin_resp = client
-        .post(&begin_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body("action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id")
-        .send()
-        .await
-        .map_err(|e| format!("请求飞书注册接口失败: {e}"))?;
+    let begin_resp = tokio::select! {
+        _ = cancel_notify.notified() => return Err("已取消飞书扫码创建应用".into()),
+        res = client
+            .post(&begin_url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id+tenant_brand")
+            .send() => res.map_err(|e| format!("请求飞书注册接口失败: {e}"))?,
+    };
+    let begin_status = begin_resp.status();
     let begin_raw = begin_resp.text().await.map_err(|e| format!("读取注册响应失败: {e}"))?;
-    let begin_json: Value =
-        serde_json::from_str(&begin_raw).map_err(|e| format!("解析注册响应失败: {e} ({begin_raw})"))?;
+    let begin_json: Value = serde_json::from_str(&begin_raw).map_err(|e| {
+        let snippet: String = begin_raw.chars().take(200).collect();
+        format!("解析注册响应失败 (HTTP {begin_status}): {e} ({snippet})")
+    })?;
+    if let Some(err) = begin_json["error"].as_str().filter(|s| !s.is_empty()) {
+        let desc = begin_json["error_description"].as_str().filter(|s| !s.is_empty()).unwrap_or(err);
+        return Err(format!("飞书注册初始化失败: {desc}"));
+    }
 
     let device_code = begin_json["device_code"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("飞书未返回 device_code: {begin_raw}"))?
+        .ok_or_else(|| format!("飞书未返回 device_code (HTTP {begin_status}): {begin_raw}"))?
         .to_string();
     let uri = begin_json["verification_uri_complete"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("飞书未返回 verification_uri_complete: {begin_raw}"))?;
+    let user_code = begin_json["user_code"].as_str().filter(|s| !s.is_empty());
     let mut interval_sec = begin_json["interval"].as_u64().unwrap_or(5).max(2);
-    let expires_in = begin_json["expires_in"].as_u64().unwrap_or(600);
+    let expires_in = begin_json["expires_in"]
+        .as_u64()
+        .or_else(|| begin_json["expire_in"].as_u64())
+        .unwrap_or(600);
 
-    let mut parsed_qr = url::Url::parse(uri).map_err(|e| format!("无效扫码链接: {e}"))?;
-    parsed_qr
-        .query_pairs_mut()
-        .append_pair("from", "sdk")
-        .append_pair("source", "node-sdk/herdr2")
-        .append_pair("tp", "sdk")
-        .append_pair("name", "Herdr2 AI 助手");
-    let qr_url = parsed_qr.to_string();
+    let qr_url = build_feishu_qr_url(domain_hint, uri, user_code)?;
     let (qr_svg, qr_term) = render_qr_payload(&qr_url).map_or((None, None), |(s, t)| (Some(s), Some(t)));
+    let scan_msg = match user_code {
+        Some(code) => format!("请使用手机飞书扫描二维码，或在浏览器打开授权页（确认码：{code}）"),
+        None => "请使用手机飞书扫描二维码，或在浏览器打开授权页一键创建机器人应用".into(),
+    };
 
     on_login(LoginState {
         phase: "qr".into(),
         qr_url: Some(qr_url),
         qr_svg_data_url: qr_svg,
         qr_terminal: qr_term,
-        message: Some("请使用手机飞书扫描二维码一键创建并授权机器人应用".into()),
+        message: Some(scan_msg),
         error: None,
     });
 
     let deadline = Instant::now() + Duration::from_secs(expires_in);
     let mut switched_to_lark = false;
+    let mut skip_next_sleep = false;
+    let mut consecutive_poll_errors = 0u32;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消飞书扫码创建应用".into());
         }
-        tokio::time::sleep(Duration::from_secs(interval_sec)).await;
+        if !skip_next_sleep {
+            tokio::select! {
+                _ = cancel_notify.notified() => return Err("已取消飞书扫码创建应用".into()),
+                _ = tokio::time::sleep(Duration::from_secs(interval_sec)) => {}
+            }
+        }
+        skip_next_sleep = false;
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消飞书扫码创建应用".into());
         }
@@ -123,17 +171,33 @@ pub async fn run_feishu_qr_register(
             "action=poll&device_code={}",
             url::form_urlencoded::byte_serialize(device_code.as_bytes()).collect::<String>()
         );
-        let Ok(resp) = client
-            .post(&poll_url)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-            .await
-        else {
+        let resp = tokio::select! {
+            _ = cancel_notify.notified() => return Err("已取消飞书扫码创建应用".into()),
+            res = client
+                .post(&poll_url)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body)
+                .send() => res,
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                consecutive_poll_errors += 1;
+                if consecutive_poll_errors >= 8 {
+                    return Err(format!("轮询飞书授权结果持续网络异常: {e}"));
+                }
+                continue;
+            }
+        };
+        let Ok(raw) = resp.text().await else {
+            consecutive_poll_errors += 1;
             continue;
         };
-        let Ok(raw) = resp.text().await else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            consecutive_poll_errors += 1;
+            continue;
+        };
+        consecutive_poll_errors = 0;
 
         // Tenant brand switch to international Lark
         if let Some(brand) = v["user_info"]["tenant_brand"].as_str()
@@ -143,13 +207,14 @@ pub async fn run_feishu_qr_register(
         {
             switched_to_lark = true;
             accounts_base = LARK_ACCOUNTS_DOMAIN.to_string();
+            skip_next_sleep = true;
             continue;
         }
 
         if let Some(cid) = v["client_id"].as_str().filter(|s| !s.is_empty())
             && let Some(csec) = v["client_secret"].as_str().filter(|s| !s.is_empty())
         {
-            let brand = v["user_info"]["tenant_brand"].as_str().unwrap_or("feishu");
+            let brand = v["user_info"]["tenant_brand"].as_str().unwrap_or(domain_hint);
             let domain = if brand.eq_ignore_ascii_case("lark") || switched_to_lark {
                 "lark".to_string()
             } else {
@@ -175,9 +240,12 @@ pub async fn run_feishu_qr_register(
                 interval_sec = (interval_sec + 5).min(20);
             }
             "access_denied" => return Err("用户在飞书端拒绝了应用创建授权".into()),
-            "expired_token" => return Err("飞书扫码二维码已过期，请重新发起".into()),
+            "expired_token" | "invalid_grant" => return Err("飞书扫码二维码已过期，请重新发起".into()),
             other => {
-                let desc = v["error_description"].as_str().unwrap_or(other);
+                let desc = v["error_description"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(other);
                 return Err(format!("飞书扫码创建失败: {desc}"));
             }
         }
@@ -210,6 +278,7 @@ pub struct FeishuGateway {
     app_id: String,
     app_secret: String,
     open_base: String,
+    proxy: String,
     sync_slash: bool,
     client: reqwest::Client,
     paths: ImPaths,
@@ -239,10 +308,8 @@ impl FeishuGateway {
         } else {
             FEISHU_OPEN_DOMAIN.to_string()
         };
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()
+        let proxy = cfg.proxy.trim().to_string();
+        let client = build_http_client(Some(&proxy), Duration::from_secs(15), Some(Duration::from_secs(30)))
             .map_err(|e| format!("无法初始化飞书 HTTP 客户端: {e}"))?;
 
         let gw = Arc::new(Self {
@@ -250,6 +317,7 @@ impl FeishuGateway {
             app_id,
             app_secret,
             open_base,
+            proxy,
             sync_slash: cfg.sync_slash_commands,
             client,
             paths,
@@ -338,12 +406,24 @@ impl FeishuGateway {
             .send()
             .await
             .map_err(|e| format!("请求飞书 WS 端点失败: {e}"))?;
-        let v: Value = resp.json().await.map_err(|e| format!("解析飞书 WS 端点失败: {e}"))?;
+        let status = resp.status();
+        let raw = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取飞书 WS 端点响应失败 (HTTP {status}): {e}"))?;
+        let v: Value = serde_json::from_str(&raw).map_err(|e| {
+            let snippet: String = raw.chars().take(200).collect();
+            format!("解析飞书 WS 端点失败 (HTTP {status}): {e} ({snippet})")
+        })?;
         let code = v["code"].as_i64().unwrap_or(-1);
         if code != 0 {
+            let msg = v["error"]["localizedMessage"]["message"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| v["msg"].as_str().filter(|s| !s.is_empty()))
+                .unwrap_or("unknown error");
             return Err(format!(
-                "飞书长连接认证失败 (code={code}): {}（请检查 AppID/AppSecret 以及是否已开启「使用长连接接收事件」）",
-                v["msg"].as_str().unwrap_or("")
+                "飞书长连接认证失败 (code={code}): {msg}（请检查 AppID/AppSecret、平台域名以及是否已开启「使用长连接接收事件」）"
             ));
         }
         let ws_url = v["data"]["URL"]
@@ -365,10 +445,8 @@ impl FeishuGateway {
         on_status: StatusCallback,
     ) {
         on_status(ConnectionStatus::Starting, None, None);
-        let mut identity = self.fetch_bot_identity().await;
-        if self.sync_slash {
-            let _ = self.sync_slash_commands().await;
-        }
+        let identity_cell: Arc<Mutex<Option<BotIdentity>>> = Arc::new(Mutex::new(None));
+        let slash_synced = Arc::new(AtomicBool::new(false));
 
         let mut backoff_secs = 3u64;
         while !self.stopped.load(Ordering::Relaxed) {
@@ -376,7 +454,8 @@ impl FeishuGateway {
                 Ok(x) => x,
                 Err(err) => {
                     append_diagnostic(&self.paths, &self.account_id, "error", &err);
-                    on_status(ConnectionStatus::Error, Some(err), identity.clone());
+                    let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    on_status(ConnectionStatus::Error, Some(err), id_snap);
                     tokio::select! {
                         _ = self.stop_notify.notified() => break,
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
@@ -386,13 +465,13 @@ impl FeishuGateway {
                 }
             };
 
-            let ws_conn = tokio_tungstenite::connect_async(&ws_url).await;
-            let (ws_stream, _) = match ws_conn {
-                Ok(pair) => pair,
+            let ws_stream = match connect_ws(&ws_url, Some(&self.proxy), WS_CONNECT_TIMEOUT).await {
+                Ok(stream) => stream,
                 Err(err) => {
                     let msg = format!("飞书 WebSocket 连接失败: {err}");
                     append_diagnostic(&self.paths, &self.account_id, "warn", &msg);
-                    on_status(ConnectionStatus::Reconnecting, Some(msg), identity.clone());
+                    let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    on_status(ConnectionStatus::Reconnecting, Some(msg), id_snap);
                     tokio::select! {
                         _ = self.stop_notify.notified() => break,
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
@@ -403,92 +482,171 @@ impl FeishuGateway {
             };
 
             backoff_secs = 3;
-            if identity.is_none() {
-                identity = self.fetch_bot_identity().await;
-            }
             append_diagnostic(&self.paths, &self.account_id, "info", "feishu websocket connected");
-            on_status(ConnectionStatus::Online, None, identity.clone());
+            {
+                let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                on_status(ConnectionStatus::Online, None, id_snap);
+            }
+
+            // Fetch bot identity and sync slash commands asynchronously so initial WS connection is never delayed.
+            let need_identity = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).is_none();
+            let need_slash = self.sync_slash && !slash_synced.swap(true, Ordering::Relaxed);
+            if need_identity || need_slash {
+                let gw_bg = Arc::clone(&self);
+                let id_bg = Arc::clone(&identity_cell);
+                let status_bg = Arc::clone(&on_status);
+                tokio::spawn(async move {
+                    if need_identity
+                        && let Some(bot) = gw_bg.fetch_bot_identity().await
+                    {
+                        *id_bg.lock().unwrap_or_else(|p| p.into_inner()) = Some(bot.clone());
+                        if !gw_bg.stopped.load(Ordering::Relaxed) {
+                            status_bg(ConnectionStatus::Online, None, Some(bot));
+                        }
+                    }
+                    if need_slash && !gw_bg.stopped.load(Ordering::Relaxed) {
+                        let _ = gw_bg.sync_slash_commands().await;
+                    }
+                });
+            }
 
             let (mut write, mut read) = ws_stream.split();
             let mut frags: HashMap<String, FragmentBuf> = HashMap::new();
+            let mut last_activity = Instant::now();
             let mut ping_timer = tokio::time::interval(Duration::from_secs(ping_interval_sec));
             ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             ping_timer.tick().await; // consume immediate tick
 
-            loop {
-                tokio::select! {
-                    _ = self.stop_notify.notified() => {
-                        let _ = write.close().await;
-                        break;
-                    }
-                    _ = ping_timer.tick() => {
-                        let ping = PbFrame::ping(service_id).encode();
-                        if write.send(WsMessage::Binary(ping.into())).await.is_err() {
+            // Send an initial pbbp2 ping right after connecting (matches official lark-oapi behavior).
+            let init_ping = PbFrame::ping(service_id).encode();
+            let mut disconnect_reason: Option<String> = None;
+            if let Err(err) = write.send(WsMessage::Binary(init_ping.into())).await {
+                disconnect_reason = Some(format!("发送初始飞书心跳失败: {err}"));
+            } else {
+                loop {
+                    tokio::select! {
+                        _ = self.stop_notify.notified() => {
+                            let _ = write.close().await;
                             break;
                         }
-                    }
-                    next = read.next() => {
-                        let Some(msg_res) = next else { break };
-                        let Ok(ws_msg) = msg_res else { break };
-                        match ws_msg {
-                            WsMessage::Binary(bin) => {
-                                let Ok(frame) = PbFrame::decode(&bin) else { continue };
-                                let frame_type = frame.header("type").unwrap_or("");
-                                if frame.method == 0 && frame_type == "pong" {
-                                    if let Some(p) = &frame.payload
-                                        && let Ok(cfg) = serde_json::from_slice::<Value>(p)
-                                        && let Some(pi) = cfg["PingInterval"].as_u64().filter(|&n| (15..=300).contains(&n))
-                                        && pi != ping_interval_sec
-                                    {
-                                        ping_interval_sec = pi;
-                                        ping_timer = tokio::time::interval(Duration::from_secs(ping_interval_sec));
-                                        ping_timer.tick().await;
-                                    }
-                                    continue;
+                        _ = ping_timer.tick() => {
+                            let dead_after = Duration::from_secs(ping_interval_sec.saturating_mul(2) + 30);
+                            if last_activity.elapsed() > dead_after {
+                                disconnect_reason = Some(format!(
+                                    "飞书长连接心跳超时（{}s 未收到服务端响应）",
+                                    last_activity.elapsed().as_secs()
+                                ));
+                                let _ = write.close().await;
+                                break;
+                            }
+                            let ping = PbFrame::ping(service_id).encode();
+                            if let Err(err) = write.send(WsMessage::Binary(ping.into())).await {
+                                disconnect_reason = Some(format!("发送飞书心跳失败: {err}"));
+                                break;
+                            }
+                        }
+                        next = read.next() => {
+                            let Some(msg_res) = next else {
+                                disconnect_reason = Some("飞书 WebSocket 连接已被服务端关闭".into());
+                                break;
+                            };
+                            let ws_msg = match msg_res {
+                                Ok(m) => m,
+                                Err(err) => {
+                                    disconnect_reason = Some(format!("飞书 WebSocket 读取失败: {err}"));
+                                    break;
                                 }
-                                if frame.method == 1 {
-                                    let t0 = Instant::now();
-                                    let full_payload = reassemble_fragment(&mut frags, &frame);
-                                    if let Some(payload_bytes) = full_payload {
-                                        let ack_data = self.process_ws_event(&payload_bytes, &events_tx).await;
-                                        let elapsed = t0.elapsed().as_millis().to_string();
-                                        let mut ack_headers = frame.headers.clone();
-                                        ack_headers.push(PbHeader { key: "biz_rt".into(), value: elapsed });
-                                        let ack_json = match ack_data {
-                                            Some(val) => {
-                                                let encoded = base64::engine::general_purpose::STANDARD
-                                                    .encode(val.to_string().as_bytes());
-                                                json!({ "code": 200, "data": encoded })
+                            };
+                            last_activity = Instant::now();
+                            match ws_msg {
+                                WsMessage::Binary(bin) => {
+                                    let frame = match PbFrame::decode(&bin) {
+                                        Ok(f) => f,
+                                        Err(err) => {
+                                            append_diagnostic(
+                                                &self.paths,
+                                                &self.account_id,
+                                                "warn",
+                                                &format!("feishu pbbp2 frame decode failed: {err}"),
+                                            );
+                                            continue;
+                                        }
+                                    };
+                                    let frame_type = frame.header("type").unwrap_or("");
+                                    if frame.method == 0 && frame_type == "pong" {
+                                        if let Some(p) = &frame.payload
+                                            && let Ok(cfg) = serde_json::from_slice::<Value>(p)
+                                            && let Some(pi) = cfg["PingInterval"].as_u64().filter(|&n| (15..=300).contains(&n))
+                                            && pi != ping_interval_sec
+                                        {
+                                            ping_interval_sec = pi;
+                                            ping_timer = tokio::time::interval(Duration::from_secs(ping_interval_sec));
+                                            ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                                            ping_timer.tick().await;
+                                        }
+                                        continue;
+                                    }
+                                    if frame.method == 1 {
+                                        let t0 = Instant::now();
+                                        let full_payload = reassemble_fragment(&mut frags, &frame);
+                                        if let Some(payload_bytes) = full_payload {
+                                            let ack_data = self.process_ws_event(&payload_bytes, &events_tx);
+                                            let elapsed = t0.elapsed().as_millis().to_string();
+                                            let mut ack_headers: Vec<PbHeader> = frame
+                                                .headers
+                                                .iter()
+                                                .filter(|h| h.key != "biz_rt")
+                                                .cloned()
+                                                .collect();
+                                            ack_headers.push(PbHeader { key: "biz_rt".into(), value: elapsed });
+                                            let ack_json = match ack_data {
+                                                Some(val) => {
+                                                    let encoded = base64::engine::general_purpose::STANDARD
+                                                        .encode(val.to_string().as_bytes());
+                                                    json!({ "code": 200, "data": encoded })
+                                                }
+                                                None => json!({ "code": 200 }),
+                                            };
+                                            let ack_frame = PbFrame {
+                                                seq_id: frame.seq_id,
+                                                log_id: frame.log_id,
+                                                service: frame.service,
+                                                method: frame.method,
+                                                headers: ack_headers,
+                                                payload_encoding: frame.payload_encoding,
+                                                payload_type: frame.payload_type,
+                                                payload: Some(ack_json.to_string().into_bytes()),
+                                                log_id_new: frame.log_id_new,
+                                            };
+                                            if let Err(err) = write.send(WsMessage::Binary(ack_frame.encode().into())).await {
+                                                disconnect_reason = Some(format!("发送飞书事件 ACK 失败: {err}"));
+                                                break;
                                             }
-                                            None => json!({ "code": 200 }),
-                                        };
-                                        let ack_frame = PbFrame {
-                                            seq_id: frame.seq_id,
-                                            log_id: frame.log_id,
-                                            service: frame.service,
-                                            method: frame.method,
-                                            headers: ack_headers,
-                                            payload_encoding: frame.payload_encoding,
-                                            payload_type: frame.payload_type,
-                                            payload: Some(ack_json.to_string().into_bytes()),
-                                            log_id_new: frame.log_id_new,
-                                        };
-                                        let _ = write.send(WsMessage::Binary(ack_frame.encode().into())).await;
+                                        }
                                     }
                                 }
+                                WsMessage::Ping(d) => {
+                                    let _ = write.send(WsMessage::Pong(d)).await;
+                                }
+                                WsMessage::Close(close_frame) => {
+                                    disconnect_reason = Some(match close_frame {
+                                        Some(cf) => format!("飞书长连接关闭 (code={}, reason={})", cf.code, cf.reason),
+                                        None => "飞书长连接已关闭".into(),
+                                    });
+                                    break;
+                                }
+                                _ => {}
                             }
-                            WsMessage::Ping(d) => {
-                                let _ = write.send(WsMessage::Pong(d)).await;
-                            }
-                            WsMessage::Close(_) => break,
-                            _ => {}
                         }
                     }
                 }
             }
 
             if !self.stopped.load(Ordering::Relaxed) {
-                on_status(ConnectionStatus::Reconnecting, Some("飞书长连接已断开，正在重连…".into()), identity.clone());
+                let reason = disconnect_reason.unwrap_or_else(|| "飞书长连接已断开，正在重连…".into());
+                append_diagnostic(&self.paths, &self.account_id, "warn", &reason);
+                let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                on_status(ConnectionStatus::Reconnecting, Some(reason), id_snap);
                 tokio::select! {
                     _ = self.stop_notify.notified() => break,
                     _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
@@ -496,10 +654,11 @@ impl FeishuGateway {
                 backoff_secs = (backoff_secs * 2).min(60);
             }
         }
-        on_status(ConnectionStatus::Offline, None, identity);
+        let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        on_status(ConnectionStatus::Offline, None, id_snap);
     }
 
-    async fn process_ws_event(&self, payload: &[u8], events_tx: &mpsc::UnboundedSender<InboundEvent>) -> Option<Value> {
+    fn process_ws_event(self: &Arc<Self>, payload: &[u8], events_tx: &mpsc::UnboundedSender<InboundEvent>) -> Option<Value> {
         let Ok(v) = serde_json::from_slice::<Value>(payload) else { return None };
         let event_id = v["header"]["event_id"].as_str().unwrap_or("");
         if !event_id.is_empty() {
@@ -515,7 +674,13 @@ impl FeishuGateway {
         let event_type = v["header"]["event_type"].as_str().unwrap_or("");
         match event_type {
             "im.message.receive_v1" => {
-                self.handle_im_message(&v["event"], events_tx).await;
+                // Spawn message handling so image/file downloads never push WS ACK past Feishu's 3s deadline.
+                let gw = Arc::clone(self);
+                let ev = v["event"].clone();
+                let tx = events_tx.clone();
+                tokio::spawn(async move {
+                    gw.handle_im_message(&ev, &tx).await;
+                });
                 None
             }
             "card.action.trigger" => self.handle_card_action(&v["event"], events_tx),
@@ -543,14 +708,7 @@ impl FeishuGateway {
         // In group chats, require @mentioning this bot
         if is_group {
             let bot_oid = self.bot_open_id.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let mentions = msg["mentions"].as_array();
-            let mentioned = mentions.is_some_and(|arr| {
-                arr.iter().any(|m| {
-                    let oid = m["id"]["open_id"].as_str().unwrap_or("");
-                    bot_oid.as_deref().is_none_or(|b| b == oid) || m["key"].as_str().is_some_and(|k| k.starts_with("@_user_"))
-                })
-            });
-            if !mentioned {
+            if !is_bot_mentioned_in_group(msg["mentions"].as_array(), bot_oid.as_deref()) {
                 return;
             }
         }
@@ -1126,6 +1284,7 @@ impl PlatformGateway for FeishuGateway {
                 app_id: self.app_id.clone(),
                 app_secret: self.app_secret.clone(),
                 open_base: self.open_base.clone(),
+                proxy: self.proxy.clone(),
                 sync_slash: false,
                 client: self.client.clone(),
                 paths: self.paths.clone(),
@@ -1216,5 +1375,77 @@ impl PlatformGateway for FeishuGateway {
     fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         self.stop_notify.notify_waiters();
+    }
+}
+
+fn is_bot_mentioned_in_group(mentions: Option<&Vec<Value>>, bot_open_id: Option<&str>) -> bool {
+    mentions.is_some_and(|arr| {
+        arr.iter().any(|m| {
+            let oid = m["id"]["open_id"].as_str().unwrap_or("");
+            match bot_open_id {
+                Some(b) if !b.is_empty() => oid == b,
+                _ => m["key"].as_str().is_some_and(|k| k.starts_with("@_user_")),
+            }
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_feishu_qr_url_handles_cn_and_lark_intl() {
+        let cn = build_feishu_qr_url(
+            "feishu",
+            "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
+            Some("ABCD-1234"),
+        )
+        .unwrap();
+        let cn_u = url::Url::parse(&cn).unwrap();
+        assert_eq!(cn_u.host_str(), Some("open.feishu.cn"));
+        assert_eq!(cn_u.path(), "/page/launcher");
+        let cn_q: HashMap<_, _> = cn_u.query_pairs().into_owned().collect();
+        assert_eq!(cn_q.get("user_code").map(String::as_str), Some("ABCD-1234"));
+        assert_eq!(cn_q.get("from").map(String::as_str), Some("sdk"));
+        assert_eq!(cn_q.get("tp").map(String::as_str), Some("sdk"));
+
+        let lark = build_feishu_qr_url(
+            "lark",
+            "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
+            Some("ABCD-1234"),
+        )
+        .unwrap();
+        let lark_u = url::Url::parse(&lark).unwrap();
+        assert_eq!(lark_u.host_str(), Some("open.larksuite.com"));
+        assert_eq!(lark_u.path(), "/page/cli");
+        let lark_q: HashMap<_, _> = lark_u.query_pairs().into_owned().collect();
+        assert_eq!(lark_q.get("user_code").map(String::as_str), Some("ABCD-1234"));
+        assert_eq!(lark_q.get("from").map(String::as_str), Some("sdk"));
+    }
+
+    #[test]
+    fn group_mention_matches_bot_only_when_bot_open_id_known() {
+        let other_only = vec![json!({
+            "key": "@_user_1",
+            "id": { "open_id": "ou_human_alice" }
+        })];
+        let with_bot = vec![
+            json!({ "key": "@_user_1", "id": { "open_id": "ou_human_alice" } }),
+            json!({ "key": "@_user_2", "id": { "open_id": "ou_bot_123" } }),
+        ];
+        assert!(!is_bot_mentioned_in_group(Some(&other_only), Some("ou_bot_123")));
+        assert!(is_bot_mentioned_in_group(Some(&with_bot), Some("ou_bot_123")));
+        assert!(is_bot_mentioned_in_group(Some(&other_only), None));
+        assert!(!is_bot_mentioned_in_group(None, Some("ou_bot_123")));
+    }
+
+    #[tokio::test]
+    async fn qr_register_cancels_immediately_without_waiting() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let notify = Arc::new(Notify::new());
+        let cb: Arc<dyn Fn(LoginState) + Send + Sync> = Arc::new(|_| {});
+        let res = run_feishu_qr_register("feishu", "", cancel, notify, cb).await;
+        assert!(res.is_err());
     }
 }
