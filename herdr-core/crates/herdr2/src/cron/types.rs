@@ -688,3 +688,42 @@ pub struct CronTickResult {
     pub missed: Vec<String>,
     pub runs: Vec<CronRunRecord>,
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CronOptimizeScheduleParams {
+    /// Raw natural-language or cron schedule description to parse and optimize.
+    pub schedule: String,
+    /// Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Preferred UI language (`zh-CN` / `en`); defaults to matching the input's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CronOptimizeScheduleResult {
+    /// Canonical machine-parseable schedule expression (`0 9 * * 1-5`, `every 30m`, ISO-8601, ...).
+    pub schedule: String,
+    /// Concise, unambiguous human-readable schedule description.
+    pub optimized_description: String,
+    /// Parsed structured schedule when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed: Option<CronSchedule>,
+    /// Next upcoming run time (ISO-8601 in job timezone) when computable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    /// Brief note explaining the optimization or parsed cadence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub used_ai: bool,
+    #[serde(default)]
+    pub from_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}

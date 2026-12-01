@@ -145,6 +145,7 @@ impl AppWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    gpui_base::GlobalState::suppress_text_selection(cx);
                     cx.stop_propagation();
                     this.window_press(&press, ev.position, viewport, cx);
                 }),
@@ -161,6 +162,7 @@ impl AppWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            gpui_base::GlobalState::suppress_text_selection(cx);
                             cx.stop_propagation();
                             this.window_resize_press(&id, op, ev.position, viewport, cx);
                         }),

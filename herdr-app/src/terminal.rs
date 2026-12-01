@@ -4867,6 +4867,229 @@ mod tests {
     }
 
     #[gpui::test]
+    fn text_selection_does_not_follow_hover_after_missed_mouse_up(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use gpui_base::{TextSelectionLayer, TextView, TextViewState};
+
+        struct Root {
+            text: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(500.))
+                    .h(px(240.))
+                    .child(TextSelectionLayer)
+                    .child(div().w_full().h(px(40.)))
+                    .child(TextView::new(&self.text).scrollable(false).selectable(true))
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| {
+                TextViewState::markdown(
+                    "Alpha beta gamma delta epsilon zeta eta theta iota kappa.",
+                    cx,
+                )
+            }),
+        });
+        cx.run_until_parked();
+
+        let (bounds, start, mid, end, blank) = root.read_with(cx, |root, cx| {
+            let b = root.text.read(cx).bounds();
+            assert!(b.size.height > px(0.));
+            (
+                b,
+                point(b.left() + px(4.), b.top() + px(10.)),
+                point(b.left() + px(80.), b.top() + px(10.)),
+                point(b.left() + px(260.), b.top() + px(10.)),
+                point(px(20.), px(12.)),
+            )
+        });
+        let _ = bounds;
+
+        // 1. Press on blank area, miss MouseUpEvent (e.g. released outside window), then hover over text.
+        // Moving without a pressed button must end the stale selection gesture and select NOTHING.
+        cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_move(end, None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            root.read_with(cx, |root, cx| root.text.read(cx).selected_text())
+                .is_empty(),
+            "hovering after a missed mouse-up must never drag-select text"
+        );
+
+        // 2. Partial drag with button held, then missed MouseUpEvent, then hover further right.
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(mid, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let partial = root.read_with(cx, |root, cx| root.text.read(cx).selected_text());
+        assert!(!partial.is_empty(), "held drag must select text");
+
+        // Now release happened outside the window; subsequent hover must NOT extend the selection.
+        cx.simulate_mouse_move(end, None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let after_hover = root.read_with(cx, |root, cx| root.text.read(cx).selected_text());
+        assert_eq!(
+            after_hover, partial,
+            "hover movement with no pressed button must not extend selection"
+        );
+
+        // 3. A single click on blank area must immediately clear the selection (mouse_down_prepared not stuck).
+        cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(blank, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            root.read_with(cx, |root, cx| root.text.read(cx).selected_text())
+                .is_empty(),
+            "first click after missed mouse-up must clear selection cleanly"
+        );
+    }
+
+    #[gpui::test]
+    fn markdown_inline_code_link_hover_tooltip_click_ctrl_click_and_right_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::*;
+        use gpui_base::{TextSelectionLayer, TextView, TextViewState, TextViewStyle};
+        use std::sync::{Arc, Mutex};
+
+        let link_url = "herdr-file://D:%5Candroid%5CDocuments%5CDoc%5C%E5%B7%A5%E4%BD%9C%E6%80%BB%E7%BB%93%5C%E5%B7%A5%E4%BD%9C%E5%86%85%E5%AE%B9%E6%80%BB%E7%BB%93.md";
+        let md = format!(
+            "| 文件 | 路径 |\n| --- | --- |\n| 工作总结 | [`工作内容总结.md`]({link_url}) |"
+        );
+
+        let clicks: Arc<Mutex<Vec<(String, MouseButton, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let clicks_cb = clicks.clone();
+
+        struct Root {
+            text: Entity<TextViewState>,
+            clicks: Arc<Mutex<Vec<(String, MouseButton, bool)>>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(560.))
+                    .h(px(260.))
+                    .child(TextSelectionLayer)
+                    .child(
+                        TextView::new(&self.text)
+                            .scrollable(false)
+                            .selectable(true)
+                            .style(
+                                TextViewStyle::default()
+                                    .with_link_tooltip_hint("点击打开 · 右键复制路径"),
+                            )
+                            .on_link_click(move |url, event, _, _| {
+                                if let ClickEvent::Mouse(m) = event {
+                                    clicks.lock().unwrap().push((
+                                        url.to_string(),
+                                        m.up.button,
+                                        m.up.modifiers.control,
+                                    ));
+                                }
+                            }),
+                    )
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            text: cx.new(|cx| TextViewState::markdown(&md, cx)),
+            clicks: clicks_cb,
+        });
+        cx.run_until_parked();
+
+        // Scan the table bounds to find the exact point where hovering over the inline-code link activates the native tooltip.
+        let bounds = root.read_with(cx, |root, cx| root.text.read(cx).bounds());
+        assert!(bounds.size.height > px(0.));
+
+        let mut link_point = None;
+        let max_y = f32::from(bounds.size.height) as i32;
+        let max_x = f32::from(bounds.size.width) as i32;
+        'scan: for y_off in (24..max_y).step_by(4) {
+            for x_off in (40..max_x).step_by(12) {
+                let pt = point(bounds.left() + px(x_off as f32), bounds.top() + px(y_off as f32));
+                cx.simulate_mouse_move(pt, None, Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if gpui_base::text::active_link_tooltip_url().as_deref() == Some(link_url) {
+                    link_point = Some(pt);
+                    break 'scan;
+                }
+            }
+        }
+        let link_pt = link_point.expect(
+            "hovering over inline-code file link inside a Markdown table must activate link tooltip",
+        );
+
+        // Moving away from the link dismisses the tooltip.
+        let away_pt = point(bounds.left() + px(4.), bounds.bottom() + px(40.));
+        cx.simulate_mouse_move(away_pt, None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            gpui_base::text::active_link_tooltip_url().is_none(),
+            "moving away from link must dismiss hover tooltip"
+        );
+
+        // 1. Direct left-click WITH 2px jitter must still activate the link.
+        let jitter_pt = point(link_pt.x + px(2.), link_pt.y);
+        cx.simulate_mouse_move(link_pt, None, Modifiers::default());
+        cx.simulate_mouse_down(link_pt, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(jitter_pt, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(jitter_pt, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            clicks.lock().unwrap().len(),
+            1,
+            "direct click with small jitter must open inline-code file link: {:?}",
+            clicks.lock().unwrap()
+        );
+        assert_eq!(clicks.lock().unwrap()[0], (link_url.to_string(), MouseButton::Left, false));
+
+        // 2. Create an active text selection across the table, then right-click & Ctrl+Click the link.
+        let drag_start = point(bounds.left() + px(8.), link_pt.y);
+        let drag_end = point(link_pt.x + px(40.), link_pt.y);
+        cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!root.read_with(cx, |root, cx| root.text.read(cx).selected_text()).is_empty());
+
+        // 3. Right-click while selection is active -> must fire right-click link handler (to copy original path).
+        cx.simulate_mouse_move(link_pt, None, Modifiers::default());
+        cx.simulate_mouse_down(link_pt, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(link_pt, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            clicks.lock().unwrap().len(),
+            2,
+            "right-click with active selection must open link menu: {:?}",
+            clicks.lock().unwrap()
+        );
+        assert_eq!(clicks.lock().unwrap()[1], (link_url.to_string(), MouseButton::Right, false));
+
+        // 4. Ctrl+Click even with a prior selection and tiny jitter -> must activate the link!
+        let ctrl = Modifiers { control: true, ..Modifiers::default() };
+        cx.simulate_mouse_move(link_pt, None, ctrl);
+        cx.simulate_mouse_down(link_pt, MouseButton::Left, ctrl);
+        cx.simulate_mouse_move(jitter_pt, Some(MouseButton::Left), ctrl);
+        cx.simulate_mouse_up(jitter_pt, MouseButton::Left, ctrl);
+        cx.run_until_parked();
+        assert_eq!(
+            clicks.lock().unwrap().len(),
+            3,
+            "Ctrl+click must open inline-code file link even after prior selection: {:?}",
+            clicks.lock().unwrap()
+        );
+        assert_eq!(clicks.lock().unwrap()[2], (link_url.to_string(), MouseButton::Left, true));
+    }
+
+    #[gpui::test]
     fn each_terminal_keeps_its_find_bar_inside_its_own_pane(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 

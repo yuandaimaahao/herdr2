@@ -176,7 +176,11 @@ Output JSON: {"polished":"rewritten prompt ready to send","summary":"<=30 char b
 [OP: run_briefing]
 Purpose: Grounded situational briefing for a Drove Run from `tasks`, `pending_messages`, `failed_attempts`, `contracts`, `events`.
 Rules: Every item in `threads`/`attention`/`risks` MUST cite >=1 real entity from `<input>` (`refs`: `[{"kind":"task|attempt|message|event|contract","target":"exact id/key","label":"short key"}]`); never invent ungrounded claims. `headline` <=50 zh/<=100 en chars; `runningSummary` <=120 zh/<=240 en chars or `null`; match `lang`.
-Output JSON: {"headline":"...","runningSummary":null,"threads":[{"id":"t1","title":"...","state":"running|blocked|done|failed","now":"...","refs":[...]}],"attention":[{"id":"a1","kind":"question|failure|circuit|stall","severity":"high|medium","title":"...","why":"...","refs":[...]}],"risks":[{"id":"r1","text":"...","refs":[...]}]}"#;
+Output JSON: {"headline":"...","runningSummary":null,"threads":[{"id":"t1","title":"...","state":"running|blocked|done|failed","now":"...","refs":[...]}],"attention":[{"id":"a1","kind":"question|failure|circuit|stall","severity":"high|medium","title":"...","why":"...","refs":[...]}],"risks":[{"id":"r1","text":"...","refs":[...]}]}
+
+[OP: cron_schedule]
+Parse/polish `description` (+`current_local_time`) -> valid `schedule` (5-field cron/`every <d>`/`in <d>`/ISO/`null`) & `optimized_description` (`lang`).
+JSON: {"schedule":"...|null","optimized_description":"...","summary":"<=30c"}"#;
 
 /// Returns true when the built-in control-plane `op` contract expects a single JSON object response.
 pub fn op_expects_json(op: &str) -> bool {
@@ -202,6 +206,7 @@ pub fn op_expects_json(op: &str) -> bool {
             | "polish_prompt"
             | "roles_configure"
             | "run_briefing"
+            | "cron_schedule"
     )
 }
 
@@ -273,6 +278,9 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         }
         "run_briefing" => {
             "Pure text JSON situational narrator (no tools). Summarize Drove Run state into {\"headline\":\"...\",\"runningSummary\":null,\"threads\":[],\"attention\":[],\"risks\":[]} citing ONLY real task/attempt/message/event/contract IDs from input in `refs`."
+        }
+        "cron_schedule" => {
+            "Pure text JSON schedule parser/optimizer (no tools). Convert `description` into a valid Herdr2 `schedule` (5-field cron like `0 9 * * 1-5`, `every 30m`, `in 15m`, or ISO-8601 resolved from `current_local_time`) plus concise `optimized_description` in `lang` and `summary` (<=30 chars). Set `schedule` to null if unparseable. Reply JSON only: {\"schedule\":\"...|null\",\"optimized_description\":\"...\",\"summary\":\"...\"}."
         }
         _ => "You are a pure text assistant with NO tools or shell access. Never emit tool tags or shell commands.",
     }
@@ -350,6 +358,7 @@ mod tests {
             "commit_message",
             "polish_prompt",
             "run_briefing",
+            "cron_schedule",
         ] {
             assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains(&format!("[OP: {op}]")), "missing {op}");
         }

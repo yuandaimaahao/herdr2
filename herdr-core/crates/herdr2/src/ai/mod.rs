@@ -32,7 +32,7 @@ pub use config::{
 pub use digest::{
     AgentDigestResult, CommitMessageParams, CommitMessageResult, DeterministicDigest, PolishContextInput,
     PolishPromptParams, PolishPromptResult, PolishSessionContext, SummarizeAgentParams, build_deterministic_acp_digest,
-    build_polish_session_context, generate_commit_message, polish_prompt, refine_agent_digest,
+    build_polish_session_context, generate_commit_message, optimize_cron_schedule, polish_prompt, refine_agent_digest,
 };
 pub use handoff_ai::{
     HandoffRecommendParams, HandoffRecommendResult, distill_merge_back, distill_omitted_turns, recommend_handoff,

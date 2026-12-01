@@ -208,7 +208,10 @@ impl AppWindow {
             })
             .occlude()
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.float_hovered(&hover_id, *hovered, window, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                gpui_base::GlobalState::suppress_text_selection(cx);
+                this.float_press(&id, &owner_id, ev.position);
+            }))
             .child(inner);
         if let Some(a) = self.float_anims.get(&f.id) {
             let left = 1.0 - spring(a.start.elapsed().as_secs_f32() * 1000.0 / SNAP_MS);

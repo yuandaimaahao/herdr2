@@ -1720,6 +1720,7 @@ impl Element for Scrollbar {
 
                             move |event: &MouseDownEvent, phase, _, cx| {
                                 if phase.bubble() && bounds.contains(&event.position) {
+                                    crate::GlobalState::suppress_text_selection(cx);
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {

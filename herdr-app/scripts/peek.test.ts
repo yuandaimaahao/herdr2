@@ -1609,6 +1609,26 @@ describe("peek Chinese/Unicode file path linkification and decoding", () => {
       absolutePath: "D:\\android\\Documents\\Doc\\工作总结\\anjiemo-20261130-20261130\\工作内容总结.md",
       relativePath: "",
     });
+
+    // Leading-slash Windows drive destinations (/D:/...) and inline-code link labels
+    const slashWinMd = "| 工作总结 | [`工作内容总结.md`](/D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/工作内容总结.md) | 新建 |";
+    const slashLinked = linkifyFilePaths(slashWinMd);
+    const slashUrl = slashLinked.match(/\]\(([^)]+)\)/)![1];
+    expect(slashUrl.startsWith("herdr-file://D:/android/")).toBe(true);
+    expect(parseClickableFileLink(slashUrl)).toEqual({
+      path: "D:/android/Documents/Doc/工作总结/anjiemo-20261130-20261130/工作内容总结.md",
+      line: null,
+      endLine: null,
+    });
+    expect(parseClickableFileLink("/D:/android/Documents/Doc/工作总结/工作内容总结.md")).toEqual({
+      path: "D:/android/Documents/Doc/工作总结/工作内容总结.md",
+      line: null,
+      endLine: null,
+    });
+    expect(resolveLinkPaths("/D:/android/Doc/总结.md", "C:\\Users\\demo")).toEqual({
+      absolutePath: "D:/android/Doc/总结.md",
+      relativePath: "",
+    });
   });
 });
 

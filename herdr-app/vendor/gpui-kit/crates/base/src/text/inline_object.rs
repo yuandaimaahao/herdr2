@@ -5,14 +5,20 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
-    Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Refineable as _, Role, SharedString, Size, Styled, StyledText,
-    TextStyle, Window, div, px, size,
+    AnyElement, AnyTooltip, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Refineable as _, Role,
+    SharedString, Size, Styled, StyledText, TextStyle, Window, div, px, size,
 };
 
 use super::{
-    InlineElement, TextViewMultiClickKind, inline::point_in_text_selection, state::LineSpan,
+    InlineElement, TextViewMultiClickKind,
+    inline::{
+        active_object_tooltip_view, clear_hovered_object_tooltip_if_owned,
+        hovered_object_tooltip_matches, point_in_text_selection, set_hovered_object_tooltip,
+        should_suppress_link_click,
+    },
+    state::LineSpan,
 };
 use crate::GlobalState;
 
@@ -283,6 +289,24 @@ impl Element for InlineObject {
                 });
             }
         }
+        if let Some(link) = &self.link
+            && let Some((view, mouse_position)) = active_object_tooltip_view(
+                &self.selected,
+                &link.url,
+                bounds,
+                window.mouse_position(),
+            )
+        {
+            let owner = self.selected.clone();
+            window.set_tooltip(AnyTooltip {
+                view,
+                mouse_position,
+                check_visible_and_update: Rc::new(move |_tooltip_bounds, window, _cx| {
+                    bounds.contains(&window.mouse_position())
+                        && hovered_object_tooltip_matches(&owner)
+                }),
+            });
+        }
         hitbox
     }
 
@@ -331,20 +355,72 @@ impl Element for InlineObject {
             window.paint_quad(gpui::fill(bounds, color));
         }
         if let Some(link) = self.link.clone() {
+            let current_view = window.current_view();
+            let link_hint = view
+                .as_ref()
+                .and_then(|tv| tv.read(cx).text_view_style.link_tooltip_hint().cloned());
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+
+            window.on_mouse_event({
+                let hitbox = hitbox.clone();
+                let owner = self.selected.clone();
+                let link = link.clone();
+                move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() {
+                        if !hitbox.is_hovered(window)
+                            && clear_hovered_object_tooltip_if_owned(&owner)
+                        {
+                            cx.notify(current_view);
+                        }
+                        return;
+                    }
+                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    if set_hovered_object_tooltip(
+                        &owner,
+                        &link,
+                        link_hint.as_ref(),
+                        event.position,
+                        cx,
+                    ) {
+                        cx.notify(current_view);
+                    }
+                }
+            });
+
+            window.on_mouse_event({
+                let hitbox = hitbox.clone();
+                let owner = self.selected.clone();
+                move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase.capture() && clear_hovered_object_tooltip_if_owned(&owner) {
+                        cx.notify(current_view);
+                    }
+                    if phase.bubble()
+                        && event.button == MouseButton::Left
+                        && (event.modifiers.control || event.modifiers.platform)
+                        && hitbox.is_hovered(window)
+                    {
+                        GlobalState::suppress_text_selection(cx);
+                    }
+                }
+            });
+
             let link_hitbox = hitbox.clone();
             let link_view = view.clone();
             let handler = self.link_click_handler.clone();
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
-                if !phase.bubble()
-                    || !link_hitbox.is_hovered(window)
-                    || link_view
-                        .as_ref()
-                        .is_some_and(|view| view.read(cx).has_selection(cx))
+                if !phase.bubble() || !link_hitbox.is_hovered(window) {
+                    return;
+                }
+                let is_right = event.button == MouseButton::Right;
+                if !is_right && should_suppress_link_click(link_view.as_ref(), event.modifiers, cx)
                 {
                     return;
                 }
-                crate::TextSelection::end(window, cx);
+                if !is_right {
+                    crate::TextSelection::clear(window, cx);
+                }
                 cx.stop_propagation();
                 let click = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
                     down: MouseDownEvent {

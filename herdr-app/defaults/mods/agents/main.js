@@ -3,7 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
-import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState } from "./briefing_model.js";
+import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -198,9 +198,57 @@ const trashedList = () => {
   return Array.isArray(v) ? v : [];
 };
 const trashTitle = (it) => {
-  const rawTitle = clean(it.title);
-  const meaningfulTitle = rawTitle && rawTitle !== it.address && rawTitle !== it.program?.name ? rawTitle : null;
-  return it.custom_name || it.name || (it.acp ? meaningfulTitle : null) || it.tab_name || it.program?.name || it.address;
+  const progName = String(it?.program?.name ?? "").trim();
+  const progKey = String(it?.program?.key ?? it?.agent ?? "").trim();
+  const ctx = { address: it?.address, programName: progName, programKey: progKey };
+  const custom = String(it?.custom_name ?? "").trim();
+  if (custom && !isAutoCustomName(custom, ctx)) return custom;
+  const drove = String(it?.drove_display ?? "").trim();
+  if (drove) return drove;
+  const tabName = String(it?.tab_name ?? "").trim();
+  if (tabName && !isAutoCustomName(tabName, ctx)) return tabName;
+  const semantic = String(it?.semantic_title ?? "").trim();
+  if (semantic) return semantic;
+  if (isTellingTitle(it?.title, ctx)) return clean(it.title);
+  const rawName = String(it?.name ?? "").trim();
+  if (rawName && !isAutoCustomName(rawName, ctx)) return rawName;
+  return progName || String(it?.agent ?? "").trim() || shortAgentId(it?.address) || String(it?.address ?? "");
+};
+const trashFolderName = (cwd) => {
+  const raw = String(cwd ?? "").trim().replace(/[\\/]+$/, "");
+  if (!raw) return "";
+  const parts = raw.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : raw;
+};
+const trashTooltip = (it, titleText, age) => {
+  const addr = String(it?.address ?? "").trim();
+  const shortId = shortAgentId(addr);
+  const progName = String(it?.program?.name || it?.agent || "").trim();
+  const mode = it?.acp ? "ACP" : "CLI";
+  const model = String(it?.model ?? "").trim();
+  const header = shortId && !titleText.includes(shortId) ? `${titleText} (${shortId})` : titleText;
+  const lines = [header];
+  if (addr) lines.push(tr(`ID: ${addr}`, `编号：${addr}`));
+  const kindParts = [progName, mode, model].filter(Boolean);
+  if (kindParts.length > 0) lines.push(kindParts.join(" · "));
+  const loc = [it?.space_name, it?.cwd].filter(Boolean);
+  if (loc.length > 0) {
+    lines.push(tr(`Workspace: ${loc.join(" — ")}`, `工作区：${loc.join(" — ")}`));
+  }
+  const lb = lineageBadgeInfo(it);
+  const parent = String(it?.lineage?.parent ?? "").trim();
+  if (lb) {
+    lines.push(parent ? `${lb.label} ← ${shortAgentId(parent)}` : lb.label);
+  }
+  const summary = String(it?.micro_summary ?? "").trim();
+  if (summary && summary !== titleText) {
+    lines.push(summary);
+  }
+  const stateLabel = it?.live
+    ? tr("Live · lossless restore", "会话存活 · 可无损恢复")
+    : tr("Ended · relaunch on restore", "已退出 · 恢复时将重新启动");
+  lines.push(age ? `${stateLabel} · ${age}` : stateLabel);
+  return lines.join("\n");
 };
 
 export default class Agents extends View {
@@ -1387,7 +1435,14 @@ export default class Agents extends View {
     const now = Date.now();
     const overlay = props()?.overlay;
     const accent = t.accent ?? "#3b82f6";
-    const menuH = list.length === 0 ? 132 : Math.min(340, 52 + list.length * 54);
+    const mono = (typeof settings === "function" ? settings()?.font_family : null) ?? "JetBrains Mono";
+    const rowHeight = (it) => {
+      const titleText = trashTitle(it);
+      const summary = String(it?.micro_summary ?? "").trim();
+      return summary && summary !== titleText ? 64 : 50;
+    };
+    const totalRowsH = list.reduce((acc, it) => acc + rowHeight(it) + 4, 0);
+    const menuH = list.length === 0 ? 132 : Math.min(380, 52 + totalRowsH);
     return v_flex()
       .id("ag-trash-menu")
       .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
@@ -1475,14 +1530,28 @@ export default class Agents extends View {
                 const pic = icon(it.program, 15, t.foreground) ?? svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.muted);
                 const live = Boolean(it.live);
                 const age = it.trashed_at ? duration(Math.max(0, now - it.trashed_at)) : "";
+                const titleText = trashTitle(it);
+                const shortId = shortAgentId(it.address);
+                const showId = Boolean(shortId) && titleText !== shortId && titleText !== it.address;
+                const lb = lineageBadgeInfo(it);
+                const rawParent = String(it?.lineage?.parent || "").trim();
+                const shortParent = rawParent ? shortAgentId(rawParent) : "";
+                const lineageText = lb ? (shortParent ? `${lb.label} ← ${shortParent}` : lb.label) : "";
+                const progName = String(it?.program?.name || it?.agent || "").trim();
+                const showProg = Boolean(progName) && progName.toLowerCase() !== titleText.toLowerCase();
+                const loc = it.space_name || trashFolderName(it.cwd) || it.machine || "";
+                const summary = String(it?.micro_summary ?? "").trim();
+                const showSummary = Boolean(summary) && summary !== titleText;
                 const meta = [
-                  it.space_name || it.machine || "",
+                  loc,
+                  showProg ? progName : "",
                   live ? tr("Live · lossless", "会话存活 · 无损恢复") : tr("Ended · relaunch", "已退出 · 重新启动"),
                   age,
                 ].filter(Boolean).join(" · ");
+                const rowTip = trashTooltip(it, titleText, age);
                 return h_flex()
                   .id(`trash-row-${it.address}`)
-                  .h(48)
+                  .h(showSummary ? 64 : 50)
                   .px(8)
                   .gap(8)
                   .flex_none()
@@ -1491,6 +1560,7 @@ export default class Agents extends View {
                   .bg(t.raised)
                   .border_1()
                   .border_color(t.border)
+                  .tooltip(rowTip)
                   .child(pic)
                   .child(
                     v_flex()
@@ -1502,7 +1572,42 @@ export default class Agents extends View {
                           .gap(5)
                           .items_center()
                           .min_w(0)
-                          .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(trashTitle(it)))
+                          .child(div().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(titleText))
+                          .when(showId, (el) =>
+                            el.child(
+                              div()
+                                .id(`trash-id-${it.address}`)
+                                .flex_none()
+                                .px(3.5)
+                                .py(0.5)
+                                .rounded(4)
+                                .bg(t.popover ?? t.hover)
+                                .border_1()
+                                .border_color(t.border)
+                                .font_family(mono)
+                                .text_size(9.5)
+                                .text_color(t.dim)
+                                .child(shortId),
+                            ),
+                          )
+                          .when(Boolean(lb), (el) =>
+                            el.child(
+                              div()
+                                .flex_none()
+                                .max_w(92)
+                                .truncate()
+                                .px(4)
+                                .py(0.5)
+                                .rounded(4)
+                                .bg(lb.bg)
+                                .border_1()
+                                .border_color(lb.border)
+                                .text_size(9)
+                                .font_semibold()
+                                .text_color(lb.color)
+                                .child(lineageText),
+                            ),
+                          )
                           .child(
                             div()
                               .px(4)
@@ -1515,7 +1620,10 @@ export default class Agents extends View {
                               .child(it.acp ? "ACP" : "CLI"),
                           ),
                       )
-                      .child(div().truncate().text_size(10.5).text_color(live ? (t.done ?? t.muted) : t.dim).child(meta)),
+                      .child(div().truncate().text_size(10.5).text_color(live ? (t.done ?? t.muted) : t.dim).child(meta))
+                      .when(showSummary, (el) =>
+                        el.child(div().truncate().text_size(10.5).text_color(t.muted ?? t.dim).child(summary)),
+                      ),
                   )
                   .child(
                     h_flex()
@@ -2865,7 +2973,7 @@ export default class Agents extends View {
                     .text_color(trashed.length > 0 ? t.muted : t.dim)
                     .cursor_pointer()
                     .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                    .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 360, height: 340, props: { trashMenu: true } }))
+                    .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 400, height: 380, props: { trashMenu: true } }))
                     .tooltip(trashed.length > 0 ? tr(`Recycle bin (${trashed.length})`, `回收站 (${trashed.length})`) : tr("Recycle bin", "回收站"))
                     .child(svg("mods/workspace-chrome/archive.svg").size(13))
                     .when(trashed.length > 0, (el) => el.child(div().font_semibold().text_color(t.foreground).child(String(trashed.length)))),
@@ -2905,7 +3013,7 @@ export default class Agents extends View {
                   .text_color(t.foreground)
                   .cursor_pointer()
                   .hover((s) => s.bg(t.hover))
-                  .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 360, height: 340, props: { trashMenu: true } }))
+                  .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 400, height: 380, props: { trashMenu: true } }))
                   .child(svg("mods/workspace-chrome/archive.svg").size(13).text_color(t.muted))
                   .child(tr(`Recycle bin (${trashed.length} recoverable)`, `打开回收站（${trashed.length} 个可恢复）`)),
               ),
@@ -2945,7 +3053,7 @@ export default class Agents extends View {
                   .cursor_pointer()
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .tooltip(tr(`Recycle bin (${trashed.length})`, `回收站 (${trashed.length})`))
-                  .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 360, height: 340, props: { trashMenu: true } }))
+                  .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 400, height: 380, props: { trashMenu: true } }))
                   .child(svg("mods/workspace-chrome/archive.svg").size(13)),
               ),
             )

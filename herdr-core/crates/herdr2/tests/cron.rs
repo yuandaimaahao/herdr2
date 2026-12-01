@@ -343,3 +343,61 @@ fn cron_mcp_tool_works_and_blocks_recursion_inside_cron_run() {
     let all = s.json(&["cron", "ls", "--all"]);
     assert_eq!(all["jobs"].as_array().unwrap().len(), 1, "nested cron job must not be created: {all}");
 }
+
+#[test]
+fn cron_supports_natural_language_schedules_and_model_effort_configuration() {
+    let s = Session::new();
+    let spec = fake_acp_spec();
+
+    // 1) Create job using Chinese natural language schedule + explicit model & effort.
+    let created = s.json(&[
+        "cron",
+        "create",
+        "每个工作日早上9点",
+        "汇总每日 CI 状态",
+        "--name",
+        "nl-daily",
+        "--kind",
+        "acp",
+        "--agent",
+        &spec,
+        "--model",
+        "claude-opus-4-7",
+        "--effort",
+        "high",
+    ]);
+    let job_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["schedule"]["kind"], "cron");
+    assert_eq!(created["schedule"]["display"], "每个工作日早上9点");
+    assert_eq!(created["schedule"]["expr"], "0 9 * * 1-5");
+    assert_eq!(created["model"], "claude-opus-4-7");
+    assert_eq!(created["effort"], "high");
+
+    // `h2 cron get` returns persisted model & effort cleanly.
+    let fetched = s.json(&["cron", "get", &job_id]);
+    assert_eq!(fetched["model"], "claude-opus-4-7");
+    assert_eq!(fetched["effort"], "high");
+    assert_eq!(fetched["schedule"]["expr"], "0 9 * * 1-5");
+
+    // 2) Edit schedule to Chinese time-window natural language & clear model/effort back to default.
+    let edited = s.json(&[
+        "cron",
+        "edit",
+        &job_id,
+        "--schedule",
+        "工作日 9:00-18:00 每2小时",
+        "--model",
+        "",
+        "--effort",
+        "",
+    ]);
+    assert_eq!(edited["schedule"]["expr"], "0 9-18/2 * * 1-5");
+    assert_eq!(edited["schedule"]["display"], "工作日 9:00-18:00 每2小时");
+    assert!(edited.get("model").is_none() || edited["model"].is_null());
+    assert!(edited.get("effort").is_none() || edited["effort"].is_null());
+
+    // 3) `cron optimize-schedule` returns deterministic canonical schedule & nextRunAt even without Core AI.
+    let opt = s.json(&["cron", "optimize-schedule", "--lang", "zh-CN", "--", "每天早上9点半"]);
+    assert_eq!(opt["schedule"], "30 9 * * *");
+    assert!(opt["nextRunAt"].as_str().is_some(), "{opt}");
+}

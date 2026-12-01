@@ -105,7 +105,8 @@ impl AppWindow {
 
     /// Makes a node move the window when dragged and maximize it on a double-click.
     pub(super) fn window_drag(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, _| {
+        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+            gpui_base::GlobalState::suppress_text_selection(cx);
             if ev.click_count == 2 {
                 this.drag_from = None;
                 #[cfg(target_os = "macos")]

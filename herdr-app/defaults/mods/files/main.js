@@ -1385,6 +1385,9 @@ export default class Files extends View {
       rawPath = rest.trim();
       if (!rawPath) return;
     }
+    if (/^\/[A-Za-z]:[\\/]/.test(rawPath)) {
+      rawPath = rawPath.slice(1);
+    }
     const reqOn = req.on ?? null;
     const prevOn = this.activeFileOn() ?? null;
     const sameMachine = (reqOn ?? null) === (this.on ?? null);

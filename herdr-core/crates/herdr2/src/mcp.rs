@@ -271,9 +271,10 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
                 "runs" | "history" => "cron.runs",
                 "output" => "cron.output",
                 "status" => "cron.status",
+                "optimize_schedule" => "cron.optimize_schedule",
                 other => {
                     return tool_error(format!(
-                        "unknown h2_cron action {other:?} (use list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status)"
+                        "unknown h2_cron action {other:?} (use list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status, optimize_schedule)"
                     ));
                 }
             };
@@ -778,10 +779,10 @@ fn cron_tool_definition() -> Value {
     let props = json!({
         "action": {
             "type": "string",
-            "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "output", "status"]
+            "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "output", "status", "optimize_schedule"]
         },
         "job": { "type": "string", "description": "Job ID, unique prefix, or name (for get/edit/pause/resume/run/cancel/remove/runs/output)" },
-        "schedule": { "type": "string", "description": "Schedule: '30m', 'every 2h', 'in 15m', 'every monday 9am', '0 9 * * *', or ISO-8601 timestamp" },
+        "schedule": { "type": "string", "description": "Schedule: natural language ('每天早上9点', '工作日 9:30', 'every monday 9am', 'every 2h', 'in 15m'), 5-field cron ('0 9 * * *'), or ISO-8601 timestamp" },
         "prompt": { "type": "string", "description": "Task prompt delivered to the scheduled agent" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["acp", "cli"], "description": "Execution plane: acp (default) or cli" },

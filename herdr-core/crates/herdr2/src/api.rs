@@ -383,6 +383,9 @@ methods! { Ctx<'_>;
     "cron.tick" => cron_tick, crate::cron::types::CronTickParams => crate::cron::types::CronTickResult,
         "Evaluate due scheduled jobs immediately (optionally waiting for dispatched runs to finish).",
         errors ["invalid_params", "machine_unknown", "unavailable"];
+    "cron.optimize_schedule" => cron_optimize_schedule, crate::cron::types::CronOptimizeScheduleParams => crate::cron::types::CronOptimizeScheduleResult,
+        "Parse and optimize a natural-language or cron schedule description using Core AI, validating the resulting schedule.",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
     "im.status" => im_status, ImOnParams => crate::im::ImStatusResult,
         "Inspect native IM Bot accounts (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram), connection status, and bound sessions.",
         errors ["machine_unknown", "unavailable"];
@@ -2596,11 +2599,11 @@ async fn cron_get(core: Ctx<'_>, p: crate::cron::types::CronGetParams) -> Result
 }
 
 async fn cron_create(core: Ctx<'_>, p: crate::cron::types::CronCreateParams) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.create(core, p)
+    core.cron.create(core, p).await
 }
 
 async fn cron_edit(core: Ctx<'_>, p: crate::cron::types::CronEditParams) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.edit(core, p)
+    core.cron.edit(core, p).await
 }
 
 async fn cron_pause(core: Ctx<'_>, p: crate::cron::types::CronPauseParams) -> Result<crate::cron::types::CronJob, RpcError> {
@@ -2637,4 +2640,19 @@ async fn cron_status(core: Ctx<'_>, _: crate::cron::types::CronStatusParams) -> 
 
 async fn cron_tick(core: Ctx<'_>, p: crate::cron::types::CronTickParams) -> Result<crate::cron::types::CronTickResult, RpcError> {
     core.cron.tick(core.core, p.wait).await
+}
+
+async fn cron_optimize_schedule(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronOptimizeScheduleParams,
+) -> Result<crate::cron::types::CronOptimizeScheduleResult, RpcError> {
+    crate::ai::optimize_cron_schedule(
+        &core.ai,
+        &p.schedule,
+        p.timezone.as_deref(),
+        p.language.as_deref(),
+        crate::runtime::now_ms(),
+    )
+    .await
+    .map_err(RpcError::invalid_params)
 }

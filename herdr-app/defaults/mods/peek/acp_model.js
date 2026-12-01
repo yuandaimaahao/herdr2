@@ -377,6 +377,9 @@ export function normalizeFileLinkDestination(rawDest) {
     const rest = head.slice("herdr-file://".length);
     return `${scheme}${encodeMarkdownLinkComponent(rest, true)}${anchor}`;
   }
+  if (/^\/[A-Za-z]:[\\/]/.test(head)) {
+    return `herdr-file://${encodeMarkdownLinkComponent(head.slice(1), true)}${anchor}`;
+  }
   if (/^[A-Za-z]:[\\/]/.test(head)) {
     return `herdr-file://${encodeMarkdownLinkComponent(head, true)}${anchor}`;
   }
@@ -744,7 +747,10 @@ export function linkifyFilePaths(text) {
 }
 
 export function resolveLinkPaths(filePath, cwd) {
-  const raw = String(filePath ?? "").trim();
+  let raw = String(filePath ?? "").trim();
+  if (/^\/[A-Za-z]:[\\/]/.test(raw)) {
+    raw = raw.slice(1);
+  }
   const base = String(cwd ?? "").trim();
   const isAbs = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\") || raw.startsWith("~/");
   if (isAbs) {
@@ -774,11 +780,9 @@ export function parseClickableFileLink(rawUrl) {
   const url = String(rawUrl ?? "").trim();
   if (!url || /^https?:\/\//i.test(url) || /^mailto:/i.test(url)) return null;
   let rest = url;
-  let isFileUri = false;
   if (url.startsWith("herdr-file://")) {
     rest = url.slice("herdr-file://".length);
   } else if (url.startsWith("file://")) {
-    isFileUri = true;
     rest = url.slice("file://".length);
     if (rest.startsWith("localhost/")) rest = rest.slice("localhost".length);
   } else if (/^[A-Za-z]:[\\/]/.test(url)) {
@@ -797,7 +801,7 @@ export function parseClickableFileLink(rawUrl) {
   }
 
   let decoded = safePercentDecode(rest);
-  if (isFileUri && /^\/[A-Za-z]:[\\/]/.test(decoded)) {
+  if (/^\/[A-Za-z]:[\\/]/.test(decoded)) {
     decoded = decoded.slice(1);
   }
 

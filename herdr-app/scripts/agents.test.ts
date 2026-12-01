@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState } from "../defaults/mods/agents/briefing_model.js";
+import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
@@ -16,6 +16,8 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildLocalFallbackBriefing,
     mergeBriefingSnapshots,
     summarizeBriefingButtonState,
+    isAutoCustomName,
+    isTellingTitle,
     checking: () => true,
     ...globals,
   };
@@ -121,6 +123,7 @@ function element() {
       if (method === "on_hover") (node as any).hover = args[0];
       if (method === "bg") (node as any).bg = args[0];
       if (method === "h") (node as any).height = args[0];
+      if (method === "tooltip") (node as any).tooltip = args[0];
       if (method === "size_full") (node as any).sizeFull = true;
       if (method === "child") node.children.push(args[0]?.node ?? args[0]);
       if (method === "children") node.children.push(...args[0].map((child: any) => child?.node ?? child));
@@ -1667,4 +1670,77 @@ test("grouped agents sidebar displays newly created space B and keeps agent C un
   expect(textOf(groupA)).toContain("ProjA");
   expect(textOf(groupB)).toContain("ProjB");
   expect(findById(bodyB, "ag-t2")).toBeTruthy();
+});
+
+test("recycle bin rows display agent ID badge, semantic title over generic agent name, lineage, program, summary, and detailed tooltip", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const trash = [
+    {
+      address: "a1h",
+      acp: true,
+      name: "claude",
+      title: "Claude Code",
+      semantic_title: "生成单日工作总结",
+      micro_summary: "已生成 2026-11-30 单日总结，16 条提交全部归类覆盖",
+      program: claude,
+      agent: "claude",
+      model: "claude-opus-4-6",
+      cwd: "D:\\android\\Documents\\Doc",
+      space_name: "~",
+      lineage: { kind: "fork", parent: "a1c" },
+      live: true,
+      trashed_at: Date.now() - 120_000,
+    },
+    {
+      address: "wsl/a9",
+      acp: true,
+      custom_name: "claude",
+      name: "claude",
+      title: "修复鉴权超时",
+      program: claude,
+      agent: "claude",
+      cwd: "/home/dev/api",
+      space_name: "api",
+      live: false,
+      trashed_at: Date.now() - 600_000,
+    },
+  ];
+  const h = harness([], {
+    agents: () => [],
+    terminals: () => [],
+    panes: () => [],
+    focused: () => null,
+    spaces: () => [],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: (k: string) => (k === "agents.trash" ? trash : "grouped"),
+    props: () => ({ overlay: "ov-trash", trashMenu: true }),
+    theme: () => ({ dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", popover: "#111", border: "#444", done: "#22c55e", accent: "#3b82f6" }),
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  const tree = h.agents.render({}).node;
+  const row1 = findById(tree, "trash-row-a1h");
+  expect(row1).toBeTruthy();
+  const row1Text = textOf(row1);
+  expect(row1Text).toContain("生成单日工作总结");
+  expect(row1Text).toContain("a1h");
+  expect(row1Text).toContain("分叉 ← a1c");
+  expect(row1Text).toContain("ACP");
+  expect(row1Text).toContain("Claude Code");
+  expect(row1Text).toContain("已生成 2026-11-30 单日总结");
+  expect(findById(tree, "trash-id-a1h")).toBeTruthy();
+  expect(row1.tooltip).toContain("a1h");
+  expect(row1.tooltip).toContain("claude-opus-4-6");
+  expect(row1.tooltip).toContain("D:\\android\\Documents\\Doc");
+
+  const row2 = findById(tree, "trash-row-wsl/a9");
+  expect(row2).toBeTruthy();
+  const row2Text = textOf(row2);
+  // Stale auto custom_name ("claude") must not mask the meaningful title.
+  expect(row2Text).toContain("修复鉴权超时");
+  expect(row2Text).toContain("a9");
+  expect(findById(tree, "trash-id-wsl/a9")).toBeTruthy();
+  expect(row2.tooltip).toContain("wsl/a9");
 });

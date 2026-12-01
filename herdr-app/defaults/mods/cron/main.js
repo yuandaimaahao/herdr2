@@ -1,24 +1,33 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, v_resizable, resizable_panel, InputState, Input, TextareaState, Textarea, Scrollbar } from "gpui-base";
-import { spaces, focused, theme, settings, h2, checking, run, notify } from "herdr";
+import { spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared } from "herdr";
+import {
+  AGENT_CATALOG_KEY,
+  CRON_AGENT_PRESETS,
+  SCHEDULE_PRESETS,
+  effortLabels,
+  normalizeAgentCatalog,
+  catalogForPreset,
+  previewScheduleInput,
+  buildCronPromptContext,
+} from "./model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const SCHEDULE_PRESETS = [
-  { label: "5m", value: "every 5m" },
-  { label: "1h", value: "every 1h" },
-  { label: "09:00", value: "0 9 * * *" },
-  { label: "Workdays 9am", zh: "工作日 9点", value: "weekdays at 9am" },
-  { label: "In 10m", zh: "10分钟后", value: "in 10m" },
-];
-
-const AGENT_PRESETS = ["claude", "codex", "agy", "zcode", "hermes", "opencode", "cursor", "kimi"];
 const POLL_INTERVAL_MS = 5000;
 const MAX_OUTPUT_CHARS = 24000;
 const MIN_TOP_HEIGHT = 110;
 const MAX_TOP_HEIGHT = 680;
 const DEFAULT_TOP_HEIGHT = 260;
+const PURPLE = "#a855f7";
+
+function withAlpha(hex, alphaHex) {
+  if (typeof hex !== "string") return null;
+  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
+  if (/^#[0-9a-fA-F]{8}$/.test(hex)) return `${hex.slice(0, 7)}${alphaHex}`;
+  return null;
+}
 
 function activeSpaceContext() {
   const sList = typeof spaces === "function" ? spaces() : [];
@@ -95,6 +104,34 @@ function badgeLabel(status) {
   }
 }
 
+function aiFallbackMessage(reason, summary = null) {
+  switch (String(reason || "")) {
+    case "ai_not_configured":
+      return tr(
+        "Core AI is not configured. Enable it in Settings → AI Assistant to use AI optimization.",
+        "Core AI 尚未配置，请先在「设置 → AI 助手」中启用后再使用 AI 优化。",
+      );
+    case "ai_circuit_open":
+      return tr(
+        "Core AI is temporarily cooling down after recent failures. Please retry shortly.",
+        "Core AI 因连续失败暂时熔断冷却中，请稍后重试。",
+      );
+    case "ai_unparseable_schedule":
+      return summary
+        ? tr(`Could not interpret schedule: ${summary}`, `无法解析该调度描述：${summary}`)
+        : tr(
+            "Could not interpret this schedule description. Try specifying a clearer time or cadence.",
+            "无法解析该调度计划描述，请补充更明确的时间或周期（如「每天早上9点」「每30分钟」）。",
+          );
+    case "ai_timeout":
+      return tr("AI optimization timed out. Please retry.", "AI 优化请求超时，请稍后重试。");
+    case "ai_rate_limited":
+      return tr("Core AI rate limit reached. Please retry shortly.", "Core AI 触发限流，请稍后重试。");
+    default:
+      return tr("AI optimization did not return a valid result. Please retry.", "AI 优化暂未返回有效结果，请稍后重试。");
+  }
+}
+
 function toastInfo(title, body = "") {
   if (typeof notify === "function") {
     try {
@@ -127,41 +164,146 @@ export default class CronPanel extends View {
     this.editingJobId = null;
     this.formKind = "acp";
     this.formAgent = "claude";
+    this.formModel = "";
+    this.formEffort = "";
+    this.modelPickerOpen = false;
     this.formSessionMode = "ephemeral"; // "ephemeral" | "keep" | "reuse"
     this.formContinuity = false;
+    this.agentCatalog = (typeof shared === "function" ? shared(AGENT_CATALOG_KEY) : null) ?? {};
+
+    // AI optimization states for schedule description and task prompt.
+    this.optimizingSchedule = false;
+    this.scheduleUndoText = null;
+    this.scheduleAiResult = null;
+    this.optimizingPrompt = false;
+    this.promptUndoText = null;
+    this.promptOptimizeSummary = null;
+    this._applyingScheduleAi = false;
+    this._applyingPromptAi = false;
 
     this.nameInput = InputState.new({ placeholder: tr("Job name (optional)", "任务名称（可选）") });
     this.scheduleInput = InputState.new({
-      placeholder: tr("e.g. every 30m, 0 9 * * *, weekdays 9am, in 10m", "如 every 30m、0 9 * * *、weekdays 9am、in 10m"),
+      placeholder: tr(
+        "Natural language or cron, e.g. weekdays at 9am, every 30m, tomorrow 10am, 0 9 * * *",
+        "支持自然语言或 Cron，如 每天早上9点、工作日 9:30、每30分钟、明天10点、0 9 * * *",
+      ),
     });
     this.agentInput = InputState.new({
       placeholder: tr("Preset or command (claude, codex, agy...)", "预设或命令（claude、codex、agy...）"),
     });
+    this.customModelInput = InputState.new({
+      placeholder: tr("Custom model ID…", "自定义模型 ID…"),
+    });
     this.cwdInput = InputState.new({ placeholder: tr("Working directory", "工作目录") });
-    this.modelInput = InputState.new({ placeholder: tr("Model override (optional)", "模型覆盖（可选）") });
     this.promptInput = TextareaState.new({
       placeholder: tr("Task prompt sent to the scheduled agent...", "定时发送给 Agent 的任务指令..."),
     });
     this.promptInput.set_auto_grow?.(2, 5);
 
-    for (const inp of [this.nameInput, this.scheduleInput, this.agentInput, this.cwdInput, this.modelInput, this.promptInput]) {
-      inp.on?.("change", (_e, c) => c?.notify?.());
-    }
+    this.nameInput.on?.("change", (_e, c) => c?.notify?.());
+    this.cwdInput.on?.("change", (_e, c) => c?.notify?.());
+    this.customModelInput.on?.("change", (_e, c) => c?.notify?.());
+    this.customModelInput.on?.("submit", (_e, c) => {
+      const val = String(this.customModelInput?.value?.() ?? "").trim();
+      if (val) {
+        this.selectModel(val);
+        this.modelPickerOpen = false;
+        c?.notify?.();
+      }
+    });
+    this.agentInput.on?.("change", (_e, c) => {
+      const nextAgent = String(this.agentInput?.value?.() ?? "").trim();
+      this.formAgent = nextAgent;
+      const cat = this.currentCatalog();
+      if (this.formEffort && !cat.efforts.includes(this.formEffort)) {
+        this.formEffort = "";
+      }
+      c?.notify?.();
+    });
+    this.scheduleInput.on?.("change", (_e, c) => {
+      if (!this._applyingScheduleAi) {
+        const cur = String(this.scheduleInput?.value?.() ?? "").trim();
+        if (this.scheduleAiResult && cur !== this.scheduleAiResult.appliedText) {
+          this.scheduleAiResult = null;
+        }
+      }
+      c?.notify?.();
+    });
+    this.promptInput.on?.("change", (_e, c) => {
+      if (!this._applyingPromptAi) {
+        this.promptOptimizeSummary = null;
+      }
+      c?.notify?.();
+    });
 
     if (typeof checking !== "function" || !checking()) {
       this.refresh(cx, false);
+      this.loadAgentCatalog(cx);
       cx?.timer?.every?.(POLL_INTERVAL_MS, (c) => {
         if (!this.formOpen) this.refresh(c, true);
       });
     }
   }
 
-  async runCron(args) {
+  currentAgentKey() {
+    return String(this.agentInput?.value?.() ?? this.formAgent ?? "").trim();
+  }
+
+  currentCatalog() {
+    return catalogForPreset(this.agentCatalog, this.currentAgentKey(), this.formModel);
+  }
+
+  selectAgentPreset(preset) {
+    const prev = this.currentAgentKey();
+    this.formAgent = preset;
+    this.agentInput.set_value(preset);
+    if (prev !== preset) {
+      this.formModel = "";
+      this.formEffort = "";
+      this.modelPickerOpen = false;
+      this.customModelInput?.set_value?.("");
+    }
+  }
+
+  selectModel(nextModel) {
+    this.formModel = String(nextModel ?? "").trim();
+    const cat = this.currentCatalog();
+    if (this.formEffort && !cat.efforts.includes(this.formEffort)) {
+      this.formEffort = "";
+    }
+  }
+
+  loadAgentCatalog(cx) {
+    if (typeof checking === "function" && checking()) return;
+    const work = async (acx) => {
+      try {
+        const { machine } = activeSpaceContext();
+        const args = ["drove", "settings", "--json", ...(machine ? ["--on", machine] : [])];
+        const res = await h2(args, { timeout: 5000 });
+        if (res?.code === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          const catalog = normalizeAgentCatalog(parsed?.agents?.agents);
+          if (Object.keys(catalog).length > 0) {
+            this.agentCatalog = catalog;
+            if (typeof setShared === "function") setShared(AGENT_CATALOG_KEY, catalog);
+            acx?.notify?.();
+          }
+        }
+      } catch {}
+    };
+    if (typeof cx?.spawn === "function") cx.spawn(work);
+    else work(cx);
+  }
+
+  async runCron(args, timeout = 30000) {
     const { machine } = activeSpaceContext();
-    const full = ["cron", ...args];
+    const sep = args.indexOf("--");
+    const head = sep >= 0 ? args.slice(0, sep) : args;
+    const tail = sep >= 0 ? args.slice(sep) : [];
+    const full = ["cron", ...head];
     if (machine) full.push("--on", machine);
-    full.push("--json");
-    const res = await h2(full, { timeout: 30000 });
+    full.push("--json", ...tail);
+    const res = await h2(full, { timeout });
     return parseJsonResult(res);
   }
 
@@ -265,21 +407,35 @@ export default class CronPanel extends View {
     else work(cx);
   }
 
+  resetFormAiState() {
+    this.optimizingSchedule = false;
+    this.scheduleUndoText = null;
+    this.scheduleAiResult = null;
+    this.optimizingPrompt = false;
+    this.promptUndoText = null;
+    this.promptOptimizeSummary = null;
+  }
+
   openCreateForm(cx) {
     const { folder } = activeSpaceContext();
     this.formOpen = true;
     this.editingJobId = null;
     this.formKind = "acp";
     this.formAgent = "claude";
+    this.formModel = "";
+    this.formEffort = "";
+    this.modelPickerOpen = false;
     this.formSessionMode = "ephemeral";
     this.formContinuity = false;
+    this.resetFormAiState();
     this.nameInput.set_value("");
-    this.scheduleInput.set_value("every 1h");
+    this.scheduleInput.set_value(isZh() ? "每小时" : "every 1h");
     this.agentInput.set_value("claude");
+    this.customModelInput.set_value("");
     this.cwdInput.set_value(folder || "");
     this.promptInput.set_value("");
-    this.modelInput.set_value("");
     this.error = null;
+    this.loadAgentCatalog(cx);
     cx?.notify?.();
   }
 
@@ -288,25 +444,177 @@ export default class CronPanel extends View {
     this.editingJobId = job.id;
     this.formKind = job.kind || "acp";
     this.formAgent = job.agent || "";
+    this.formModel = job.model || "";
+    this.formEffort = String(job.effort || "").trim().toLowerCase();
+    this.modelPickerOpen = false;
     this.formSessionMode = job.reuse_session ? "reuse" : job.keep_session ? "keep" : "ephemeral";
     this.formContinuity = Boolean(job.continuity);
+    this.resetFormAiState();
     this.nameInput.set_value(job.name || "");
-    this.scheduleInput.set_value(job.schedule?.expr || job.schedule?.display || "");
+    const schedValue = job.schedule?.kind === "once"
+      ? (job.schedule?.run_at || job.schedule?.display || "")
+      : (job.schedule?.display || job.schedule?.expr || "");
+    this.scheduleInput.set_value(schedValue);
     this.agentInput.set_value(job.agent || (Array.isArray(job.argv) ? job.argv.join(" ") : ""));
+    this.customModelInput.set_value("");
     this.cwdInput.set_value(job.cwd || "");
     this.promptInput.set_value(job.prompt || "");
-    this.modelInput.set_value(job.model || "");
+    this.error = null;
+    this.loadAgentCatalog(cx);
+    cx?.notify?.();
+  }
+
+  applyScheduleText(nextText) {
+    this._applyingScheduleAi = true;
+    try {
+      this.scheduleInput.set_value(nextText);
+    } finally {
+      this._applyingScheduleAi = false;
+    }
+  }
+
+  applyPromptText(nextText) {
+    this._applyingPromptAi = true;
+    try {
+      this.promptInput.set_value(nextText);
+    } finally {
+      this._applyingPromptAi = false;
+    }
+  }
+
+  revertOptimizedSchedule(cx) {
+    if (this.scheduleUndoText == null) return;
+    const orig = this.scheduleUndoText;
+    this.scheduleUndoText = null;
+    this.scheduleAiResult = null;
+    this.applyScheduleText(orig);
+    cx?.notify?.();
+  }
+
+  revertOptimizedPrompt(cx) {
+    if (this.promptUndoText == null) return;
+    const orig = this.promptUndoText;
+    this.promptUndoText = null;
+    this.promptOptimizeSummary = null;
+    this.applyPromptText(orig);
+    cx?.notify?.();
+  }
+
+  startOptimizeSchedule(cx) {
+    if (this.optimizingSchedule || this.busyAction) return;
+    const work = async (acx) => {
+      await this.optimizeSchedule(acx);
+    };
+    if (typeof cx?.spawn === "function") return cx.spawn(work);
+    return work(cx);
+  }
+
+  async optimizeSchedule(cx) {
+    const raw = String(this.scheduleInput.value?.() ?? "").trim();
+    if (!raw || this.optimizingSchedule || this.busyAction) return;
+    this.optimizingSchedule = true;
     this.error = null;
     cx?.notify?.();
+    try {
+      const parsed = await this.runCron(
+        ["optimize-schedule", "--lang", isZh() ? "zh-CN" : "en", "--", raw],
+        24000,
+      );
+      const optDesc = String(parsed?.optimizedDescription ?? "").trim();
+      const canonical = String(parsed?.schedule ?? "").trim();
+      if (parsed?.usedAi && (optDesc || canonical)) {
+        const appliedText = optDesc || canonical;
+        this.scheduleUndoText = raw;
+        this.scheduleAiResult = {
+          schedule: canonical || appliedText,
+          description: optDesc || appliedText,
+          nextRunAt: parsed?.nextRunAt ? String(parsed.nextRunAt) : null,
+          summary: parsed?.summary ? String(parsed.summary).trim() : null,
+          appliedText,
+        };
+        this.applyScheduleText(appliedText);
+      } else {
+        this.error = aiFallbackMessage(parsed?.fallbackReason, parsed?.summary);
+      }
+    } catch (err) {
+      this.error = tr(
+        `AI schedule optimization failed: ${err?.message ?? err}`,
+        `AI 调度计划优化失败：${err?.message ?? err}`,
+      );
+    } finally {
+      this.optimizingSchedule = false;
+      cx?.notify?.();
+    }
+  }
+
+  startOptimizePrompt(cx) {
+    if (this.optimizingPrompt || this.busyAction) return;
+    const work = async (acx) => {
+      await this.optimizePrompt(acx);
+    };
+    if (typeof cx?.spawn === "function") return cx.spawn(work);
+    return work(cx);
+  }
+
+  async optimizePrompt(cx) {
+    const raw = String(this.promptInput.value?.() ?? "").trim();
+    if (!raw || this.optimizingPrompt || this.busyAction) return;
+    this.optimizingPrompt = true;
+    this.error = null;
+    cx?.notify?.();
+    try {
+      const { machine } = activeSpaceContext();
+      const ctx = buildCronPromptContext({
+        kind: this.formKind,
+        agent: this.currentAgentKey(),
+        model: this.formModel,
+        effort: this.formEffort,
+        schedule: String(this.scheduleInput.value?.() ?? "").trim(),
+        cwd: String(this.cwdInput.value?.() ?? "").trim(),
+        name: String(this.nameInput.value?.() ?? "").trim(),
+      });
+      const args = [
+        "ai",
+        "polish-prompt",
+        "--json",
+        "--kind",
+        this.formKind,
+        "--lang",
+        isZh() ? "zh-CN" : "en",
+        "--context",
+        ctx,
+      ];
+      if (machine) args.push("--on", machine);
+      args.push("--", raw);
+      const res = await h2(args, { timeout: 24000 });
+      const parsed = parseJsonResult(res);
+      const polished = String(parsed?.polished ?? "").trim();
+      if (parsed?.usedAi && polished) {
+        this.promptUndoText = raw;
+        this.promptOptimizeSummary = parsed?.summary ? String(parsed.summary).trim() : null;
+        this.applyPromptText(polished);
+      } else {
+        this.error = aiFallbackMessage(parsed?.fallbackReason);
+      }
+    } catch (err) {
+      this.error = tr(
+        `AI prompt optimization failed: ${err?.message ?? err}`,
+        `AI 任务描述优化失败：${err?.message ?? err}`,
+      );
+    } finally {
+      this.optimizingPrompt = false;
+      cx?.notify?.();
+    }
   }
 
   async performSubmit() {
     const schedule = String(this.scheduleInput.value?.() ?? "").trim();
     const prompt = String(this.promptInput.value?.() ?? "").trim();
     const name = String(this.nameInput.value?.() ?? "").trim();
-    const agent = String(this.agentInput.value?.() ?? this.formAgent ?? "").trim();
+    const agent = this.currentAgentKey();
     const cwd = String(this.cwdInput.value?.() ?? "").trim();
-    const model = String(this.modelInput.value?.() ?? "").trim();
+    const model = String(this.formModel ?? "").trim();
+    const effort = String(this.formEffort ?? "").trim();
     if (!schedule) {
       this.error = tr("Schedule is required", "请填写调度计划");
       return false;
@@ -326,13 +634,14 @@ export default class CronPanel extends View {
           "--prompt", prompt,
           "--kind", this.formKind,
           "--agent", agent,
+          "--model", model,
+          "--effort", effort,
           "--keep-session", String(this.formSessionMode === "keep"),
           "--reuse-session", String(this.formSessionMode === "reuse"),
           "--continuity", String(this.formContinuity),
         ];
         if (name) args.push("--name", name);
         if (cwd) args.push("--cwd", cwd);
-        if (model) args.push("--model", model);
         await this.runCron(args);
         toastInfo(tr("Scheduled job updated", "定时任务已更新"), name || this.editingJobId);
       } else {
@@ -342,6 +651,7 @@ export default class CronPanel extends View {
         if (name) args.push("--name", name);
         if (cwd) args.push("--cwd", cwd);
         if (model) args.push("--model", model);
+        if (effort) args.push("--effort", effort);
         if (this.formSessionMode === "keep") args.push("--keep-session");
         if (this.formSessionMode === "reuse") args.push("--reuse-session");
         if (this.formContinuity) args.push("--continuity");
@@ -351,6 +661,8 @@ export default class CronPanel extends View {
       }
       this.formOpen = false;
       this.editingJobId = null;
+      this.modelPickerOpen = false;
+      this.resetFormAiState();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -410,8 +722,37 @@ export default class CronPanel extends View {
     else work(cx);
   }
 
+  renderAiOptimizeButton(id, busy, enabled, tooltip, onClick, t) {
+    const active = enabled || busy;
+    return h_flex()
+      .id(id)
+      .h(22)
+      .px(7)
+      .gap(4)
+      .flex_none()
+      .items_center()
+      .rounded(5)
+      .border_1()
+      .border_color(active ? (withAlpha(PURPLE, "66") ?? PURPLE) : t.border)
+      .bg(active ? (withAlpha(PURPLE, "18") ?? t.background) : t.background)
+      .text_size(10.5)
+      .font_medium()
+      .text_color(active ? PURPLE : (t.dim ?? t.muted))
+      .when(enabled, (b) => b.cursor_pointer().hover((s) => s.bg(withAlpha(PURPLE, "2c") ?? t.hover)))
+      .tooltip(tooltip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .when(enabled, (b) => b.on_click(onClick))
+      .child(
+        busy
+          ? svg("mods/workspace-chrome/spinner.svg").size(11).spin(900).text_color(PURPLE)
+          : svg("mods/peek/sparkles.svg").size(11).text_color(enabled ? PURPLE : (t.dim ?? t.muted)),
+      )
+      .child(busy ? tr("Optimizing…", "优化中…") : tr("AI Optimize", "AI 优化"));
+  }
+
   renderForm(t) {
     const accent = t.accent ?? "#5b8def";
+    const zh = isZh();
     const chip = (id, label, active, onClick) =>
       div()
         .id(id)
@@ -422,7 +763,7 @@ export default class CronPanel extends View {
         .cursor_pointer()
         .border_1()
         .border_color(active ? accent : t.border)
-        .bg(active ? (t.selection ?? t.hover) : t.background)
+        .bg(active ? (withAlpha(accent, "1c") ?? t.selection ?? t.hover) : t.background)
         .text_color(active ? t.foreground : t.muted)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(onClick)
@@ -443,18 +784,24 @@ export default class CronPanel extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(Input.new(state).size_full().text_size(12).text_color(t.foreground));
 
-    const curAgent = String(this.agentInput.value?.() ?? "").trim();
+    const curAgent = this.currentAgentKey();
     const curSchedule = String(this.scheduleInput.value?.() ?? "").trim();
+    const curPrompt = String(this.promptInput.value?.() ?? "").trim();
+    const cat = this.currentCatalog();
+    const effLabels = effortLabels(zh);
+    const modelDisplay = this.formModel
+      ? this.formModel
+      : cat.defaultModel
+        ? `${tr("Default", "默认")} (${cat.defaultModel})`
+        : tr("Default", "默认");
+    const schedPreview = previewScheduleInput(curSchedule, zh);
+    const canOptimizeSchedule = Boolean(curSchedule) && !this.optimizingSchedule && !this.busyAction;
+    const canOptimizePrompt = Boolean(curPrompt) && !this.optimizingPrompt && !this.busyAction;
 
-    return v_flex()
-      .id("cron-form")
-      .flex_none()
+    const formContent = v_flex()
       .w_full()
       .p(10)
       .gap(8)
-      .bg(t.raised)
-      .border_b(1)
-      .border_color(t.border)
       .child(
         h_flex()
           .items_center()
@@ -479,6 +826,7 @@ export default class CronPanel extends View {
               .on_click((_e, cx) => {
                 this.formOpen = false;
                 this.editingJobId = null;
+                this.modelPickerOpen = false;
                 cx.notify();
               })
               .child(tr("Close", "关闭")),
@@ -507,10 +855,9 @@ export default class CronPanel extends View {
               .gap(4)
               .flex_wrap()
               .children(
-                AGENT_PRESETS.map((preset) =>
+                CRON_AGENT_PRESETS.map((preset) =>
                   chip(`cron-agent-${preset}`, preset, curAgent === preset, (_e, cx) => {
-                    this.formAgent = preset;
-                    this.agentInput.set_value(preset);
+                    this.selectAgentPreset(preset);
                     cx.notify();
                   }),
                 ),
@@ -518,46 +865,465 @@ export default class CronPanel extends View {
           )
           .child(inputBox("cron-input-agent", this.agentInput)),
       )
+      // Model & Reasoning Effort configuration
+      .child(
+        v_flex()
+          .gap(5)
+          .child(
+            h_flex()
+              .gap(8)
+              .items_start()
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(3)
+                  .child(fieldLabel(tr("Model", "模型")))
+                  .child(
+                    h_flex()
+                      .id("cron-model-toggle")
+                      .w_full()
+                      .min_w(0)
+                      .h(28)
+                      .px(8)
+                      .gap(6)
+                      .items_center()
+                      .justify_between()
+                      .rounded(6)
+                      .border_1()
+                      .border_color(this.modelPickerOpen || this.formModel ? accent : t.border)
+                      .bg(this.formModel ? (withAlpha(accent, "18") ?? t.background) : t.background)
+                      .text_size(11.5)
+                      .text_color(this.formModel ? t.foreground : t.muted)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click((_e, cx) => {
+                        cx.stop_propagation();
+                        this.modelPickerOpen = !this.modelPickerOpen;
+                        cx.notify();
+                      })
+                      .child(div().flex_1().min_w(0).truncate().child(modelDisplay))
+                      .child(
+                        svg(
+                          this.modelPickerOpen
+                            ? "mods/workspace-chrome/chevron-down.svg"
+                            : "mods/workspace-chrome/chevron-right.svg",
+                        )
+                          .size(11)
+                          .flex_none()
+                          .text_color(t.dim ?? t.muted),
+                      ),
+                  ),
+              )
+              .child(
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(3)
+                  .child(fieldLabel(tr("Reasoning Effort", "思考强度")))
+                  .child(
+                    h_flex()
+                      .id("cron-effort-row")
+                      .w_full()
+                      .min_w(0)
+                      .gap(4)
+                      .flex_wrap()
+                      .child(
+                        chip("cron-eff-default", effLabels[""], !this.formEffort, (_e, cx) => {
+                          this.formEffort = "";
+                          cx.notify();
+                        }),
+                      )
+                      .children(
+                        cat.efforts.map((eff) =>
+                          chip(
+                            `cron-eff-${eff}`,
+                            effLabels[eff] ?? eff,
+                            this.formEffort === eff,
+                            (_e, cx) => {
+                              this.formEffort = eff;
+                              cx.notify();
+                            },
+                          ),
+                        ),
+                      ),
+                  ),
+              ),
+          )
+          .when(this.modelPickerOpen, (dropEl) => {
+            const rowCount = 1 + cat.models.length;
+            const listH = Math.min(Math.max(rowCount * 26 + 4, 30), 156);
+            return dropEl.child(
+              v_flex()
+                .id("cron-model-dropdown")
+                .w_full()
+                .min_w(0)
+                .p(6)
+                .gap(4)
+                .rounded(7)
+                .bg(t.background)
+                .border_1()
+                .border_color(t.border)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+                .child(
+                  div()
+                    .id("cron-model-list")
+                    .w_full()
+                    .h(listH)
+                    .overflow_y_scrollbar()
+                    .child(
+                      v_flex()
+                        .w_full()
+                        .min_w(0)
+                        .gap(2)
+                        .child(
+                          h_flex()
+                            .id("cron-model-opt-default")
+                            .h(24)
+                            .px(7)
+                            .gap(6)
+                            .items_center()
+                            .rounded(5)
+                            .cursor_pointer()
+                            .when(!this.formModel, (x) => x.bg(t.selection ?? t.hover))
+                            .hover((s) => s.bg(t.hover))
+                            .on_click((_e, cx) => {
+                              this.selectModel("");
+                              this.modelPickerOpen = false;
+                              cx.notify();
+                            })
+                            .child(
+                              div()
+                                .flex_1()
+                                .min_w(0)
+                                .truncate()
+                                .text_size(11.5)
+                                .text_color(!this.formModel ? t.foreground : t.muted)
+                                .child(
+                                  cat.defaultModel
+                                    ? `${tr("Default", "默认")} (${cat.defaultModel})`
+                                    : tr("Default (agent config)", "默认（沿用 Agent 配置）"),
+                                ),
+                            )
+                            .when(!this.formModel, (ck) =>
+                              ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)),
+                            ),
+                        )
+                        .children(
+                          cat.models.map((m, idx) => {
+                            const picked = this.formModel === m;
+                            return h_flex()
+                              .id(`cron-model-opt-${idx}`)
+                              .h(24)
+                              .px(7)
+                              .gap(6)
+                              .items_center()
+                              .rounded(5)
+                              .cursor_pointer()
+                              .when(picked, (x) => x.bg(t.selection ?? t.hover))
+                              .hover((s) => s.bg(t.hover))
+                              .on_click((_e, cx) => {
+                                this.selectModel(m);
+                                this.modelPickerOpen = false;
+                                cx.notify();
+                              })
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .truncate()
+                                  .text_size(11.5)
+                                  .text_color(picked ? t.foreground : t.muted)
+                                  .child(m),
+                              )
+                              .when(picked, (ck) =>
+                                ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)),
+                              );
+                          }),
+                        ),
+                    ),
+                )
+                .child(
+                  h_flex()
+                    .w_full()
+                    .pt(4)
+                    .gap(5)
+                    .items_center()
+                    .border_t(1)
+                    .border_color(t.border)
+                    .child(
+                      div()
+                        .id("cron-model-custom-input")
+                        .flex_1()
+                        .min_w(0)
+                        .h(24)
+                        .px(7)
+                        .py(3)
+                        .rounded(5)
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.raised)
+                        .child(Input.new(this.customModelInput).size_full().text_size(11).text_color(t.foreground)),
+                    )
+                    .child(
+                      div()
+                        .id("cron-model-custom-ok")
+                        .h(24)
+                        .px(8)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded(5)
+                        .bg(t.raised)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(10.5)
+                        .text_color(t.foreground)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(t.hover))
+                        .on_click((_e, cx) => {
+                          const val = String(this.customModelInput?.value?.() ?? "").trim();
+                          if (val) {
+                            this.selectModel(val);
+                            this.modelPickerOpen = false;
+                            cx.notify();
+                          }
+                        })
+                        .child(tr("Use", "使用")),
+                    ),
+                ),
+            );
+          }),
+      )
+      // Schedule plan (natural language + cron + guidance + AI optimize)
       .child(
         v_flex()
           .gap(4)
-          .child(fieldLabel(tr("Schedule", "调度计划")))
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .gap(6)
+              .child(fieldLabel(tr("Schedule (Natural Language or Cron)", "调度计划（支持自然语言或 Cron）")))
+              .child(
+                this.renderAiOptimizeButton(
+                  "cron-schedule-optimize",
+                  this.optimizingSchedule,
+                  canOptimizeSchedule,
+                  tr(
+                    "Optimize & parse natural-language schedule with Core AI (one-click undo)",
+                    "使用 Core AI 优化并解析自然语言调度计划（支持一键撤销）",
+                  ),
+                  (_e, cx) => this.startOptimizeSchedule(cx),
+                  t,
+                ),
+              ),
+          )
           .child(
             h_flex()
               .gap(4)
               .flex_wrap()
               .children(
-                SCHEDULE_PRESETS.map((p, idx) =>
-                  chip(
+                SCHEDULE_PRESETS.map((p, idx) => {
+                  const presetVal = zh ? p.valueZh : p.valueEn;
+                  return chip(
                     `cron-sched-${idx}`,
-                    isZh() && p.zh ? p.zh : p.label,
-                    curSchedule === p.value,
+                    zh ? p.zh : p.label,
+                    curSchedule === presetVal,
                     (_e, cx) => {
-                      this.scheduleInput.set_value(p.value);
+                      this.scheduleUndoText = null;
+                      this.scheduleAiResult = null;
+                      this.applyScheduleText(presetVal);
                       cx.notify();
                     },
-                  ),
-                ),
+                  );
+                }),
               ),
           )
-          .child(inputBox("cron-input-schedule", this.scheduleInput)),
+          .child(inputBox("cron-input-schedule", this.scheduleInput))
+          .when(Boolean(this.scheduleAiResult), (el) => {
+            const aiRes = this.scheduleAiResult;
+            return el.child(
+              h_flex()
+                .id("cron-schedule-ai-bar")
+                .w_full()
+                .px(8)
+                .py(5)
+                .gap(6)
+                .items_center()
+                .rounded(6)
+                .bg(withAlpha(PURPLE, "14") ?? t.background)
+                .border_1()
+                .border_color(withAlpha(PURPLE, "44") ?? t.border)
+                .child(svg("mods/peek/sparkles.svg").size(11).flex_none().text_color(PURPLE))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_size(10.5)
+                    .text_color(t.foreground)
+                    .whitespace_normal()
+                    .child(
+                      [
+                        aiRes.summary || tr("Schedule optimized", "调度计划已优化"),
+                        `${tr("Expr", "表达式")}: ${aiRes.schedule}`,
+                        aiRes.nextRunAt ? `${tr("Next", "下次")}: ${formatShortTime(aiRes.nextRunAt)}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · "),
+                    ),
+                )
+                .when(Boolean(aiRes.schedule && curSchedule !== aiRes.schedule), (btnEl) =>
+                  btnEl.child(
+                    div()
+                      .id("cron-schedule-use-expr")
+                      .flex_none()
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .bg(t.background)
+                      .border_1()
+                      .border_color(t.border)
+                      .text_size(10)
+                      .text_color(t.muted)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_click((_e, cx) => {
+                        this.applyScheduleText(aiRes.schedule);
+                        if (this.scheduleAiResult) {
+                          this.scheduleAiResult = { ...this.scheduleAiResult, appliedText: aiRes.schedule };
+                        }
+                        cx.notify();
+                      })
+                      .child(tr("Use Expr", "用表达式")),
+                  ),
+                )
+                .when(this.scheduleUndoText != null, (undoEl) =>
+                  undoEl.child(
+                    div()
+                      .id("cron-schedule-undo")
+                      .flex_none()
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .bg(t.background)
+                      .border_1()
+                      .border_color(t.border)
+                      .text_size(10)
+                      .text_color(t.foreground)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, cx) => this.revertOptimizedSchedule(cx))
+                      .child(tr("Undo", "撤销")),
+                  ),
+                )
+                .child(
+                  div()
+                    .id("cron-schedule-ai-dismiss")
+                    .flex_none()
+                    .px(4)
+                    .text_size(11)
+                    .text_color(t.dim ?? t.muted)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_click((_e, cx) => {
+                      this.scheduleUndoText = null;
+                      this.scheduleAiResult = null;
+                      cx.notify();
+                    })
+                    .child("×"),
+                ),
+            );
+          })
+          .child(
+            v_flex()
+              .id("cron-schedule-guide")
+              .w_full()
+              .px(8)
+              .py(5)
+              .gap(2)
+              .rounded(6)
+              .bg(t.background)
+              .border_1()
+              .border_color(t.border)
+              .child(
+                div()
+                  .text_size(10.5)
+                  .text_color(t.muted)
+                  .whitespace_normal()
+                  .child(
+                    tr(
+                      "Tip: Describe schedules in natural language (e.g. \"every day at 9am\", \"weekdays 9am-6pm every 2h\", \"mon, wed, fri 14:30\", \"tomorrow at 10am\", \"in 30m\") or 5-field cron (\"0 9 * * 1-5\").",
+                      "提示：可直接用自然语言描述调度计划（如「每天早上9点」「工作日 9:00-18:00 每2小时」「每周一、三、五 14:30」「每月1号9点」「10分钟后」「明天上午10点」）或标准 Cron（0 9 * * 1-5）。",
+                    ),
+                  ),
+              )
+              .when(schedPreview.status !== "empty" && !this.scheduleAiResult, (pvEl) =>
+                pvEl.child(
+                  div()
+                    .id("cron-schedule-preview")
+                    .text_size(10.5)
+                    .text_color(
+                      schedPreview.status === "recognized"
+                        ? (t.success ?? "#4ec95f")
+                        : PURPLE,
+                    )
+                    .whitespace_normal()
+                    .child(
+                      schedPreview.status === "recognized"
+                        ? `✓ ${schedPreview.label}`
+                        : `✨ ${schedPreview.label}`,
+                    ),
+                ),
+              ),
+          ),
       )
       .child(
         h_flex()
           .gap(6)
-          .child(v_flex().flex_1().min_w(0).gap(3).child(fieldLabel(tr("Name", "名称"))).child(inputBox("cron-input-name", this.nameInput)))
-          .child(v_flex().flex_1().min_w(0).gap(3).child(fieldLabel(tr("Model", "模型"))).child(inputBox("cron-input-model", this.modelInput))),
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(3)
+              .child(fieldLabel(tr("Name", "名称")))
+              .child(inputBox("cron-input-name", this.nameInput)),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .gap(3)
+              .child(fieldLabel(tr("Working Directory", "工作目录")))
+              .child(inputBox("cron-input-cwd", this.cwdInput)),
+          ),
       )
+      // Task description / prompt with AI optimize
       .child(
         v_flex()
-          .gap(3)
-          .child(fieldLabel(tr("Working Directory", "工作目录")))
-          .child(inputBox("cron-input-cwd", this.cwdInput)),
-      )
-      .child(
-        v_flex()
-          .gap(3)
-          .child(fieldLabel(tr("Prompt", "任务指令")))
+          .gap(4)
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .gap(6)
+              .child(fieldLabel(tr("Task Prompt", "任务描述 / 指令")))
+              .child(
+                this.renderAiOptimizeButton(
+                  "cron-prompt-optimize",
+                  this.optimizingPrompt,
+                  canOptimizePrompt,
+                  tr(
+                    "Optimize task prompt with Core AI for clarity and structure (one-click undo)",
+                    "使用 Core AI 优化任务描述，让执行目标与约束更清晰（支持一键撤销）",
+                  ),
+                  (_e, cx) => this.startOptimizePrompt(cx),
+                  t,
+                ),
+              ),
+          )
           .child(
             div()
               .id("cron-input-prompt")
@@ -571,6 +1337,64 @@ export default class CronPanel extends View {
               .border_color(t.border)
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .child(Textarea.new(this.promptInput).size_full().text_size(12).text_color(t.foreground)),
+          )
+          .when(this.promptUndoText != null, (el) =>
+            el.child(
+              h_flex()
+                .id("cron-prompt-ai-bar")
+                .w_full()
+                .px(8)
+                .py(5)
+                .gap(6)
+                .items_center()
+                .rounded(6)
+                .bg(withAlpha(PURPLE, "14") ?? t.background)
+                .border_1()
+                .border_color(withAlpha(PURPLE, "44") ?? t.border)
+                .child(svg("mods/peek/sparkles.svg").size(11).flex_none().text_color(PURPLE))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(10.5)
+                    .text_color(t.foreground)
+                    .child(this.promptOptimizeSummary || tr("Task prompt optimized by AI", "任务描述已由 AI 优化")),
+                )
+                .child(
+                  div()
+                    .id("cron-prompt-undo")
+                    .flex_none()
+                    .px(6)
+                    .py(2)
+                    .rounded(4)
+                    .bg(t.background)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(10)
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_click((_e, cx) => this.revertOptimizedPrompt(cx))
+                    .child(tr("Undo", "撤销")),
+                )
+                .child(
+                  div()
+                    .id("cron-prompt-ai-dismiss")
+                    .flex_none()
+                    .px(4)
+                    .text_size(11)
+                    .text_color(t.dim ?? t.muted)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .on_click((_e, cx) => {
+                      this.promptUndoText = null;
+                      this.promptOptimizeSummary = null;
+                      cx.notify();
+                    })
+                    .child("×"),
+                ),
+            ),
           ),
       )
       .child(
@@ -621,6 +1445,25 @@ export default class CronPanel extends View {
               ),
           ),
       );
+
+    return div()
+      .id("cron-form")
+      .relative()
+      .flex_none()
+      .w_full()
+      .max_h(480)
+      .bg(t.raised)
+      .border_b(1)
+      .border_color(t.border)
+      .child(
+        div()
+          .id("cron-form-scroll")
+          .w_full()
+          .max_h(480)
+          .overflow_y_scrollbar()
+          .child(formContent),
+      )
+      .child(Scrollbar.vertical("cron-form-scroll").absolute().inset_0());
   }
 
   renderJobRow(job, t) {
@@ -629,6 +1472,15 @@ export default class CronPanel extends View {
     const dotColor = statusColor(effectiveState, t);
     const agentLabel = job.agent || (Array.isArray(job.argv) && job.argv[0]) || job.target || "shell";
     const planeTag = `${String(job.kind || "acp").toUpperCase()}:${agentLabel}`;
+    const effLabels = effortLabels(isZh());
+    const modelTag = job.model || job.effort
+      ? [
+          job.model || null,
+          job.effort ? (effLabels[String(job.effort).toLowerCase()] ?? job.effort) : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
 
     const actionBtn = (id, label, onClick, danger = false) =>
       div()
@@ -688,6 +1540,23 @@ export default class CronPanel extends View {
               .text_color(t.muted)
               .child(planeTag),
           )
+          .when(Boolean(modelTag), (el) =>
+            el.child(
+              div()
+                .flex_none()
+                .max_w(150)
+                .truncate()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.border)
+                .text_size(10)
+                .text_color(t.dim ?? t.muted)
+                .child(modelTag),
+            ),
+          )
           .child(
             div()
               .flex_none()
@@ -703,6 +1572,9 @@ export default class CronPanel extends View {
           .text_size(11)
           .text_color(t.muted)
           .child(div().flex_none().child(job.schedule?.display || "?"))
+          .when(Boolean(job.schedule?.expr && job.schedule?.expr !== job.schedule?.display), (el) =>
+            el.child(div().flex_none().text_size(10).text_color(t.dim ?? t.muted).child(`(${job.schedule.expr})`)),
+          )
           .child(div().flex_1().min_w(0).truncate().child(`${tr("Next", "下次")}: ${formatShortTime(job.next_run_at)}`))
           .when(Boolean(job.last_status), (el) =>
             el.child(div().flex_none().text_color(statusColor(job.last_status, t)).child(`${tr("Last", "上次")}: ${badgeLabel(job.last_status)}`)),
@@ -945,6 +1817,7 @@ export default class CronPanel extends View {
               .on_click((_e, cx) => {
                 if (this.formOpen) {
                   this.formOpen = false;
+                  this.modelPickerOpen = false;
                   cx.notify();
                 } else {
                   this.openCreateForm(cx);

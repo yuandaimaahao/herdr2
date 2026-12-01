@@ -1123,6 +1123,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "cron.output"
             | "cron.status"
             | "cron.tick"
+            | "cron.optimize_schedule"
             | "im.status"
             | "im.account.add"
             | "im.account.update"

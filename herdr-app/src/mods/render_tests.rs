@@ -825,11 +825,21 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                 }
                 "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("cron")) => {
                     let sub = first.as_array().and_then(|arr| arr.get(1)).and_then(Value::as_str).unwrap_or("");
+                    calls.borrow_mut().effects.push((format!("h2.cron.{sub}"), vec![first.clone()]));
                     let payload = match sub {
                         "ls" | "list" => json!({"jobs": [], "running_count": 0, "scheduler_running": true}),
                         "status" => json!({"scheduler_running": true, "total_jobs": 0, "enabled_jobs": 0, "paused_jobs": 0, "running_jobs": 0, "max_parallel_jobs": 4}),
                         "runs" => json!({"runs": []}),
                         "output" => json!({"run_id": "r1", "job_id": "c1", "job_name": "job", "status": "completed", "path": "/tmp/out.md", "content": ""}),
+                        "create" => json!({"id": "c9999999", "name": "created-job", "kind": "acp", "agent": "claude", "state": "scheduled", "enabled": true}),
+                        "edit" => json!({"id": "c1234567", "name": "edited-job", "kind": "acp", "agent": "claude", "state": "scheduled", "enabled": true}),
+                        "optimize-schedule" => json!({
+                            "usedAi": true,
+                            "schedule": "0 9-18/2 * * 1-5",
+                            "optimizedDescription": "每个工作日 09:00-18:00 每2小时",
+                            "nextRunAt": "2026-12-01T12:00:00+08:00",
+                            "summary": "已优化为工作日每2小时"
+                        }),
                         _ => json!({}),
                     };
                     Some(json!({
@@ -1308,7 +1318,8 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
         updates("current", "current"),
         Some(
             "this.jobs = [{ id: 'c1234567', name: 'Morning CI Brief', kind: 'acp', agent: 'claude', \
-             state: 'scheduled', enabled: true, running: false, schedule: { kind: 'cron', display: '0 9 * * *' }, \
+             model: 'claude-opus-4-7', effort: 'high', \
+             state: 'scheduled', enabled: true, running: false, schedule: { kind: 'cron', display: '每个工作日早上9点', expr: '0 9 * * 1-5' }, \
              next_run_at: '2026-12-01T09:00:00+08:00', last_status: 'completed', prompt: 'Summarize CI' }]; \
              this.selectedJobId = 'c1234567'; \
              this.runs = [{ run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', \
@@ -1321,6 +1332,8 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
     assert!(tree.contains("cron-panel"), "{tree}");
     assert!(tree.contains("Morning CI Brief"), "{tree}");
     assert!(tree.contains("ACP:claude"), "{tree}");
+    assert!(tree.contains("claude-opus-4-7"), "{tree}");
+    assert!(tree.contains("0 9 * * 1-5"), "{tree}");
     assert!(tree.contains("cron-runs-pane"), "{tree}");
     assert!(tree.contains("cron-output-viewer"), "{tree}");
 
@@ -1331,12 +1344,115 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
         true,
         props(),
         updates("current", "current"),
-        Some("this.formOpen = true;"),
+        Some(
+            "this.formOpen = true; \
+             this.agentInput.set_value('zcode'); \
+             this.formAgent = 'zcode'; \
+             this.selectModel('GLM-5-Turbo'); \
+             this.modelPickerOpen = true; \
+             this.scheduleInput.set_value('每个工作日早上9点'); \
+             this.promptInput.set_value('检查构建状态');",
+        ),
     )
     .unwrap();
     assert!(form_tree.contains("cron-form"), "{form_tree}");
     assert!(form_tree.contains("cron-kind-acp"), "{form_tree}");
     assert!(form_tree.contains("cron-kind-cli"), "{form_tree}");
+    assert!(form_tree.contains("cron-model-toggle"), "{form_tree}");
+    assert!(form_tree.contains("cron-model-dropdown"), "{form_tree}");
+    assert!(form_tree.contains("GLM-5-Turbo"), "{form_tree}");
+    // Per-model reasoning efforts for GLM-5-Turbo: disabled & enabled (plus default)
+    assert!(form_tree.contains("cron-eff-default"), "{form_tree}");
+    assert!(form_tree.contains("cron-eff-disabled"), "{form_tree}");
+    assert!(form_tree.contains("cron-eff-enabled"), "{form_tree}");
+    // Natural language schedule guide, preview, and AI optimize buttons for both schedule and prompt
+    assert!(form_tree.contains("cron-schedule-guide"), "{form_tree}");
+    assert!(form_tree.contains("cron-schedule-preview"), "{form_tree}");
+    assert!(form_tree.contains("cron-schedule-optimize"), "{form_tree}");
+    assert!(form_tree.contains("cron-prompt-optimize"), "{form_tree}");
+    // Blocked agy preset should not appear in default cron chips
+    assert!(!form_tree.contains("cron-agent-agy"), "{form_tree}");
+}
+
+#[gpui::test]
+fn cron_panel_optimizes_schedule_and_prompt_and_submits_model_and_effort(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref as _;
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let values = fixture(true, props(), updates("current", "current"));
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-cron-ai.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(values, calls.clone()))
+            .unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let root = staged.wrapper(
+        "mods/cron",
+        "this.formOpen = true; \
+         this.selectAgentPreset('claude'); \
+         this.selectModel('claude-opus-4-7'); \
+         this.formEffort = 'high'; \
+         this.scheduleInput.set_value('工作日白天每隔两小时'); \
+         this.promptInput.set_value('看看构建有没有挂'); \
+         cx.spawn(async (acx) => { \
+           await this.optimizeSchedule(acx); \
+           await this.optimizePrompt(acx); \
+           await this.performSubmit(); \
+           this.formOpen = true; \
+           acx.notify(); \
+         });",
+    );
+    let win = cx.add_window(|window, cx| RootedView(runtime.try_load(&root, window, cx).unwrap()));
+    let view: gpui::Entity<gpui_shell::ScriptView> = win
+        .read_with(cx, |root, cx| {
+            root.0.read(cx).content().clone().downcast().unwrap()
+        })
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    let effects = calls.borrow().effects.clone();
+    let opt_sched = effects.iter().find(|(k, _)| k == "h2.cron.optimize-schedule");
+    assert!(opt_sched.is_some(), "expected cron optimize-schedule call, got {effects:?}");
+    let opt_sched_args = opt_sched.unwrap().1[0].to_string();
+    assert!(
+        opt_sched_args.find("\"--json\"").unwrap_or(usize::MAX)
+            < opt_sched_args.find("\"--\"").unwrap_or(0),
+        "--json must precede `--` separator: {opt_sched_args}"
+    );
+    let opt_prompt = effects.iter().find(|(k, _)| k == "h2.polish");
+    assert!(opt_prompt.is_some(), "expected ai polish-prompt call, got {effects:?}");
+    let created = effects
+        .iter()
+        .find(|(k, _)| k == "h2.cron.create")
+        .expect("expected cron create call");
+    let create_args = created.1[0].to_string();
+    assert!(create_args.contains("\"--model\",\"claude-opus-4-7\""), "{create_args}");
+    assert!(create_args.contains("\"--effort\",\"high\""), "{create_args}");
+    assert!(create_args.contains("每个工作日 09:00-18:00 每2小时"), "{create_args}");
+    assert!(create_args.contains("Polished prompt with clear constraints"), "{create_args}");
+    assert!(tree.contains("cron-form"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "AI optimize spinner should stop: {tree}");
+    visual.update(|window, _| window.remove_window());
+    cx.run_until_parked();
 }
 
 /// A mod's localStorage write lands on the executor; one that lands after the

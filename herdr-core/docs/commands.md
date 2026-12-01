@@ -545,20 +545,21 @@ Schedule recurring or one-shot tasks for ACP or CLI agents (`ls`, `create`, `edi
 Usage: h2 cron [OPTIONS] <COMMAND>
 
 Commands:
-  ls      List scheduled jobs (use `--all` to include paused and completed jobs) [alias: list]
-  get     Show one scheduled job's full definition and live status
-  create  Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`) [alias: add]
-  edit    Edit an existing scheduled job
-  pause   Pause a scheduled job without deleting it
-  resume  Resume a paused or completed job
-  run     Trigger a scheduled job immediately
-  cancel  Cancel a job's live in-flight run without modifying its schedule
-  rm      Remove a scheduled job and its archived outputs [aliases: remove, delete]
-  runs    Show durable execution history across all jobs or for one job [alias: history]
-  output  Print the full archived Markdown output of a run (or a job's latest run)
-  status  Check scheduler status, active runs, and next due job
-  tick    Evaluate due jobs once right now (optionally waiting for dispatched runs to finish)
-  help    Print this message or the help of the given subcommand(s)
+  ls                 List scheduled jobs (use `--all` to include paused and completed jobs) [alias: list]
+  get                Show one scheduled job's full definition and live status
+  create             Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`) [alias: add]
+  edit               Edit an existing scheduled job
+  pause              Pause a scheduled job without deleting it
+  resume             Resume a paused or completed job
+  run                Trigger a scheduled job immediately
+  cancel             Cancel a job's live in-flight run without modifying its schedule
+  rm                 Remove a scheduled job and its archived outputs [aliases: remove, delete]
+  runs               Show durable execution history across all jobs or for one job [alias: history]
+  output             Print the full archived Markdown output of a run (or a job's latest run)
+  status             Check scheduler status, active runs, and next due job
+  tick               Evaluate due jobs once right now (optionally waiting for dispatched runs to finish)
+  optimize-schedule  Parse and optimize a natural-language or cron schedule description via Core AI
+  help               Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -591,7 +592,7 @@ Usage: h2 cron create [OPTIONS] <SCHEDULE> [PROMPT] [-- <ARGV>...]
 
 Arguments:
   <SCHEDULE>
-          Schedule: `'5m'`, `'every 2h'`, `'in 30m'`, `'every monday 9am'`, `'0 9 * * *'`, or ISO-8601 timestamp
+          Schedule: natural language (`'每天早上9点'`, `'工作日 9:30'`, `'每30分钟'`, `'10分钟后'`, `'every monday 9am'`), 5-field cron (`'0 9 * * *'`), or ISO-8601 timestamp
 
   [PROMPT]
           Optional prompt or task instruction delivered to the agent on each run
@@ -819,6 +820,24 @@ Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
+```
+
+## h2 cron optimize-schedule
+
+```text
+Parse and optimize a natural-language or cron schedule description via Core AI
+
+Usage: h2 cron optimize-schedule [OPTIONS] <SCHEDULE>
+
+Arguments:
+  <SCHEDULE>  Schedule description (natural language or cron expression) to parse and optimize
+
+Options:
+      --json                 JSON output even in a terminal
+      --timezone <TIMEZONE>  Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`)
+      --lang <LANG>          Preferred language (`zh-CN` / `en`)
+      --on <MACHINE>         Target remote machine (`h2 machine ls`)
+  -h, --help                 Print help
 ```
 
 ## h2 cron output

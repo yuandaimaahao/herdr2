@@ -9369,6 +9369,44 @@ impl AppWindow {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let semantic_title = rec
+            .get("semantic_title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.ai_terminal_states
+                    .get(addr)
+                    .map(|c| c.semantic_title.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let micro_summary = rec
+            .get("micro_summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.ai_terminal_states
+                    .get(addr)
+                    .map(|c| c.micro_summary.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let drove_display = rec
+            .pointer("/labels/drove.display")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let model = rec
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let agent = rec
             .get("agent")
             .and_then(Value::as_str)
@@ -9428,7 +9466,11 @@ impl AppWindow {
             "lineage": lineage,
             "name": name,
             "custom_name": custom_name,
+            "drove_display": drove_display,
+            "semantic_title": semantic_title,
+            "micro_summary": micro_summary,
             "title": title,
+            "model": model,
             "program": prog,
             "agent": agent,
             "argv": argv,
@@ -9485,10 +9527,85 @@ impl AppWindow {
                     .is_some_and(|r| r.get("state").and_then(Value::as_str) == Some("live"));
             if let Some(obj) = item.as_object_mut() {
                 obj.insert("live".into(), json!(live_now));
+                let live_rec = self.live.get(&addr);
                 if obj.get("lineage").is_none_or(Value::is_null)
-                    && let Some(lin) = self.live.get(&addr).and_then(|r| r.get("lineage")).filter(|v| !v.is_null())
+                    && let Some(lin) = live_rec.and_then(|r| r.get("lineage")).filter(|v| !v.is_null())
                 {
                     obj.insert("lineage".into(), lin.clone());
+                }
+                let is_missing_str = |obj: &serde_json::Map<String, Value>, k: &str| {
+                    obj.get(k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_none_or(str::is_empty)
+                };
+                if is_missing_str(obj, "semantic_title")
+                    && let Some(st) = live_rec
+                        .and_then(|r| r.get("semantic_title"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            self.ai_terminal_states
+                                .get(&addr)
+                                .map(|c| c.semantic_title.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                {
+                    obj.insert("semantic_title".into(), json!(st));
+                }
+                if is_missing_str(obj, "micro_summary")
+                    && let Some(ms) = live_rec
+                        .and_then(|r| r.get("micro_summary"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            self.ai_terminal_states
+                                .get(&addr)
+                                .map(|c| c.micro_summary.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                {
+                    obj.insert("micro_summary".into(), json!(ms));
+                }
+                if is_missing_str(obj, "drove_display")
+                    && let Some(dd) = live_rec
+                        .and_then(|r| r.pointer("/labels/drove.display"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    obj.insert("drove_display".into(), json!(dd));
+                }
+                if is_missing_str(obj, "custom_name")
+                    && let Some(cn) = live_rec
+                        .and_then(|r| r.pointer("/labels/herdr.name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    obj.insert("custom_name".into(), json!(cn));
+                }
+                if is_missing_str(obj, "model")
+                    && let Some(m) = live_rec
+                        .and_then(|r| r.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    obj.insert("model".into(), json!(m));
+                }
+                if is_missing_str(obj, "cwd")
+                    && let Some(c) = self
+                        .cwds
+                        .get(&addr)
+                        .map(String::as_str)
+                        .or_else(|| live_rec.and_then(|r| r.get("cwd")).and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    obj.insert("cwd".into(), json!(c));
                 }
             }
         }
@@ -12703,6 +12820,16 @@ impl AppWindow {
     }
 
     fn normalize_local_path(trimmed: &str, base_cwd: Option<&str>) -> std::path::PathBuf {
+        let trimmed = if trimmed.len() >= 4
+            && trimmed.as_bytes()[0] == b'/'
+            && trimmed.as_bytes()[1].is_ascii_alphabetic()
+            && trimmed.as_bytes()[2] == b':'
+            && matches!(trimmed.as_bytes()[3], b'/' | b'\\')
+        {
+            &trimmed[1..]
+        } else {
+            trimmed
+        };
         let expanded = if trimmed == "~" {
             std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from(trimmed))
         } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
@@ -13014,6 +13141,16 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         let trimmed = raw_path.trim();
+        let trimmed = if trimmed.len() >= 4
+            && trimmed.as_bytes()[0] == b'/'
+            && trimmed.as_bytes()[1].is_ascii_alphabetic()
+            && trimmed.as_bytes()[2] == b':'
+            && matches!(trimmed.as_bytes()[3], b'/' | b'\\')
+        {
+            &trimmed[1..]
+        } else {
+            trimmed
+        };
         if trimmed.is_empty() {
             return;
         }
@@ -17904,10 +18041,13 @@ export default class SystemToast extends View {
                 "address": "a1",
                 "acp": true,
                 "agent": "codex",
+                "model": "gpt-5.4",
+                "semantic_title": "生成单日工作总结",
+                "micro_summary": "已生成 16 条提交总结",
                 "state": "live",
                 "keep": true,
                 "cwd": "/tmp",
-                "labels": { "herdr.space": "space", "herdr.tab": "tb2", "herdr.name": "coder" }
+                "labels": { "herdr.space": "space", "herdr.tab": "tb2", "herdr.name": "coder", "drove.display": "Summarizer" }
             }));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
@@ -17921,6 +18061,18 @@ export default class SystemToast extends View {
             assert_eq!(trash.len(), 1);
             assert_eq!(trash[0]["address"], json!("a1"));
             assert_eq!(trash[0]["custom_name"], json!("coder"));
+            assert_eq!(trash[0]["semantic_title"], json!("生成单日工作总结"));
+            assert_eq!(trash[0]["micro_summary"], json!("已生成 16 条提交总结"));
+            assert_eq!(trash[0]["drove_display"], json!("Summarizer"));
+            assert_eq!(trash[0]["model"], json!("gpt-5.4"));
+
+            // Simulate an older persisted trash entry missing semantic_title/micro_summary; sync_trashed_agents must backfill it.
+            crate::mods::set_shared("agents.trash".into(), json!([{ "address": "a1", "acp": true, "live": true }]));
+            this.sync_trashed_agents();
+            let backfilled = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            assert_eq!(backfilled[0]["semantic_title"], json!("生成单日工作总结"));
+            assert_eq!(backfilled[0]["micro_summary"], json!("已生成 16 条提交总结"));
+            assert_eq!(backfilled[0]["model"], json!("gpt-5.4"));
 
             let out = this.run_as("agent.restore", json!({ "terminal": "a1" }), true, window, cx);
             assert!(out.get("error").is_none(), "{out}");

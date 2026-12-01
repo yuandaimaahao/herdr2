@@ -62,6 +62,7 @@ impl AppWindow {
             .group("pane-grip")
             .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                gpui_base::GlobalState::suppress_text_selection(cx);
                 this.pane_press(&pane, ev.position, cx);
                 cx.stop_propagation();
             }))

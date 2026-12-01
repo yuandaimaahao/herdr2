@@ -53,7 +53,7 @@ pub enum CronSub {
     /// Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`).
     #[command(visible_alias = "add")]
     Create {
-        /// Schedule: `'5m'`, `'every 2h'`, `'in 30m'`, `'every monday 9am'`, `'0 9 * * *'`, or ISO-8601 timestamp.
+        /// Schedule: natural language (`'每天早上9点'`, `'工作日 9:30'`, `'每30分钟'`, `'10分钟后'`, `'every monday 9am'`), 5-field cron (`'0 9 * * *'`), or ISO-8601 timestamp.
         schedule: String,
         /// Optional prompt or task instruction delivered to the agent on each run.
         prompt: Option<String>,
@@ -290,6 +290,20 @@ pub enum CronSub {
         /// Wait for all jobs dispatched by this tick to finish.
         #[arg(long)]
         wait: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Parse and optimize a natural-language or cron schedule description via Core AI.
+    OptimizeSchedule {
+        /// Schedule description (natural language or cron expression) to parse and optimize.
+        schedule: String,
+        /// Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Preferred language (`zh-CN` / `en`).
+        #[arg(long)]
+        lang: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -654,6 +668,24 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             let human = format!("tick complete: dispatched={d}, missed={m}");
             Ok(Out { json: r, human })
         }
+        CronSub::OptimizeSchedule { schedule, timezone, lang, on } => {
+            let mut params = json!({ "schedule": schedule });
+            if let Some(tz) = timezone {
+                params["timezone"] = json!(tz);
+            }
+            if let Some(l) = lang {
+                params["language"] = json!(l);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = super::call(paths, "cron.optimize_schedule", params)?;
+            let desc = r["optimizedDescription"].as_str().unwrap_or("");
+            let canon = r["schedule"].as_str().unwrap_or("");
+            let next = r["nextRunAt"].as_str().unwrap_or("-");
+            let human = format!("{desc} ({canon})  next={next}");
+            Ok(Out { json: r, human })
+        }
     }
 }
 
@@ -723,6 +755,15 @@ fn render_job_detail(j: &Value) -> String {
             j["last_status"].as_str().unwrap_or("-")
         ),
     ];
+    if let Some(model) = j["model"].as_str().filter(|s| !s.is_empty()) {
+        let effort = j["effort"].as_str().filter(|s| !s.is_empty());
+        match effort {
+            Some(eff) => lines.push(format!("Model:    {model} (effort={eff})")),
+            None => lines.push(format!("Model:    {model}")),
+        }
+    } else if let Some(eff) = j["effort"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Effort:   {eff}"));
+    }
     if let Some(cwd) = j["cwd"].as_str() {
         lines.push(format!("CWD:      {cwd}"));
     }

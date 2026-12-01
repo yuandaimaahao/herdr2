@@ -78,6 +78,7 @@ impl GlobalState {
     /// Controls that own a press or drag interaction use this so the same
     /// pointer event does not also start application text selection.
     pub fn suppress_text_selection(cx: &mut App) {
+        Self::init(cx);
         Self::global_mut(cx).suppress_text_selection = true;
     }
 

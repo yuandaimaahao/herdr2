@@ -10,17 +10,17 @@ use std::{
 
 use gpui::{
     AnyTooltip, AnyView, App, AppContext as _, BorderStyle, Bounds, ClickEvent, Context,
-    CursorStyle, Edges, Element, ElementId, GlobalElementId, Half, HighlightStyle, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseClickEvent,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    SharedString, Styled as _, StyledText, TextAlign, TextLayout, TextRun, TextStyle, Window, div,
-    point, px, quad, size,
+    CursorStyle, Edges, Element, ElementId, Entity, GlobalElementId, Half, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, Modifiers, MouseButton,
+    MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
+    Point, Render, SharedString, Styled as _, StyledText, TextAlign, TextLayout, TextRun,
+    TextStyle, Window, div, point, px, quad, size,
 };
 
 use crate::{
     GlobalState, TextSelection, Theme, Tooltip,
     input::Selection,
-    text::TextViewMultiClickKind,
+    text::{TextViewMultiClickKind, TextViewState},
     text::node::LinkMark,
     text::range_highlight::RevealAt,
     text::selection::word_range_at,
@@ -273,17 +273,33 @@ thread_local! {
     static HOVERED_LINK_TOOLTIP: RefCell<Option<HoveredLinkTooltip>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone)]
+pub(super) enum LinkTooltipOwner {
+    Inline(Weak<Mutex<InlineState>>),
+    Object(Weak<Mutex<bool>>),
+}
+
+impl LinkTooltipOwner {
+    fn matches_inline(&self, state: &Arc<Mutex<InlineState>>) -> bool {
+        matches!(self, Self::Inline(weak) if weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, state)))
+    }
+
+    fn matches_object(&self, state: &Arc<Mutex<bool>>) -> bool {
+        matches!(self, Self::Object(weak) if weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, state)))
+    }
+}
+
 struct HoveredLinkTooltip {
-    state: Weak<Mutex<InlineState>>,
+    owner: LinkTooltipOwner,
     range: Range<usize>,
     url: SharedString,
     mouse_position: Point<Pixels>,
     view: AnyView,
 }
 
-struct LinkTooltipView {
-    primary: SharedString,
-    hint: Option<SharedString>,
+pub(super) struct LinkTooltipView {
+    pub(super) primary: SharedString,
+    pub(super) hint: Option<SharedString>,
 }
 
 impl Render for LinkTooltipView {
@@ -359,6 +375,17 @@ fn percent_decode_lossy(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn strip_leading_slash_windows_drive(s: &mut String) {
+    if s.len() >= 4
+        && s.as_bytes()[0] == b'/'
+        && s.as_bytes()[1].is_ascii_alphabetic()
+        && s.as_bytes()[2] == b':'
+        && matches!(s.as_bytes()[3], b'/' | b'\\')
+    {
+        s.remove(0);
+    }
+}
+
 pub(super) fn format_link_tooltip(
     link: &LinkMark,
     custom_hint: Option<&SharedString>,
@@ -375,7 +402,9 @@ pub(super) fn format_link_tooltip(
     }
 
     let (display, is_file) = if let Some(rest) = raw.strip_prefix("herdr-file://") {
-        (percent_decode_lossy(rest), true)
+        let mut decoded = percent_decode_lossy(rest);
+        strip_leading_slash_windows_drive(&mut decoded);
+        (decoded, true)
     } else if let Some(rest) = raw.strip_prefix("file://") {
         let rest = if rest.starts_with("localhost/") {
             &rest["localhost".len()..]
@@ -383,14 +412,7 @@ pub(super) fn format_link_tooltip(
             rest
         };
         let mut decoded = percent_decode_lossy(rest);
-        if decoded.len() >= 4
-            && decoded.as_bytes()[0] == b'/'
-            && decoded.as_bytes()[1].is_ascii_alphabetic()
-            && decoded.as_bytes()[2] == b':'
-            && matches!(decoded.as_bytes()[3], b'/' | b'\\')
-        {
-            decoded.remove(0);
-        }
+        strip_leading_slash_windows_drive(&mut decoded);
         (decoded, true)
     } else if raw.starts_with("http://")
         || raw.starts_with("https://")
@@ -402,6 +424,11 @@ pub(super) fn format_link_tooltip(
             && raw.as_bytes()[0].is_ascii_alphabetic()
             && raw.as_bytes()[1] == b':'
             && matches!(raw.as_bytes()[2], b'/' | b'\\');
+        let is_slash_win_drive = raw.len() >= 4
+            && raw.as_bytes()[0] == b'/'
+            && raw.as_bytes()[1].is_ascii_alphabetic()
+            && raw.as_bytes()[2] == b':'
+            && matches!(raw.as_bytes()[3], b'/' | b'\\');
         let has_scheme = raw.split_once(':').is_some_and(|(scheme, _)| {
             scheme.len() >= 2
                 && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -409,8 +436,10 @@ pub(super) fn format_link_tooltip(
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         });
-        if is_win_drive || !has_scheme {
-            (percent_decode_lossy(raw), true)
+        if is_win_drive || is_slash_win_drive || !has_scheme {
+            let mut decoded = percent_decode_lossy(raw);
+            strip_leading_slash_windows_drive(&mut decoded);
+            (decoded, true)
         } else {
             (raw.to_string(), false)
         }
@@ -432,6 +461,11 @@ pub(super) fn format_link_tooltip(
     Some((primary, hint))
 }
 
+/// Returns the URL of the currently active link hover tooltip, if any.
+pub fn active_link_tooltip_url() -> Option<SharedString> {
+    HOVERED_LINK_TOOLTIP.with(|cell| cell.borrow().as_ref().map(|entry| entry.url.clone()))
+}
+
 /// Formats the primary text and optional action hint displayed in a hover
 /// tooltip for a Markdown/HTML link destination.
 pub fn format_link_tooltip_text(
@@ -448,31 +482,138 @@ pub fn format_link_tooltip_text(
     format_link_tooltip(&link, custom_hint.as_ref())
 }
 
+/// Maximum pointer travel (in logical pixels) that still counts as a click
+/// on a link rather than a text-selection drag.
+const LINK_CLICK_DRAG_SLOP: Pixels = px(4.);
+
+/// Whether a left/middle click on a link should be suppressed because the user
+/// dragged a real text selection rather than clicking the link.
+pub(super) fn should_suppress_link_click(
+    text_view_state: Option<&Entity<TextViewState>>,
+    modifiers: Modifiers,
+    cx: &App,
+) -> bool {
+    // Explicit Ctrl+Click / Cmd+Click always intends to open the link.
+    if modifiers.control || modifiers.platform {
+        return false;
+    }
+    let Some(view) = text_view_state else {
+        return false;
+    };
+    let state = view.read(cx);
+    if state.has_view_selection() {
+        return true;
+    }
+    let Some((start, end)) = state.selection_points(cx) else {
+        return false;
+    };
+    let dx = (end.x - start.x).abs();
+    let dy = (end.y - start.y).abs();
+    if dx <= LINK_CLICK_DRAG_SLOP && dy <= LINK_CLICK_DRAG_SLOP {
+        return false;
+    }
+    !state.selected_text().is_empty()
+}
+
 fn hovered_tooltip_matches(state: &Arc<Mutex<InlineState>>) -> bool {
     HOVERED_LINK_TOOLTIP.with(|cell| {
-        cell.borrow().as_ref().is_some_and(|entry| {
-            entry
-                .state
-                .upgrade()
-                .is_some_and(|live| Arc::ptr_eq(&live, state))
-        })
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|entry| entry.owner.matches_inline(state))
     })
 }
 
 fn clear_hovered_tooltip_if_owned(state: &Arc<Mutex<InlineState>>) -> bool {
     HOVERED_LINK_TOOLTIP.with(|cell| {
         let mut guard = cell.borrow_mut();
-        let owned = guard.as_ref().is_some_and(|entry| {
-            entry
-                .state
-                .upgrade()
-                .is_some_and(|live| Arc::ptr_eq(&live, state))
-        });
+        let owned = guard
+            .as_ref()
+            .is_some_and(|entry| entry.owner.matches_inline(state));
         if owned {
             *guard = None;
         }
         owned
     })
+}
+
+pub(super) fn hovered_object_tooltip_matches(state: &Arc<Mutex<bool>>) -> bool {
+    HOVERED_LINK_TOOLTIP.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|entry| entry.owner.matches_object(state))
+    })
+}
+
+pub(super) fn clear_hovered_object_tooltip_if_owned(state: &Arc<Mutex<bool>>) -> bool {
+    HOVERED_LINK_TOOLTIP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let owned = guard
+            .as_ref()
+            .is_some_and(|entry| entry.owner.matches_object(state));
+        if owned {
+            *guard = None;
+        }
+        owned
+    })
+}
+
+pub(super) fn active_object_tooltip_view(
+    state: &Arc<Mutex<bool>>,
+    url: &SharedString,
+    bounds: Bounds<Pixels>,
+    mouse_pos: Point<Pixels>,
+) -> Option<(AnyView, Point<Pixels>)> {
+    HOVERED_LINK_TOOLTIP.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let keep = guard.as_ref().is_some_and(|entry| {
+            entry.owner.matches_object(state) && bounds.contains(&mouse_pos) && entry.url == *url
+        });
+        if keep {
+            guard
+                .as_ref()
+                .map(|entry| (entry.view.clone(), entry.mouse_position))
+        } else {
+            if guard
+                .as_ref()
+                .is_some_and(|entry| entry.owner.matches_object(state))
+            {
+                *guard = None;
+            }
+            None
+        }
+    })
+}
+
+pub(super) fn set_hovered_object_tooltip(
+    state: &Arc<Mutex<bool>>,
+    link: &LinkMark,
+    link_hint: Option<&SharedString>,
+    mouse_position: Point<Pixels>,
+    cx: &mut App,
+) -> bool {
+    let same = HOVERED_LINK_TOOLTIP.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|entry| {
+            entry.owner.matches_object(state) && entry.url == link.url
+        })
+    });
+    if same {
+        return false;
+    }
+    if let Some((primary, hint)) = format_link_tooltip(link, link_hint) {
+        let view: AnyView = cx.new(|_| LinkTooltipView { primary, hint }).into();
+        HOVERED_LINK_TOOLTIP.with(|cell| {
+            *cell.borrow_mut() = Some(HoveredLinkTooltip {
+                owner: LinkTooltipOwner::Object(Arc::downgrade(state)),
+                range: 0..0,
+                url: link.url.clone(),
+                mouse_position,
+                view,
+            });
+        });
+        true
+    } else {
+        clear_hovered_object_tooltip_if_owned(state)
+    }
 }
 
 /// Dead entries (states that were dropped without a final paint, e.g. a
@@ -1391,10 +1532,7 @@ impl Element for Inline {
                         Some((range, link)) => {
                             let same = HOVERED_LINK_TOOLTIP.with(|cell| {
                                 cell.borrow().as_ref().is_some_and(|entry| {
-                                    entry
-                                        .state
-                                        .upgrade()
-                                        .is_some_and(|live| Arc::ptr_eq(&live, &state))
+                                    entry.owner.matches_inline(&state)
                                         && entry.range == range
                                         && entry.url == link.url
                                 })
@@ -1409,7 +1547,7 @@ impl Element for Inline {
                                     .into();
                                 HOVERED_LINK_TOOLTIP.with(|cell| {
                                     *cell.borrow_mut() = Some(HoveredLinkTooltip {
-                                        state: Arc::downgrade(&state),
+                                        owner: LinkTooltipOwner::Inline(Arc::downgrade(&state)),
                                         range,
                                         url: link.url,
                                         mouse_position: event.position,
@@ -1431,19 +1569,31 @@ impl Element for Inline {
             });
 
             // Dismiss link tooltip immediately on any mouse press so clicks and
-            // context menus are never obscured by a lingering tooltip.
+            // context menus are never obscured by a lingering tooltip, and keep
+            // Ctrl/Cmd+Click on a link from initiating a text selection.
             window.on_mouse_event({
                 let state = self.state.clone();
-                move |_event: &MouseDownEvent, phase, _window, cx| {
+                let hitbox = hitbox.clone();
+                let text_layout = text_layout.clone();
+                let links = self.links.clone();
+                move |event: &MouseDownEvent, phase, window, cx| {
                     if phase.capture() && clear_hovered_tooltip_if_owned(&state) {
                         cx.notify(current_view);
+                    }
+                    if phase.bubble()
+                        && event.button == MouseButton::Left
+                        && (event.modifiers.control || event.modifiers.platform)
+                        && hitbox.is_hovered(window)
+                        && Self::link_for_position(&text_layout, &links, event.position).is_some()
+                    {
+                        GlobalState::suppress_text_selection(cx);
                     }
                 }
             });
         }
 
         if !self.links.is_empty() {
-            // click to open link (left/middle when not selecting) or open link context menu (right)
+            // click to open link (left/middle when not dragging a real selection) or open link context menu (right)
             window.on_mouse_event({
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();
@@ -1457,10 +1607,11 @@ impl Element for Inline {
                     }
                     let is_right = event.button == MouseButton::Right;
                     if !is_right
-                        && (is_selection
-                            || text_view_state
-                                .as_ref()
-                                .is_some_and(|state| state.read(cx).has_selection(cx)))
+                        && should_suppress_link_click(
+                            text_view_state.as_ref(),
+                            event.modifiers,
+                            cx,
+                        )
                     {
                         return;
                     }
@@ -1469,7 +1620,7 @@ impl Element for Inline {
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
                         if !is_right {
-                            TextSelection::end(window, cx);
+                            TextSelection::clear(window, cx);
                         }
                         cx.stop_propagation();
                         let click = ClickEvent::Mouse(MouseClickEvent {

@@ -155,11 +155,38 @@ impl CronRuntime {
         }
     }
 
-    pub fn create(&self, core: &Core, p: CronCreateParams) -> Result<CronJob, RpcError> {
+    async fn resolve_schedule_with_ai(
+        core: &Core,
+        raw: &str,
+        tz_name: Option<&str>,
+        now: u64,
+        tz: &TimeZone,
+    ) -> Result<CronSchedule, RpcError> {
+        match parse_schedule(raw, now, tz) {
+            Ok(sched) => Ok(sched),
+            Err(det_err) => {
+                if core.ai.is_configured() && !core.ai.is_circuit_open() {
+                    if let Ok(opt) = crate::ai::optimize_cron_schedule(&core.ai, raw, tz_name, None, now).await
+                        && opt.used_ai
+                        && let Some(mut parsed) = opt.parsed
+                    {
+                        let orig = raw.trim();
+                        if !orig.is_empty() {
+                            parsed.display = orig.to_string();
+                        }
+                        return Ok(parsed);
+                    }
+                }
+                Err(det_err)
+            }
+        }
+    }
+
+    pub async fn create(&self, core: &Core, p: CronCreateParams) -> Result<CronJob, RpcError> {
         let now = now_ms();
         let tz_name = normalize_timezone(p.timezone.as_deref())?;
         let tz = TimeZone::parse(tz_name.as_deref())?;
-        let schedule = parse_schedule(&p.schedule, now, &tz)?;
+        let schedule = Self::resolve_schedule_with_ai(core, &p.schedule, tz_name.as_deref(), now, &tz).await?;
 
         if let Some(g) = p.grace_minutes
             && g > MAX_GRACE_MINUTES
@@ -254,7 +281,7 @@ impl CronRuntime {
         Ok(job)
     }
 
-    pub fn edit(&self, core: &Core, p: CronEditParams) -> Result<CronJob, RpcError> {
+    pub async fn edit(&self, core: &Core, p: CronEditParams) -> Result<CronJob, RpcError> {
         let now = now_ms();
         if let Some(g) = p.grace_minutes
             && g > MAX_GRACE_MINUTES
@@ -262,23 +289,45 @@ impl CronRuntime {
             return Err(RpcError::invalid_params(format!("grace_minutes must be 0..={MAX_GRACE_MINUTES}")));
         }
 
+        // Resolve timezone and optional schedule outside the store mutex (since AI fallback is async).
+        let (existing_tz, parsed_tz_override) = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let idx = inner.store.resolve_index(&p.job)?;
+            let existing = inner.store.jobs[idx].timezone.clone();
+            let next_tz = match p.timezone.as_deref() {
+                Some(tz_raw) => Some(normalize_timezone(Some(tz_raw))?),
+                None => None,
+            };
+            (existing, next_tz)
+        };
+        let effective_tz_name = match &parsed_tz_override {
+            Some(v) => v.clone(),
+            None => existing_tz,
+        };
+        let tz = TimeZone::parse(effective_tz_name.as_deref())?;
+        let resolved_schedule = match p.schedule.as_deref() {
+            Some(sched_raw) => {
+                Some(Self::resolve_schedule_with_ai(core, sched_raw, effective_tz_name.as_deref(), now, &tz).await?)
+            }
+            None => None,
+        };
+
         let updated = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let idx = inner.store.resolve_index(&p.job)?;
             let mut job = inner.store.jobs[idx].clone();
             let mut schedule_changed = false;
+            let mut session_config_changed = false;
 
-            if let Some(tz_raw) = p.timezone {
-                let next_tz = normalize_timezone(Some(&tz_raw))?;
+            if let Some(next_tz) = parsed_tz_override {
                 if next_tz != job.timezone {
                     job.timezone = next_tz;
                     schedule_changed = true;
                 }
             }
-            let tz = TimeZone::parse(job.timezone.as_deref())?;
 
-            if let Some(sched_raw) = p.schedule {
-                job.schedule = parse_schedule(&sched_raw, now, &tz)?;
+            if let Some(sched) = resolved_schedule {
+                job.schedule = sched;
                 if job.schedule.kind == CronScheduleKind::Once {
                     job.repeat_times = Some(1);
                 }
@@ -294,28 +343,54 @@ impl CronRuntime {
                 }
             }
             if let Some(kind) = p.kind {
+                if job.kind != kind {
+                    session_config_changed = true;
+                }
                 job.kind = kind;
             }
             if let Some(agent) = p.agent {
-                job.agent = clean_opt(Some(agent));
+                let next_agent = clean_opt(Some(agent));
+                if job.agent != next_agent {
+                    session_config_changed = true;
+                }
+                job.agent = next_agent;
             }
             if let Some(argv) = p.argv {
+                if job.argv != argv {
+                    session_config_changed = true;
+                }
                 job.argv = argv;
             }
             if let Some(line) = p.line {
                 job.line = clean_opt(Some(line));
             }
             if let Some(cwd) = p.cwd {
-                job.cwd = validate_cwd(clean_opt(Some(cwd)))?;
+                let next_cwd = validate_cwd(clean_opt(Some(cwd)))?;
+                if job.cwd != next_cwd {
+                    session_config_changed = true;
+                }
+                job.cwd = next_cwd;
             }
             if let Some(model) = p.model {
-                job.model = clean_opt(Some(model));
+                let next_model = clean_opt(Some(model));
+                if job.model != next_model {
+                    session_config_changed = true;
+                }
+                job.model = next_model;
             }
             if let Some(effort) = p.effort {
-                job.effort = clean_opt(Some(effort));
+                let next_effort = clean_opt(Some(effort));
+                if job.effort != next_effort {
+                    session_config_changed = true;
+                }
+                job.effort = next_effort;
             }
             if let Some(mode) = p.mode {
-                job.mode = clean_opt(Some(mode));
+                let next_mode = clean_opt(Some(mode));
+                if job.mode != next_mode {
+                    session_config_changed = true;
+                }
+                job.mode = next_mode;
             }
             if let Some(perms) = p.permissions {
                 job.permissions = Some(perms);
@@ -343,6 +418,9 @@ impl CronRuntime {
                 if !reuse {
                     job.warm_target = None;
                 }
+            }
+            if session_config_changed {
+                job.warm_target = None;
             }
             if let Some(cont) = p.continuity {
                 job.continuity = cont;

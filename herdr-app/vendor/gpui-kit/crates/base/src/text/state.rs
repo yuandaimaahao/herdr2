@@ -936,6 +936,7 @@ impl TextViewState {
         self.selection_adapter.selection_points(cx)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn has_selection(&self, cx: &App) -> bool {
         self.has_view_selection() || self.selection_points(cx).is_some()
     }

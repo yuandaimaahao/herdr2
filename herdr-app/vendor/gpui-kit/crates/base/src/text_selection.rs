@@ -2890,6 +2890,16 @@ fn retain_text_selection_state(
         cx.global_mut::<SelectionStateRegistry>()
             .0
             .insert(window_id, state.downgrade());
+        state.update(cx, |_, cx| {
+            cx.observe_window_activation(window, |state, window, cx| {
+                if !window.is_window_active() {
+                    state.mouse_down_prepared = false;
+                    state.end_edge_drag(cx);
+                    state.end(cx);
+                }
+            })
+            .detach();
+        });
     }
     state
 }
@@ -2945,13 +2955,23 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         if phase.capture() {
             GlobalState::init(cx);
             GlobalState::reset_text_selection_suppression(cx);
+            let mut should_schedule_reset = false;
             let handlers = state.update(cx, |state, cx| {
                 if state.mouse_down_prepared {
                     return Vec::new();
                 }
                 state.mouse_down_prepared = true;
+                should_schedule_reset = true;
                 state.prepare_for_mouse_down(event.click_count == 1 && event.modifiers.shift, cx)
             });
+            if should_schedule_reset {
+                let reset_state = state.downgrade();
+                window.defer(cx, move |_, cx| {
+                    if let Some(state) = reset_state.upgrade() {
+                        state.update(cx, |state, _| state.mouse_down_prepared = false);
+                    }
+                });
+            }
             dispatch_clear_handlers(handlers, cx);
         } else if event.click_count == 1 {
             if GlobalState::is_text_selection_suppressed(cx) {
@@ -3067,10 +3087,16 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     let drag_state = state.downgrade();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.bubble()
-            && event.pressed_button == Some(MouseButton::Left)
             && let Some(state) = drag_state.upgrade()
             && state.read(cx).touch.drag.is_some()
         {
+            if event.pressed_button != Some(MouseButton::Left) {
+                state.update(cx, |state, cx| {
+                    state.mouse_down_prepared = false;
+                    state.end_edge_drag(cx);
+                });
+                return;
+            }
             state.update(cx, |state, cx| {
                 state.update_edge_drag(event.position, window, cx)
             });
@@ -3094,12 +3120,20 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             // Moving the pointer only moves a selection being made.
             && state.read(cx).is_selecting
         {
+            if state.read(cx).touch.drag.is_some() {
+                return;
+            }
+            if event.pressed_button != Some(MouseButton::Left) {
+                // MouseUpEvent was missed (e.g. button released outside the
+                // window, native drag loop, or focus change). End the stale
+                // selection gesture so hovering never keeps dragging selection.
+                state.update(cx, |state, cx| {
+                    state.mouse_down_prepared = false;
+                    state.end(cx);
+                });
+                return;
+            }
             state.update(cx, |state, cx| {
-                // A handle drag maps the pointer through the handle's offset;
-                // the raw pointer must not fight it.
-                if state.touch.drag.is_some() {
-                    return;
-                }
                 state.update_in_window(event.position, window, cx)
             });
             WindowSelectionState::resolve_content_keys(&state, cx);

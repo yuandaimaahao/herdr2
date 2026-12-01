@@ -1505,6 +1505,20 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("adapter install", "adapter.install"),
     ("adapter update", "adapter.update"),
     ("adapter config", "adapter.config.set"),
+    ("cron ls", "cron.list"),
+    ("cron get", "cron.get"),
+    ("cron create", "cron.create"),
+    ("cron edit", "cron.edit"),
+    ("cron pause", "cron.pause"),
+    ("cron resume", "cron.resume"),
+    ("cron run", "cron.run"),
+    ("cron cancel", "cron.cancel"),
+    ("cron rm", "cron.rm"),
+    ("cron runs", "cron.runs"),
+    ("cron output", "cron.output"),
+    ("cron status", "cron.status"),
+    ("cron tick", "cron.tick"),
+    ("cron optimize-schedule", "cron.optimize_schedule"),
 ];
 /// Client/app methods not mapped 1:1 from a separate top-level CLI subcommand.
 pub const API_ONLY: &[&str] = &[

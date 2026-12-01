@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  AGENT_CATALOG_KEY,
+  CRON_AGENT_PRESETS,
+  SCHEDULE_PRESETS,
+  effortLabels,
+  normalizeAgentCatalog,
+  catalogForPreset,
+  previewScheduleInput,
+  buildCronPromptContext,
+} from "../defaults/mods/cron/model.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -108,16 +118,24 @@ async function loadCronPanel(opts: {
     accent: "#5b8def", success: "#4ec95f", warning: "#e5a93c", danger: "#e5534b",
   });
 
+  const sharedState: Record<string, any> = {};
+  const shared = (key: string) => sharedState[key];
+  const setShared = (key: string, val: any) => { sharedState[key] = val; };
+
   const factory = new Function(
     "View", "div", "svg", "v_flex", "h_flex", "v_resizable", "resizable_panel",
     "InputState", "Input", "TextareaState", "Textarea", "Scrollbar",
-    "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify",
+    "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
+    "AGENT_CATALOG_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
+    "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
     View, div, svg, v_flex, h_flex, v_resizable, resizable_panel,
     InputState, Input, TextareaState, Textarea, Scrollbar,
-    spaces, focused, theme, settings, h2, checking, run, notify,
+    spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
+    AGENT_CATALOG_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
+    normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };

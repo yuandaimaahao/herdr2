@@ -1500,6 +1500,169 @@ pub async fn polish_prompt(
     })
 }
 
+fn weekday_name(dow: u8) -> &'static str {
+    match dow {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        6 => "Saturday",
+        _ => "Unknown",
+    }
+}
+
+/// Parses and optimizes a natural-language or cron schedule description using Core AI (`op = "cron_schedule"`),
+/// validating any AI-produced schedule through the pure-Rust schedule parser before returning it.
+pub async fn optimize_cron_schedule(
+    ai: &AiRuntime,
+    raw_schedule: &str,
+    timezone: Option<&str>,
+    language: Option<&str>,
+    now_ms: u64,
+) -> Result<crate::cron::types::CronOptimizeScheduleResult, String> {
+    use crate::cron::schedule::{
+        TimeZone, canonical_schedule_str, civil_from_unix_secs, compute_next_run_ms, format_iso_ms,
+        normalize_timezone, parse_schedule,
+    };
+    use crate::cron::types::CronOptimizeScheduleResult;
+
+    let trimmed = raw_schedule.trim();
+    if trimmed.is_empty() {
+        return Err("schedule cannot be empty".to_string());
+    }
+    let tz_name = normalize_timezone(timezone).map_err(|e| e.message)?;
+    let tz = TimeZone::parse(tz_name.as_deref()).map_err(|e| e.message)?;
+
+    let det_parsed = parse_schedule(trimmed, now_ms, &tz).ok();
+    let det_canonical = det_parsed.as_ref().map(canonical_schedule_str);
+    let det_next = det_parsed
+        .as_ref()
+        .and_then(|s| compute_next_run_ms(s, now_ms, &tz))
+        .map(|ms| format_iso_ms(ms, &tz));
+
+    let make_fallback = |reason: &str, summary: Option<String>| CronOptimizeScheduleResult {
+        schedule: det_canonical.clone().unwrap_or_else(|| trimmed.to_string()),
+        optimized_description: trimmed.to_string(),
+        parsed: det_parsed.clone(),
+        next_run_at: det_next.clone(),
+        summary,
+        used_ai: false,
+        from_cache: false,
+        fallback_reason: Some(reason.to_string()),
+    };
+
+    let cfg = ai.config_snapshot();
+    if !cfg.enabled || cfg.base_url.trim().is_empty() {
+        return Ok(make_fallback("ai_not_configured", None));
+    }
+    if ai.is_circuit_open() {
+        return Ok(make_fallback("ai_circuit_open", None));
+    }
+
+    let is_zh = if has_cjk(trimmed) {
+        true
+    } else if trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
+        false
+    } else {
+        language.is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"))
+    };
+    let lang = if is_zh { "zh" } else { "en" };
+
+    let now_secs = (now_ms / 1000) as i64;
+    let local_civil = civil_from_unix_secs(now_secs + tz.offset_at(now_secs) as i64);
+    let iso_now = format_iso_ms(now_ms, &tz);
+    let current_local_time = format!("{iso_now} ({})", weekday_name(local_civil.weekday()));
+    // Bucket cache key to minute precision so repeated Optimize -> Submit within 60s hits cache
+    // while relative phrases ("in 10m", "今晚8点") remain accurate.
+    let minute_bucket = &iso_now[..iso_now.len().min(16)];
+    let tz_key = tz_name.as_deref().unwrap_or("local");
+    let bounded_desc: String = trimmed.chars().take(600).collect();
+    let cache_key = format!(
+        "cron_schedule:{lang}:{tz_key}:{minute_bucket}:{}",
+        fingerprint_hex(&[&bounded_desc, det_canonical.as_deref().unwrap_or("")])
+    );
+
+    let payload = json!({
+        "description": bounded_desc,
+        "current_local_time": current_local_time,
+        "timezone": tz_name.as_deref().unwrap_or("local"),
+        "deterministic_schedule": det_canonical,
+    });
+    let user_prompt = format_op_user_message("cron_schedule", lang, &payload);
+
+    let resp = match ai
+        .complete_fg(AiCompleteRequest {
+            op: "cron_schedule".into(),
+            tier: AiTaskTier::Fast,
+            mode: AiConversationMode::StatelessSharedPrefix,
+            user_prompt,
+            max_tokens: 384,
+            timeout: Duration::from_secs(20),
+            cache_key: Some(cache_key.clone()),
+            cache_ttl: Some(Duration::from_secs(300)),
+            prompt_cache_bucket: Some("cp".into()),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            let lower = err.to_ascii_lowercase();
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+                "ai_timeout"
+            } else if lower.contains("429") || lower.contains("rate limit") {
+                "ai_rate_limited"
+            } else if lower.contains("401") || lower.contains("403") {
+                "ai_auth_error"
+            } else if lower.contains("circuit breaker") {
+                "ai_circuit_open"
+            } else {
+                "ai_request_failed"
+            };
+            return Ok(make_fallback(reason, None));
+        }
+    };
+
+    if let Some(v) = extract_json_object(&resp.content) {
+        let summary = clean_bounded(v["summary"].as_str(), 64);
+        let raw_sched = v["schedule"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"));
+        if let Some(ai_sched) = raw_sched {
+            if let Ok(mut parsed) = parse_schedule(ai_sched, now_ms, &tz) {
+                let canonical = canonical_schedule_str(&parsed);
+                let opt_desc = clean_bounded(v["optimized_description"].as_str(), 120)
+                    .unwrap_or_else(|| parsed.display.clone());
+                parsed.display = opt_desc.clone();
+                let next_run_at = compute_next_run_ms(&parsed, now_ms, &tz).map(|ms| format_iso_ms(ms, &tz));
+                return Ok(CronOptimizeScheduleResult {
+                    schedule: canonical,
+                    optimized_description: opt_desc,
+                    parsed: Some(parsed),
+                    next_run_at,
+                    summary,
+                    used_ai: true,
+                    from_cache: resp.from_local_cache,
+                    fallback_reason: None,
+                });
+            }
+            ai.invalidate_cached(&cache_key);
+            if !resp.from_local_cache {
+                ai.record_parse_error("cron_schedule");
+            }
+            return Ok(make_fallback("ai_invalid_schedule", summary));
+        }
+        return Ok(make_fallback("ai_unparseable_schedule", summary));
+    }
+
+    ai.invalidate_cached(&cache_key);
+    if !resp.from_local_cache {
+        ai.record_parse_error("cron_schedule");
+    }
+    let reason = if resp.content.trim().is_empty() { "ai_empty_response" } else { "ai_invalid_response" };
+    Ok(make_fallback(reason, None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2072,6 +2235,113 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         assert!(r4.from_cache);
         assert_eq!(r4.polished, r3.polished);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn optimize_cron_schedule_validates_ai_json_and_falls_back_cleanly() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let now_ms = 1_796_094_000_000; // 2026-12-01T03:00:00Z = 2026-12-01T11:00:00+08:00 (Tuesday)
+
+        let root = std::env::temp_dir().join(format!(
+            "herdr2-cron-sched-ai-{}-{}",
+            std::process::id(),
+            crate::platform::random_hex()
+        ));
+        let paths = crate::paths::Paths {
+            socket: root.join("s.sock"),
+            holder_socket: root.join("h.sock"),
+            state: root.join("state"),
+            config: root.join("config/config.toml"),
+        };
+        let rt = AiRuntime::open(&paths).unwrap();
+
+        // 1) When AI is not configured, deterministic natural language still parses cleanly in fallback.
+        let uncfg = optimize_cron_schedule(&rt, "每个工作日早上9点", Some("+08:00"), Some("zh-CN"), now_ms)
+            .await
+            .unwrap();
+        assert!(!uncfg.used_ai);
+        assert_eq!(uncfg.fallback_reason.as_deref(), Some("ai_not_configured"));
+        assert_eq!(uncfg.schedule, "0 9 * * 1-5");
+        assert!(uncfg.parsed.is_some());
+        assert!(uncfg.next_run_at.is_some());
+
+        // 2) With mock AI server: reject invalid cron on 1st call (without caching), accept valid on 2nd, cache on 3rd.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls_srv = calls.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = vec![0u8; 16384];
+                let nread = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..nread]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET ") && first_line.contains("/models") {
+                    serde_json::json!({ "data": [{ "id": "test-model" }] }).to_string()
+                } else {
+                    let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                    let content = match n {
+                        0 => r#"{"schedule":"not-a-valid-cron","optimized_description":"bad","summary":"bad"}"#,
+                        _ => r#"{"schedule":"45 17 * * 5","optimized_description":"每周五 17:45","summary":"已解析为每周五 17:45"}"#,
+                    };
+                    serde_json::json!({
+                        "id": format!("chatcmpl-{n}"),
+                        "model": "test-model",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 24}
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        rt.update_settings(crate::ai::AiSettingsSetParams {
+            enabled: Some(true),
+            base_url: Some(format!("http://{addr}/v1")),
+            api_key: Some("sk-test".into()),
+            model: Some("test-model".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let r1 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
+            .await
+            .unwrap();
+        assert!(!r1.used_ai);
+        assert_eq!(r1.fallback_reason.as_deref(), Some("ai_invalid_schedule"));
+
+        let r2 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
+            .await
+            .unwrap();
+        assert!(r2.used_ai);
+        assert!(!r2.from_cache);
+        assert_eq!(r2.schedule, "45 17 * * 5");
+        assert_eq!(r2.optimized_description, "每周五 17:45");
+        assert_eq!(r2.parsed.as_ref().and_then(|p| p.expr.as_deref()), Some("45 17 * * 5"));
+        assert!(r2.next_run_at.is_some());
+
+        let r3 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
+            .await
+            .unwrap();
+        assert!(r3.used_ai);
+        assert!(r3.from_cache);
+        assert_eq!(r3.schedule, "45 17 * * 5");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&root);

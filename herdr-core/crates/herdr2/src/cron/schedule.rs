@@ -331,19 +331,112 @@ pub fn format_iso_ms(ms: u64, tz: &TimeZone) -> String {
 
 // --- Schedule Parser (Hermes-compatible + seconds convenience) ---------------
 
+/// Format a `CronSchedule` into its canonical machine-readable expression string.
+pub fn canonical_schedule_str(schedule: &CronSchedule) -> String {
+    match schedule.kind {
+        CronScheduleKind::Cron => schedule.expr.clone().unwrap_or_else(|| schedule.display.clone()),
+        CronScheduleKind::Interval => {
+            schedule.every_secs.map(format_interval_display).unwrap_or_else(|| schedule.display.clone())
+        }
+        CronScheduleKind::Once => schedule.run_at.clone().unwrap_or_else(|| schedule.display.clone()),
+    }
+}
+
+/// Normalize full-width digits/punctuation and trim whitespace for natural language parsing.
+fn normalize_nl_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        match ch {
+            '０'..='９' => out.push((b'0' + (ch as u32 - '０' as u32) as u8) as char),
+            '：' => out.push(':'),
+            '，' | '、' => out.push(','),
+            '～' | '—' | '–' => out.push('-'),
+            '　' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Parse an ASCII integer or small Chinese integer (`0..=99`, e.g. `"15"`, `"两"`, `"十二"`, `"三十五"`).
+fn parse_small_num(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u64>().ok();
+    }
+    let digit = |c: char| -> Option<u64> {
+        match c {
+            '零' | '〇' => Some(0),
+            '一' => Some(1),
+            '二' | '两' | '俩' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }
+    };
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() == 1 {
+        return if chars[0] == '十' { Some(10) } else { digit(chars[0]) };
+    }
+    if let Some(pos) = chars.iter().position(|&c| c == '十') {
+        let tens = if pos == 0 {
+            1
+        } else if pos == 1 {
+            digit(chars[0])?
+        } else {
+            return None;
+        };
+        let ones = if pos + 1 == chars.len() {
+            0
+        } else if pos + 2 == chars.len() {
+            digit(chars[pos + 1])?
+        } else {
+            return None;
+        };
+        return Some(tens * 10 + ones);
+    }
+    // Two-digit positional form like "二零" -> 20
+    if chars.len() == 2 {
+        return Some(digit(chars[0])? * 10 + digit(chars[1])?);
+    }
+    None
+}
+
 /// Parse a duration string into seconds: `"30s"` -> 30, `"30m"` -> 1800, `"2h"` -> 7200,
-/// `"1d"` -> 86400, bare `"hour"` -> 3600.
+/// `"1d"` -> 86400, bare `"hour"` -> 3600, `"half hour"` -> 1800, or Chinese `"5分钟"`, `"半小时"`, `"两小时"`.
 pub fn parse_duration_secs(raw: &str) -> Result<u64, RpcError> {
-    let s = raw.trim().to_ascii_lowercase();
+    let norm = normalize_nl_text(raw);
+    let s = norm.trim().to_ascii_lowercase();
     if s.is_empty() {
         return Err(RpcError::invalid_params("duration cannot be empty"));
     }
-    let split_idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let (num_part, unit_part) = s.split_at(split_idx);
+    if matches!(
+        s.as_str(),
+        "half hour" | "half an hour" | "0.5h" | "0.5hr" | "0.5 hour" | "0.5 hours" | "半小时" | "半个小时"
+    ) {
+        return Ok(1800);
+    }
+    if matches!(s.as_str(), "quarter hour" | "a quarter hour" | "一刻钟") {
+        return Ok(900);
+    }
+    if let Some(secs) = parse_zh_duration_secs(&s) {
+        return Ok(secs);
+    }
+    let trimmed = s.strip_prefix("an ").or_else(|| s.strip_prefix("a ")).unwrap_or(&s).trim();
+    let split_idx = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
+    let (num_part, unit_part) = trimmed.split_at(split_idx);
     let unit = unit_part.trim();
     if unit.is_empty() {
         return Err(RpcError::invalid_params(format!(
-            "invalid duration {raw:?}: include a unit like '30s', '30m', '2h', or '1d'"
+            "invalid duration {raw:?}: include a unit like '30s', '30m', '2h', '1d', or '30分钟'"
         )));
     }
     let mult: u64 = match unit {
@@ -353,7 +446,7 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, RpcError> {
         "d" | "day" | "days" => 86_400,
         _ => {
             return Err(RpcError::invalid_params(format!(
-                "invalid duration {raw:?}: use '30s', '30m', '2h', '1d', or bare unit like 'hour'"
+                "invalid duration {raw:?}: use '30s', '30m', '2h', '1d', '30分钟', or bare unit like 'hour'"
             )));
         }
     };
@@ -368,6 +461,47 @@ pub fn parse_duration_secs(raw: &str) -> Result<u64, RpcError> {
     val.checked_mul(mult).ok_or_else(|| RpcError::invalid_params(format!("duration overflow: {raw:?}")))
 }
 
+fn parse_zh_duration_secs(raw: &str) -> Option<u64> {
+    let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if s.is_empty() {
+        return None;
+    }
+    if matches!(s.as_str(), "半小时" | "半个小时") {
+        return Some(1800);
+    }
+    if s == "一刻钟" {
+        return Some(900);
+    }
+    let units: &[(&str, u64)] = &[
+        ("秒钟", 1),
+        ("秒", 1),
+        ("分钟", 60),
+        ("分", 60),
+        ("个小时", 3600),
+        ("小时", 3600),
+        ("时", 3600),
+        ("天", 86_400),
+        ("日", 86_400),
+    ];
+    for &(suffix, mult) in units {
+        if let Some(prefix) = s.strip_suffix(suffix) {
+            let clean_prefix = prefix.trim_end_matches('个');
+            let val = if clean_prefix.is_empty() {
+                1
+            } else if clean_prefix == "半" && mult == 3600 {
+                return Some(1800);
+            } else {
+                parse_small_num(clean_prefix)?
+            };
+            if val == 0 {
+                return None;
+            }
+            return val.checked_mul(mult);
+        }
+    }
+    None
+}
+
 fn format_interval_display(secs: u64) -> String {
     if secs.is_multiple_of(86_400) {
         format!("every {}d", secs / 86_400)
@@ -380,30 +514,111 @@ fn format_interval_display(secs: u64) -> String {
     }
 }
 
-fn weekday_to_cron(tok: &str) -> Option<&'static str> {
+fn weekday_to_num(tok: &str) -> Option<u8> {
     match tok {
-        "sunday" | "sun" => Some("0"),
-        "monday" | "mon" => Some("1"),
-        "tuesday" | "tue" | "tues" => Some("2"),
-        "wednesday" | "wed" | "weds" => Some("3"),
-        "thursday" | "thu" | "thur" | "thurs" => Some("4"),
-        "friday" | "fri" => Some("5"),
-        "saturday" | "sat" => Some("6"),
+        "sunday" | "sun" | "sundays" => Some(0),
+        "monday" | "mon" | "mondays" => Some(1),
+        "tuesday" | "tue" | "tues" | "tuesdays" => Some(2),
+        "wednesday" | "wed" | "weds" | "wednesdays" => Some(3),
+        "thursday" | "thu" | "thur" | "thurs" | "thursdays" => Some(4),
+        "friday" | "fri" | "fridays" => Some(5),
+        "saturday" | "sat" | "saturdays" => Some(6),
+        _ => None,
+    }
+}
+
+fn weekday_to_cron(tok: &str) -> Option<&'static str> {
+    match weekday_to_num(tok)? {
+        0 => Some("0"),
+        1 => Some("1"),
+        2 => Some("2"),
+        3 => Some("3"),
+        4 => Some("4"),
+        5 => Some("5"),
+        6 => Some("6"),
+        _ => None,
+    }
+}
+
+fn zh_weekday_char_to_num(ch: char) -> Option<u8> {
+    match ch {
+        '日' | '天' | '7' | '0' => Some(0),
+        '一' | '1' => Some(1),
+        '二' | '2' => Some(2),
+        '三' | '3' => Some(3),
+        '四' | '4' => Some(4),
+        '五' | '5' => Some(5),
+        '六' | '6' => Some(6),
         _ => None,
     }
 }
 
 fn dayspec_to_cron(tok: &str) -> Option<&'static str> {
     match tok {
-        "day" | "daily" | "everyday" => Some("*"),
-        "weekday" | "weekdays" => Some("1-5"),
+        "day" | "daily" | "everyday" | "morning" | "afternoon" | "evening" | "night" => Some("*"),
+        "weekday" | "weekdays" | "workday" | "workdays" => Some("1-5"),
         "weekend" | "weekends" => Some("0,6"),
         _ => None,
     }
 }
 
-fn parse_clock_time(raw: &str) -> Option<(u8, u8)> {
-    let t: String = raw.trim().to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DayPeriod {
+    None,
+    EarlyMorning, // 凌晨
+    Morning,      // 早上 / 上午 / morning
+    Noon,         // 中午
+    Afternoon,    // 下午 / afternoon
+    Evening,      // 晚上 / 傍晚 / 今晚 / evening / night
+}
+
+impl DayPeriod {
+    fn adjust_hour(self, hour: u8) -> Option<u8> {
+        match self {
+            Self::None => (hour <= 23).then_some(hour),
+            Self::EarlyMorning => {
+                if hour == 12 {
+                    Some(0)
+                } else if hour <= 11 {
+                    Some(hour)
+                } else {
+                    None
+                }
+            }
+            Self::Morning => (hour <= 12).then_some(hour),
+            Self::Noon => match hour {
+                11..=13 => Some(hour),
+                1..=2 => Some(hour + 12),
+                _ => None,
+            },
+            Self::Afternoon => match hour {
+                1..=11 => Some(hour + 12),
+                12..=18 => Some(hour),
+                _ => None,
+            },
+            Self::Evening => match hour {
+                1..=11 => Some(hour + 12),
+                12 => Some(0),
+                13..=23 => Some(hour),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn parse_clock_time_with_period(raw: &str, default_period: DayPeriod) -> Option<(u8, u8)> {
+    let norm = normalize_nl_text(raw);
+    let trimmed = norm.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Try Chinese clock phrases first (e.g. "早上9点半", "下午3点15分", "晚上8点", "中午12点", "09:30").
+    if let Some(t) = parse_zh_clock_time(trimmed, default_period) {
+        return Some(t);
+    }
+
+    let t: String = trimmed.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
     if t.is_empty() {
         return None;
     }
@@ -438,6 +653,8 @@ fn parse_clock_time(raw: &str) -> Option<(u8, u8)> {
             return None;
         }
         hour = (hour % 12) + if is_pm { 12 } else { 0 };
+    } else if default_period != DayPeriod::None {
+        hour = default_period.adjust_hour(hour)?;
     }
     if hour > 23 || minute > 59 {
         return None;
@@ -445,15 +662,194 @@ fn parse_clock_time(raw: &str) -> Option<(u8, u8)> {
     Some((hour, minute))
 }
 
-/// Convert `<when> [at] <time>` (e.g. `"monday 9am"`, `"weekdays at 09:30"`,
-/// `"monday, wednesday at 14:00"`) into a canonical 5-field cron expression.
+fn parse_clock_time(raw: &str) -> Option<(u8, u8)> {
+    parse_clock_time_with_period(raw, DayPeriod::None)
+}
+
+fn strip_zh_period(raw: &str) -> (DayPeriod, &str) {
+    let s = raw.trim();
+    let prefixes: &[(&str, DayPeriod)] = &[
+        ("凌晨", DayPeriod::EarlyMorning),
+        ("清晨", DayPeriod::Morning),
+        ("早晨", DayPeriod::Morning),
+        ("早上", DayPeriod::Morning),
+        ("上午", DayPeriod::Morning),
+        ("早", DayPeriod::Morning),
+        ("中午", DayPeriod::Noon),
+        ("午后", DayPeriod::Afternoon),
+        ("下午", DayPeriod::Afternoon),
+        ("傍晚", DayPeriod::Evening),
+        ("晚上", DayPeriod::Evening),
+        ("夜间", DayPeriod::Evening),
+        ("夜里", DayPeriod::Evening),
+        ("晚", DayPeriod::Evening),
+    ];
+    for &(pfx, period) in prefixes {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            return (period, rest.trim());
+        }
+    }
+    (DayPeriod::None, s)
+}
+
+fn parse_zh_clock_time(raw: &str, default_period: DayPeriod) -> Option<(u8, u8)> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+    if matches!(compact.as_str(), "午夜" | "半夜" | "零点" | "凌晨零点") {
+        return Some((0, 0));
+    }
+    if matches!(compact.as_str(), "正午" | "中午" | "中午12点" | "中午十二点") {
+        return Some((12, 0));
+    }
+    let (found_period, rest) = strip_zh_period(&compact);
+    let period = if found_period != DayPeriod::None { found_period } else { default_period };
+    if rest.is_empty() {
+        return None;
+    }
+    // Format: `<period> HH:MM` (e.g. `早上09:30`, `下午3:30`)
+    if let Some((h_s, m_s)) = rest.split_once(':') {
+        let h_raw = parse_small_num(h_s)?;
+        if m_s.len() != 2 || !m_s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let m: u8 = m_s.parse().ok()?;
+        let h = period.adjust_hour(u8::try_from(h_raw).ok()?)?;
+        return (h <= 23 && m <= 59).then_some((h, m));
+    }
+    // Format: `<hour>点[半|一刻|三刻|<min>分|整|<min>]` or `<hour>时...`
+    let sep = rest.find('点').or_else(|| rest.find('时'))?;
+    let sep_len = rest[sep..].chars().next()?.len_utf8();
+    let h_part = &rest[..sep];
+    let m_part = &rest[sep + sep_len..];
+    let h_raw = parse_small_num(h_part)?;
+    let minute: u8 = match m_part {
+        "" | "整" | "钟" => 0,
+        "半" => 30,
+        "一刻" => 15,
+        "三刻" => 45,
+        other => {
+            let clean = other.trim_end_matches('钟').trim_end_matches('分');
+            let m_val = parse_small_num(clean)?;
+            u8::try_from(m_val).ok()?
+        }
+    };
+    let hour = period.adjust_hour(u8::try_from(h_raw).ok()?)?;
+    (hour <= 23 && minute <= 59).then_some((hour, minute))
+}
+
+fn parse_ordinal_dom(tok: &str) -> Option<u8> {
+    let clean = tok
+        .trim()
+        .trim_end_matches("st")
+        .trim_end_matches("nd")
+        .trim_end_matches("rd")
+        .trim_end_matches("th")
+        .trim_end_matches('号')
+        .trim_end_matches('日');
+    let n = parse_small_num(clean)?;
+    let d = u8::try_from(n).ok()?;
+    (1..=31).contains(&d).then_some(d)
+}
+
+fn format_times_to_cron(times: &[(u8, u8)], dom: &str, dow: &str) -> Option<String> {
+    if times.is_empty() {
+        return None;
+    }
+    let first_min = times[0].1;
+    if !times.iter().all(|&(_, m)| m == first_min) {
+        return None;
+    }
+    let mut hours: Vec<u8> = Vec::new();
+    for &(h, _) in times {
+        if !hours.contains(&h) {
+            hours.push(h);
+        }
+    }
+    hours.sort_unstable();
+    let hour_str = hours.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    Some(format!("{first_min} {hour_str} {dom} * {dow}"))
+}
+
+/// Parse one or more clock times (e.g. `"9am and 6pm"`, `"9:00, 14:00, 18:00"`, `"早晚9点"`, `"早上9点和晚上6点"`).
+fn parse_clock_time_list(raw: &str, default_period: DayPeriod) -> Option<Vec<(u8, u8)>> {
+    let norm = normalize_nl_text(raw);
+    let s = norm.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Special Chinese shorthand: "早晚9点" / "早晚8点半" -> 09:00 & 21:00
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(rest) = compact.strip_prefix("早晚")
+        && let Some((h, m)) = parse_zh_clock_time(rest, DayPeriod::Morning)
+        && h <= 11
+    {
+        return Some(vec![(h, m), (h + 12, m)]);
+    }
+
+    // Try single clock time first.
+    if let Some(one) = parse_clock_time_with_period(s, default_period) {
+        return Some(vec![one]);
+    }
+
+    // Split on English "and" / "," or Chinese "和" / "及" / "与" / ",".
+    let replaced = s
+        .replace(" and ", ",")
+        .replace(" AND ", ",")
+        .replace(['和', '及', '与'], ",");
+    let parts: Vec<&str> = replaced.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        out.push(parse_clock_time_with_period(part, default_period)?);
+    }
+    Some(out)
+}
+
+/// Convert `<when> [at] <time(s)>` (e.g. `"monday 9am"`, `"weekdays at 09:30"`,
+/// `"mon-fri at 9am"`, `"every morning at 8:30"`, `"daily at 9am and 6pm"`,
+/// `"monthly on the 15th at 10:00"`) into a canonical 5-field cron expression.
 fn natural_every_to_cron(rest: &str) -> Option<String> {
-    let cleaned = rest.to_ascii_lowercase().replace(',', " ");
-    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    let cleaned = normalize_nl_text(rest).to_ascii_lowercase().replace(',', " , ");
+    let raw_tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    if raw_tokens.is_empty() {
+        return None;
+    }
+
+    // Monthly English forms:
+    // "month on the 1st at 9am", "monthly on 15 at 10:30", "1st of every month at 9am", "1st of month at 9am"
+    if let Some(expr) = parse_en_monthly_to_cron(&raw_tokens) {
+        return Some(expr);
+    }
+
+    // Strip pure punctuation separators for weekday scanning while retaining time tokens.
+    let tokens: Vec<&str> = raw_tokens.iter().copied().filter(|&t| t != ",").collect();
     if tokens.is_empty() {
         return None;
     }
-    let (dow, idx) = if let Some(d) = dayspec_to_cron(tokens[0]) {
+
+    let mut default_period = DayPeriod::None;
+    let (dow, idx) = if let Some((a, b)) = tokens[0].split_once('-')
+        && let (Some(d1), Some(d2)) = (weekday_to_num(a), weekday_to_num(b))
+        && d1 <= d2
+    {
+        (format!("{d1}-{d2}"), 1usize)
+    } else if tokens.len() >= 3
+        && matches!(tokens[1], "to" | "through" | "thru" | "-")
+        && let (Some(d1), Some(d2)) = (weekday_to_num(tokens[0]), weekday_to_num(tokens[2]))
+        && d1 <= d2
+    {
+        (format!("{d1}-{d2}"), 3usize)
+    } else if let Some(d) = dayspec_to_cron(tokens[0]) {
+        default_period = match tokens[0] {
+            "morning" => DayPeriod::Morning,
+            "afternoon" => DayPeriod::Afternoon,
+            "evening" | "night" => DayPeriod::Evening,
+            _ => DayPeriod::None,
+        };
         (d.to_string(), 1usize)
     } else {
         let mut days: Vec<&str> = Vec::new();
@@ -476,15 +872,469 @@ fn natural_every_to_cron(rest: &str) -> Option<String> {
         }
         (days.join(","), idx)
     };
-    let mut time_tokens = &tokens[idx..];
-    if time_tokens.first() == Some(&"at") {
+
+    // Preserve commas in the remaining time portion so `"weekdays at 9:00, 14:00"` works.
+    let mut rem_idx = 0usize;
+    let mut seen_non_comma = 0usize;
+    while rem_idx < raw_tokens.len() && seen_non_comma < idx {
+        if raw_tokens[rem_idx] != "," {
+            seen_non_comma += 1;
+        }
+        rem_idx += 1;
+    }
+    let mut time_tokens = &raw_tokens[rem_idx..];
+    while matches!(time_tokens.first(), Some(&",") | Some(&"at") | Some(&"on")) {
         time_tokens = &time_tokens[1..];
     }
     if time_tokens.is_empty() {
         return None;
     }
-    let (hour, minute) = parse_clock_time(&time_tokens.join(" "))?;
-    Some(format!("{minute} {hour} * * {dow}"))
+
+    // Time-window interval: `weekdays 9am-6pm every 2h` / `weekdays 9:00 to 18:00 every 30m`
+    if let Some(expr) = parse_en_time_window_cron(&dow, time_tokens) {
+        return Some(expr);
+    }
+
+    let time_str = time_tokens.join(" ");
+    let times = parse_clock_time_list(&time_str, default_period)?;
+    format_times_to_cron(&times, "*", &dow)
+}
+
+fn parse_en_monthly_to_cron(tokens: &[&str]) -> Option<String> {
+    let clean: Vec<&str> = tokens.iter().copied().filter(|&t| t != ",").collect();
+    if clean.len() < 3 {
+        return None;
+    }
+    // Pattern A: `month|monthly [on] [the] [day] <dom> [at] <time>`
+    if matches!(clean[0], "month" | "monthly") {
+        let mut i = 1usize;
+        while i < clean.len() && matches!(clean[i], "on" | "the" | "day") {
+            i += 1;
+        }
+        let dom = parse_ordinal_dom(*clean.get(i)?)?;
+        i += 1;
+        if clean.get(i) == Some(&"at") {
+            i += 1;
+        }
+        let time_str = clean.get(i..)?.join(" ");
+        let times = parse_clock_time_list(&time_str, DayPeriod::None)?;
+        return format_times_to_cron(&times, &dom.to_string(), "*");
+    }
+    // Pattern B: `<dom> of [every] month [at] <time>`
+    if let Some(dom) = parse_ordinal_dom(clean[0])
+        && clean.get(1) == Some(&"of")
+    {
+        let mut i = 2usize;
+        if clean.get(i) == Some(&"every") || clean.get(i) == Some(&"each") {
+            i += 1;
+        }
+        if clean.get(i) != Some(&"month") {
+            return None;
+        }
+        i += 1;
+        if clean.get(i) == Some(&"at") {
+            i += 1;
+        }
+        let time_str = clean.get(i..)?.join(" ");
+        let times = parse_clock_time_list(&time_str, DayPeriod::None)?;
+        return format_times_to_cron(&times, &dom.to_string(), "*");
+    }
+    None
+}
+
+fn parse_en_time_window_cron(dow: &str, tokens: &[&str]) -> Option<String> {
+    let every_pos = tokens.iter().position(|&t| t == "every")?;
+    let window_tokens = &tokens[..every_pos];
+    let dur_tokens = &tokens[every_pos + 1..];
+    if window_tokens.is_empty() || dur_tokens.is_empty() {
+        return None;
+    }
+    let window_joined = window_tokens.join(" ");
+    let window_trimmed = window_joined.strip_prefix("from ").unwrap_or(&window_joined).trim();
+    let (start_s, end_s) = window_trimmed
+        .split_once(" to ")
+        .or_else(|| window_trimmed.split_once('-'))?;
+    let (h1, m1) = parse_clock_time(start_s)?;
+    let (h2, m2) = parse_clock_time(end_s)?;
+    if m1 != 0 || m2 != 0 || h1 >= h2 {
+        return None;
+    }
+    let step_secs = parse_duration_secs(&dur_tokens.join(" ")).ok()?;
+    build_window_step_cron(dow, h1, h2, step_secs)
+}
+
+fn build_window_step_cron(dow: &str, h1: u8, h2: u8, step_secs: u64) -> Option<String> {
+    if h1 >= h2 || h2 > 23 {
+        return None;
+    }
+    if step_secs >= 3600 && step_secs.is_multiple_of(3600) {
+        let step_h = step_secs / 3600;
+        if step_h == 1 {
+            return Some(format!("0 {h1}-{h2} * * {dow}"));
+        }
+        if step_h <= 12 {
+            return Some(format!("0 {h1}-{h2}/{step_h} * * {dow}"));
+        }
+    } else if step_secs >= 60 && step_secs.is_multiple_of(60) {
+        let step_m = step_secs / 60;
+        if step_m < 60 && 60u64.is_multiple_of(step_m) {
+            return Some(format!("*/{step_m} {h1}-{h2} * * {dow}"));
+        }
+    }
+    None
+}
+
+fn strip_zh_trailing_action(s: &str) -> &str {
+    let mut cur = s.trim();
+    for suffix in ["执行一次", "运行一次", "触发一次", "提醒一次", "提醒我", "执行", "运行", "触发", "一次"] {
+        if let Some(stripped) = cur.strip_suffix(suffix) {
+            let trimmed = stripped.trim();
+            if !trimmed.is_empty() {
+                cur = trimmed;
+            }
+        }
+    }
+    cur
+}
+
+/// Parse Chinese day-of-week specifier prefix, returning `(cron_dow, rest)`.
+fn parse_zh_day_prefix(raw: &str) -> Option<(String, &str)> {
+    let s = raw.trim();
+    for &(pfx, dow) in &[
+        ("每个工作日", "1-5"),
+        ("每工作日", "1-5"),
+        ("工作日", "1-5"),
+        ("每个周末", "0,6"),
+        ("每周末", "0,6"),
+        ("周末", "0,6"),
+        ("周六日", "0,6"),
+        ("周六和周日", "0,6"),
+        ("每天", "*"),
+        ("每日", "*"),
+        ("每晚", "*"),
+        ("每早", "*"),
+    ] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            // Preserve implicit period for "每晚" / "每早" by keeping a synthetic prefix handled by caller.
+            if pfx == "每晚" || pfx == "每早" {
+                return None;
+            }
+            return Some((dow.to_string(), rest.trim()));
+        }
+    }
+
+    // Weekday range or list starting with optional `每` + `周|星期|礼拜`.
+    let body = s.strip_prefix('每').unwrap_or(s).trim();
+    let after_wk = body
+        .strip_prefix("星期")
+        .or_else(|| body.strip_prefix("礼拜"))
+        .or_else(|| body.strip_prefix('周'))?;
+
+    let mut chars = after_wk.char_indices().peekable();
+    let first_ch = chars.next()?.1;
+    let first_day = zh_weekday_char_to_num(first_ch)?;
+    let mut consumed = first_ch.len_utf8();
+
+    // Check range: `周一到周五`, `周一至周五`, `周一-周五`
+    let after_first = &after_wk[consumed..];
+    let after_first_trim = after_first.trim_start();
+    let lead_ws = after_first.len() - after_first_trim.len();
+    for sep in ["到", "至", "-"] {
+        if let Some(rhs) = after_first_trim.strip_prefix(sep) {
+            let rhs_trim = rhs.trim_start();
+            let rhs_clean = rhs_trim
+                .strip_prefix("星期")
+                .or_else(|| rhs_trim.strip_prefix("礼拜"))
+                .or_else(|| rhs_trim.strip_prefix('周'))
+                .unwrap_or(rhs_trim);
+            if let Some(end_ch) = rhs_clean.chars().next()
+                && let Some(end_day) = zh_weekday_char_to_num(end_ch)
+            {
+                let end_offset = (rhs_clean.as_ptr() as usize - after_wk.as_ptr() as usize) + end_ch.len_utf8();
+                let dow = if first_day <= end_day {
+                    format!("{first_day}-{end_day}")
+                } else if end_day == 0 {
+                    format!("{first_day}-6,0")
+                } else {
+                    return None;
+                };
+                return Some((dow, after_wk[end_offset..].trim()));
+            }
+        }
+    }
+
+    // Check list: `周一,三,五`, `周一和周三`, `周一 周三 周五`
+    let mut days = vec![first_day];
+    let mut pos = consumed + lead_ws;
+    loop {
+        let slice = &after_wk[pos..];
+        let trimmed = slice.trim_start();
+        let ws = slice.len() - trimmed.len();
+        let after_sep = trimmed
+            .strip_prefix(',')
+            .or_else(|| trimmed.strip_prefix('和'))
+            .or_else(|| trimmed.strip_prefix('与'))
+            .or_else(|| trimmed.strip_prefix('及'));
+        let (candidate, had_sep) = match after_sep {
+            Some(r) => (r.trim_start(), true),
+            None if ws > 0 => (trimmed, false),
+            None => break,
+        };
+        let (after_wk2, has_wk_pfx) = if let Some(r) = candidate.strip_prefix("星期") {
+            (r, true)
+        } else if let Some(r) = candidate.strip_prefix("礼拜") {
+            (r, true)
+        } else if let Some(r) = candidate.strip_prefix('周') {
+            (r, true)
+        } else {
+            (candidate, false)
+        };
+        if !had_sep && !has_wk_pfx {
+            break;
+        }
+        let Some(ch) = after_wk2.chars().next() else {
+            break;
+        };
+        let Some(d) = zh_weekday_char_to_num(ch) else {
+            break;
+        };
+        // Avoid consuming a bare clock digit like "周一 9点" (9 isn't a weekday, but "周一 5点" could be!).
+        let next_after = &after_wk2[ch.len_utf8()..];
+        if ch.is_ascii_digit() && !has_wk_pfx {
+            break;
+        }
+        if !has_wk_pfx && (next_after.starts_with('点') || next_after.starts_with('时') || next_after.starts_with(':')) {
+            break;
+        }
+        if !days.contains(&d) {
+            days.push(d);
+        }
+        pos = (after_wk2.as_ptr() as usize - after_wk.as_ptr() as usize) + ch.len_utf8();
+        consumed = pos;
+    }
+
+    let dow = days.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    Some((dow, after_wk[consumed..].trim()))
+}
+
+/// Parse Chinese time-window step interval like `9点到18点 每2小时` or `9:00-18:00每30分钟`.
+fn parse_zh_time_window_cron(dow: &str, raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let every_pos = s.find("每隔").or_else(|| s.find('每'))?;
+    let window_part = s[..every_pos].trim();
+    let step_raw = s[every_pos..]
+        .strip_prefix("每隔")
+        .or_else(|| s[every_pos..].strip_prefix('每'))?
+        .trim();
+    if window_part.is_empty() || step_raw.is_empty() {
+        return None;
+    }
+    let window_clean = window_part.strip_prefix('从').unwrap_or(window_part).trim();
+    let (s1, s2) = window_clean
+        .split_once('到')
+        .or_else(|| window_clean.split_once('至'))
+        .or_else(|| window_clean.split_once('-'))?;
+    let (h1, m1) = parse_clock_time(s1)?;
+    let (h2, m2) = parse_clock_time(s2)?;
+    if m1 != 0 || m2 != 0 || h1 >= h2 {
+        return None;
+    }
+    let step_secs = parse_duration_secs(step_raw).ok()?;
+    build_window_step_cron(dow, h1, h2, step_secs)
+}
+
+fn parse_zh_natural_schedule(original: &str, now_ms: u64, tz: &TimeZone) -> Option<CronSchedule> {
+    let norm = normalize_nl_text(original);
+    let cleaned = strip_zh_trailing_action(&norm);
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    // 1) Chinese relative one-shot delay: "10分钟后", "半小时后", "2小时之后"
+    for suffix in ["之后", "以后", "后"] {
+        if let Some(dur) = cleaned.strip_suffix(suffix)
+            && !dur.trim().is_empty()
+            && let Ok(secs) = parse_duration_secs(dur)
+        {
+            let run_at_ms = now_ms.saturating_add(secs.saturating_mul(1000));
+            let run_at = format_iso_ms(run_at_ms, tz);
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Once,
+                display: original.to_string(),
+                expr: None,
+                every_secs: None,
+                run_at_ms: Some(run_at_ms),
+                run_at: Some(run_at),
+            });
+        }
+    }
+
+    // 2) Chinese calendar one-shot: "今天下午6点", "今晚8点", "明天早上9点", "后天 10:30"
+    let cal_prefixes: &[(&str, i64, DayPeriod)] = &[
+        ("今天", 0, DayPeriod::None),
+        ("今日", 0, DayPeriod::None),
+        ("今晚", 0, DayPeriod::Evening),
+        ("明天", 1, DayPeriod::None),
+        ("明日", 1, DayPeriod::None),
+        ("明早", 1, DayPeriod::Morning),
+        ("明晚", 1, DayPeriod::Evening),
+        ("后天", 2, DayPeriod::None),
+    ];
+    for &(pfx, day_off, def_period) in cal_prefixes {
+        if let Some(rest) = cleaned.strip_prefix(pfx) {
+            let (hour, minute) = parse_clock_time_with_period(rest.trim(), def_period)?;
+            let run_at_ms = resolve_relative_day_time_ms(now_ms, tz, day_off, hour, minute)?;
+            let run_at = format_iso_ms(run_at_ms, tz);
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Once,
+                display: original.to_string(),
+                expr: None,
+                every_secs: None,
+                run_at_ms: Some(run_at_ms),
+                run_at: Some(run_at),
+            });
+        }
+    }
+
+    // 3) Chinese monthly: "每月1号 9点", "每个月15日早上10:30"
+    if let Some(rest) = cleaned.strip_prefix("每个月").or_else(|| cleaned.strip_prefix("每月")) {
+        let rest = rest.trim();
+        if let Some(sep_idx) = rest.find('号').or_else(|| rest.find('日')) {
+            let dom_part = &rest[..sep_idx];
+            let sep_len = rest[sep_idx..].chars().next()?.len_utf8();
+            let time_part = rest[sep_idx + sep_len..].trim();
+            if let Some(dom) = parse_ordinal_dom(dom_part)
+                && let Some(times) = parse_clock_time_list(time_part, DayPeriod::None)
+                && let Some(expr) = format_times_to_cron(&times, &dom.to_string(), "*")
+                && CronExpr::parse(&expr).is_ok()
+            {
+                return Some(CronSchedule {
+                    kind: CronScheduleKind::Cron,
+                    display: original.to_string(),
+                    expr: Some(expr),
+                    every_secs: None,
+                    run_at_ms: None,
+                    run_at: None,
+                });
+            }
+        }
+    }
+
+    // 4) Shorthand "每晚8点" / "每早9点"
+    for &(pfx, period) in &[("每晚", DayPeriod::Evening), ("每早", DayPeriod::Morning)] {
+        if let Some(rest) = cleaned.strip_prefix(pfx)
+            && let Some(times) = parse_clock_time_list(rest.trim(), period)
+            && let Some(expr) = format_times_to_cron(&times, "*", "*")
+            && CronExpr::parse(&expr).is_ok()
+        {
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Cron,
+                display: original.to_string(),
+                expr: Some(expr),
+                every_secs: None,
+                run_at_ms: None,
+                run_at: None,
+            });
+        }
+    }
+
+    // 5) Chinese recurring day prefix + time-window OR clock time(s)
+    if let Some((dow, rest)) = parse_zh_day_prefix(cleaned)
+        && !rest.is_empty()
+    {
+        if let Some(expr) = parse_zh_time_window_cron(&dow, rest)
+            && CronExpr::parse(&expr).is_ok()
+        {
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Cron,
+                display: original.to_string(),
+                expr: Some(expr),
+                every_secs: None,
+                run_at_ms: None,
+                run_at: None,
+            });
+        }
+        if let Some(times) = parse_clock_time_list(rest, DayPeriod::None)
+            && let Some(expr) = format_times_to_cron(&times, "*", &dow)
+            && CronExpr::parse(&expr).is_ok()
+        {
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Cron,
+                display: original.to_string(),
+                expr: Some(expr),
+                every_secs: None,
+                run_at_ms: None,
+                run_at: None,
+            });
+        }
+    }
+
+    // 6) Bare Chinese time-window interval: "9点到18点每2小时"
+    if let Some(expr) = parse_zh_time_window_cron("*", cleaned)
+        && CronExpr::parse(&expr).is_ok()
+    {
+        return Some(CronSchedule {
+            kind: CronScheduleKind::Cron,
+            display: original.to_string(),
+            expr: Some(expr),
+            every_secs: None,
+            run_at_ms: None,
+            run_at: None,
+        });
+    }
+
+    // 7) Chinese interval: "每5分钟", "每隔30分钟", "每半小时", "每小时", "每2小时", "每天"
+    if let Some(dur) = cleaned.strip_prefix("每隔").or_else(|| cleaned.strip_prefix('每'))
+        && !dur.trim().is_empty()
+        && let Ok(secs) = parse_duration_secs(dur.trim())
+    {
+        return Some(CronSchedule {
+            kind: CronScheduleKind::Interval,
+            display: original.to_string(),
+            expr: None,
+            every_secs: Some(secs),
+            run_at_ms: None,
+            run_at: None,
+        });
+    }
+
+    None
+}
+
+fn resolve_relative_day_time_ms(now_ms: u64, tz: &TimeZone, day_offset: i64, hour: u8, minute: u8) -> Option<u64> {
+    let now_secs = (now_ms / 1000) as i64;
+    let off = tz.offset_at(now_secs);
+    let local_now = civil_from_unix_secs(now_secs + off as i64);
+    let target_days = days_from_civil(local_now.year, local_now.month, local_now.day) + day_offset;
+    let (year, month, day) = civil_from_days(target_days);
+    let wall = CivilDateTime { year, month, day, hour, minute, second: 0 };
+    let utc_secs = tz.wall_to_utc(wall);
+    (utc_secs >= 0).then_some((utc_secs as u64) * 1000)
+}
+
+fn parse_en_relative_day_once(original: &str, lower: &str, now_ms: u64, tz: &TimeZone) -> Option<CronSchedule> {
+    let prefixes: &[(&str, i64, DayPeriod)] = &[
+        ("today ", 0, DayPeriod::None),
+        ("tonight ", 0, DayPeriod::Evening),
+        ("tomorrow ", 1, DayPeriod::None),
+    ];
+    for &(pfx, day_off, period) in prefixes {
+        if let Some(rest) = lower.strip_prefix(pfx) {
+            let clean = rest.trim().strip_prefix("at ").unwrap_or(rest.trim()).trim();
+            let (hour, minute) = parse_clock_time_with_period(clean, period)?;
+            let run_at_ms = resolve_relative_day_time_ms(now_ms, tz, day_off, hour, minute)?;
+            let run_at = format_iso_ms(run_at_ms, tz);
+            return Some(CronSchedule {
+                kind: CronScheduleKind::Once,
+                display: original.to_string(),
+                expr: None,
+                every_secs: None,
+                run_at_ms: Some(run_at_ms),
+                run_at: Some(run_at),
+            });
+        }
+    }
+    None
 }
 
 /// Parse an ISO-8601 timestamp (`2026-12-01T09:00:00Z`, `2026-12-01T09:00:00+08:00`,
@@ -555,7 +1405,7 @@ pub fn parse_iso_timestamp_ms(raw: &str, tz: &TimeZone) -> Result<u64, RpcError>
     Ok((utc_secs as u64) * 1000 + frac_ms)
 }
 
-/// Parse any supported schedule string (interval, one-shot delay, natural daily/weekly,
+/// Parse any supported schedule string (interval, one-shot delay, Chinese/English natural language,
 /// 5-field cron or `@alias`, or ISO-8601 timestamp).
 pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSchedule, RpcError> {
     let original = raw.trim();
@@ -564,13 +1414,13 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
     }
     let lower = original.to_ascii_lowercase();
 
-    // Standard cron macro aliases.
+    // Standard cron macro aliases & single-word cadence aliases.
     if let Some(expr) = match lower.as_str() {
-        "@hourly" => Some("0 * * * *"),
-        "@daily" | "@midnight" => Some("0 0 * * *"),
-        "@weekly" => Some("0 0 * * 0"),
-        "@monthly" => Some("0 0 1 * *"),
-        "@yearly" | "@annually" => Some("0 0 1 1 *"),
+        "@hourly" | "hourly" => Some("0 * * * *"),
+        "@daily" | "@midnight" | "daily" => Some("0 0 * * *"),
+        "@weekly" | "weekly" => Some("0 0 * * 0"),
+        "@monthly" | "monthly" => Some("0 0 1 * *"),
+        "@yearly" | "@annually" | "yearly" | "annually" => Some("0 0 1 1 *"),
         _ => None,
     } {
         CronExpr::parse(expr)?;
@@ -584,7 +1434,44 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
         });
     }
 
-    // Natural day/time phrase ("every monday 9am", "weekdays at 9am") or "every <duration>".
+    // Re-parse our own formatted `"once at YYYY-MM-DD HH:MM"` display string cleanly.
+    if let Some(ts) = lower.strip_prefix("once at ") {
+        let run_at_ms = parse_iso_timestamp_ms(ts.trim(), tz)?;
+        let run_at = format_iso_ms(run_at_ms, tz);
+        return Ok(CronSchedule {
+            kind: CronScheduleKind::Once,
+            display: format!("once at {}", &run_at[..16].replace('T', " ")),
+            expr: None,
+            every_secs: None,
+            run_at_ms: Some(run_at_ms),
+            run_at: Some(run_at),
+        });
+    }
+    if let Some(delay) = lower.strip_prefix("once in ") {
+        let secs = parse_duration_secs(delay.trim())?;
+        let run_at_ms = now_ms.saturating_add(secs.saturating_mul(1000));
+        let run_at = format_iso_ms(run_at_ms, tz);
+        return Ok(CronSchedule {
+            kind: CronScheduleKind::Once,
+            display: format!("once in {}", delay.trim()),
+            expr: None,
+            every_secs: None,
+            run_at_ms: Some(run_at_ms),
+            run_at: Some(run_at),
+        });
+    }
+
+    // Chinese natural language schedules ("每天早上9点", "工作日 9:30", "每30分钟", "10分钟后", "明天上午10点", ...).
+    if let Some(zh_sched) = parse_zh_natural_schedule(original, now_ms, tz) {
+        return Ok(zh_sched);
+    }
+
+    // English relative one-shot calendar day + clock ("tomorrow at 9am", "today at 18:00", "tonight 9pm").
+    if let Some(once_sched) = parse_en_relative_day_once(original, &lower, now_ms, tz) {
+        return Ok(once_sched);
+    }
+
+    // Natural day/time phrase ("every monday 9am", "weekdays at 9am", "mon-fri 9am-6pm every 2h") or "every <duration>".
     let is_every = lower.starts_with("every ");
     let rest = if is_every { original[6..].trim() } else { original };
     if let Some(expr) = natural_every_to_cron(rest) {
@@ -638,7 +1525,7 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
         });
     }
 
-    // Explicit one-shot delay: "in 30m", "in 2h", "in 10s".
+    // Explicit one-shot delay: "in 30m", "in 2h", "in 10s", "in half an hour".
     if let Some(delay) = lower.strip_prefix("in ") {
         let secs = parse_duration_secs(delay.trim())?;
         let run_at_ms = now_ms.saturating_add(secs.saturating_mul(1000));
@@ -666,8 +1553,8 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
     }
 
     Err(RpcError::invalid_params(format!(
-        "invalid schedule {original:?}: use interval ('30m', 'every 2h'), one-shot ('in 30m', '2026-12-01T09:00:00'), \
-         weekly/daily ('every monday 9am', 'weekdays at 9am'), or 5-field cron ('0 9 * * *')"
+        "invalid schedule {original:?}: use natural language ('每天早上9点', '工作日 9:30', '每30分钟', '10分钟后', \
+         'weekdays at 9am', 'every 2h', 'tomorrow at 9am'), 5-field cron ('0 9 * * *'), or ISO-8601 ('2026-12-01T09:00:00')"
     )))
 }
 
@@ -1032,5 +1919,94 @@ mod tests {
         assert!(TimeZone::parse(Some("+08:00")).is_ok());
         assert!(TimeZone::parse(Some("-05:30")).is_ok());
         assert!(TimeZone::parse(Some("Mars/Olympus_Mons")).is_err());
+    }
+
+    #[test]
+    fn parses_chinese_and_extended_english_natural_language_schedules() {
+        let tz = TimeZone::Fixed(8 * 3600); // UTC+8
+        // 2026-12-01 11:00:00+08:00 (Tuesday)
+        let now_ms = parse_iso_timestamp_ms("2026-12-01T11:00:00+08:00", &tz).unwrap();
+
+        // Chinese intervals
+        let z1 = parse_schedule("每5分钟", now_ms, &tz).unwrap();
+        assert_eq!(z1.kind, CronScheduleKind::Interval);
+        assert_eq!(z1.every_secs, Some(300));
+        assert_eq!(z1.display, "每5分钟");
+
+        let z2 = parse_schedule("每隔半小时", now_ms, &tz).unwrap();
+        assert_eq!(z2.kind, CronScheduleKind::Interval);
+        assert_eq!(z2.every_secs, Some(1800));
+
+        let z3 = parse_schedule("每两小时", now_ms, &tz).unwrap();
+        assert_eq!(z3.kind, CronScheduleKind::Interval);
+        assert_eq!(z3.every_secs, Some(7200));
+
+        // Chinese relative one-shot
+        let z4 = parse_schedule("10分钟后", now_ms, &tz).unwrap();
+        assert_eq!(z4.kind, CronScheduleKind::Once);
+        assert_eq!(z4.run_at_ms, Some(now_ms + 600_000));
+
+        let z5 = parse_schedule("半小时后", now_ms, &tz).unwrap();
+        assert_eq!(z5.kind, CronScheduleKind::Once);
+        assert_eq!(z5.run_at_ms, Some(now_ms + 1_800_000));
+
+        // Chinese calendar one-shot
+        let z6 = parse_schedule("明天早上9点半", now_ms, &tz).unwrap();
+        assert_eq!(z6.kind, CronScheduleKind::Once);
+        assert_eq!(z6.run_at.as_deref(), Some("2026-12-02T09:30:00+08:00"));
+
+        let z7 = parse_schedule("今晚8点", now_ms, &tz).unwrap();
+        assert_eq!(z7.kind, CronScheduleKind::Once);
+        assert_eq!(z7.run_at.as_deref(), Some("2026-12-01T20:00:00+08:00"));
+
+        // Chinese daily / weekday / weekend / weekly / monthly
+        let z8 = parse_schedule("每天早上9点", now_ms, &tz).unwrap();
+        assert_eq!(z8.expr.as_deref(), Some("0 9 * * *"));
+
+        let z9 = parse_schedule("每个工作日 9:30", now_ms, &tz).unwrap();
+        assert_eq!(z9.expr.as_deref(), Some("30 9 * * 1-5"));
+
+        let z10 = parse_schedule("周一到周五 下午3点15分", now_ms, &tz).unwrap();
+        assert_eq!(z10.expr.as_deref(), Some("15 15 * * 1-5"));
+
+        let z11 = parse_schedule("每周一、三、五 14:00", now_ms, &tz).unwrap();
+        assert_eq!(z11.expr.as_deref(), Some("0 14 * * 1,3,5"));
+
+        let z12 = parse_schedule("每天早晚9点执行", now_ms, &tz).unwrap();
+        assert_eq!(z12.expr.as_deref(), Some("0 9,21 * * *"));
+
+        let z13 = parse_schedule("每月15号上午10点半", now_ms, &tz).unwrap();
+        assert_eq!(z13.expr.as_deref(), Some("30 10 15 * *"));
+
+        let z14 = parse_schedule("工作日 9点到18点每2小时", now_ms, &tz).unwrap();
+        assert_eq!(z14.expr.as_deref(), Some("0 9-18/2 * * 1-5"));
+
+        let z15 = parse_schedule("工作日 9:00-18:00 每30分钟", now_ms, &tz).unwrap();
+        assert_eq!(z15.expr.as_deref(), Some("*/30 9-18 * * 1-5"));
+
+        // Extended English natural language
+        let e1 = parse_schedule("mon-fri at 9am", now_ms, &tz).unwrap();
+        assert_eq!(e1.expr.as_deref(), Some("0 9 * * 1-5"));
+
+        let e2 = parse_schedule("every day at 9am and 6pm", now_ms, &tz).unwrap();
+        assert_eq!(e2.expr.as_deref(), Some("0 9,18 * * *"));
+
+        let e3 = parse_schedule("weekdays 9am-6pm every 2h", now_ms, &tz).unwrap();
+        assert_eq!(e3.expr.as_deref(), Some("0 9-18/2 * * 1-5"));
+
+        let e4 = parse_schedule("monthly on the 1st at 9am", now_ms, &tz).unwrap();
+        assert_eq!(e4.expr.as_deref(), Some("0 9 1 * *"));
+
+        let e5 = parse_schedule("tomorrow at 9:30am", now_ms, &tz).unwrap();
+        assert_eq!(e5.kind, CronScheduleKind::Once);
+        assert_eq!(e5.run_at.as_deref(), Some("2026-12-02T09:30:00+08:00"));
+
+        let e6 = parse_schedule("in half an hour", now_ms, &tz).unwrap();
+        assert_eq!(e6.kind, CronScheduleKind::Once);
+        assert_eq!(e6.run_at_ms, Some(now_ms + 1_800_000));
+
+        let e7 = parse_schedule("once at 2026-12-02 09:00", now_ms, &tz).unwrap();
+        assert_eq!(e7.kind, CronScheduleKind::Once);
+        assert_eq!(e7.run_at.as_deref(), Some("2026-12-02T09:00:00+08:00"));
     }
 }

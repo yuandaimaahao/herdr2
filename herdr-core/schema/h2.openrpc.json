@@ -1508,6 +1508,27 @@
         ],
         "type": "object"
       },
+      "BotIdentity": {
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "accountId",
+          "displayName"
+        ],
+        "type": "object"
+      },
       "BriefingCounts": {
         "properties": {
           "batchGroups": {
@@ -2332,6 +2353,17 @@
         ],
         "type": "object"
       },
+      "ConnectionStatus": {
+        "enum": [
+          "idle",
+          "starting",
+          "online",
+          "reconnecting",
+          "offline",
+          "error"
+        ],
+        "type": "string"
+      },
       "ContentBlock": {
         "description": "ACP multimodal content block (`text`, `image`, `audio`, `resource_link`, `resource`).",
         "oneOf": [
@@ -2869,6 +2901,62 @@
           "jobs",
           "running_count",
           "scheduler_running"
+        ],
+        "type": "object"
+      },
+      "CronOptimizeScheduleResult": {
+        "properties": {
+          "fallbackReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fromCache": {
+            "default": false,
+            "type": "boolean"
+          },
+          "nextRunAt": {
+            "description": "Next upcoming run time (ISO-8601 in job timezone) when computable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "optimizedDescription": {
+            "description": "Concise, unambiguous human-readable schedule description.",
+            "type": "string"
+          },
+          "parsed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronSchedule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed structured schedule when valid."
+          },
+          "schedule": {
+            "description": "Canonical machine-parseable schedule expression (`0 9 * * 1-5`, `every 30m`, ISO-8601, ...).",
+            "type": "string"
+          },
+          "summary": {
+            "description": "Brief note explaining the optimization or parsed cadence.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usedAi": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "schedule",
+          "optimizedDescription",
+          "usedAi"
         ],
         "type": "object"
       },
@@ -4671,6 +4759,334 @@
         ],
         "type": "string"
       },
+      "ImAccountConfig": {
+        "properties": {
+          "allowFrom": {
+            "default": [],
+            "description": "Authorized sender IDs. Empty list = first private-chat sender auto-binds.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "alwaysNotifyAsk": {
+            "default": false,
+            "description": "Push permission & ask_user prompts to IM even when the turn started on desktop.",
+            "type": "boolean"
+          },
+          "apiBase": {
+            "default": "https://api.telegram.org",
+            "description": "Telegram Bot API base URL.",
+            "type": "string"
+          },
+          "appId": {
+            "default": "",
+            "description": "Feishu / QQ App ID.",
+            "type": "string"
+          },
+          "approvalTimeoutSec": {
+            "default": 600,
+            "description": "Pending approval timeout in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "baseUrl": {
+            "default": "https://ilinkai.weixin.qq.com",
+            "description": "WeChat iLink base URL.",
+            "type": "string"
+          },
+          "changesDigest": {
+            "default": true,
+            "description": "Append workspace git file-change summary at turn end (default true).",
+            "type": "boolean"
+          },
+          "defaultCwd": {
+            "description": "Default workspace directory for `/new`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultEffort": {
+            "description": "Optional default reasoning effort override.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultModel": {
+            "description": "Optional default model override for newly created ACP sessions.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "defaultPreset": {
+            "description": "Default ACP preset for `/new` (e.g. \"claude\", \"codex\", \"agy\", \"dsh\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "digestIntervalSec": {
+            "default": 300,
+            "description": "Heartbeat digest interval in seconds during long-running turns (0 = disabled).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "domain": {
+            "default": "feishu",
+            "description": "Feishu domain: `\"feishu\"` or `\"lark\"`.",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "groupAutoApprove": {
+            "default": false,
+            "description": "Default false: prevent arbitrary unknown group chats from taking control.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "markdownSupport": {
+            "default": true,
+            "description": "QQ Bot: enable Markdown messages (`msg_type = 2`), auto-falls back to plain on 50056.",
+            "type": "boolean"
+          },
+          "maxMessageChars": {
+            "description": "Override max characters per outbound IM message chunk.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/ImPlatformKind"
+          },
+          "proxy": {
+            "default": "",
+            "description": "Telegram HTTP/HTTPS/SOCKS proxy URL (e.g. `http://127.0.0.1:7890`).",
+            "type": "string"
+          },
+          "requireMentionInGroup": {
+            "default": true,
+            "description": "QQ Bot: require `@bot` mention in group chats.",
+            "type": "boolean"
+          },
+          "showActivity": {
+            "default": false,
+            "description": "Show live tool/thinking activity line inside streaming bubbles/cards (default false).",
+            "type": "boolean"
+          },
+          "steerMode": {
+            "default": false,
+            "description": "Inject new messages via `--steer` when the agent is busy instead of queueing in inbox.",
+            "type": "boolean"
+          },
+          "streamReply": {
+            "default": true,
+            "description": "Stream replies incrementally when supported by platform.",
+            "type": "boolean"
+          },
+          "syncSlashCommands": {
+            "default": true,
+            "description": "Feishu: sync slash commands menu on connect.",
+            "type": "boolean"
+          },
+          "wechatAccountId": {
+            "default": "",
+            "description": "WeChat iLink bot account ID (`ilink_bot_id`).",
+            "type": "string"
+          },
+          "wechatUserId": {
+            "default": "",
+            "description": "WeChat iLink bound user ID (`ilink_user_id`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "platform"
+        ],
+        "type": "object"
+      },
+      "ImAccountRemoveResult": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ImAccountStatus": {
+        "description": "Public snapshot of one IM account for `im.status` RPC and Settings UI.",
+        "properties": {
+          "activeTarget": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/PlatformCapabilities"
+          },
+          "config": {
+            "$ref": "#/components/schemas/ImAccountConfig"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hasSecret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastPeerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "login": {
+            "$ref": "#/components/schemas/LoginState"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/ImPlatformKind"
+          },
+          "secretPreview": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConnectionStatus"
+          }
+        },
+        "required": [
+          "id",
+          "platform",
+          "name",
+          "enabled",
+          "configured",
+          "status",
+          "login",
+          "capabilities",
+          "hasSecret",
+          "secretPreview",
+          "config"
+        ],
+        "type": "object"
+      },
+      "ImLogsResult": {
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "ImPlatformKind": {
+        "enum": [
+          "feishu",
+          "wechat",
+          "qq",
+          "telegram"
+        ],
+        "type": "string"
+      },
+      "ImStatusResult": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ImAccountStatus"
+            },
+            "type": "array"
+          },
+          "configPath": {
+            "type": "string"
+          },
+          "diagnosticsPath": {
+            "type": "string"
+          },
+          "workspaces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "configPath",
+          "diagnosticsPath",
+          "accounts",
+          "workspaces"
+        ],
+        "type": "object"
+      },
+      "ImTestResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "peerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "peerId"
+        ],
+        "type": "object"
+      },
       "InitialSize": {
         "properties": {
           "cols": {
@@ -4881,6 +5297,50 @@
         "required": [
           "id",
           "user"
+        ],
+        "type": "object"
+      },
+      "LoginState": {
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "description": "`idle` | `starting` | `qr` | `scanned` | `confirmed` | `done` | `error`",
+            "type": "string"
+          },
+          "qrSvgDataUrl": {
+            "description": "`data:image/svg+xml;base64,...` ready for GPUI `image()` rendering.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qrTerminal": {
+            "description": "Unicode half-block QR art for terminal `h2 im login`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qrUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phase"
         ],
         "type": "object"
       },
@@ -5107,6 +5567,43 @@
           "ask"
         ],
         "type": "string"
+      },
+      "PlatformCapabilities": {
+        "properties": {
+          "maxMessageChars": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "supportsButtons": {
+            "type": "boolean"
+          },
+          "supportsGroup": {
+            "type": "boolean"
+          },
+          "supportsMedia": {
+            "type": "boolean"
+          },
+          "supportsQrLogin": {
+            "type": "boolean"
+          },
+          "supportsStreaming": {
+            "type": "boolean"
+          },
+          "supportsTyping": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supportsGroup",
+          "supportsMedia",
+          "supportsTyping",
+          "supportsStreaming",
+          "supportsButtons",
+          "supportsQrLogin",
+          "maxMessageChars"
+        ],
+        "type": "object"
       },
       "PolishPromptResult": {
         "properties": {
@@ -16676,6 +17173,1337 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CronTickResult"
+        }
+      }
+    },
+    {
+      "description": "Parse and optimize a natural-language or cron schedule description using Core AI, validating the resulting schedule.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "cron.optimize_schedule",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Preferred UI language (`zh-CN` / `en`); defaults to matching the input's language.",
+          "name": "language",
+          "required": false,
+          "schema": {
+            "description": "Preferred UI language (`zh-CN` / `en`); defaults to matching the input's language.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Raw natural-language or cron schedule description to parse and optimize.",
+          "name": "schedule",
+          "required": true,
+          "schema": {
+            "description": "Raw natural-language or cron schedule description to parse and optimize.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).",
+          "name": "timezone",
+          "required": false,
+          "schema": {
+            "description": "Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CronOptimizeScheduleResult"
+        }
+      }
+    },
+    {
+      "description": "Inspect native IM Bot accounts (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram), connection status, and bound sessions.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.status",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImStatusResult"
+        }
+      }
+    },
+    {
+      "description": "Create a new IM Bot account with 0600 secret storage and optionally connect immediately.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.add",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "allowFrom",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "alwaysNotifyAsk",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "apiBase",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "appId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "appSecret",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "approvalTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "autoStart",
+          "required": false,
+          "schema": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "baseUrl",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "botToken",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "changesDigest",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultCwd",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultEffort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultModel",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultPreset",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "digestIntervalSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "domain",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "groupAutoApprove",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "markdownSupport",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "maxMessageChars",
+          "required": false,
+          "schema": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "platform",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ImPlatformKind"
+          }
+        },
+        {
+          "name": "proxy",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "requireMentionInGroup",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "showActivity",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "steerMode",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "streamReply",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "syncSlashCommands",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountStatus"
+        }
+      }
+    },
+    {
+      "description": "Update an IM Bot account's configuration, allowlist, or secrets and optionally reconnect.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.update",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "allowFrom",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "alwaysNotifyAsk",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "apiBase",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "appId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "appSecret",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "approvalTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "baseUrl",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "botToken",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "changesDigest",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultCwd",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultEffort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultModel",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultPreset",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "digestIntervalSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "domain",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "groupAutoApprove",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "markdownSupport",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "maxMessageChars",
+          "required": false,
+          "schema": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "proxy",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reconnect",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "requireMentionInGroup",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "showActivity",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "steerMode",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "streamReply",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "syncSlashCommands",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountStatus"
+        }
+      }
+    },
+    {
+      "description": "Stop and delete an IM Bot account and its stored credentials.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.remove",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountRemoveResult"
+        }
+      }
+    },
+    {
+      "description": "Connect an IM Bot account to its platform gateway.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.start",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountStatus"
+        }
+      }
+    },
+    {
+      "description": "Disconnect an IM Bot account from its platform gateway.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.stop",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountStatus"
+        }
+      }
+    },
+    {
+      "description": "Start QR login (WeChat ClawBot) or one-click QR app registration (Feishu/Lark).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.login",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/LoginState"
+        }
+      }
+    },
+    {
+      "description": "Poll current QR login or app registration progress for an IM Bot account.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.login.status",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/LoginState"
+        }
+      }
+    },
+    {
+      "description": "Cancel an in-progress QR login flow.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.login.cancel",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/LoginState"
+        }
+      }
+    },
+    {
+      "description": "Add, remove, or clear authorized sender IDs in an IM Bot account's allowlist.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.account.allowlist",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "`\"add\"`, `\"rm\"`, or `\"clear\"`.",
+          "name": "action",
+          "required": true,
+          "schema": {
+            "description": "`\"add\"`, `\"rm\"`, or `\"clear\"`.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "senderId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImAccountStatus"
+        }
+      }
+    },
+    {
+      "description": "Send a test message to the last active peer of an online IM Bot account.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "im.account.test",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImTestResult"
+        }
+      }
+    },
+    {
+      "description": "Read recent IM diagnostics log lines.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "im.logs",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "lines",
+          "required": false,
+          "schema": {
+            "default": 60,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImLogsResult"
         }
       }
     },
