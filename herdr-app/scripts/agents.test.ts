@@ -1744,3 +1744,64 @@ test("recycle bin rows display agent ID badge, semantic title over generic agent
   expect(findById(tree, "trash-id-wsl/a9")).toBeTruthy();
   expect(row2.tooltip).toContain("wsl/a9");
 });
+
+test("catch-up briefing expands all agent sections (working and idle) by default and remains collapsible", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const h = harness([], {
+    agents: () => [
+      { address: "a1", acp: true, status: "working", semantic_title: "后台构建服务", micro_summary: "正在执行 cargo build", program: claude },
+      { address: "t2", acp: false, status: "idle", semantic_title: "待命分析助手", micro_summary: "空闲等待下一条指令", program: claude },
+    ],
+    terminals: () => [
+      { address: "a1", acp: true, state: "live", status: "working", semantic_title: "后台构建服务", micro_summary: "正在执行 cargo build", labels: {}, program: claude },
+      { address: "t2", acp: false, state: "live", status: "idle", semantic_title: "待命分析助手", micro_summary: "空闲等待下一条指令", labels: {}, program: claude },
+    ],
+    panes: () => [],
+    focused: () => null,
+    spaces: () => [],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: () => null,
+    props: () => ({ briefing: true, overlay: "ov-brief" }),
+    theme: () => ({
+      dim: "#777",
+      muted: "#888",
+      foreground: "#fff",
+      hover: "#222",
+      selected: "#333",
+      raised: "#1a1a1a",
+      popover: "#111",
+      background: "#000",
+      border: "#444",
+      done: "#22c55e",
+      blocked: "#f59e0b",
+      working: "#3b82f6",
+      accent: "#3b82f6",
+    }),
+    div: element,
+    v_flex: element,
+    h_flex: element,
+    svg: element,
+    image: element,
+    Popup: { new: () => element() },
+    Input: { new: () => element() },
+    InputState: { new: () => ({ on() {}, value: () => "" }) },
+  });
+
+  const cx = { notify() {}, stop_propagation() {} };
+  const initialTree = h.agents.render(cx).node;
+  expect(h.agents.workingExpanded).toBe(true);
+  expect(h.agents.idleExpanded).toBe(true);
+  expect(findById(initialTree, "br-item-agent:a1")).toBeTruthy();
+  expect(findById(initialTree, "br-item-terminal:t2")).toBeTruthy();
+
+  // Toggling headers collapses the corresponding section.
+  findById(initialTree, "br-sec-work-toggle").click({}, cx);
+  findById(initialTree, "br-sec-idle-toggle").click({}, cx);
+  const collapsedTree = h.agents.render(cx).node;
+  expect(h.agents.workingExpanded).toBe(false);
+  expect(h.agents.idleExpanded).toBe(false);
+  expect(findById(collapsedTree, "br-item-agent:a1")).toBeNull();
+  expect(findById(collapsedTree, "br-item-terminal:t2")).toBeNull();
+});

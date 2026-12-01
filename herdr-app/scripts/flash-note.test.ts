@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import {
+  CRON_DRAFT_KEY,
   normalizeNotes,
   upsertNote,
   markEntriesSent,
@@ -9,6 +10,7 @@ import {
   noteDisplayTitle,
   formatEntriesForSend,
   catalogForPreset,
+  buildTaskDraftFromFlashNote,
 } from "../defaults/mods/flash-note/model.js";
 
 test("Flash note model migrates legacy single notes into single-entry groups cleanly", () => {
@@ -131,4 +133,52 @@ test("catalogForPreset exposes accurate per-model efforts for all ZCode GLM-5 mo
   expect(catalogForPreset({}, "zcode", "GLM-5.3-Flash").efforts).toEqual(["low", "high", "max"]);
   expect(catalogForPreset({}, "zcode", "GLM-5.2").efforts).toEqual(["disabled", "high", "max"]);
   expect(catalogForPreset({}, "zcode", "GLM-5-Turbo").efforts).toEqual(["disabled", "enabled"]);
+});
+
+test("buildTaskDraftFromFlashNote creates manual-schedule task drafts from single and grouped flash notes", () => {
+  expect(CRON_DRAFT_KEY).toBe("cron.draft");
+
+  const singleZh = buildTaskDraftFromFlashNote({
+    title: "",
+    entries: [{ id: "e1", text: "检查并修复编译告警" }],
+    kind: "acp",
+    agent: "antigravity",
+    model: "gemini-4-neon-high",
+    effort: "HIGH",
+    cwd: "/home/u/repo",
+    isZh: true,
+    sourceNoteId: "note-1",
+    now: 123456,
+  });
+  expect(singleZh).not.toBeNull();
+  expect(singleZh!.schedule).toBe("手动执行");
+  expect(singleZh!.name).toBe("检查并修复编译告警");
+  expect(singleZh!.prompt).toBe("检查并修复编译告警");
+  expect(singleZh!.kind).toBe("acp");
+  expect(singleZh!.agent).toBe("agy");
+  expect(singleZh!.model).toBe("gemini-4-neon-high");
+  expect(singleZh!.effort).toBe("high");
+  expect(singleZh!.cwd).toBe("/home/u/repo");
+  expect(singleZh!.sourceNoteId).toBe("note-1");
+
+  const groupEn = buildTaskDraftFromFlashNote({
+    title: "Release Prep",
+    entries: [
+      { id: "e1", text: "Run smoke suite" },
+      { id: "e2", text: "Update changelog" },
+    ],
+    kind: "cli",
+    agent: "codex",
+    cwd: "/work/app",
+    isZh: false,
+    now: 999999,
+  });
+  expect(groupEn).not.toBeNull();
+  expect(groupEn!.schedule).toBe("manual");
+  expect(groupEn!.name).toBe("Release Prep");
+  expect(groupEn!.prompt).toBe("[Release Prep]\n\n1. Run smoke suite\n\n2. Update changelog");
+  expect(groupEn!.kind).toBe("cli");
+  expect(groupEn!.agent).toBe("codex");
+
+  expect(buildTaskDraftFromFlashNote({ title: "Empty", entries: [{ id: "e1", text: "   " }], isZh: true })).toBeNull();
 });

@@ -265,8 +265,8 @@ export default class Agents extends View {
       this.briefingLoading = false;
       this.coreBriefing = null;
       this.briefingError = "";
-      this.workingExpanded = false;
-      this.idleExpanded = false;
+      this.workingExpanded = true;
+      this.idleExpanded = true;
       this.briefingStatusAddr = null;
       this.batchBusy = new Set();
       this.resolvedIds = new Set();

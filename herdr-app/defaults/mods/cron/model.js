@@ -3,6 +3,7 @@
 // and prompt-optimization context formatting.
 
 export const AGENT_CATALOG_KEY = "handoff.agentCatalog";
+export const CRON_DRAFT_KEY = "cron.draft";
 
 export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "zcode", "hermes", "opencode", "cursor", "kimi", "qwen"];
 

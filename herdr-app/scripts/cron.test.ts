@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   AGENT_CATALOG_KEY,
+  CRON_DRAFT_KEY,
   CRON_AGENT_PRESETS,
   SCHEDULE_PRESETS,
   effortLabels,
@@ -71,6 +72,11 @@ function collectTexts(root: any, out: string[] = []): string[] {
 async function loadCronPanel(opts: {
   lang?: string;
   focused?: Record<string, any>;
+  spaces?: Array<Record<string, any>>;
+  agents?: Array<Record<string, any>>;
+  terminals?: Array<Record<string, any>>;
+  panes?: Array<Record<string, any>>;
+  shared?: Record<string, any>;
   h2Handler?: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 } = {}) {
   const src = readFileSync(MOD_PATH, "utf8");
@@ -107,6 +113,7 @@ async function loadCronPanel(opts: {
         value: () => val,
         set_value: (v: string) => { val = String(v ?? ""); },
         set_auto_grow: () => {},
+        focus: () => {},
         on: () => {},
       };
     },
@@ -122,8 +129,11 @@ async function loadCronPanel(opts: {
   const run = (name: string, args?: any) => { runCalls.push({ name, args }); return null; };
   const notify = () => {};
   const checking = () => true;
-  const spaces = () => [{ id: "s1", active: true, folder: "/tmp/demo-repo", machine: null }];
+  const spaces = () => opts.spaces ?? [{ id: "s1", active: true, folder: "/tmp/demo-repo", machine: null }];
   const focused = () => opts.focused ?? { space: "s1" };
+  const agents = opts.agents ? () => opts.agents! : undefined;
+  const terminals = opts.terminals ? () => opts.terminals! : undefined;
+  const panes = opts.panes ? () => opts.panes! : undefined;
   const settings = () => ({ language: opts.lang ?? "zh-CN" });
   const theme = () => ({
     background: "#111", raised: "#1a1a1a", border: "#333", foreground: "#eee",
@@ -131,15 +141,15 @@ async function loadCronPanel(opts: {
     accent: "#5b8def", success: "#4ec95f", warning: "#e5a93c", danger: "#e5534b",
   });
 
-  const sharedState: Record<string, any> = {};
+  const sharedState: Record<string, any> = { ...(opts.shared ?? {}) };
   const shared = (key: string) => sharedState[key];
   const setShared = (key: string, val: any) => { sharedState[key] = val; };
 
   const factory = new Function(
     "View", "div", "svg", "v_flex", "h_flex", "v_resizable", "resizable_panel",
     "InputState", "Input", "TextareaState", "Textarea", "Scrollbar",
-    "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
-    "AGENT_CATALOG_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
+    "agents", "terminals", "panes", "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
+    "AGENT_CATALOG_KEY", "CRON_DRAFT_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
     "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext", "formatTrashAge",
     "formatDateTime", "formatScheduleRule", "formatJobNextRun",
     "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode",
@@ -148,8 +158,8 @@ async function loadCronPanel(opts: {
   const CronPanel = factory(
     View, div, svg, v_flex, h_flex, v_resizable, resizable_panel,
     InputState, Input, TextareaState, Textarea, Scrollbar,
-    spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
-    AGENT_CATALOG_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
+    agents, terminals, panes, spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
+    AGENT_CATALOG_KEY, CRON_DRAFT_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
     normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext, formatTrashAge,
     formatDateTime, formatScheduleRule, formatJobNextRun,
     extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode,
@@ -157,7 +167,7 @@ async function loadCronPanel(opts: {
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
   panel.init({}, cx);
-  return { panel, cx, h2Calls, runCalls };
+  return { panel, cx, h2Calls, runCalls, sharedState };
 }
 
 describe("mods/cron panel", () => {
@@ -618,5 +628,116 @@ describe("mods/cron panel", () => {
     const ruleTexts = collectTexts(findById(manualFormTree, "cron-schedule-rule-box"));
     expect(ruleTexts).toContain("手动");
     expect(ruleTexts).toContain("手动执行");
+  });
+
+  test("optimizes prompt vertical spacing, disables Run in Current without a selected agent, strips WSL prefix, closes agents on run delete, and consumes flash-note drafts", async () => {
+    const job = {
+      id: "c_opt1",
+      seq: 3,
+      name: "提交代码",
+      kind: "cli",
+      agent: "claude",
+      state: "scheduled",
+      enabled: true,
+      running: false,
+      schedule: { kind: "manual", display: "手动执行" },
+      prompt: "herdr2 项目提交代码",
+    };
+
+    // 1) No live agent selected (only a plain shell terminal focused): "当前 Agent 执行" is rendered disabled/greyed out & unclickable.
+    const noAgent = await loadCronPanel({
+      lang: "zh-CN",
+      focused: { space: "s1", terminal: "t1", agent: null },
+      agents: [],
+      terminals: [{ address: "t1", state: "live" }],
+    });
+    noAgent.panel.jobs = [job];
+    const disabledTree = noAgent.panel.render(noAgent.cx);
+    const disabledBtn = findById(disabledTree, "cron-run-current-c_opt1");
+    expect(disabledBtn).not.toBeNull();
+    expect(collectTexts(disabledBtn)).toContain("当前 Agent 执行");
+    expect(disabledBtn.calls.opacity).toEqual([0.5]);
+    expect(disabledBtn.calls.on_click).toBeUndefined();
+    expect(disabledBtn.calls.cursor_pointer).toBeUndefined();
+    expect(findById(disabledTree, "cron-run-c_opt1")).not.toBeNull();
+
+    // 2) Remote/WSL space with machine-qualified focused agent (`ubuntu-wsl/t9j`): clicking "当前 Agent 执行" strips prefix to `--target t9j --on ubuntu-wsl`.
+    const wslPanel = await loadCronPanel({
+      lang: "zh-CN",
+      spaces: [{ id: "s_wsl", active: true, folder: "/home/u/herdr2", machine: "ubuntu-wsl" }],
+      focused: { space: "s_wsl", terminal: "ubuntu-wsl/t9j", agent: "ubuntu-wsl/t9j" },
+      agents: [{ address: "ubuntu-wsl/t9j", status: "idle", focused: true }],
+    });
+    wslPanel.panel.jobs = [job];
+    const wslTree = wslPanel.panel.render(wslPanel.cx);
+    const enabledBtn = findById(wslTree, "cron-run-current-c_opt1");
+    expect(enabledBtn).not.toBeNull();
+    expect(enabledBtn.calls.on_click).toBeDefined();
+    await enabledBtn.calls.on_click[0]({ stop_propagation: () => {} }, wslPanel.cx);
+    expect(wslPanel.h2Calls[0]).toEqual([
+      "cron", "run", "c_opt1", "--mode", "current", "--target", "t9j", "--on", "ubuntu-wsl", "--json",
+    ]);
+
+    // 3) Deleting run history synchronously closes the associated agent in UI (`agent.purge`), skipping any actively running target.
+    const deleteSync = await loadCronPanel({
+      lang: "zh-CN",
+      spaces: [{ id: "s_wsl", active: true, folder: "/home/u/herdr2", machine: "ubuntu-wsl" }],
+      agents: [
+        { address: "ubuntu-wsl/t10n", status: "idle" },
+        { address: "ubuntu-wsl/a9", status: "working" },
+      ],
+      h2Handler: async () => ({
+        code: 0,
+        stdout: JSON.stringify({ run_ids: ["r1"], count: 1, deleted_files: 0, trashed_count: 1, closed_targets: ["t10n"] }),
+        stderr: "",
+      }),
+    });
+    deleteSync.panel.selectedJobId = "c_opt1";
+    deleteSync.panel.runs = [
+      { run_id: "r0", job_id: "c_opt1", status: "running", target: "a9", trigger: "manual", started_at: "2026-12-01T16:30:00+08:00" },
+      { run_id: "r1", job_id: "c_opt1", status: "completed", target: "t10n", trigger: "manual", started_at: "2026-12-01T16:31:00+08:00" },
+    ];
+    await deleteSync.panel.performTrashRun(deleteSync.panel.runs[1], deleteSync.cx);
+    expect(deleteSync.runCalls).toContainEqual({
+      name: "agent.purge",
+      args: { terminal: "ubuntu-wsl/t10n", confirmed: true },
+    });
+    expect(deleteSync.runCalls.some((c) => c.args?.terminal === "ubuntu-wsl/a9")).toBe(false);
+
+    // 4) Prompt section spacing & Flash Note -> Task draft intake (defaults to 手动执行).
+    const draftPanel = await loadCronPanel({
+      lang: "zh-CN",
+      shared: {
+        [CRON_DRAFT_KEY]: {
+          id: "fn-task-123",
+          name: "清理旧日志",
+          prompt: "检查并清理超过 7 天的构建日志",
+          schedule: "手动执行",
+          kind: "acp",
+          agent: "codex",
+          model: "gpt-5.4",
+          effort: "high",
+          cwd: "/tmp/demo-repo",
+        },
+      },
+    });
+    expect(draftPanel.panel.formOpen).toBe(true);
+    expect(draftPanel.panel.nameInput.value()).toBe("清理旧日志");
+    expect(draftPanel.panel.promptInput.value()).toBe("检查并清理超过 7 天的构建日志");
+    expect(draftPanel.panel.scheduleInput.value()).toBe("手动执行");
+    expect(draftPanel.panel.formAgent).toBe("codex");
+    expect(draftPanel.panel.formModel).toBe("gpt-5.4");
+    expect(draftPanel.panel.formEffort).toBe("high");
+    expect(draftPanel.sharedState[CRON_DRAFT_KEY]).toBeNull();
+
+    const formTree = draftPanel.panel.render(draftPanel.cx);
+    const promptSection = findById(formTree, "cron-prompt-section");
+    expect(promptSection).not.toBeNull();
+    expect(promptSection.calls.my).toEqual([6]);
+    expect(promptSection.calls.gap).toEqual([6]);
+    const promptBox = findById(formTree, "cron-input-prompt");
+    expect(promptBox).not.toBeNull();
+    expect(promptBox.calls.min_h).toEqual([88]);
+    expect(promptBox.calls.py).toEqual([10]);
   });
 });

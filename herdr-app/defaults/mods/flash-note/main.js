@@ -59,6 +59,7 @@ import {
   FLASH_NOTES_TRASH_KEY,
   KNOWN_AGENTS_KEY,
   AGENT_CATALOG_KEY,
+  CRON_DRAFT_KEY,
   ACP_PRESETS,
   ACP_AGENT_KEY,
   withAlpha,
@@ -85,6 +86,7 @@ import {
   catalogForPreset,
   resolveEffectiveModel,
   buildSentToLabel,
+  buildTaskDraftFromFlashNote,
 } from "./model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -126,9 +128,9 @@ export function openFlashNoteWindow(noteId = null) {
     kind: "window",
     key: "flash-note",
     resizable: true,
-    width: 500,
+    width: 560,
     height: 560,
-    min_width: 400,
+    min_width: 460,
     min_height: 440,
     props: noteId ? { mode: "compose", noteId } : { mode: "compose" },
   });
@@ -824,6 +826,98 @@ export default class FlashNote extends View {
     cx?.notify?.();
   }
 
+  defaultCronAgentKey(space = null) {
+    const where = space?.machine ?? "";
+    const cached = shared(KNOWN_AGENTS_KEY)?.[where];
+    const list = Array.isArray(this.knownList) && this.knownList.length > 0
+      ? this.knownList
+      : (Array.isArray(cached) ? cached : []);
+    const installed = list.find((a) => a?.key && a.installed && ACP_PRESETS.has(a.key));
+    const rawKey = installed?.key || "claude";
+    return ACP_AGENT_KEY[rawKey] ?? rawKey;
+  }
+
+  openTaskDraftInCronPanel(draft) {
+    if (!draft) return false;
+    setShared(CRON_DRAFT_KEY, draft);
+    run("layout.select", { stack: "panel-body", child: "cron" });
+    run("layout.show", { id: "panel" });
+    notify({
+      title: tr("Converted to task (Manual)", "已转为任务（默认手动执行）"),
+      body: draft.name || notePreview(draft.prompt, 56),
+      level: "info",
+    });
+    return true;
+  }
+
+  convertNoteToTask(note, cx) {
+    if (!note) return false;
+    const rawEntries = Array.isArray(note.entries) && note.entries.length > 0
+      ? note.entries
+      : (note.text ? [{ id: `${note.id}-e0`, text: note.text }] : []);
+    const activeSp = spaces().find((s) => s.active) ?? spaces()[0] ?? null;
+    const folder = resolveSpaceFolder(activeSp, panes());
+    const draft = buildTaskDraftFromFlashNote({
+      title: note.title || "",
+      entries: rawEntries,
+      text: note.text || "",
+      kind: "acp",
+      agent: this.defaultCronAgentKey(activeSp),
+      cwd: folder,
+      isZh: isZh(),
+      sourceNoteId: note.id || null,
+      now: Date.now(),
+    });
+    if (!draft) return false;
+    this.openTaskDraftInCronPanel(draft);
+    cx?.notify?.();
+    return true;
+  }
+
+  convertComposerToTask(cx, overrideEntryIds = null) {
+    if (this.busy) return false;
+    const title = String(this.titleInput?.value?.() ?? "").trim();
+    const targetEntries = this.collectTargetEntries(overrideEntryIds);
+    if (targetEntries.length === 0) {
+      if (this.collectNonEmptyEntries().length > 0) {
+        this.error = tr(
+          "Select at least one flash note to convert, or switch to Whole Group.",
+          "请至少勾选一条要转为任务的闪念，或切换为「整组发送」。",
+        );
+        cx?.notify?.();
+      }
+      return false;
+    }
+    this.error = null;
+    const space = this.activeSpace();
+    const folder = resolveSpaceFolder(space, panes());
+    const useNewConfig = this.targetMode === "new";
+    const preset = useNewConfig ? this.chosenPreset() : null;
+    const kind = useNewConfig && this.newRuntimeMode === "cli" ? "cli" : "acp";
+    const agent = useNewConfig && preset?.key
+      ? (kind === "acp" ? (ACP_AGENT_KEY[preset.key] ?? preset.key) : preset.key)
+      : this.defaultCronAgentKey(space);
+    const model = useNewConfig ? String(this.selectedModel ?? "").trim() : "";
+    const effort = useNewConfig ? String(this.selectedEffort ?? "").trim() : "";
+    const isSingleOverride = Array.isArray(overrideEntryIds) && overrideEntryIds.length === 1;
+    const draft = buildTaskDraftFromFlashNote({
+      title: isSingleOverride ? "" : title,
+      entries: targetEntries,
+      kind,
+      agent,
+      model,
+      effort,
+      cwd: folder,
+      isZh: isZh(),
+      sourceNoteId: this.editingNoteId || null,
+      now: Date.now(),
+    });
+    if (!draft) return false;
+    this.openTaskDraftInCronPanel(draft);
+    cx?.notify?.();
+    return true;
+  }
+
   sendSingleEntry(idx, cx) {
     const entry = this.entryStates?.[idx];
     if (!entry) return;
@@ -1372,6 +1466,23 @@ export default class FlashNote extends View {
               .gap(2)
               .flex_none()
               .items_center()
+              .child(
+                div()
+                  .id(`fn-to-task-${note.id}`)
+                  .p(3)
+                  .flex_none()
+                  .rounded(4)
+                  .text_color(t.dim)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.selected).text_color(accent))
+                  .tooltip(tr("Convert to task (manual schedule)", "转为任务（默认手动执行）"))
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.convertNoteToTask(note, cx);
+                  })
+                  .child(svg("mods/cron/cron.svg").size(11)),
+              )
               .child(
                 div()
                   .id(`fn-rename-${note.id}`)
@@ -2448,9 +2559,36 @@ export default class FlashNote extends View {
                               .flex_none()
                               .items_center()
                               .when(entryHasText, (e2) =>
-                                e2.child(
-                                  h_flex()
-                                    .id(`fn-entry-send-${idx}`)
+                                e2
+                                  .child(
+                                    h_flex()
+                                      .id(`fn-entry-to-task-${idx}`)
+                                      .h(18)
+                                      .px(5)
+                                      .gap(3)
+                                      .items_center()
+                                      .rounded(4)
+                                      .bg(t.raised)
+                                      .text_size(10)
+                                      .font_medium()
+                                      .text_color(!this.busy ? t.muted : t.dim)
+                                      .when(!this.busy, (b) =>
+                                        b
+                                          .cursor_pointer()
+                                          .hover((st) => st.bg(t.hover).text_color(t.foreground))
+                                          .on_mouse_down("left", stop)
+                                          .on_click((_e, cx) => {
+                                            cx.stop_propagation();
+                                            this.convertComposerToTask(cx, [entry.id]);
+                                          }),
+                                      )
+                                      .tooltip(tr("Convert only this flash note to a manual task", "仅将此条闪念转为手动任务"))
+                                      .child(svg("mods/cron/cron.svg").size(9.5))
+                                      .child(tr("Task", "转任务")),
+                                  )
+                                  .child(
+                                    h_flex()
+                                      .id(`fn-entry-send-${idx}`)
                                     .h(18)
                                     .px(5)
                                     .gap(3)
@@ -3091,7 +3229,7 @@ export default class FlashNote extends View {
           .id("fn-footer")
           .h(46)
           .px(12)
-          .gap(8)
+          .gap(6)
           .flex_none()
           .items_center()
           .border_t(1)
@@ -3103,8 +3241,9 @@ export default class FlashNote extends View {
               h_flex()
                 .id("fn-delete")
                 .h(28)
-                .px(9)
-                .gap(5)
+                .px(8)
+                .gap(4)
+                .flex_none()
                 .items_center()
                 .rounded(6)
                 .text_size(11.5)
@@ -3123,8 +3262,9 @@ export default class FlashNote extends View {
             return h_flex()
               .id("fn-polish")
               .h(28)
-              .px(10)
+              .px(9)
               .gap(4)
+              .flex_none()
               .items_center()
               .rounded(6)
               .border_1()
@@ -3142,12 +3282,34 @@ export default class FlashNote extends View {
               )
               .child(this.polishing ? tr("Polishing…", "润色中…") : tr("Polish", "AI 润色"));
           })())
+          .child((() => {
+            const canConvert = Boolean(hasText && !this.busy);
+            return h_flex()
+              .id("fn-to-task")
+              .h(28)
+              .px(9)
+              .gap(4)
+              .flex_none()
+              .items_center()
+              .rounded(6)
+              .border_1()
+              .border_color(canConvert ? t.border : withAlpha(t.border, "66"))
+              .bg(t.background)
+              .text_size(11.5)
+              .font_medium()
+              .text_color(canConvert ? t.foreground : t.dim)
+              .when(canConvert, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.convertComposerToTask(cx)))
+              .tooltip(tr("Convert flash note to a task (defaults to manual schedule)", "将当前闪念转为任务（默认调度类型为手动执行）"))
+              .child(svg("mods/cron/cron.svg").size(11.5).text_color(canConvert ? accent : t.dim))
+              .child(tr("To Task", "转为任务"));
+          })())
           .child(
             h_flex()
               .id("fn-save")
               .h(28)
-              .px(11)
+              .px(10)
               .gap(5)
+              .flex_none()
               .items_center()
               .rounded(6)
               .border_1()
@@ -3167,8 +3329,9 @@ export default class FlashNote extends View {
             h_flex()
               .id("fn-send")
               .h(28)
-              .px(12)
+              .px(11)
               .gap(5)
+              .flex_none()
               .items_center()
               .rounded(6)
               .bg(canSend ? (t.solid ?? accent) : t.raised)

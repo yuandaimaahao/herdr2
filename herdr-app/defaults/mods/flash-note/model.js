@@ -4,6 +4,7 @@ export const FLASH_NOTES_KEY = "flash_notes.items";
 export const FLASH_NOTES_TRASH_KEY = "flash_notes.trash";
 export const KNOWN_AGENTS_KEY = "new-menu.agents";
 export const AGENT_CATALOG_KEY = "handoff.agentCatalog";
+export const CRON_DRAFT_KEY = "cron.draft";
 export const EFFORT_ORDER = ["off", "disabled", "minimal", "low", "medium", "enabled", "on", "high", "xhigh", "max", "ultra"];
 export const ACP_PRESETS = new Set([
   "claude",
@@ -730,4 +731,55 @@ export function resolveExistingAgents(allTerminals = [], allAgents = [], allPane
   });
 
   return out;
+}
+
+/**
+ * Build a pre-filled task draft for the Tasks (`cron`) panel from a Flash Note or selected entries.
+ * Schedule defaults to manual execution ("手动执行" / "manual").
+ */
+export function buildTaskDraftFromFlashNote({
+  title = "",
+  entries = null,
+  text = "",
+  kind = "acp",
+  agent = "claude",
+  model = "",
+  effort = "",
+  cwd = "",
+  isZh = false,
+  sourceNoteId = null,
+  now = Date.now(),
+} = {}) {
+  const cleanTitle = String(title ?? "").trim();
+  const normalizedEntries = Array.isArray(entries)
+    ? entries
+        .map((e) => ({
+          id: e?.id ?? null,
+          text: String(e?.text ?? "").trim(),
+        }))
+        .filter((e) => e.text)
+    : [];
+  const prompt = normalizedEntries.length > 0
+    ? formatEntriesForSend(normalizedEntries, cleanTitle)
+    : String(text ?? "").trim();
+  if (!prompt) return null;
+
+  const taskName = cleanTitle || noteDisplayTitle({ title: "", entries: normalizedEntries, text: prompt }, 48);
+  const resolvedKind = kind === "cli" ? "cli" : "acp";
+  const rawAgent = String(agent ?? "").trim() || "claude";
+  const resolvedAgent = resolvedKind === "acp" ? (ACP_AGENT_KEY[rawAgent] ?? rawAgent) : rawAgent;
+
+  return {
+    id: `fn-task-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    name: taskName,
+    prompt,
+    schedule: isZh ? "手动执行" : "manual",
+    kind: resolvedKind,
+    agent: resolvedAgent,
+    model: String(model ?? "").trim(),
+    effort: String(effort ?? "").trim().toLowerCase(),
+    cwd: String(cwd ?? "").trim(),
+    sourceNoteId: sourceNoteId || null,
+    createdAt: now,
+  };
 }

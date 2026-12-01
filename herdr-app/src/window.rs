@@ -11201,6 +11201,19 @@ impl AppWindow {
                     self.prompt_purge_fork_worktree(&t, window, cx);
                     return;
                 }
+                if self.peeked_agent.as_deref() == Some(t.as_str()) {
+                    self.close_overlay("terminal-peek", window, cx);
+                }
+                if let Some(pane) = self.model.any_pane_of(&t) {
+                    if let Some(sp) = self.model.space_of(&pane)
+                        && sp.tabs.len() == 1
+                        && self.model.tab_of(&pane).is_some_and(|tab| tab.root.panes().len() == 1)
+                    {
+                        let space_id = sp.id.clone();
+                        let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, window);
+                    }
+                    self.model.remove_pane(&pane);
+                }
                 let r = self.purge_trashed_agent(&t, cx).map(|()| json!({ "purged": t }));
                 self.answer(r);
             }
