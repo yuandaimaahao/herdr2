@@ -1434,8 +1434,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
             if !x.is_finite() || !y.is_finite() {
                 return Err(Exception::throw_type(&ctx, "set_offset(x, y) expects finite numbers"));
             }
-            scroll.pending.set(None);
-            scroll.handle.set_offset(gpui::point(
+            scroll.set_offset(gpui::point(
                 gpui::px((x as f32).min(0.0)),
                 gpui::px((y as f32).min(0.0)),
             ));
