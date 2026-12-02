@@ -21363,6 +21363,8 @@ declare module "gpui-base" {
     set_offset(x: number, y: number): void;
     /** Adjust the GPUI scroll offset by `(dx, dy)` in logical pixels. */
     scroll_by(dx: number, dy: number): void;
+    /** Subscribe to scroll offset changes on the tracked scroll area. Pass `null` to clear. */
+    on_scroll(handler: ((event: Record<string, never>, cx: Context) => void) | null): boolean;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }
@@ -21530,7 +21532,13 @@ declare module "gpui-base" {
     set_selected_range(range: InputRange): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
-    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click" | "annotation_click", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** Current viewport scroll offset in logical pixels (negative values mean scrolled right/down). */
+    scroll_offset(): { x: number; y: number };
+    /** Maximum positive overflow extent in logical pixels along each axis. */
+    max_scroll_offset(): { x: number; y: number };
+    /** Set the viewport scroll offset in logical pixels (negative values scroll right/down). */
+    set_scroll_offset(x: number, y: number): void;
+    on(event: "change" | "submit" | "focus" | "blur" | "paste_other" | "gutter_click" | "annotation_click" | "scroll", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Moves the keyboard onto the editor. */
     focus(): void;
     release(): boolean;

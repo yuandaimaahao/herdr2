@@ -3986,6 +3986,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             cx,
         );
 
+        let mut emit_scroll = false;
         self.state.update(cx, |state, cx| {
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds
@@ -4003,12 +4004,28 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
 
+            let current_scroll = state.scroll_handle.offset();
+            if (current_scroll.x - state.last_notified_scroll_offset.x).abs() > px(0.5)
+                || (current_scroll.y - state.last_notified_scroll_offset.y).abs() > px(0.5)
+            {
+                state.last_notified_scroll_offset = current_scroll;
+                emit_scroll = true;
+            }
+
             // Layout consumers need changed geometry, not another notification
             // for every paint of an unchanged input.
             if geometry_changed {
                 cx.notify();
             }
         });
+        if emit_scroll {
+            let state_entity = self.state.clone();
+            window.on_next_frame(move |_window, cx| {
+                state_entity.update(cx, |_, cx| {
+                    cx.emit(super::InputEvent::Scroll);
+                });
+            });
+        }
 
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref()
             && !window.modifiers().alt

@@ -5831,6 +5831,126 @@ export default class Code extends View {
 }
 
 #[gpui::test]
+fn editor_and_scroll_handle_sync_scroll_bidirectionally(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex, Editor, EditorState, ScrollHandle } from "gpui-base";
+export default class SplitSync extends View {
+  init() {
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join("\n");
+    this.code = EditorState.new({ language: "markdown", value: lines });
+    this.preview = ScrollHandle.new();
+    this.syncing = false;
+    this.code.on("scroll", () => {
+      if (this.syncing) return;
+      const off = this.code.scroll_offset();
+      const max = this.code.max_scroll_offset();
+      const pMax = this.preview.max_offset();
+      if (max.y > 0 && pMax.y > 0) {
+        this.syncing = true;
+        try {
+          const ratio = Math.max(0, Math.min(1, -off.y / max.y));
+          this.preview.set_offset(0, -(ratio * pMax.y));
+        } finally {
+          this.syncing = false;
+        }
+      }
+    });
+    this.preview.on_scroll(() => {
+      if (this.syncing) return;
+      const off = this.preview.offset();
+      const max = this.preview.max_offset();
+      const eMax = this.code.max_scroll_offset();
+      if (max.y > 0 && eMax.y > 0) {
+        this.syncing = true;
+        try {
+          const ratio = Math.max(0, Math.min(1, -off.y / max.y));
+          this.code.set_scroll_offset(0, -(ratio * eMax.y));
+        } finally {
+          this.syncing = false;
+        }
+      }
+    });
+  }
+  render() {
+    return h_flex().w(600).h(200)
+      .child(div().w(300).h(200).child(Editor.new(this.code).size_full()))
+      .child(
+        v_flex()
+          .id("preview-scroll")
+          .w(300)
+          .h(200)
+          .overflow_y_scrollbar()
+          .track_scroll(this.preview)
+          .children(Array.from({ length: 40 }, (_, i) => div().h(40).child(`block ${i}`)))
+      );
+  }
+}
+"#;
+    let view_type = runtime.load_source("split-sync", source).expect("load");
+    let runtime_for_view = runtime.clone();
+    let (_root, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    // Initial layout pass so both panes populate their max scroll extents.
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let editor = runtime.entities().first_editor().expect("editor");
+    let scroll_handle = runtime
+        .entities()
+        .scroll(crate::entities::EntityHandle(2))
+        .expect("preview scroll handle");
+
+    let (editor_max_y, preview_max_y) = context.update(|_, cx| {
+        let e_max = editor.read(cx).max_scroll_offset().y;
+        let p_max = scroll_handle.handle.max_offset().y;
+        (e_max, p_max)
+    });
+    assert!(editor_max_y > gpui::px(0.), "editor should overflow vertically");
+    assert!(preview_max_y > gpui::px(0.), "preview should overflow vertically");
+
+    // 1. Scroll editor to 50% -> preview should follow to ~50%.
+    context.update(|_, cx| {
+        editor.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(gpui::px(0.), -editor_max_y * 0.5), cx);
+        });
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let preview_y_after_editor = scroll_handle.handle.offset().y;
+    assert!(
+        (preview_y_after_editor - (-preview_max_y * 0.5)).abs() < gpui::px(2.),
+        "expected preview near 50% ({:?}), got {:?}",
+        -preview_max_y * 0.5,
+        preview_y_after_editor
+    );
+
+    // 2. Scroll preview to 75% -> editor should follow to ~75%.
+    scroll_handle
+        .handle
+        .set_offset(gpui::point(gpui::px(0.), -preview_max_y * 0.75));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let editor_y_after_preview = context.update(|_, cx| editor.read(cx).scroll_offset().y);
+    assert!(
+        (editor_y_after_preview - (-editor_max_y * 0.75)).abs() < gpui::px(2.),
+        "expected editor near 75% ({:?}), got {:?}",
+        -editor_max_y * 0.75,
+        editor_y_after_preview
+    );
+}
+
+#[gpui::test]
 fn an_unknown_input_event_names_the_valid_ones(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
 

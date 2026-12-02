@@ -135,6 +135,8 @@ pub enum InputEvent {
     GutterClick { line: usize, shift: bool },
     /// A click on an inline annotation card inside a code editor.
     AnnotationClick { id: String },
+    /// The editor viewport scroll offset changed (wheel, scrollbar drag, or cursor reveal).
+    Scroll,
 }
 
 pub(super) const CONTEXT: &str = "Input";
@@ -491,6 +493,8 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The maximum value for [`super::NumberInput`]. See [`Self::max`].
     pub(crate) number_max: Option<f64>,
     pub(crate) scroll_handle: ScrollHandle,
+    /// Last scroll offset for which [`InputEvent::Scroll`] was emitted.
+    pub(crate) last_notified_scroll_offset: Point<Pixels>,
     /// The deferred scroll offset to apply on next layout.
     pub(crate) deferred_scroll_offset: Option<Point<Pixels>>,
     /// The size of the scrollable content.
@@ -865,6 +869,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             column_select_start: None,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
+            last_notified_scroll_offset: Point::default(),
             scroll_size: gpui::size(px(0.), px(0.)),
             editor_scrollbar_snapshot: Cell::new(None),
             hovered_annotation_line: Cell::new(None),
@@ -2622,7 +2627,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.update_scroll_offset(Some(old_offset + delta), cx);
 
         // Only stop propagation if the offset actually changed
-        if self.scroll_handle.offset() != old_offset {
+        let new_offset = self.scroll_handle.offset();
+        if new_offset != old_offset {
+            if (new_offset.x - self.last_notified_scroll_offset.x).abs() > px(0.5)
+                || (new_offset.y - self.last_notified_scroll_offset.y).abs() > px(0.5)
+            {
+                self.last_notified_scroll_offset = new_offset;
+                cx.emit(InputEvent::Scroll);
+            }
             cx.stop_propagation();
         }
 
@@ -3141,6 +3153,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Current scroll offset of the editor viewport.
     pub fn scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
         self.scroll_handle.offset()
+    }
+
+    /// Maximum positive overflow extent in logical pixels along each axis.
+    pub fn max_scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
+        gpui::point(
+            (self.scroll_size.width - self.input_bounds.size.width).max(px(0.)),
+            (self.scroll_size.height - self.input_bounds.size.height).max(px(0.)),
+        )
     }
 
     /// Set scroll offset of the editor viewport.

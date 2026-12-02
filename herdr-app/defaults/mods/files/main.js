@@ -34,6 +34,8 @@ import {
   serializeCodeFence,
   resolveFenceLanguage,
   parseMathBlock,
+  createSplitScrollSyncState,
+  stepSplitScrollSync,
 } from "./markdown_blocks.js";
 import { renderMermaidSvg } from "./mermaid_svg.js";
 import { renderMathSvg } from "./math_svg.js";
@@ -405,6 +407,12 @@ export default class Files extends View {
     this.mdPumpTask = null;
     this.mdRenderLimit = INITIAL_MD_BLOCKS;
     this.mdScrollHandle = ScrollHandle.new();
+    this.splitScrollSync = createSplitScrollSyncState();
+    try {
+      this.mdScrollHandle.on_scroll?.((_event, cx) => {
+        this.syncSplitScroll("right", cx);
+      });
+    } catch {}
     this.previewJumpRange = null;
     this.pendingPreviewJumpLine = null;
     this.pendingPreviewJumpEndLine = null;
@@ -618,6 +626,7 @@ export default class Files extends View {
   }
 
   setMdMode(mode, cx) {
+    const prevMode = this.mdMode();
     const next = mode === "code" || mode === "split" ? mode : "preview";
     this.reviewAnchorRowIdx = null;
     if (next === "code" || next === "split") {
@@ -639,11 +648,80 @@ export default class Files extends View {
       if (this.activeFileOn()) this.prefetchRemoteImages(cx);
       if (this.pendingPreviewJumpLine) this.applyPendingPreviewLineJump(cx);
       if (this.file) this.rebuildEditor();
+      if (prevMode === "preview") {
+        this.scheduleSplitScrollSync("right", cx);
+      } else if (prevMode === "code") {
+        this.scheduleSplitScrollSync("left", cx);
+      }
     } else if (this.file) {
       this.rebuildEditor();
       if (this.findOpen && this.findQuery) this.recomputeFindMatches(false);
     }
     cx.notify();
+  }
+
+  isMarkdownSplitActive() {
+    if (!this.file || this.loadingFile || this.fileError) return false;
+    const kind = detectFileKind(this.file);
+    return Boolean(kind.isMarkdown && this.mdMode() === "split" && this.code && this.mdScrollHandle);
+  }
+
+  resetSplitScrollSync() {
+    this.splitScrollSync = createSplitScrollSyncState();
+  }
+
+  syncSplitScroll(source, _cx, { force = false } = {}) {
+    if (!this.isMarkdownSplitActive()) return false;
+    if (
+      typeof this.code?.scroll_offset !== "function"
+      || typeof this.code?.max_scroll_offset !== "function"
+      || typeof this.code?.set_scroll_offset !== "function"
+      || typeof this.mdScrollHandle?.offset !== "function"
+      || typeof this.mdScrollHandle?.max_offset !== "function"
+      || typeof this.mdScrollHandle?.set_offset !== "function"
+    ) {
+      return false;
+    }
+    let leftOff, leftMax, rightOff, rightMax;
+    try {
+      leftOff = this.code.scroll_offset();
+      leftMax = this.code.max_scroll_offset();
+      rightOff = this.mdScrollHandle.offset();
+      rightMax = this.mdScrollHandle.max_offset();
+    } catch {
+      return false;
+    }
+    const action = stepSplitScrollSync(this.splitScrollSync, source, {
+      leftY: leftOff?.y ?? 0,
+      leftMaxY: leftMax?.y ?? 0,
+      rightY: rightOff?.y ?? 0,
+      rightMaxY: rightMax?.y ?? 0,
+      force,
+    });
+    if (!action) return false;
+    try {
+      if (action.target === "right") {
+        this.mdScrollHandle.set_offset(rightOff?.x ?? 0, action.y);
+      } else {
+        this.code.set_scroll_offset(leftOff?.x ?? 0, action.y);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  scheduleSplitScrollSync(source, cx) {
+    this.resetSplitScrollSync();
+    const targetFile = this.file;
+    const runSync = () => {
+      if (this.file !== targetFile || !this.isMarkdownSplitActive()) return;
+      this.syncSplitScroll(source, cx, { force: true });
+    };
+    if (cx?.timer?.after) {
+      cx.timer.after(32, runSync);
+      cx.timer.after(100, runSync);
+    }
   }
 
   codeThemeId() {
@@ -1252,6 +1330,12 @@ export default class Files extends View {
         this.saveFile(cx, { keepEditor: true });
       }
     });
+    try {
+      state.on("scroll", (_event, cx) => {
+        if (this.code !== state) return;
+        this.syncSplitScroll("left", cx);
+      });
+    } catch {}
     if (!readonly) {
       state.on("change", (_event, cx) => {
         if (this.suppressCodeChange || this.code !== state || !this.file) return;
@@ -2751,6 +2835,7 @@ export default class Files extends View {
       this.editorSig = null;
     }
     this.file = path;
+    this.resetSplitScrollSync();
     if (this.previewJumpRange && this.previewJumpRange.file !== path) {
       this.previewJumpRange = null;
     }
@@ -2801,6 +2886,7 @@ export default class Files extends View {
   applyCachedEntry(path, kind, entry, cx) {
     this.releaseInlineEditors();
     this.file = path;
+    this.resetSplitScrollSync();
     if (this.previewJumpRange && this.previewJumpRange.file !== path) {
       this.previewJumpRange = null;
     }

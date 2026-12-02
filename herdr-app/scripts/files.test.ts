@@ -886,3 +886,80 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
   expect(source).toContain('this.openPathMenu(path, entry.dir, this.on, { inFilesTree: true });');
   expect(source).toContain('this.openPathMenu("", true, this.on, { inFilesTree: true });');
 });
+
+test("Markdown split view synchronizes vertical scroll progress bidirectionally without feedback loops", async () => {
+  const {
+    computeSyncedScrollY,
+    createSplitScrollSyncState,
+    stepSplitScrollSync,
+    SPLIT_SCROLL_SUPPRESS_MS,
+  } = await import("../defaults/mods/files/markdown_blocks.js");
+
+  // Proportional mapping across unequal scroll extents
+  expect(computeSyncedScrollY(0, 1000, 2000)).toBe(0);
+  expect(computeSyncedScrollY(-250, 1000, 2000)).toBe(-500);
+  expect(computeSyncedScrollY(-1000, 1000, 2000)).toBe(-2000);
+  expect(computeSyncedScrollY(-1200, 1000, 2000)).toBe(-2000); // clamped at 100%
+  expect(computeSyncedScrollY(50, 1000, 2000)).toBe(0); // clamped at 0%
+  expect(computeSyncedScrollY(-100, 0, 2000)).toBeNull();
+  expect(computeSyncedScrollY(-100, 1000, 0)).toBeNull();
+
+  // Left scroll drives right pane, and suppresses immediate echo from right pane
+  const sync = createSplitScrollSyncState();
+  const moveRight = stepSplitScrollSync(sync, "left", {
+    leftY: -200,
+    leftMaxY: 1000,
+    rightY: 0,
+    rightMaxY: 2000,
+    now: 1000,
+  });
+  expect(moveRight).toEqual({ target: "right", y: -400 });
+
+  // Echo from right pane within suppression window must be ignored
+  const rightEcho = stepSplitScrollSync(sync, "right", {
+    leftY: -200,
+    leftMaxY: 1000,
+    rightY: -400,
+    rightMaxY: 2000,
+    now: 1000 + Math.floor(SPLIT_SCROLL_SUPPRESS_MS / 2),
+  });
+  expect(rightEcho).toBeNull();
+
+  // After suppression window, user scrolling right drives left pane
+  const moveLeft = stepSplitScrollSync(sync, "right", {
+    leftY: -200,
+    leftMaxY: 1000,
+    rightY: -1000,
+    rightMaxY: 2000,
+    now: 1000 + SPLIT_SCROLL_SUPPRESS_MS + 10,
+  });
+  expect(moveLeft).toEqual({ target: "left", y: -500 });
+
+  // Echo from left pane within suppression window must be ignored
+  const leftEcho = stepSplitScrollSync(sync, "left", {
+    leftY: -500,
+    leftMaxY: 1000,
+    rightY: -1000,
+    rightMaxY: 2000,
+    now: 1000 + SPLIT_SCROLL_SUPPRESS_MS + 30,
+  });
+  expect(leftEcho).toBeNull();
+
+  // Already aligned within epsilon is a no-op
+  const alreadySynced = stepSplitScrollSync(sync, "left", {
+    leftY: -500,
+    leftMaxY: 1000,
+    rightY: -1000.2,
+    rightMaxY: 2000,
+    now: 5000,
+  });
+  expect(alreadySynced).toBeNull();
+
+  // Verify files/main.js wires both panes and mode-switch alignment
+  expect(source).toContain('this.mdScrollHandle.on_scroll?.((_event, cx) => {');
+  expect(source).toContain('this.syncSplitScroll("right", cx);');
+  expect(source).toContain('state.on("scroll", (_event, cx) => {');
+  expect(source).toContain('this.syncSplitScroll("left", cx);');
+  expect(source).toContain('this.scheduleSplitScrollSync("right", cx);');
+  expect(source).toContain('this.scheduleSplitScrollSync("left", cx);');
+});

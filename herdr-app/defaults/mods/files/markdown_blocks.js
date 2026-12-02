@@ -789,3 +789,50 @@ export function serializeMathBlock(parsed, nextBody) {
   if (!body) return `${indent}${delim}${eol}${indent}${closeDelim}`;
   return `${indent}${delim}${eol}${body}${eol}${indent}${closeDelim}`;
 }
+
+export const SPLIT_SCROLL_SUPPRESS_MS = 100;
+export const SPLIT_SCROLL_EPSILON = 0.5;
+
+export function computeSyncedScrollY(sourceOffsetY, sourceMaxY, targetMaxY) {
+  const sMax = Number(sourceMaxY);
+  const tMax = Number(targetMaxY);
+  const sOff = Number(sourceOffsetY);
+  if (!Number.isFinite(sMax) || !Number.isFinite(tMax) || !Number.isFinite(sOff)) return null;
+  if (sMax <= 0 || tMax <= 0) return null;
+  const ratio = Math.max(0, Math.min(1, -sOff / sMax));
+  const targetY = -(ratio * tMax);
+  return Object.is(targetY, -0) ? 0 : targetY;
+}
+
+export function createSplitScrollSyncState() {
+  return {
+    suppressLeftUntil: 0,
+    suppressRightUntil: 0,
+    expectedLeftY: null,
+    expectedRightY: null,
+  };
+}
+
+export function stepSplitScrollSync(
+  state,
+  source,
+  { leftY, leftMaxY, rightY, rightMaxY, now = Date.now(), force = false },
+) {
+  if (!state || (source !== "left" && source !== "right")) return null;
+  if (source === "left") {
+    if (!force && now < state.suppressLeftUntil) return null;
+    const targetY = computeSyncedScrollY(leftY, leftMaxY, rightMaxY);
+    if (targetY === null) return null;
+    if (!force && Math.abs(targetY - rightY) <= SPLIT_SCROLL_EPSILON) return null;
+    state.suppressRightUntil = now + SPLIT_SCROLL_SUPPRESS_MS;
+    state.expectedRightY = targetY;
+    return { target: "right", y: targetY };
+  }
+  if (!force && now < state.suppressRightUntil) return null;
+  const targetY = computeSyncedScrollY(rightY, rightMaxY, leftMaxY);
+  if (targetY === null) return null;
+  if (!force && Math.abs(targetY - leftY) <= SPLIT_SCROLL_EPSILON) return null;
+  state.suppressLeftUntil = now + SPLIT_SCROLL_SUPPRESS_MS;
+  state.expectedLeftY = targetY;
+  return { target: "left", y: targetY };
+}

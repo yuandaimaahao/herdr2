@@ -312,6 +312,9 @@ pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[
     ("selected_range", true),
     ("set_selected_range", false),
     ("replace", false),
+    ("scroll_offset", true),
+    ("max_scroll_offset", true),
+    ("set_scroll_offset", false),
 ];
 pub(crate) fn invoke_editor(
     entity: &Entity<EditorState>,
@@ -333,6 +336,31 @@ pub(crate) fn invoke_editor(
         ("replace", [text]) => {
             let text = string(text)?;
             entity.update(cx, |state, cx| state.replace(text, window, cx));
+            Ok(Data::Null)
+        }
+        ("scroll_offset", []) => {
+            let off = entity.read(cx).scroll_offset();
+            Ok(Data::Object(vec![
+                ("x".into(), Data::Number(f32::from(off.x) as f64)),
+                ("y".into(), Data::Number(f32::from(off.y) as f64)),
+            ]))
+        }
+        ("max_scroll_offset", []) => {
+            let max = entity.read(cx).max_scroll_offset();
+            Ok(Data::Object(vec![
+                ("x".into(), Data::Number(f32::from(max.x) as f64)),
+                ("y".into(), Data::Number(f32::from(max.y) as f64)),
+            ]))
+        }
+        ("set_scroll_offset", [Data::Number(x), Data::Number(y)]) => {
+            if !x.is_finite() || !y.is_finite() {
+                bail!("set_scroll_offset(x, y) expects finite numbers");
+            }
+            let offset = gpui::point(
+                gpui::px((*x as f32).min(0.0)),
+                gpui::px((*y as f32).min(0.0)),
+            );
+            entity.update(cx, |state, cx| state.set_scroll_offset(offset, cx));
             Ok(Data::Null)
         }
         _ => bail!("invalid arguments for editor state operation `{name}`"),

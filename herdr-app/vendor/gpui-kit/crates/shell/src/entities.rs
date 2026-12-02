@@ -161,6 +161,7 @@ enum Record {
     Scroll {
         handle: PlainScrollHandle,
         application: Option<Rc<ApplicationGeneration>>,
+        scroll_cleanup: Option<Subscription>,
     },
     /// The scroll position of a virtualized list, and the item it has been
     /// asked to scroll to.
@@ -198,6 +199,7 @@ pub(crate) struct PlainScrollState {
     pub(crate) last_max_offset: gpui::Point<gpui::Pixels>,
     pub(crate) was_at_bottom: bool,
     pub(crate) remount_restore: Option<RemountRestore>,
+    pub(crate) on_scroll: Option<Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>>,
 }
 
 /// A plain scroll area's position and a request consumed during its next layout.
@@ -928,7 +930,11 @@ impl EntityStore {
         &mut self,
         application: Option<Rc<ApplicationGeneration>>,
     ) -> Result<EntityHandle, EntityLimitError> {
-        self.push(Record::Scroll { handle: PlainScrollHandle::default(), application })
+        self.push(Record::Scroll {
+            handle: PlainScrollHandle::default(),
+            application,
+            scroll_cleanup: None,
+        })
     }
 
     pub(crate) fn scroll(&self, handle: EntityHandle) -> Option<PlainScrollHandle> {
@@ -936,6 +942,25 @@ impl EntityStore {
             Some(Record::Scroll { handle, .. }) => Some(handle.clone()),
             _ => None,
         }
+    }
+
+    pub(crate) fn set_scroll_handler(
+        &mut self,
+        handle: EntityHandle,
+        handler: Option<Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>>,
+        cleanup: Option<Subscription>,
+    ) -> bool {
+        let Some(Record::Scroll {
+            handle: scroll,
+            scroll_cleanup,
+            ..
+        }) = self.record_mut(handle)
+        else {
+            return false;
+        };
+        scroll.state.borrow_mut().on_scroll = handler;
+        *scroll_cleanup = cleanup;
+        true
     }
 
     /// Creates a virtualized list's scroll position and returns its handle.
@@ -1534,6 +1559,7 @@ pub enum EditorEventName {
     Input(InputEventName),
     GutterClick,
     AnnotationClick,
+    Scroll,
 }
 
 impl EditorEventName {
@@ -1541,6 +1567,7 @@ impl EditorEventName {
         match name {
             "gutter_click" => Some(Self::GutterClick),
             "annotation_click" => Some(Self::AnnotationClick),
+            "scroll" => Some(Self::Scroll),
             _ => InputEventName::from_name(name).map(Self::Input),
         }
     }
@@ -1553,6 +1580,7 @@ impl EditorEventName {
         "paste_other",
         "gutter_click",
         "annotation_click",
+        "scroll",
     ];
 
     fn matches(self, event: &InputEvent) -> bool {
@@ -1560,6 +1588,7 @@ impl EditorEventName {
             Self::Input(inner) => inner.matches(event),
             Self::GutterClick => matches!(event, InputEvent::GutterClick { .. }),
             Self::AnnotationClick => matches!(event, InputEvent::AnnotationClick { .. }),
+            Self::Scroll => matches!(event, InputEvent::Scroll),
         }
     }
 }

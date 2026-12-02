@@ -3936,7 +3936,11 @@ impl ShellRuntime {
                 InputEvent::AnnotationClick { id } => {
                     payload.set("id", id.as_str())?;
                 }
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur | InputEvent::PasteWithoutText => {}
+                InputEvent::Change
+                | InputEvent::Focus
+                | InputEvent::Blur
+                | InputEvent::PasteWithoutText
+                | InputEvent::Scroll => {}
             }
             handler.call::<_, ()>((
                 payload,
@@ -3946,6 +3950,47 @@ impl ShellRuntime {
 
         if let Err(error) = result {
             tracing::error!("error in input handler: {error}");
+        }
+        scheduler::drain_runtime_jobs(self, window, cx);
+    }
+
+    pub(super) fn dispatch_scroll_event(
+        self: &Rc<Self>,
+        handler: &Persistent<Function<'static>>,
+        owner: &InputCallbackOwner,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if owner
+            .application
+            .as_ref()
+            .is_some_and(|application| !application.is_active())
+        {
+            tracing::debug!("scroll callback belongs to a retired application");
+            return;
+        }
+        let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
+        let (_guard, generation) = scope::enter_with_application(
+            self,
+            window,
+            cx,
+            ScopePhase::Event,
+            view,
+            owner.policy.clone(),
+            owner.application.clone(),
+        );
+
+        let result = self.with_js(|ctx| {
+            let handler = handler.clone().restore(ctx)?;
+            let payload = Object::new(ctx.clone())?;
+            handler.call::<_, ()>((
+                payload,
+                context_object(ctx, ContextBinding::Call(generation))?,
+            ))
+        });
+
+        if let Err(error) = result {
+            tracing::error!("error in scroll handler: {error}");
         }
         scheduler::drain_runtime_jobs(self, window, cx);
     }
@@ -6759,6 +6804,7 @@ globalThis.__gpui = (() => {
       const [ox, oy] = __scroll_offset(handle);
       __scroll_set_offset(handle, ox + ndx, oy + ndy);
     },
+    on_scroll: (handler) => __scroll_on_scroll(handle, handler ?? null),
     release: () => __scroll_release(handle),
   });
 
@@ -7291,6 +7337,16 @@ globalThis.__gpui = (() => {
           selected_range: () => __editor_text_call(handle, "selected_range", []),
           set_selected_range: (range) => __editor_text_call(handle, "set_selected_range", [range]),
           replace: (text) => __editor_text_call(handle, "replace", [String(text)]),
+          scroll_offset: () => __editor_text_call(handle, "scroll_offset", []),
+          max_scroll_offset: () => __editor_text_call(handle, "max_scroll_offset", []),
+          set_scroll_offset: (x, y) => {
+            const nx = Number(x);
+            const ny = Number(y);
+            if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+              throw new TypeError("set_scroll_offset(x, y) expects finite numbers");
+            }
+            __editor_text_call(handle, "set_scroll_offset", [nx, ny]);
+          },
           value: () => __editor_value(handle),
           set_value: (value) => __editor_set_value(handle, String(value)),
           on: (event, handler) => __editor_on(handle, String(event), handler),

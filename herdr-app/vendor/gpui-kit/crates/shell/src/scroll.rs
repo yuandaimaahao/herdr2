@@ -266,27 +266,43 @@ where
             let area = scroll_handle.clone();
             let state = owned.state.clone();
             let axis = self.axis;
-            scroll_area.on_prepaint(move |_, _, _| {
+            scroll_area.on_prepaint(move |_, window, _| {
                 let off = area.offset();
                 let max = area.max_offset();
-                let mut st = state.borrow_mut();
-                st.last_offset = Some(off);
-                st.last_max_offset = max;
-                if let Some(restore) = st.remount_restore {
-                    if !restore.was_at_bottom {
-                        let y_done =
-                            !axis.has_vertical() || max.y >= restore.target_max_y - gpui::px(1.);
-                        let x_done =
-                            !axis.has_horizontal() || max.x >= restore.target_max_x - gpui::px(1.);
-                        if y_done && x_done {
-                            st.remount_restore = None;
+                let callback = {
+                    let mut st = state.borrow_mut();
+                    let moved = st.last_offset.is_some_and(|prev| {
+                        (off.x - prev.x).abs() > gpui::px(0.5)
+                            || (off.y - prev.y).abs() > gpui::px(0.5)
+                    });
+                    st.last_offset = Some(off);
+                    st.last_max_offset = max;
+                    if let Some(restore) = st.remount_restore {
+                        if !restore.was_at_bottom {
+                            let y_done =
+                                !axis.has_vertical() || max.y >= restore.target_max_y - gpui::px(1.);
+                            let x_done =
+                                !axis.has_horizontal() || max.x >= restore.target_max_x - gpui::px(1.);
+                            if y_done && x_done {
+                                st.remount_restore = None;
+                            }
                         }
                     }
-                }
-                if st.remount_restore.is_none() {
-                    st.was_at_bottom = axis.has_vertical()
-                        && max.y > gpui::px(0.)
-                        && (max.y + off.y) <= gpui::px(BOTTOM_SNAP_EPSILON);
+                    if st.remount_restore.is_none() {
+                        st.was_at_bottom = axis.has_vertical()
+                            && max.y > gpui::px(0.)
+                            && (max.y + off.y) <= gpui::px(BOTTOM_SNAP_EPSILON);
+                    }
+                    if moved && st.remount_restore.is_none() {
+                        st.on_scroll.clone()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(callback) = callback {
+                    window.on_next_frame(move |window, cx| {
+                        callback(window, cx);
+                    });
                 }
             })
         } else {

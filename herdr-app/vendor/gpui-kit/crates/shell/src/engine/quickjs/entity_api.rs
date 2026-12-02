@@ -1421,8 +1421,53 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                 gpui::px((x as f32).min(0.0)),
                 gpui::px((y as f32).min(0.0)),
             ));
+            let _ = scope::with_current(|window, _| window.refresh());
             Ok(())
         }),
+    )?;
+    let scroll_on_scroll = runtime.clone();
+    globals.set(
+        "__scroll_on_scroll",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, handler: Option<Handler>| -> JsResult<bool> {
+                let store = alive(&ctx, &scroll_on_scroll)?;
+                let (callback, cleanup) = match handler {
+                    Some(handler) => {
+                        let slot = Rc::new(RefCell::new(Some(handler.0)));
+                        let dispatch = scroll_on_scroll.clone();
+                        let owner = InputCallbackOwner {
+                            policy: scope::policy(),
+                            application: scope::current_application_generation(),
+                            view: scope::current_view().map(|view| view.downgrade()),
+                        };
+                        let call_slot = Rc::clone(&slot);
+                        let callback: Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)> =
+                            Rc::new(move |window, cx| {
+                                let Some(runtime) = dispatch.upgrade() else {
+                                    return;
+                                };
+                                let saved = call_slot.borrow().clone();
+                                let Some(saved) = saved else {
+                                    return;
+                                };
+                                runtime.dispatch_scroll_event(&saved, &owner, window, cx);
+                            });
+                        let cleanup = Subscription::new(move || {
+                            slot.borrow_mut().take();
+                        });
+                        (Some(callback), Some(cleanup))
+                    }
+                    None => (None, None),
+                };
+                if !store.entities().set_scroll_handler(handle, callback, cleanup) {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "this scroll handle has been released",
+                    ));
+                }
+                Ok(true)
+            },
+        ),
     )?;
     let discard_scroll = runtime.clone();
     globals.set(
