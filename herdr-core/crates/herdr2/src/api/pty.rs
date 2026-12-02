@@ -183,8 +183,10 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
         })
         .await;
     }
+    let addr = crate::terminals::address(id);
+    core.pair.on_session_closed(&core.core, &addr);
     core.flush_saved().await?;
-    Ok(RemoveResult { removed: crate::terminals::address(id) })
+    Ok(RemoveResult { removed: addr })
 }
 
 pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Result<TerminalPublic, RpcError> {
@@ -574,8 +576,13 @@ async fn start_pty(
     let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
     let mut st = core.lock();
     match spawned {
-        Ok(Ok(Ok(started))) => {
+        Ok(Ok(Ok(mut started))) => {
             drop(st);
+            let term_addr = crate::terminals::address(id);
+            core.pair.maybe_auto_bind_new_session(core, &term_addr, &started.cwd);
+            if let Some(refreshed) = core.lock().pty_reg.terminals.get(&id).cloned() {
+                started = refreshed;
+            }
             let core_bg = Arc::clone(core);
             tokio::spawn(async move {
                 let _ = crate::checkpoint::capture_target_checkpoint(

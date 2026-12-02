@@ -316,7 +316,7 @@ pub(crate) fn is_cli_foreground(fg: &Foreground) -> bool {
         let clean = stem.strip_suffix(".real").unwrap_or(stem);
         matches!(
             clean,
-            "cursor-agent" | "opencode" | "kimi" | "copilot" | "hermes" | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "qoder" | "dsh"
+            "grok" | "grok-build" | "opencode" | "kimi" | "copilot" | "hermes" | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "qoder" | "dsh"
         )
     })
 }
@@ -1188,17 +1188,12 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_windows_bundled_cursor_agent_as_cli_foreground() {
+    fn recognizes_grok_as_cli_foreground() {
         let fg = Foreground {
             pid: 64740,
-            name: "node.exe".into(),
-            argv: vec![
-                r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe".into(),
-                r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\index.js".into(),
-                "--yolo".into(),
-                "--trust".into(),
-            ],
-            cwd: r"D:\Users\zhihao.zou".into(),
+            name: "grok".into(),
+            argv: vec!["grok".into(), "--always-approve".into()],
+            cwd: "/tmp/repo".into(),
         };
         assert!(is_cli_foreground(&fg));
     }

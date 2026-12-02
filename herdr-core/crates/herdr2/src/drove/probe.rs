@@ -8,7 +8,7 @@ pub use crate::ai::client::{
     models_endpoints, test_ai_connection,
 };
 use crate::runtime::Core;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -109,9 +109,9 @@ fn collect_probe_targets(core: &Core) -> Vec<(String, Vec<String>)> {
     let mut seen_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut targets: Vec<(String, Vec<String>)> = Vec::new();
 
-    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`, `cursor` vs `cursor-agent`).
+    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`).
     for (name, cmd) in BUILTIN_PRESETS {
-        if *name == "antigravity" || *name == "cursor-agent" {
+        if *name == "antigravity" {
             continue;
         }
         let argv: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
@@ -495,58 +495,6 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             let mut model_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut default_model_contexts = Vec::new();
 
-            if matches!(id.as_str(), "cursor" | "cursor-agent")
-                && let Ok(extra) =
-                    started.transport.request("cursor/list_available_models", &json!({}), Duration::from_secs(4)).await
-                && let Some(models) = extra.get("models").and_then(Value::as_array)
-            {
-                for item in models {
-                    let Some(m_id) = item["value"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if !m_id.eq_ignore_ascii_case("default") {
-                        push_unique(&mut acp_models, m_id);
-                    }
-                    if let Some(opts) = item.get("configOptions").and_then(Value::as_array) {
-                        if let Some(ctx_opt) = opts.iter().find(|o| o["id"].as_str() == Some("context"))
-                            && let Some(choices) = ctx_opt.get("options").and_then(Value::as_array)
-                        {
-                            let mut vals = Vec::new();
-                            for ch in choices {
-                                if let Some(v) = ch["value"].as_str() {
-                                    push_unique(&mut vals, v);
-                                }
-                            }
-                            if !vals.is_empty() {
-                                model_contexts.insert(m_id.to_string(), vals);
-                            }
-                        }
-                        if let Some(eff_opt) = opts.iter().find(|o| {
-                            let oid = o["id"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let ocat = o["category"].as_str().unwrap_or("").to_ascii_lowercase();
-                            oid.contains("effort")
-                                || oid == "reasoning"
-                                || oid == "thinking"
-                                || oid == "thought"
-                                || oid == "thought_level"
-                                || ocat == "thought_level"
-                                || ocat == "effort"
-                        }) && let Some(choices) = eff_opt.get("options").and_then(Value::as_array)
-                        {
-                            let mut vals = Vec::new();
-                            for ch in choices {
-                                if let Some(v) = ch["value"].as_str() {
-                                    push_unique(&mut vals, v);
-                                }
-                            }
-                            if !vals.is_empty() {
-                                model_efforts.insert(m_id.to_string(), vals);
-                            }
-                        }
-                    }
-                }
-            }
-
             for opt in &started.config_options {
                 let lower_id = opt.id.to_ascii_lowercase();
                 let lower_cat = opt.category.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -833,7 +781,7 @@ fn default_efforts() -> Vec<String> {
 async fn probe_cli_models(agent_id: &str, env: &BTreeMap<String, String>, cwd: &str) -> CliModelsProbe {
     let cli_argv: Vec<String> = match agent_id {
         "agy" | "antigravity" => vec!["agy".into(), "models".into()],
-        "cursor" | "cursor-agent" => vec!["cursor-agent".into(), "--list-models".into()],
+        "grok" => vec!["grok".into(), "models".into()],
         "opencode" => vec!["opencode".into(), "models".into()],
         _ => return CliModelsProbe::default(),
     };
@@ -936,9 +884,13 @@ pub(crate) fn parse_cli_models(agent_id: &str, text: &str) -> Vec<String> {
                     cand
                 }
             }
-            "cursor" | "cursor-agent" => {
-                // `<id> - <display name>`
-                line.split(" - ").next().unwrap_or(line).split_whitespace().next().unwrap_or("")
+            "grok" => {
+                // `grok models` lists entries like `  * ergou-grok-4.6 (default)` or `  - grok-4.7`.
+                if let Some(rest) = line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) {
+                    rest.split_whitespace().next().unwrap_or("")
+                } else {
+                    ""
+                }
             }
             "opencode" => {
                 let cand = line.split_whitespace().next().unwrap_or("");
@@ -1326,21 +1278,28 @@ pub(crate) fn discover_local_models_in_homes(
                 push_unique(&mut models, curated);
             }
         }
-        "cursor" | "cursor-agent" => {
+        "grok" => {
             for home in homes {
-                if let Ok(text) = std::fs::read_to_string(home.join(".cursor/cli-config.json"))
-                    && let Ok(val) = serde_json::from_str::<Value>(&text)
+                if let Ok(text) = std::fs::read_to_string(home.join(".grok/config.toml"))
+                    && let Ok(val) = toml::from_str::<toml::Value>(&text)
                 {
-                    let m =
-                        val["model"]["modelId"].as_str().or_else(|| val["model"].as_str()).filter(|s| !s.is_empty());
-                    if let Some(m) = m {
+                    if let Some(m) = val
+                        .get("models")
+                        .and_then(|t| t.get("default"))
+                        .and_then(toml::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
                         default_model.get_or_insert_with(|| m.to_string());
                         push_unique(&mut models, m);
                     }
+                    if let Some(tbl) = val.get("model").and_then(toml::Value::as_table) {
+                        for mkey in tbl.keys() {
+                            if !mkey.trim().is_empty() {
+                                push_unique(&mut models, mkey);
+                            }
+                        }
+                    }
                 }
-            }
-            for curated in ["auto", "claude-4.6-sonnet-thinking", "gpt-5.4", "gemini-2.5-pro"] {
-                push_unique(&mut models, curated);
             }
         }
         "opencode" => {

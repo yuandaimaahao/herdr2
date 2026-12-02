@@ -9,7 +9,7 @@ import { terminals, focused, run, h2, props, closeOverlay, theme, settings, noti
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const ACP_PRESETS = ["codex", "claude", "agy", "cursor", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
+const ACP_PRESETS = ["codex", "claude", "agy", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_SUFFIXES = ["-extra-high", "-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal", "-off"];
 const EFFORT_LABELS = () => ({

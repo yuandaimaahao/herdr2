@@ -20,6 +20,7 @@ pub enum PtyCliKind {
     Codex,
     Agy,
     Zcode,
+    Dsh,
     Generic,
 }
 
@@ -30,18 +31,25 @@ impl PtyCliKind {
             Self::Codex => "codex",
             Self::Agy => "agy",
             Self::Zcode => "zcode",
+            Self::Dsh => "dsh-tui",
             Self::Generic => "generic",
         }
     }
 
     pub fn from_str_name(raw: &str) -> Self {
         match raw {
-            "claude" => Self::Claude,
+            "claude" | "claude-code" => Self::Claude,
             "codex" => Self::Codex,
-            "agy" => Self::Agy,
-            "zcode" => Self::Zcode,
+            "agy" | "antigravity" => Self::Agy,
+            "zcode" | "zcode-cli" => Self::Zcode,
+            "dsh" | "dsh-tui" | "dst" => Self::Dsh,
             _ => Self::Generic,
         }
+    }
+
+    /// Returns `true` when this CLI backend supports pre-turn Pair Mode context injection hooks.
+    pub fn supports_pair(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex | Self::Agy | Self::Zcode | Self::Dsh)
     }
 
     fn detect_cmd_token(raw: &str) -> Self {
@@ -53,6 +61,7 @@ impl PtyCliKind {
             // The ZCode CLI calls its process `zcode-cli`; the desktop app of the same
             // name lives in /opt, and is not something a terminal reports on.
             "zcode" | "zcode-cli" if !lower.contains("/opt/zcode/") => return Self::Zcode,
+            "dsh-tui" | "dst" | "dsh" => return Self::Dsh,
             _ => {}
         }
         if lower.contains("/claude/versions/") || lower.contains("/claude-code/") {
@@ -71,6 +80,10 @@ impl PtyCliKind {
         // Started through its bundled Node: `node .../runtime/zcode.cjs`.
         if lower.ends_with("/zcode.cjs") {
             return Self::Zcode;
+        }
+        // Delegated through Node: `node .../@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js`.
+        if lower.contains("/dsh-tui/") || lower.ends_with("/dsh-tui.js") {
+            return Self::Dsh;
         }
         Self::Generic
     }
@@ -126,6 +139,44 @@ impl PtyCliKind {
         }
         Self::Generic
     }
+}
+
+/// Resolves the currently active Pair-capable CLI backend inside PTY terminal `id`.
+/// Returns `PtyCliKind::Generic` for plain shells (`zsh`/`bash`/`pwsh`) and unsupported CLIs
+/// (`opencode`, `cursor`, `kimi`, `pi`, `hermes`, etc.).
+pub fn detect_terminal_pair_cli_kind(st: &crate::runtime::State, id: u32) -> PtyCliKind {
+    let Some(t) = st.pty_reg.terminals.get(&id) else {
+        return PtyCliKind::Generic;
+    };
+    if let Some(ref saved) = t.saved_cli {
+        let k = PtyCliKind::from_str_name(&saved.kind);
+        if k != PtyCliKind::Generic {
+            return k;
+        }
+    }
+    if let Some(ref fg) = t.foreground
+        && !fg.argv.is_empty()
+    {
+        if crate::foreground::is_shell_root(fg) {
+            return PtyCliKind::Generic;
+        }
+        let k = PtyCliKind::detect(&fg.argv);
+        if k != PtyCliKind::Generic {
+            return k;
+        }
+    }
+    if let Some(ref st_rep) = t.status
+        && !st_rep.app.trim().is_empty()
+    {
+        let k = PtyCliKind::from_str_name(&st_rep.app.trim().to_ascii_lowercase());
+        if k != PtyCliKind::Generic {
+            return k;
+        }
+    }
+    if t.foreground.is_none() {
+        return PtyCliKind::detect(&t.argv);
+    }
+    PtyCliKind::Generic
 }
 
 /// Unwraps npm/JS interpreter shims such as `["node.exe", "C:\\...\\@anthropic-ai\\claude-code\\cli.js", "--flag"]`
@@ -395,6 +446,7 @@ pub fn detect_terminal_cli_kind(t: &crate::terminals::Terminal, saved_kind: Opti
             "codex" => return PtyCliKind::Codex,
             "agy" | "antigravity" | "antigravity-cli" => return PtyCliKind::Agy,
             "zcode" | "zcode-cli" => return PtyCliKind::Zcode,
+            "dsh" | "dsh-tui" | "dst" | "deepseek harness" => return PtyCliKind::Dsh,
             _ => {}
         }
     }
@@ -507,6 +559,69 @@ pub fn ensure_claude_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBu
     Ok(path)
 }
 
+/// Ensures `<hooks_dir>/dsh-herdr2-pair.mjs` and `<hooks_dir>/dsh-herdr2.patch.yml` exist so
+/// DeepSeek Harness (`dsh-tui` / `dst` / `dsh`) receives invisible per-turn Pair Mode context
+/// via its native `systemPrompt.context` -> `RuntimeContext` `<system-reminder>` pipeline.
+pub fn ensure_dsh_hooks_files(hooks_dir: &Path, h2_exe: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(hooks_dir).map_err(|e| format!("failed creating {}: {e}", hooks_dir.display()))?;
+    let mjs_path = hooks_dir.join("dsh-herdr2-pair.mjs");
+    let patch_path = hooks_dir.join("dsh-herdr2.patch.yml");
+    let mjs_src = r#"import { spawnSync } from "node:child_process";
+
+export const name = "herdr2-pair";
+export const inject = ["systemPrompt"];
+
+export function apply(ctx, config) {
+  const h2Exe = config?.h2Exe || "h2";
+  const lastByTurn = new Map();
+
+  ctx.systemPrompt.context({
+    name: "herdr2:pair",
+    order: 125,
+    interpolate: false,
+    text: (c) => {
+      const tid = process.env.H2_TERMINAL_ID;
+      if (!tid || !c?.agent) return "";
+      const sid = String(c.agent?.session?.id ?? "");
+      const turn = Number(c.agent?.phase?.turn ?? 0);
+      const cacheKey = `${sid}:${turn}`;
+      if (turn > 0 && lastByTurn.has(cacheKey)) {
+        return lastByTurn.get(cacheKey);
+      }
+      try {
+        const payload = JSON.stringify({ session_id: sid, turn });
+        const res = spawnSync(
+          h2Exe,
+          ["checkpoint", "hook", "--source", "dsh", "--phase", "pre"],
+          { input: payload, encoding: "utf8", timeout: 3000, windowsHide: true },
+        );
+        if (res.status !== 0 || !res.stdout) return "";
+        const parsed = JSON.parse(res.stdout);
+        const raw = String(parsed?.hookSpecificOutput?.additionalContext ?? "").trim();
+        const text = raw && turn > 0 ? `${raw}\n<!-- turn:${turn} -->` : raw;
+        if (turn > 0) {
+          lastByTurn.clear();
+          lastByTurn.set(cacheKey, text);
+        }
+        return text;
+      } catch {
+        return "";
+      }
+    },
+  });
+}
+"#;
+    crate::paths::write_atomic(&mjs_path, mjs_src.as_bytes()).map_err(|e| e.to_string())?;
+    let mjs_norm = mjs_path.to_string_lossy().replace('\\', "/");
+    let mjs_json = serde_json::to_string(&mjs_norm).map_err(|e| e.to_string())?;
+    let exe_json = serde_json::to_string(h2_exe).map_err(|e| e.to_string())?;
+    let patch_yml = format!(
+        "- insert:\n    - id: herdr2-pair\n      name: {mjs_json}\n      config:\n        h2Exe: {exe_json}\n"
+    );
+    crate::paths::write_atomic(&patch_path, patch_yml.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(patch_path)
+}
+
 /// Normalizes a Windows executable path for Codex's TOML `-c notify=[...]` override.
 /// Forward slashes avoid `\\` escaping inside quoted strings, which MSYS2/Git Bash collapses
 /// into single backslashes (invalid TOML escapes) when parsing Windows command lines.
@@ -540,6 +655,27 @@ fn codex_notify_override(h2_exe: &str) -> String {
     } else {
         let arr = serde_json::to_string(&parts).unwrap_or_default();
         format!("notify={arr}")
+    }
+}
+
+/// Formats Codex's `-c hooks.UserPromptSubmit=[...]` SessionFlags TOML override so Herdr2 can
+/// inject invisible per-turn `additionalContext` (Pair Mode anchors, etc.) without mutating `~/.codex/hooks.json`.
+fn codex_user_prompt_hook_override(h2_exe: &str) -> Option<String> {
+    let exe = normalize_codex_notify_exe(h2_exe);
+    if exe.contains(['\r', '\n']) {
+        return None;
+    }
+    let quoted_exe = if exe.chars().any(char::is_whitespace) {
+        format!("\"{}\"", exe.replace('"', "\\\""))
+    } else {
+        exe
+    };
+    let cmd = format!("{quoted_exe} checkpoint hook --source codex --phase pre");
+    if !cmd.contains('\'') {
+        Some(format!("hooks.UserPromptSubmit=[{{hooks=[{{type='command',command='{cmd}'}}]}}]"))
+    } else {
+        let escaped = serde_json::to_string(&cmd).ok()?;
+        Some(format!("hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\",command={escaped}}}]}}]"))
     }
 }
 
@@ -598,9 +734,17 @@ pub fn prepare_pty_launch(
             }
             let has_notify = cmd_slice.windows(2).any(|w| w[0] == "-c" && w[1].starts_with("notify="))
                 || cmd_slice.iter().any(|a| a.starts_with("-cnotify=") || a.contains("notify=["));
+            let has_prompt_hook = cmd_slice.iter().any(|a| a.contains("hooks.UserPromptSubmit"));
             if !has_notify && can_append_flags {
                 argv.push("-c".into());
                 argv.push(codex_notify_override(&h2_exe));
+            }
+            if !has_prompt_hook
+                && can_append_flags
+                && let Some(hook_override) = codex_user_prompt_hook_override(&h2_exe)
+            {
+                argv.push("-c".into());
+                argv.push(hook_override);
             }
         }
         PtyCliKind::Agy => {
@@ -609,10 +753,70 @@ pub fn prepare_pty_launch(
         // ZCode has no flags for hooks or a session of its own choosing: its hooks live in
         // one runtime config (registered here, see `zcode`), and it names its session itself.
         PtyCliKind::Zcode => register_zcode_hooks(&h2_exe),
+        PtyCliKind::Dsh => {
+            if session_id.is_none() {
+                session_id = extract_flag_value(cmd_slice, &["--resume"]);
+            }
+            let already_patched = cmd_slice.iter().any(|a| a.contains("dsh-herdr2.patch.yml"));
+            if !already_patched
+                && can_append_flags
+                && let Ok(patch_path) = ensure_dsh_hooks_files(&core.hooks_dir(), &h2_exe)
+                && let Some(insert_at) = dsh_patch_insert_index(argv, cmd_idx)
+            {
+                let patch_str = patch_path.to_string_lossy().to_string();
+                argv.splice(insert_at..insert_at, ["--patch".to_string(), patch_str]);
+            }
+        }
         PtyCliKind::Generic => {}
     }
 
     PreparedPtyLaunch { kind, session_id }
+}
+
+/// Computes the `argv` index where `--patch <file>` should be spliced for `dsh-tui` / `dst` / `dsh`,
+/// or `None` if `argv` invokes a non-interactive management subcommand (`doctor`, `update`, `plugin`, etc.).
+fn dsh_patch_insert_index(argv: &[String], cmd_idx: usize) -> Option<usize> {
+    let stem = exe_stem(argv.get(cmd_idx)?);
+    let next = argv.get(cmd_idx + 1).map(String::as_str);
+    if matches!(stem.as_str(), "dsh-tui" | "dst") {
+        if matches!(
+            next,
+            Some(
+                "run"
+                    | "-p"
+                    | "cli"
+                    | "dsh"
+                    | "plugin"
+                    | "update"
+                    | "migrate"
+                    | "doctor"
+                    | "safe"
+                    | "version"
+                    | "help"
+                    | "-V"
+                    | "--version"
+                    | "--help"
+                    | "-h"
+                    | "--dump-config"
+                    | "--dump-default-config"
+                    | "--dump-config-schema"
+            )
+        ) {
+            return None;
+        }
+        return Some(cmd_idx + 1);
+    }
+    if stem == "dsh" {
+        match next {
+            Some("plugin" | "headless" | "-V" | "--version" | "--help" | "-h" | "--dump-config" | "--dump-default-config" | "--dump-config-schema") => {
+                return None;
+            }
+            Some("--profile") if argv.get(cmd_idx + 2).is_some() => return Some(cmd_idx + 3),
+            Some(p) if !p.starts_with('-') => return Some(cmd_idx + 2),
+            _ => return Some(cmd_idx + 1),
+        }
+    }
+    None
 }
 
 /// Makes sure ZCode's runtime config has Herdr2's hooks; a failure keeps `zcode` usable
@@ -756,7 +960,7 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
     let explicit_sid = match cli_kind {
         PtyCliKind::Claude | PtyCliKind::Agy => extract_flag_value(&argv, &["--resume", "-r", "--conversation"]),
         PtyCliKind::Codex => extract_codex_resume_id(&argv),
-        PtyCliKind::Zcode => extract_flag_value(&argv, &["--resume"]),
+        PtyCliKind::Zcode | PtyCliKind::Dsh => extract_flag_value(&argv, &["--resume"]),
         PtyCliKind::Generic => None,
     };
 
@@ -984,7 +1188,11 @@ fn build_direct_cli_argv(
                     i += 2;
                     continue;
                 }
-                if arg == "-c" && orig_argv.get(i + 1).is_some_and(|v| v.starts_with("notify=")) {
+                if arg == "-c"
+                    && orig_argv
+                        .get(i + 1)
+                        .is_some_and(|v| v.starts_with("notify=") || v.starts_with("hooks.UserPromptSubmit="))
+                {
                     i += 2;
                     continue;
                 }
@@ -1004,6 +1212,10 @@ fn build_direct_cli_argv(
             }
             out.push("-c".into());
             out.push(codex_notify_override(h2_exe));
+            if let Some(hook_override) = codex_user_prompt_hook_override(h2_exe) {
+                out.push("-c".into());
+                out.push(hook_override);
+            }
             out
         }
         PtyCliKind::Agy => {
@@ -1067,6 +1279,44 @@ fn build_direct_cli_argv(
             }
             out
         }
+        PtyCliKind::Dsh => {
+            let raw_bin = orig_argv.first().cloned().unwrap_or_else(|| "dsh-tui".into());
+            let mut out = vec![raw_bin];
+            let mut i = 1usize;
+            while i < orig_argv.len() {
+                let arg = &orig_argv[i];
+                if arg == "--patch" && orig_argv.get(i + 1).is_some_and(|v| v.contains("dsh-herdr2.patch.yml")) {
+                    i += 2;
+                    continue;
+                }
+                if arg == "--resume" {
+                    if orig_argv.get(i + 1).is_some_and(|v| !v.starts_with('-')) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if matches!(arg.as_str(), "-c" | "--continue") || arg.starts_with("--resume=") {
+                    i += 1;
+                    continue;
+                }
+                out.push(arg.clone());
+                i += 1;
+            }
+            if to_turn > 0
+                && let Some(sid) = fork_session_id
+            {
+                out.push("--resume".into());
+                out.push(sid.to_string());
+            }
+            if let Ok(patch_path) = ensure_dsh_hooks_files(hooks_dir, h2_exe)
+                && let Some(insert_at) = dsh_patch_insert_index(&out, 0)
+            {
+                out.splice(insert_at..insert_at, ["--patch".into(), patch_path.to_string_lossy().to_string()]);
+            }
+            out
+        }
         PtyCliKind::Generic => orig_argv.to_vec(),
     }
 }
@@ -1119,7 +1369,7 @@ pub fn extract_saved_cli_from_argv(
             PtyCliKind::Codex => extract_codex_resume_id(&cli_argv),
             PtyCliKind::Agy => extract_flag_value(&cli_argv, &["--conversation", "--resume", "-r"])
                 .filter(|s| crate::pty_transcript::is_valid_agy_cid(s)),
-            PtyCliKind::Zcode => extract_flag_value(&cli_argv, &["--resume"]),
+            PtyCliKind::Zcode | PtyCliKind::Dsh => extract_flag_value(&cli_argv, &["--resume"]),
             PtyCliKind::Generic => None,
         });
 
@@ -1176,7 +1426,7 @@ pub fn verify_cli_session_exists(
         PtyCliKind::Claude => find_claude_session_file(cwd, sid_str),
         PtyCliKind::Codex => find_codex_rollout_by_sid(cwd, sid_str),
         PtyCliKind::Agy => find_agy_transcript_by_cid(sid_str),
-        PtyCliKind::Generic | PtyCliKind::Zcode => None,
+        PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => None,
     };
     found.filter(|p| non_empty_file(p)).map(|_| sid_str.to_string())
 }
@@ -1240,8 +1490,8 @@ pub fn build_recovery_argv(
                 (built, false, None)
             }
         }
-        PtyCliKind::Zcode => {
-            let mut built = build_direct_cli_argv(PtyCliKind::Zcode, &saved.cli_argv, hooks_dir, h2_exe, 0, None);
+        PtyCliKind::Zcode | PtyCliKind::Dsh => {
+            let mut built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 0, None);
             if let Some(sid) = resolved_sid {
                 built.push("--resume".into());
                 built.push(sid.clone());
@@ -1881,7 +2131,7 @@ pub async fn handle_checkpoint_hook(
                     .await;
                 }
 
-                let (needs_baseline, handoff) = {
+                let (needs_baseline, handoff, active_sid) = {
                     let mut st = core.lock();
                     let fg_pid = terminal_cli_fg_pid(&st, id);
                     let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -1909,17 +2159,29 @@ pub async fn handle_checkpoint_hook(
                     if handoff.is_some() {
                         tc.pending_rollback_turn = None;
                     }
+                    let active_sid = tc.cli_session_id.clone();
                     let needs = !tc.checkpoints.iter().any(|c| c.turn == 0);
                     core.save_target_checkpoints(&mut st, tc);
-                    (needs, handoff)
+                    (needs, handoff, active_sid)
                 };
                 if needs_baseline {
                     let _ = capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                         .await;
                 }
-                if let Some(context) = handoff {
-                    // One step to inject, in the shape ZCode's hook protocol answers in (the `h2`
-                    // on the CLI's side moves it to where ZCode reads it).
+                let pair_ctx = core.pair.take_turn_context(
+                    core,
+                    &addr,
+                    active_sid.as_deref(),
+                    false,
+                    prompt.as_deref(),
+                );
+                let combined_ctx = match (handoff, pair_ctx) {
+                    (Some(h), Some(p)) => Some(format!("{h}\n\n{p}")),
+                    (Some(h), None) => Some(h),
+                    (None, Some(p)) => Some(p),
+                    (None, None) => None,
+                };
+                if let Some(context) = combined_ctx {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -1988,6 +2250,31 @@ pub async fn handle_checkpoint_hook(
                     false,
                 )
                 .await;
+            }
+            json!({})
+        }
+        "codex" | "dsh" => {
+            if phase == Some("pre") {
+                let sid = payload
+                    .get("session_id")
+                    .or_else(|| payload.get("session-id"))
+                    .or_else(|| payload.get("thread-id"))
+                    .and_then(Value::as_str);
+                let prompt = payload
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(strip_h2_envelope)
+                    .filter(|s| !s.is_empty());
+                if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()) {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "UserPromptSubmit",
+                                "additionalContext": pair_ctx
+                            }
+                        }]
+                    });
+                }
             }
             json!({})
         }
@@ -2263,6 +2550,21 @@ pub async fn handle_checkpoint_hook(
                         let _ =
                             capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                                 .await;
+                    }
+                    let active_cid = cid.or_else(|| {
+                        let mut st = core.lock();
+                        core.target_checkpoints(&mut st, &addr).cli_session_id
+                    });
+                    if let Some(pair_ctx) =
+                        core.pair.take_turn_context(core, &addr, active_cid.as_deref(), false, user_input.as_deref())
+                    {
+                        return json!({
+                            "injectSteps": [{
+                                "systemMessage": {
+                                    "systemMessage": pair_ctx
+                                }
+                            }]
+                        });
                     }
                     json!({})
                 }
@@ -2816,7 +3118,7 @@ pub async fn rollback_pty_terminal(
                 .as_deref()
                 .and_then(find_agy_transcript_by_cid)
                 .or_else(|| discover_cli_transcript("agy", &orig_cwd, started_ms, fg_pid, true)),
-            PtyCliKind::Generic | PtyCliKind::Zcode => None,
+            PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => None,
         });
 
     let mut new_sid: Option<String> = None;
@@ -2848,7 +3150,7 @@ pub async fn rollback_pty_terminal(
                     let (_, prompt) = prepare_agy_rollback(src, 0);
                     restored_prompt = prompt;
                 }
-                PtyCliKind::Generic | PtyCliKind::Zcode => {}
+                PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => {}
             }
         }
         rewound_session = cli_kind != PtyCliKind::Generic;
@@ -2892,7 +3194,7 @@ pub async fn rollback_pty_terminal(
                 restored_prompt = prompt;
                 rewound_session = true;
             }
-            PtyCliKind::Generic | PtyCliKind::Zcode => {}
+            PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => {}
         }
     }
 
@@ -4017,5 +4319,50 @@ mod tests {
 
         drop(core);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detects_dsh_and_splices_patch_only_for_interactive_sessions() {
+        assert_eq!(PtyCliKind::detect(&["dsh-tui".into()]), PtyCliKind::Dsh);
+        assert_eq!(PtyCliKind::detect(&["/usr/local/bin/dst".into(), "/repo".into()]), PtyCliKind::Dsh);
+        assert_eq!(PtyCliKind::detect(&["dsh".into(), "default".into()]), PtyCliKind::Dsh);
+        assert!(PtyCliKind::Dsh.supports_pair());
+        assert!(!PtyCliKind::Generic.supports_pair());
+
+        // Interactive `dsh-tui` / `dst` splices `--patch` right after executable before workspace positional arg.
+        assert_eq!(dsh_patch_insert_index(&["dsh-tui".into(), "/work/repo".into()], 0), Some(1));
+        assert_eq!(dsh_patch_insert_index(&["dst".into(), "--continue".into()], 0), Some(1));
+        // `dsh` splices after optional profile positional / `--profile <name>`.
+        assert_eq!(dsh_patch_insert_index(&["dsh".into()], 0), Some(1));
+        assert_eq!(dsh_patch_insert_index(&["dsh".into(), "myprofile".into()], 0), Some(2));
+        assert_eq!(dsh_patch_insert_index(&["dsh".into(), "--profile".into(), "myprofile".into()], 0), Some(3));
+        // Non-interactive management subcommands must not get `--patch` spliced in.
+        assert_eq!(dsh_patch_insert_index(&["dsh-tui".into(), "doctor".into()], 0), None);
+        assert_eq!(dsh_patch_insert_index(&["dsh-tui".into(), "plugin".into(), "list".into()], 0), None);
+        assert_eq!(dsh_patch_insert_index(&["dsh".into(), "plugin".into(), "add".into()], 0), None);
+
+        let dir = crate::test_tmp().join(format!("h2-dsh-hooks-{}", crate::platform::random_hex()));
+        let patch_path = ensure_dsh_hooks_files(&dir, "/usr/local/bin/h2").unwrap();
+        assert!(patch_path.is_file());
+        assert!(dir.join("dsh-herdr2-pair.mjs").is_file());
+        let patch_raw = std::fs::read_to_string(&patch_path).unwrap();
+        assert!(patch_raw.contains("id: herdr2-pair"));
+        assert!(patch_raw.contains("dsh-herdr2-pair.mjs"));
+
+        let rebuilt = build_rollback_argv(
+            PtyCliKind::Dsh,
+            &["dsh-tui".into(), "--continue".into(), "/work/repo".into()],
+            &dir,
+            "/usr/local/bin/h2",
+            0,
+            None,
+        );
+        assert_eq!(rebuilt[0], "dsh-tui");
+        assert_eq!(rebuilt[1], "--patch");
+        assert!(rebuilt[2].contains("dsh-herdr2.patch.yml"));
+        assert_eq!(rebuilt[3], "/work/repo");
+        assert!(!rebuilt.contains(&"--continue".to_string()));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

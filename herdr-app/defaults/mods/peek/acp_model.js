@@ -3207,6 +3207,26 @@ export function parseTaskSlashCommand(raw) {
   };
 }
 
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+
+export function supportsPairMain(term, paneInfo = null) {
+  if (!term && !paneInfo) return false;
+  const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
+  if (lineageKind === "side-chat") return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
+  const addr = String(term?.address || paneInfo?.terminal || "").trim();
+  const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
+  if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
+  const progKey = String(
+    paneInfo?.program?.key
+    || term?.program?.key
+    || term?.report?.app
+    || "",
+  ).trim().toLowerCase();
+  return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
+}
+
 /**
  * Parses `/pair ...` composer slash commands for 1-to-1 Master/Sub-Agent pairing:
  * - `/pair`                          -> `{ action: "dialog" }`
@@ -3296,7 +3316,7 @@ export function applyComposerCompletion(text, triggerState, item) {
 
 /**
  * Detects an ACP authentication / onboarding error and returns a terminal login action
- * (e.g. opening `claude` CLI for first-time theme setup & login, or `cursor-agent login`).
+ * (e.g. opening `claude` CLI for first-time theme setup & login, or `grok login`).
  */
 export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
   const raw = String(message ?? "").trim();
@@ -3306,9 +3326,8 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
     lower.includes("authentication required") ||
     lower.includes("auth_required") ||
     lower.includes("configure an api key") ||
-    lower.includes("cursor_login") ||
+    lower.includes("grok login") ||
     lower.includes("agent login") ||
-    lower.includes("cursor-agent login") ||
     lower.includes("onboarding is incomplete") ||
     lower.includes("please run /login") ||
     lower.includes("not logged in") ||
@@ -3324,9 +3343,9 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
 
   const key = String(record?.agent || record?.program?.key || "").trim().toLowerCase();
   const isClaude = key === "claude" || key === "claude-code" || lower.includes("claude");
-  const isCursor = !isClaude && (key === "cursor" || key === "cursor-agent" || lower.includes("cursor"));
-  const isCodex = !isClaude && !isCursor && (key === "codex" || lower.includes("codex"));
-  const isPi = !isClaude && !isCursor && !isCodex && (key === "pi" || key === "pi-acp" || lower.includes("pi-acp") || lower.includes("pi has no configured api key"));
+  const isGrok = !isClaude && (key === "grok" || key === "grok-build" || lower.includes("grok"));
+  const isCodex = !isClaude && !isGrok && (key === "codex" || lower.includes("codex"));
+  const isPi = !isClaude && !isGrok && !isCodex && (key === "pi" || key === "pi-acp" || lower.includes("pi-acp") || lower.includes("pi has no configured api key"));
 
   if (isClaude) {
     return {
@@ -3340,16 +3359,16 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
       tabName: "Claude CLI",
     };
   }
-  if (isCursor) {
+  if (isGrok) {
     return {
-      titleEn: "Cursor login required",
-      titleZh: "Cursor 需要先登录",
-      hintEn: "Run `cursor-agent login` in a terminal to sign in, then retry ACP.",
-      hintZh: "请先在终端运行 `cursor-agent login` 完成登录后重试。",
+      titleEn: "Grok login required",
+      titleZh: "Grok 需要先登录",
+      hintEn: "Run `grok login` in a terminal to sign in, then retry ACP.",
+      hintZh: "请先在终端运行 `grok login` 完成登录后重试。",
       buttonEn: "Open Login Terminal",
       buttonZh: "打开终端登录",
-      argv: isRemote ? null : ["cursor-agent", "login"],
-      tabName: "Cursor Login",
+      argv: isRemote ? null : ["grok", "login"],
+      tabName: "Grok Login",
     };
   }
   if (isCodex) {

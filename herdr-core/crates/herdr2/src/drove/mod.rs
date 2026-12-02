@@ -410,7 +410,6 @@ impl DroveRuntime {
         let lower = agent_id.trim().to_ascii_lowercase();
         let canonical = match lower.as_str() {
             "antigravity" => "agy",
-            "cursor-agent" => "cursor",
             other => other,
         };
         if canonical.is_empty() {
@@ -1370,10 +1369,10 @@ mod tests {
             full_probe: true,
             agents: vec![
                 ProbedAgent {
-                    id: "cursor".into(),
-                    command: vec!["cursor-agent".into(), "acp".into()],
+                    id: "agy".into(),
+                    command: vec!["agy".into(), "acp".into()],
                     installed: true,
-                    path: Some("/usr/local/bin/cursor-agent".into()),
+                    path: Some("/usr/local/bin/agy".into()),
                     agent_info: None,
                     models: vec!["auto".into()],
                     default_model: Some("auto".into()),
@@ -1401,10 +1400,10 @@ mod tests {
         };
         rt.apply_and_persist_probe(snap, true);
 
-        // Alias `cursor-agent` maps to canonical `cursor` and clears only its error.
-        rt.clear_probe_error_for_agent("cursor-agent");
+        // Alias `antigravity` maps to canonical `agy` and clears only its error.
+        rt.clear_probe_error_for_agent("antigravity");
         let cached = rt.cached_probe();
-        assert!(cached.agents.iter().find(|a| a.id == "cursor").unwrap().error.is_none());
+        assert!(cached.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
         assert_eq!(
             cached.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(),
             Some("auth required")
@@ -1415,7 +1414,7 @@ mod tests {
         let ai2 = AiRuntime::open(&paths).unwrap();
         let rt2 = DroveRuntime::open(&paths, ai2).unwrap();
         let reloaded = rt2.cached_probe();
-        assert!(reloaded.agents.iter().find(|a| a.id == "cursor").unwrap().error.is_none());
+        assert!(reloaded.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
         assert_eq!(
             reloaded.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(),
             Some("auth required")

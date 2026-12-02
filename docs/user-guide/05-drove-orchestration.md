@@ -8,7 +8,7 @@
 
 正式用 `/drove` 之前，只需做两件一次性准备工作（全程不超过 1 分钟）：
 
-1. **确保配套 Skills 已注入**：确认已执行过 `h2 skill install --all`（或在「设置 → 技能」中一键安装），让你的主力编码 Agent（Claude Code / Codex / Antigravity / Cursor / OpenCode 等）拥有 `/drove`、`/drove-add` 与 `/drove-setup` 技能。
+1. **确保配套 Skills 已注入**：确认已执行过 `h2 skill install --all`（或在「设置 → 技能」中一键安装），让你的主力编码 Agent（Claude Code / Codex / Antigravity / Grok / OpenCode 等）拥有 `/drove`、`/drove-add` 与 `/drove-setup` 技能。
 2. **在「设置 → Drove」配置你的角色团队**：按 `Ctrl+,` 打开设置，进入左侧 **「Drove」** 页面：
 
 ![设置 -> Drove 角色与多候选配置页](./images/12-settings-drove.png)

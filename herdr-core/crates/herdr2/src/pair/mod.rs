@@ -98,23 +98,37 @@ impl PairRuntime {
     }
 
     /// Reconciles persisted pair bindings on daemon startup/restart.
-    pub fn reconcile_startup(&self, core: &Core) {
+    pub fn reconcile_startup(&self, core: &Arc<Core>) {
         let mut changed = false;
+        let mut orphan_subs: Vec<u32> = Vec::new();
         let to_sync: Vec<(String, Option<PairBinding>)> = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let st = core.lock();
+            let mut st = core.lock();
             let keys: Vec<String> = inner.state.bindings.keys().cloned().collect();
             let mut sync_list = Vec::new();
             for main_addr in keys {
                 let main_exists = match TargetKey::parse(&main_addr) {
-                    Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live() || a.keep),
-                    Some(TargetKey::Terminal(id)) => {
-                        st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live() || t.keep)
-                    }
+                    Some(TargetKey::Agent(id)) => st
+                        .reg
+                        .agents
+                        .get(&id)
+                        .is_some_and(|a| (a.is_live() || a.keep) && !is_trashed(&a.labels)),
+                    Some(TargetKey::Terminal(id)) => st
+                        .pty_reg
+                        .terminals
+                        .get(&id)
+                        .is_some_and(|t| (t.is_live() || t.keep) && !is_trashed(&t.labels)),
                     None => false,
                 };
                 if !main_exists {
-                    inner.state.bindings.remove(&main_addr);
+                    inner.state.pending_unbind_notices.remove(&main_addr);
+                    if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                        for sid in collect_live_pair_sub_ids(&st, &main_addr, removed.sub_addr.as_deref()) {
+                            if !orphan_subs.contains(&sid) {
+                                orphan_subs.push(sid);
+                            }
+                        }
+                    }
                     changed = true;
                     continue;
                 }
@@ -127,6 +141,7 @@ impl PairRuntime {
                     if !sub_alive && b.sub_addr.is_some() {
                         b.sub_addr = None;
                         b.context_synced = false;
+                        b.last_synced_main_turn = 0;
                         changed = true;
                     }
                     if b.status == PairStatus::Dispatching {
@@ -137,6 +152,33 @@ impl PairRuntime {
                     sync_list.push((main_addr, Some(b.clone())));
                 }
             }
+            // Sweep any live paired sub-agents whose main session is already gone or trashed.
+            for a in st.reg.agents.values() {
+                if !a.is_live() || !a.labels.get("pair.role").is_some_and(|v| v == "sub") {
+                    continue;
+                }
+                let Some(main_raw) = a.labels.get("pair.main") else {
+                    continue;
+                };
+                let main_local = main_raw.rsplit_once('/').map_or(main_raw.as_str(), |(_, tail)| tail);
+                let main_open = match TargetKey::parse(main_local) {
+                    Some(TargetKey::Agent(id)) => st
+                        .reg
+                        .agents
+                        .get(&id)
+                        .is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels)),
+                    Some(TargetKey::Terminal(id)) => st
+                        .pty_reg
+                        .terminals
+                        .get(&id)
+                        .is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels)),
+                    None => false,
+                };
+                if !main_open && !orphan_subs.contains(&a.id()) {
+                    orphan_subs.push(a.id());
+                }
+            }
+            st.killing.extend(&orphan_subs);
             drop(st);
             if changed {
                 self.persist_state_locked(&inner.state);
@@ -146,19 +188,29 @@ impl PairRuntime {
         for (main_addr, binding) in to_sync {
             sync_main_labels(core, &main_addr, binding.as_ref());
         }
+        if !orphan_subs.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let core = core.clone();
+            handle.spawn(async move {
+                core.kill(&orphan_subs).await;
+            });
+        }
     }
 
-    /// Keeps pair bindings consistent when a main session or paired sub-agent closes/trashes.
-    pub fn on_session_closed(&self, core: &Arc<Core>, address: &str) {
+    /// Keeps pair bindings consistent when a main session or paired sub-agent closes/trashes,
+    /// returning all live paired sub-agent IDs that should be terminated (already marked in `st.killing`).
+    pub fn on_session_closed_collect(&self, core: &Core, address: &str) -> Vec<u32> {
         let local = address.rsplit_once('/').map_or(address, |(_, tail)| tail);
-        let mut kill_sub_id: Option<u32> = None;
+        let mut bound_sub_addr: Option<String> = None;
         let mut clear_main_labels: Option<String> = None;
         let mut update_main_labels: Option<(String, PairBinding)> = None;
 
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let removed_notice = inner.state.pending_unbind_notices.remove(local);
             if let Some(removed) = inner.state.bindings.remove(local) {
-                kill_sub_id = removed.sub_addr.as_deref().and_then(crate::agents::parse_id);
+                bound_sub_addr = removed.sub_addr;
                 clear_main_labels = Some(local.to_string());
                 self.persist_state_locked(&inner.state);
             } else {
@@ -167,6 +219,7 @@ impl PairRuntime {
                     if b.sub_addr.as_deref() == Some(local) {
                         b.sub_addr = None;
                         b.context_synced = false;
+                        b.last_synced_main_turn = 0;
                         if b.status == PairStatus::Blocked {
                             b.status = PairStatus::Ready;
                         }
@@ -175,11 +228,20 @@ impl PairRuntime {
                         break;
                     }
                 }
-                if update_main_labels.is_some() {
+                if update_main_labels.is_some() || removed_notice {
                     self.persist_state_locked(&inner.state);
                 }
             }
         }
+
+        // Collect all live paired sub-agents belonging to `local` (both the recorded `sub_addr`
+        // and any extra live agents labeled `pair.role=sub` + `pair.main=<local>`).
+        let kill_sub_ids: Vec<u32> = {
+            let mut st = core.lock();
+            let ids = collect_live_pair_sub_ids(&st, local, bound_sub_addr.as_deref());
+            st.killing.extend(&ids);
+            ids
+        };
 
         if let Some(main_addr) = clear_main_labels {
             sync_main_labels(core, &main_addr, None);
@@ -189,13 +251,19 @@ impl PairRuntime {
             sync_main_labels(core, &main_addr, Some(&binding));
             self.notify_change(core);
         }
-        if let Some(sub_id) = kill_sub_id {
+        kill_sub_ids
+    }
+
+    /// Keeps pair bindings consistent when a main session or paired sub-agent closes/trashes,
+    /// terminating any live paired sub-agents asynchronously.
+    pub fn on_session_closed(&self, core: &Arc<Core>, address: &str) {
+        let kill_sub_ids = self.on_session_closed_collect(core, address);
+        if !kill_sub_ids.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
             let core = core.clone();
-            tokio::spawn(async move {
-                let alive = core.lock().reg.agents.get(&sub_id).is_some_and(|a| a.is_live());
-                if alive {
-                    core.kill(&[sub_id]).await;
-                }
+            handle.spawn(async move {
+                core.kill(&kill_sub_ids).await;
             });
         }
     }
@@ -232,7 +300,7 @@ impl PairRuntime {
 
     pub async fn bind(&self, core: &Arc<Core>, p: PairBindParams) -> Result<PairBindingView, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
-        let (main_addr, main_cwd) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
+        let (main_addr, main_cwd) = resolve_main_target_checked(core, p.main.as_deref(), p.caller.as_deref(), true, true)?;
         let effective_cwd = p
             .cwd
             .as_deref()
@@ -243,6 +311,7 @@ impl PairRuntime {
 
         let (binding, kill_old_sub) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.state.pending_unbind_notices.remove(&main_addr);
             let existing = inner.state.bindings.get(&main_addr).cloned();
             let base = if let Some(agent) = p.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let mut spec = existing
@@ -319,9 +388,14 @@ impl PairRuntime {
                     || prev.spec.sandbox != spec.sandbox
                     || prev.spec.system_prompt != spec.system_prompt
                     || prev.cwd != effective_cwd;
+                let spec_changed = prev.spec != spec || prev.cwd != effective_cwd;
                 if launch_changed {
                     kill_old = prev.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
                     prev.context_synced = false;
+                    prev.last_synced_main_turn = 0;
+                }
+                if spec_changed {
+                    prev.binding_epoch = prev.binding_epoch.saturating_add(1).max(1);
                 }
                 prev.cwd = effective_cwd;
                 prev.spec = spec;
@@ -337,6 +411,10 @@ impl PairRuntime {
                     spec,
                     status: PairStatus::Ready,
                     context_synced: false,
+                    last_synced_main_turn: 0,
+                    binding_epoch: 1,
+                    full_spec_injected_epoch: 0,
+                    injected_session_id: None,
                     active_dispatch_id: None,
                     last_error: None,
                     bound_ms: now,
@@ -360,24 +438,37 @@ impl PairRuntime {
         // so it immediately receives a dedicated `a*` agent ID and appears nested under its main agent.
         let final_binding = if !p.lazy {
             match self.ensure_sub_agent(core, &binding).await {
-                Ok((_, sub_addr, _)) => {
-                    let mut updated = binding.clone();
-                    updated.sub_addr = Some(sub_addr.clone());
-                    updated.status = PairStatus::Ready;
-                    updated.last_error = None;
-                    updated.updated_ms = now_ms();
-                    {
+                Ok((sub_id, sub_addr, _)) => {
+                    let main_still_open = is_main_open(core, &main_addr);
+                    let committed = if main_still_open {
                         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                         if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
-                            b.sub_addr = Some(sub_addr);
+                            b.sub_addr = Some(sub_addr.clone());
                             b.status = PairStatus::Ready;
                             b.last_error = None;
-                            b.updated_ms = updated.updated_ms;
-                            updated = b.clone();
+                            b.updated_ms = now_ms();
+                            let snap = b.clone();
                             self.persist_state_locked(&inner.state);
+                            Some(snap)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match committed {
+                        Some(updated) => updated,
+                        None => {
+                            // Main session closed or unbound while the sub-agent was starting: kill it immediately.
+                            core.lock().killing.insert(sub_id);
+                            core.kill(&[sub_id]).await;
+                            return Err(RpcError::new(
+                                "unavailable",
+                                format!("main session {main_addr} closed while starting paired sub-agent"),
+                                "",
+                            ));
                         }
                     }
-                    updated
                 }
                 Err(err) => {
                     let msg = err.message.clone();
@@ -410,7 +501,10 @@ impl PairRuntime {
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let r = inner.state.bindings.remove(&main_addr);
-            if r.is_some() {
+            if let Some(ref old) = r {
+                if old.full_spec_injected_epoch > 0 {
+                    inner.state.pending_unbind_notices.insert(main_addr.clone());
+                }
                 self.persist_state_locked(&inner.state);
             }
             r
@@ -472,6 +566,7 @@ impl PairRuntime {
             })?;
             let old = b.sub_addr.take();
             b.context_synced = false;
+            b.last_synced_main_turn = 0;
             b.status = PairStatus::Ready;
             b.active_dispatch_id = None;
             b.last_error = None;
@@ -691,6 +786,25 @@ impl PairRuntime {
         // 1. Ensure live headless ACP sub-agent (lazy spawn / warm reuse).
         let (sub_id, sub_addr, freshly_spawned) = self.ensure_sub_agent(core, &binding).await?;
 
+        // Guard against race: if main session closed or unbound while sub-agent was starting, kill it immediately.
+        let still_bound = is_main_open(core, &main_addr)
+            && self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .bindings
+                .contains_key(&main_addr);
+        if !still_bound {
+            core.lock().killing.insert(sub_id);
+            core.kill(&[sub_id]).await;
+            return Err(RpcError::new(
+                "unavailable",
+                format!("main session {main_addr} closed while dispatching to paired sub-agent"),
+                "",
+            ));
+        }
+
         // Mark dispatching state immediately so UI pills turn active.
         self.update_binding_state(core, &main_addr, |b| {
             b.sub_addr = Some(sub_addr.clone());
@@ -700,11 +814,17 @@ impl PairRuntime {
             b.updated_ms = now_ms();
         });
 
-        // 2. Optional first-turn distilled context sync from main -> sub.
+        // 2. Turn-aware distilled context sync from main -> sub:
+        //    - First dispatch (or freshly spawned sub-agent): up to 8 KiB context bootstrap.
+        //    - Subsequent dispatches after new main conversation turns: up to 4 KiB refresh.
+        //    - Immediate rework dispatches within the same main turn: 0 bytes (preserve sub KV cache).
         let want_sync = p.sync_context.unwrap_or(binding.spec.auto_sync_context);
+        let current_main_turn = current_target_turn(core, &main_addr);
+        let needs_bootstrap = !binding.context_synced || freshly_spawned;
+        let main_turn_advanced = current_main_turn > binding.last_synced_main_turn;
         let mut context_prefix = String::new();
         let mut synced_now = false;
-        if want_sync && (!binding.context_synced || freshly_spawned) {
+        if want_sync && (needs_bootstrap || main_turn_advanced) {
             if let Some(fork_ctx) = crate::api::handoff::build_drove_fork_context(
                 core,
                 &main_addr,
@@ -715,7 +835,8 @@ impl PairRuntime {
             )
             .await
             {
-                let capped = truncate_utf8(&fork_ctx.wrapped_envelope, 8 * 1024);
+                let max_bytes = if needs_bootstrap { 8 * 1024 } else { 4 * 1024 };
+                let capped = truncate_utf8(&fork_ctx.wrapped_envelope, max_bytes);
                 context_prefix = capped.0;
                 synced_now = true;
             }
@@ -761,6 +882,7 @@ impl PairRuntime {
         if synced_now {
             self.update_binding_state(core, &main_addr, |b| {
                 b.context_synced = true;
+                b.last_synced_main_turn = current_main_turn;
             });
         }
 
@@ -910,6 +1032,7 @@ impl PairRuntime {
             if !sub_live {
                 b.sub_addr = None;
                 b.context_synced = false;
+                b.last_synced_main_turn = 0;
             }
             if status_str == "error" {
                 b.last_error = Some(summary.clone());
@@ -1045,6 +1168,303 @@ impl PairRuntime {
         }
         Ok(())
     }
+
+    /// Lazily auto-binds a newly spawned top-level main session (`a*` or Pair-capable `t*`)
+    /// when `auto_bind_new_sessions` is enabled in `pair.json`.
+    pub fn maybe_auto_bind_new_session(&self, core: &Core, main_addr: &str, cwd: &str) {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let spec = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if !inner.config.auto_bind_new_sessions || inner.state.bindings.contains_key(local) {
+                return;
+            }
+            let Some(spec) = resolve_default_sub(&inner.config, cwd) else {
+                return;
+            };
+            spec
+        };
+
+        {
+            let st = core.lock();
+            match TargetKey::parse(local) {
+                Some(TargetKey::Agent(id)) => {
+                    let Some(a) = st.reg.agents.get(&id) else { return };
+                    if !a.is_live()
+                        || a.parent.is_some()
+                        || a.labels.get("pair.role").is_some_and(|v| v == "sub")
+                        || a.labels.contains_key("drove.worker")
+                        || a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
+                    {
+                        return;
+                    }
+                }
+                Some(TargetKey::Terminal(id)) => {
+                    let Some(t) = st.pty_reg.terminals.get(&id) else { return };
+                    if !t.is_live()
+                        || t.parent.is_some()
+                        || t.labels.get("pair.role").is_some_and(|v| v == "sub")
+                        || t.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
+                        || !crate::pty_adapters::detect_terminal_pair_cli_kind(&st, id).supports_pair()
+                    {
+                        return;
+                    }
+                }
+                None => return,
+            }
+        }
+
+        let now = now_ms();
+        let binding = PairBinding {
+            main_addr: local.to_string(),
+            sub_addr: None,
+            cwd: cwd.to_string(),
+            spec,
+            status: PairStatus::Ready,
+            context_synced: false,
+            last_synced_main_turn: 0,
+            binding_epoch: 1,
+            full_spec_injected_epoch: 0,
+            injected_session_id: None,
+            active_dispatch_id: None,
+            last_error: None,
+            bound_ms: now,
+            updated_ms: now,
+            history: Vec::new(),
+        };
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.state.bindings.contains_key(local) {
+                return;
+            }
+            inner.state.pending_unbind_notices.remove(local);
+            inner.state.bindings.insert(local.to_string(), binding.clone());
+            self.persist_state_locked(&inner.state);
+        }
+        sync_main_labels(core, local, Some(&binding));
+        self.notify_change(core);
+    }
+
+    /// Produces the invisible per-turn Pair Mode context block to inject into `main_addr` right before
+    /// a user turn enters the LLM:
+    /// - First turn after `bind` / `rebind` / `/clear` / `/compact`: full onboarding protocol (~210 tokens).
+    /// - Every subsequent turn while bound: compact per-turn micro-anchor (~45 tokens) so long conversations
+    ///   and background compactions never lose awareness of the paired sub-agent.
+    /// - First turn after `unbind`: one-shot unbind notice so the main agent stops calling `pair.dispatch`.
+    pub fn take_turn_context(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        session_id: Option<&str>,
+        is_acp: bool,
+        raw_user_prompt: Option<&str>,
+    ) -> Option<String> {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let slash_cmd = raw_user_prompt.and_then(classify_session_slash_cmd);
+
+        if let Some(cmd_kind) = slash_cmd {
+            let mut kill_sub_id: Option<u32> = None;
+            let mut updated_snap: Option<PairBinding> = None;
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(b) = inner.state.bindings.get_mut(local) {
+                    b.full_spec_injected_epoch = 0;
+                    if cmd_kind == SessionSlashKind::Reset {
+                        b.injected_session_id = None;
+                        b.context_synced = false;
+                        b.last_synced_main_turn = 0;
+                        kill_sub_id = b.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
+                        b.status = PairStatus::Ready;
+                        b.active_dispatch_id = None;
+                        b.updated_ms = now_ms();
+                        updated_snap = Some(b.clone());
+                    }
+                    self.persist_state_locked(&inner.state);
+                }
+            }
+            if let Some(snap) = updated_snap {
+                sync_main_labels(core, local, Some(&snap));
+                self.notify_change(core);
+            }
+            if let Some(sub_id) = kill_sub_id {
+                spawn_kill_agent(core, sub_id);
+            }
+            return None;
+        }
+
+        let mut kill_stale_sub: Option<u32> = None;
+        let mut updated_labels: Option<PairBinding> = None;
+        let out = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if inner.state.pending_unbind_notices.remove(local) {
+                self.persist_state_locked(&inner.state);
+                return Some(build_unbound_pair_notice());
+            }
+            let b = inner.state.bindings.get_mut(local)?;
+            let sid_changed = match (b.injected_session_id.as_deref(), clean_sid) {
+                (Some(prev), Some(cur)) if prev != cur => true,
+                _ => false,
+            };
+            if sid_changed {
+                // Main CLI/ACP started a brand-new conversation (`/clear` or fresh session):
+                // reset stale sub-agent context so old task state does not bleed across topics.
+                b.full_spec_injected_epoch = 0;
+                b.context_synced = false;
+                b.last_synced_main_turn = 0;
+                kill_stale_sub = b.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
+                if kill_stale_sub.is_some() {
+                    b.status = PairStatus::Ready;
+                    b.active_dispatch_id = None;
+                    b.updated_ms = now_ms();
+                    updated_labels = Some(b.clone());
+                }
+            }
+
+            let text = if b.full_spec_injected_epoch < b.binding_epoch {
+                b.full_spec_injected_epoch = b.binding_epoch;
+                if let Some(sid) = clean_sid {
+                    b.injected_session_id = Some(sid.to_string());
+                }
+                let snap = b.clone();
+                self.persist_state_locked(&inner.state);
+                build_full_pair_context(&snap, is_acp)
+            } else {
+                let mut need_persist = sid_changed;
+                if b.injected_session_id.is_none()
+                    && let Some(sid) = clean_sid
+                {
+                    b.injected_session_id = Some(sid.to_string());
+                    need_persist = true;
+                }
+                let anchor = build_micro_pair_anchor(b, is_acp);
+                if need_persist {
+                    self.persist_state_locked(&inner.state);
+                }
+                anchor
+            };
+            Some(text)
+        };
+
+        if let Some(snap) = updated_labels {
+            sync_main_labels(core, local, Some(&snap));
+            self.notify_change(core);
+        }
+        if let Some(sub_id) = kill_stale_sub {
+            spawn_kill_agent(core, sub_id);
+        }
+        out
+    }
+}
+
+fn spawn_kill_agent(core: &Arc<Core>, sub_id: u32) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let core = core.clone();
+        handle.spawn(async move {
+            let alive = {
+                let mut st = core.lock();
+                let live = st.reg.agents.get(&sub_id).is_some_and(|a| a.is_live());
+                if live {
+                    st.killing.insert(sub_id);
+                }
+                live
+            };
+            if alive {
+                core.kill(&[sub_id]).await;
+            }
+        });
+    }
+}
+
+fn current_target_turn(core: &Core, main_addr: &str) -> u64 {
+    let st = core.lock();
+    match TargetKey::parse(main_addr) {
+        Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).map_or(0, |a| a.turn),
+        Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).map_or(0, |t| t.turn),
+        None => 0,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionSlashKind {
+    Reset,
+    Compact,
+}
+
+fn classify_session_slash_cmd(raw: &str) -> Option<SessionSlashKind> {
+    let first_tok = raw.trim().split_whitespace().next()?;
+    if first_tok.eq_ignore_ascii_case("/clear")
+        || first_tok.eq_ignore_ascii_case("/new")
+        || first_tok.eq_ignore_ascii_case("/reset")
+    {
+        return Some(SessionSlashKind::Reset);
+    }
+    if first_tok.eq_ignore_ascii_case("/compact") {
+        return Some(SessionSlashKind::Compact);
+    }
+    None
+}
+
+fn format_sub_spec_brief(spec: &PairSubSpec) -> String {
+    match spec.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => format!("{} ({m})", spec.agent),
+        None => spec.agent.clone(),
+    }
+}
+
+fn build_unbound_pair_notice() -> String {
+    "<h2-pair event=\"unbound\">\n\
+     Paired sub-agent is no longer bound to this session. Handle all file edits, tests, and verification directly in this session; do not invoke pair dispatch.\n\
+     </h2-pair>"
+        .into()
+}
+
+fn build_full_pair_context(b: &PairBinding, is_acp: bool) -> String {
+    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
+    let spec_brief = format_sub_spec_brief(&b.spec);
+    let how_to_call = if is_acp {
+        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `task`, `files_hint`, `acceptance`, `constraints`, and `verify_cmd` (use `action: \"diff\"` or `\"rollback\"` as needed)."
+    } else {
+        "Run `h2 pair dispatch --stdin --files <a,b> --acceptance \"...\" --verify \"<cmd>\" <<'EOF'\\n<task spec>\\nEOF` via shell (use `h2 pair diff` / `h2 pair rollback` as needed)."
+    };
+    let last_note = b
+        .history
+        .last()
+        .map(|r| format!("\nLast dispatch: {} ({}) — {}", r.id, r.status, r.task_title))
+        .unwrap_or_default();
+    format!(
+        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+         A dedicated headless ACP sub-agent (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode. Keep all user conversation in YOUR session.\n\
+         1. EXPLORE LOCALLY FIRST: Use your own read/search tools first to locate target files, types, and interfaces. Never blind-dispatch vague research.\n\
+         2. DELEGATION GATE (before editing files):\n\
+            - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
+            - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops.\n\
+         3. HOW TO DISPATCH: {how_to_call} Do NOT edit workspace files concurrently while a dispatch is running.\n\
+         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{last_note}\n\
+         </h2-pair>",
+        main = b.main_addr,
+        status = b.status.as_str(),
+    )
+}
+
+fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool) -> String {
+    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
+    let spec_brief = format_sub_spec_brief(&b.spec);
+    let call_hint = if is_acp {
+        "MCP `h2_pair` (`action: \"dispatch\"`)"
+    } else {
+        "`h2 pair dispatch --stdin`"
+    };
+    let blocked_note = if b.status == PairStatus::Blocked {
+        " [Sub-agent currently blocked awaiting approval/answer]"
+    } else {
+        ""
+    };
+    format!(
+        "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+         Pair sub-agent active{blocked_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops via {call_hint}, then review `diffExcerpt` & `verify`.\n\
+         </h2-pair>",
+        status = b.status.as_str(),
+    )
 }
 
 fn validate_sub_spec(spec: &PairSubSpec) -> Result<(), RpcError> {
@@ -1059,6 +1479,16 @@ fn resolve_main_target(
     explicit_main: Option<&str>,
     caller: Option<&str>,
     require_live: bool,
+) -> Result<(String, String), RpcError> {
+    resolve_main_target_checked(core, explicit_main, caller, require_live, false)
+}
+
+fn resolve_main_target_checked(
+    core: &Core,
+    explicit_main: Option<&str>,
+    caller: Option<&str>,
+    require_live: bool,
+    require_pair_capable: bool,
 ) -> Result<(String, String), RpcError> {
     let raw = explicit_main
         .map(str::trim)
@@ -1079,6 +1509,20 @@ fn resolve_main_target(
                 a.address
             )));
         }
+        if require_pair_capable {
+            if a.labels.contains_key("drove.worker") {
+                return Err(RpcError::invalid_params(format!(
+                    "{} is a Drove worker and cannot bind a paired sub-agent",
+                    a.address
+                )));
+            }
+            if a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat) {
+                return Err(RpcError::invalid_params(format!(
+                    "{} is a read-only Side Chat session and cannot bind a paired sub-agent",
+                    a.address
+                )));
+            }
+        }
         if require_live && !a.is_live() {
             return Err(RpcError::new(
                 "finished",
@@ -1096,6 +1540,25 @@ fn resolve_main_target(
                 format!("main terminal {} is not live", t.address),
                 "bind a live agent or terminal",
             ));
+        }
+        if require_pair_capable {
+            if t.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat) {
+                return Err(RpcError::invalid_params(format!(
+                    "{} is a read-only Side Chat session and cannot bind a paired sub-agent",
+                    t.address
+                )));
+            }
+            let cli_kind = crate::pty_adapters::detect_terminal_pair_cli_kind(&st, id);
+            if !cli_kind.supports_pair() {
+                return Err(RpcError::new(
+                    "unsupported",
+                    format!(
+                        "terminal {} runs an unsupported CLI for Pair Mode (supported CLIs: claude, codex, agy, zcode, dsh-tui; or use an ACP session)",
+                        t.address
+                    ),
+                    "start Claude Code, Codex, Antigravity (agy), ZCode, or DeepSeek Harness (dsh-tui) in the terminal, or use an ACP agent",
+                ));
+            }
         }
         let cwd = t
             .foreground
@@ -1440,4 +1903,45 @@ fn build_dispatch_summary(
         parts.push(brief);
     }
     parts.join(" · ")
+}
+
+fn is_trashed(labels: &BTreeMap<String, String>) -> bool {
+    labels.get("herdr.trashed").is_some_and(|v| !v.trim().is_empty())
+}
+
+fn is_main_open(core: &Core, main_addr: &str) -> bool {
+    let st = core.lock();
+    match TargetKey::parse(main_addr) {
+        Some(TargetKey::Agent(id)) => {
+            st.reg.agents.get(&id).is_some_and(|a| a.is_live() && !is_trashed(&a.labels))
+        }
+        Some(TargetKey::Terminal(id)) => {
+            st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live() && !is_trashed(&t.labels))
+        }
+        None => false,
+    }
+}
+
+fn collect_live_pair_sub_ids(st: &crate::runtime::State, main_local: &str, bound_sub: Option<&str>) -> Vec<u32> {
+    let mut ids = Vec::new();
+    if let Some(sub_id) = bound_sub.and_then(crate::agents::parse_id)
+        && st.reg.agents.get(&sub_id).is_some_and(|a| a.is_live())
+    {
+        ids.push(sub_id);
+    }
+    for a in st.reg.agents.values() {
+        if !a.is_live() {
+            continue;
+        }
+        let is_pair_sub = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+        let main_matches = a
+            .labels
+            .get("pair.main")
+            .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail))
+            == Some(main_local);
+        if is_pair_sub && main_matches && !ids.contains(&a.id()) {
+            ids.push(a.id());
+        }
+    }
+    ids
 }

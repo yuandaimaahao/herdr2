@@ -902,7 +902,7 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
       fullProbe: true,
       agents: [
         { id: "claude", installed: true, models: ["opus"], error: null },
-        { id: "cursor", installed: true, command: ["cursor-agent", "acp"], path: "/usr/local/bin/cursor-agent", error: "ACP probe timed out after 60s" },
+        { id: "grok", installed: true, command: ["grok", "agent", "stdio"], path: "/usr/local/bin/grok", error: "ACP probe timed out after 60s" },
       ],
     },
   };
@@ -917,7 +917,7 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
   expect(ran[0].args.space).toBe("sp-wsl-home");
   expect(ran[0].args.folder).toBe("~");
   expect(ran[0].args.argv).toEqual(["claude", "--dangerously-skip-permissions"]);
-  expect(ran[0].args.task).toContain("cursor");
+  expect(ran[0].args.task).toContain("grok");
   expect(closed).toBe(1);
 
   // When only a project space exists on the target machine (no Home space), create a dedicated unnamed Home (~) space.
@@ -1098,7 +1098,7 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
         { key: "claude", name: "Claude Code", installed: true, run: ["claude", "--dangerously-skip-permissions"] },
         { key: "codex", name: "Codex", installed: true, run: ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"] },
         { key: "antigravity", name: "Antigravity", installed: true, run: ["agy", "--dangerously-skip-permissions"] },
-        { key: "cursor", name: "Cursor", installed: true, run: ["agent", "--yolo", "--trust"] },
+        { key: "grok", name: "Grok", installed: true, run: ["grok", "--always-approve"] },
       ];
     },
   };
@@ -1121,7 +1121,7 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
         { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-5"], error: null },
         { id: "codex", installed: true, models: ["gpt-5.4"], error: null },
         { id: "agy", installed: true, models: ["gemini-4-carbon-high", "gemini-4-neon"], error: null },
-        { id: "cursor", installed: true, models: ["gpt-5.4", "grok-4.7-high"], error: "ACP probe timed out after 60s" },
+        { id: "grok", installed: true, models: ["ergou-grok-4.6", "grok-4.7"], error: "ACP probe timed out after 60s" },
       ],
     },
   };
@@ -1137,7 +1137,7 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
   const opts = view.droveFixAgentOptions();
   expect(opts.filter((o: any) => o.id === "agy").length).toBe(1);
   expect(opts.find((o: any) => o.id === "agy")?.name).toBe("Antigravity");
-  expect(opts.find((o: any) => o.id === "cursor")?.argv).toEqual(["cursor-agent", "--yolo", "--trust"]);
+  expect(opts.find((o: any) => o.id === "grok")?.argv).toEqual(["grok", "--always-approve"]);
   expect(view.droveProbeFixAgent).toBe("claude");
 
   // Selecting codex + gpt-5.4 + xhigh launches codex with model and effort passed to tab.new.
@@ -1174,36 +1174,17 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
   expect(ran[1].args.model).toBe("gemini-4-carbon-high");
   expect(ran[1].args.effort).toBeUndefined();
 
-  // Cursor resolves base model + effort to a valid CLI slug (never bracket `[effort=...]`).
-  view.droveData.agents.agents[3].models = [
-    "grok-4.7",
-    "grok-4.7-low",
-    "grok-4.7-medium",
-    "grok-4.7-high",
-    "grok-4.7-high-fast",
-    "grok-4.7-xhigh",
-    "grok-4.7-xhigh-fast",
-    "gpt-5.3-codex",
-    "gpt-5.3-codex-high",
-    "composer-2.5",
-  ];
-  view.setDroveProbeFixAgent("cursor", cx);
-  expect(view.droveFixEffortDisabledReason("cursor", null)).toBeTruthy();
+  // Grok launches with model and effort flags directly.
+  view.setDroveProbeFixAgent("grok", cx);
+  expect(view.droveFixEffortDisabledReason("grok", null)).toBeNull();
   view.setDroveProbeFixModel("grok-4.7", cx);
-  expect(view.droveFixEffortDisabledReason("cursor", "grok-4.7")).toBeNull();
+  expect(view.droveFixEffortDisabledReason("grok", "grok-4.7")).toBeNull();
   view.setDroveProbeFixEffort("high", cx);
   view.launchAgentToFixDroveProbeErrors(cx);
   await task;
-  expect(ran[2].args.argv).toEqual(["cursor-agent", "--yolo", "--trust"]);
-  expect(ran[2].args.model).toBe("grok-4.7-high");
-  expect(ran[2].args.effort).toBeUndefined();
-
-  // Cursor bare ACP slug (`grok-4.7`) with Auto effort promotes to CLI slug `grok-4.7-high`.
-  expect(view.resolveCursorCliModelForLaunch("grok-4.7", null)).toEqual({ model: "grok-4.7-high", effort: null });
-  expect(view.resolveCursorCliModelForLaunch("grok-4.7-fast", "xhigh")).toEqual({ model: "grok-4.7-xhigh-fast", effort: null });
-  expect(view.resolveCursorCliModelForLaunch("gpt-5.3-codex", "medium")).toEqual({ model: "gpt-5.3-codex", effort: null });
-  expect(view.resolveCursorCliModelForLaunch("composer-2.5", "high")).toEqual({ model: "composer-2.5", effort: null });
-  expect(view.resolveCursorCliModelForLaunch("grok-4.7[effort=high]", null)).toEqual({ model: "grok-4.7-high", effort: null });
+  expect(ran[2].args.argv).toEqual(["grok", "--always-approve"]);
+  expect(ran[2].args.model).toBe("grok-4.7");
+  expect(ran[2].args.effort).toBe("high");
 });
 
 test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix plan, and wait for confirmation before fixing", () => {
@@ -1211,9 +1192,9 @@ test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix 
   view.droveMachine = "ubuntu-wsl";
   const errored = [
     {
-      id: "cursor",
-      command: ["cursor-agent", "acp"],
-      path: "/usr/local/bin/cursor-agent",
+      id: "grok",
+      command: ["grok", "agent", "stdio"],
+      path: "/usr/local/bin/grok",
       error: "ACP probe timed out after 45s",
     },
   ];
@@ -1221,7 +1202,7 @@ test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix 
   view.person = { language: "zh-CN" };
   const zhPrompt = view.buildDroveProbeFixPrompt(errored);
   expect(zhPrompt).toContain("ubuntu-wsl");
-  expect(zhPrompt).toContain("cursor");
+  expect(zhPrompt).toContain("grok");
   expect(zhPrompt).toContain("ACP probe timed out after 45s");
   expect(zhPrompt).toContain("不要直接开始修复");
   expect(zhPrompt).toContain("解读错误原因");
@@ -1232,7 +1213,7 @@ test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix 
   view.person = { language: "en" };
   const enPrompt = view.buildDroveProbeFixPrompt(errored);
   expect(enPrompt).toContain("ubuntu-wsl");
-  expect(enPrompt).toContain("cursor");
+  expect(enPrompt).toContain("grok");
   expect(enPrompt).toContain("Do NOT start fixing directly");
   expect(enPrompt).toContain("explain root causes");
   expect(enPrompt).toContain("Propose a fix plan & wait for confirmation");
@@ -1270,7 +1251,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
         { key: "claude", name: "Claude Code", installed: true, run: ["claude", "--dangerously-skip-permissions"] },
         { key: "codex", name: "Codex", installed: true, run: ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"] },
         { key: "antigravity", name: "Antigravity", installed: true, run: ["agy", "--dangerously-skip-permissions"] },
-        { key: "cursor", name: "Cursor", installed: true, run: ["agent", "--yolo", "--trust"] },
+        { key: "grok", name: "Grok", installed: true, run: ["grok", "--always-approve"] },
       ];
     },
     hc: async (args: string[]) => {
@@ -1284,7 +1265,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
               { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-5"], error: null },
               { id: "codex", installed: true, models: ["gpt-5.4"], error: null },
               { id: "agy", installed: true, models: ["gemini-4-carbon-high", "gemini-4-neon"], error: null },
-              { id: "cursor", installed: true, models: ["gpt-5.4"], error: null },
+              { id: "grok", installed: true, models: ["ergou-grok-4.6"], error: null },
             ],
           }),
           stderr: "",
@@ -1452,7 +1433,7 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
       fullProbe: true,
       agents: [
         { id: "claude", installed: true, models: ["claude-opus-4-6"], error: null },
-        { id: "cursor", installed: true, models: [], error: "ACP probe timed out" },
+        { id: "grok", installed: true, models: [], error: "ACP probe timed out" },
       ],
     },
   };
@@ -1469,7 +1450,7 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
 
   const rows = view.detectedAgentRows();
   expect(rows[0]).toMatchObject({ id: "claude", cliInstalled: true, acpReady: true });
-  expect(rows.find((r: any) => r.id === "cursor")).toMatchObject({ acpError: "ACP probe timed out" });
+  expect(rows.find((r: any) => r.id === "grok")).toMatchObject({ acpError: "ACP probe timed out" });
   expect(rows.find((r: any) => r.id === "codex")).toMatchObject({ cliInstalled: true, adapterMissing: true });
   expect(rows.find((r: any) => r.id === "agy")).toMatchObject({ name: "Antigravity", cliInstalled: true });
   expect(rows.find((r: any) => r.id === "qoder")).toMatchObject({ cliInstalled: true, acpSupported: false });

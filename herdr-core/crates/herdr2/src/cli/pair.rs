@@ -138,8 +138,11 @@ pub enum PairSub {
     },
     /// Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result.
     Dispatch {
-        /// Concrete task specification for the sub-agent.
-        task: String,
+        /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
+        task: Option<String>,
+        /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
+        #[arg(long)]
+        stdin: bool,
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
@@ -436,6 +439,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
         }
         PairSub::Dispatch {
             task,
+            stdin,
             main,
             title,
             files,
@@ -447,8 +451,32 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             timeout,
             on,
         } => {
+            let resolved_task = if stdin || task.as_deref() == Some("-") {
+                use std::io::Read as _;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| RpcError::invalid_params(format!("failed reading dispatch task from stdin: {e}")))?;
+                buf
+            } else if let Some(t) = task {
+                t
+            } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                use std::io::Read as _;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| RpcError::invalid_params(format!("failed reading dispatch task from stdin: {e}")))?;
+                buf
+            } else {
+                return Err(RpcError::invalid_params(
+                    "give `<TASK>` or pass `--stdin` (`<<'EOF' ... EOF`) to provide a task specification",
+                ));
+            };
+            if resolved_task.trim().is_empty() {
+                return Err(RpcError::invalid_params("dispatch task cannot be empty"));
+            }
             let mut params = json!({
-                "task": task,
+                "task": resolved_task,
                 "wait": !no_wait,
             });
             if let Some(m) = main {

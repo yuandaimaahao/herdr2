@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 /// Limits simultaneous ACP session handshakes during mass recovery after reboot.
-/// Fast and slow adapters use separate buckets so multi-second handshakes (`agy`, `cursor-agent`)
+/// Fast and slow adapters use separate buckets so multi-second handshakes (`agy`)
 /// never head-of-line block fast adapters (`claude`, `codex`, etc.).
 const MAX_CONCURRENT_FAST_ACP_RECOVERIES: usize = 6;
 const MAX_CONCURRENT_SLOW_ACP_RECOVERIES: usize = 3;

@@ -19,7 +19,7 @@ Traditional terminal multiplexers (like tmux) keep shells alive, but trap AI cod
 ![Herdr2 Dual-Plane Architecture](./docs/user-guide/images/diagram-dual-plane-architecture.svg)
 
 - **Native CLI Agent Plane (`t1, t2...`)**: Powered by `libghostty-vt` GPU rendering, **preserving 100% of Claude Code / Codex / Gemini's native TUI, slash commands, and keybindings**—while layering automatic sidebar status tracking (`working` / `blocked` / `done` / `idle`) and live **Files / Changes / Checkpoints** side panels around it.
-- **Headless ACP Agent Plane (`a1, a2...`)**: Pure stdio NDJSON over ACP v1 (zero PTY / zero `TERM*` pollution), with **14 built-in agent presets** (`claude`, `codex`, `agy`, `gemini`, `cursor`, `opencode`, `copilot`, `kimi`, `qwen`, `pi`, `hermes`, `dsh`, `glm`, `zcode`), a serialized Inbox, `--steer` live preemption, 4 permission modes (`approve-reads` / `ask` / `approve-all` / `deny-all`), live model/reasoning-effort switching, and a built-in MCP server (`h2 mcp`) for parent-child agent trees.
+- **Headless ACP Agent Plane (`a1, a2...`)**: Pure stdio NDJSON over ACP v1 (zero PTY / zero `TERM*` pollution), with **14 built-in agent presets** (`claude`, `codex`, `agy`, `gemini`, `grok`, `opencode`, `copilot`, `kimi`, `qwen`, `pi`, `hermes`, `dsh`, `glm`, `zcode`), a serialized Inbox, `--steer` live preemption, 4 permission modes (`approve-reads` / `ask` / `approve-all` / `deny-all`), live model/reasoning-effort switching, and a built-in MCP server (`h2 mcp`) for parent-child agent trees.
 - **Unified GUI & CLI Control**: Every desktop action maps to standard `herdr2 do` / `h2` RPC calls. Even outside the desktop window (e.g., over SSH or scripts), `h2 ls / read / attach / send / approve` operates directly on the exact same live sessions.
 
 <table>
@@ -81,7 +81,7 @@ Visit **[herdr2.work](https://herdr2.work)** or get up and running in under a mi
 
 ### Option A (Recommended): One-Stop Install via Your AI Coding Assistant
 
-Send this prompt to your AI agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, etc.) to run the bundled [`herdr2-install` Skill](./skills/herdr2-install/SKILL.md):
+Send this prompt to your AI agent (Antigravity, Claude Code, Codex, Grok, OpenCode, etc.) to run the bundled [`herdr2-install` Skill](./skills/herdr2-install/SKILL.md):
 
 ```text
 Please read https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/herdr2-install/SKILL.md and follow the steps to install and configure Herdr2 on this machine.

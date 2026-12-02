@@ -7,7 +7,7 @@ use crate::checkpoint::CheckpointFileStat;
 use crate::permissions::{PermissionMode, PublicPermission, PublicQuestion};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 300;
 pub const MAX_DISPATCH_HISTORY: usize = 20;
@@ -17,6 +17,10 @@ pub const MAX_SUB_REPLY_BYTES: usize = 12 * 1024;
 
 fn default_true() -> bool {
     true
+}
+
+fn default_one() -> u64 {
+    1
 }
 
 fn default_timeout_sec() -> u64 {
@@ -167,6 +171,19 @@ pub struct PairBinding {
     pub status: PairStatus,
     #[serde(default)]
     pub context_synced: bool,
+    /// Latest main-session turn number whose context was distilled into the paired sub-agent.
+    #[serde(default)]
+    pub last_synced_main_turn: u64,
+    /// Monotonic configuration revision incremented on initial bind and whenever `spec` changes.
+    #[serde(default = "default_one")]
+    pub binding_epoch: u64,
+    /// Latest `binding_epoch` for which the full onboarding Pair protocol was injected into the main agent.
+    /// Subsequent turns receive a compact per-turn micro-anchor so long conversations never forget the sub-agent.
+    #[serde(default)]
+    pub full_spec_injected_epoch: u64,
+    /// Active `acp_session_id` or `cli_session_id` of the main session when full spec was last injected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injected_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_dispatch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +200,9 @@ pub struct PairBinding {
 pub struct PairStateFile {
     #[serde(default)]
     pub bindings: BTreeMap<String, PairBinding>,
+    /// Main addresses that previously received Pair context and were unbound, awaiting a one-shot unbind notice.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_unbind_notices: BTreeSet<String>,
 }
 
 /// Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.

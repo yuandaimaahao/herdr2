@@ -11,6 +11,26 @@ import { panes, terminals, spaces, props, run, h2, exec, openOverlay, theme, hom
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+
+export function supportsPairMain(term, paneInfo = null) {
+  if (!term && !paneInfo) return false;
+  const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
+  if (lineageKind === "side-chat") return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
+  const addr = String(term?.address || paneInfo?.terminal || "").trim();
+  const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
+  if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
+  const progKey = String(
+    paneInfo?.program?.key
+    || term?.program?.key
+    || term?.report?.app
+    || "",
+  ).trim().toLowerCase();
+  return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
+}
+
 function shortcutFor(action) {
   if (typeof keys !== "function" || !action) return "";
   const list = keys();
@@ -884,9 +904,7 @@ export default class Pane extends View {
         ),
       )
       .when(
-        showHandoffBtns
-          && String(term?.lineage?.kind || "").toLowerCase().replace("_", "-") !== "side-chat"
-          && term?.labels?.["pair.role"] !== "sub",
+        showHandoffBtns && supportsPairMain(term, p),
         (el) => {
           const pairAgent = String(term?.labels?.["pair.agent"] || "").trim();
           const pairStatus = String(term?.labels?.["pair.status"] || "").trim().toLowerCase();

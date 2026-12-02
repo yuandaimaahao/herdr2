@@ -16,7 +16,7 @@ Herdr2 引入了 **ACP（Agent Client Protocol v1）无头运行时**：
 | --- | --- | --- | --- |
 | `claude` | Claude Code | `codex` | OpenAI Codex |
 | `agy` | Antigravity | `gemini` | Gemini CLI |
-| `cursor` | Cursor Agent | `opencode` | OpenCode |
+| `grok` | Grok CLI | `opencode` | OpenCode |
 | `copilot` | GitHub Copilot CLI | `kimi` | Kimi CLI |
 | `qwen` | Qwen Code | `pi` | Pi Agent |
 | `hermes` | Hermes | `dsh` | DSH |

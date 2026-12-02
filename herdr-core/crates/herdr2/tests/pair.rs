@@ -36,6 +36,9 @@ fn configure_fake_preset(s: &Session) {
 }
 
 fn rpc_raw(s: &Session, method: &str, params: Value) -> Value {
+    if !s.connect_ok() {
+        let _ = s.json(&["ls"]);
+    }
     let mut c = s.connect();
     let _ = c.call(1, "hello", serde_json::json!({ "generation": 1 }));
     c.call(2, method, params)
@@ -45,6 +48,34 @@ fn rpc_ok(s: &Session, method: &str, params: Value) -> Value {
     let resp = rpc_raw(s, method, params);
     assert!(resp.get("error").is_none(), "rpc {method} failed: {resp}");
     resp["result"].clone()
+}
+
+/// Spawns a mock Pair-capable CLI (`claude`) inside a PTY terminal (`t*`).
+fn spawn_mock_claude_terminal(s: &Session, cwd: &str) -> String {
+    let bin_dir = s.root.join("mock-cli-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let claude_bin = bin_dir.join("claude");
+    if !claude_bin.exists() {
+        std::fs::write(&claude_bin, "#!/bin/sh\nsleep 60\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let term = rpc_ok(
+        s,
+        "terminal.run",
+        serde_json::json!({
+            "cwd": cwd,
+            "argv": [claude_bin.display().to_string()],
+        }),
+    );
+    term["address"]
+        .as_str()
+        .or_else(|| term["terminal"]["address"].as_str())
+        .unwrap_or_else(|| panic!("no address in {term}"))
+        .to_owned()
 }
 
 #[test]
@@ -71,21 +102,9 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     assert_eq!(cfg["defaultSub"]["agent"], "fake", "{cfg}");
     assert_eq!(cfg["defaultSub"]["model"], "sub-fast-v1", "{cfg}");
 
-    // 2. Start a real interactive PTY terminal (`t*`) as the CLI Main Agent.
-    let term = rpc_ok(
-        &s,
-        "terminal.run",
-        serde_json::json!({
-            "cwd": repo_str,
-            "line": "sleep 60",
-        }),
-    );
-    let main_t = term["address"]
-        .as_str()
-        .or_else(|| term["terminal"]["address"].as_str())
-        .unwrap_or_else(|| panic!("no address in {term}"))
-        .to_owned();
-    assert!(main_t.starts_with('t'), "{term}");
+    // 2. Start a Pair-capable PTY CLI terminal (`t*` running `claude`) as the CLI Main Agent.
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    assert!(main_t.starts_with('t'), "{main_t}");
 
     // 3. Bind using the configured default (eager spawn: allocates a dedicated `a*` ID immediately).
     let bound = s.json(&["pair", "bind", "--main", &main_t]);
@@ -277,4 +296,451 @@ fn pair_sub_blocked_permission_propagates_to_main() {
     s.json(&["approve", &sub_a]);
     wait_until("sub-agent finished after approve", || get(&s, &sub_a)["status"]["state"] == "idle");
     let _: Value = s.json(&["pair", "unbind", "--main", &main_a]);
+}
+
+#[test]
+fn closing_main_agent_automatically_closes_all_sub_agents() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-cascade");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // 1. ACP main agent killed via `agent.kill`: must close its paired sub-agent,
+    // any additional agent labeled `pair.role=sub & pair.main=<main>`, and regular child sub-agents.
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let sub_pair = bound["subAddr"].as_str().expect("eager pair sub").to_owned();
+
+    // Extra paired sub-agent labeled with pair.role=sub & pair.main=<main> (even without parent/die_with_parent).
+    let sub_extra = run_fake(
+        &s,
+        &[
+            "--cwd",
+            repo_str,
+            "--label",
+            "pair.role=sub",
+            "--label",
+            &format!("pair.main={main_a}"),
+            "--prompt",
+            "ready",
+        ],
+    );
+    wait_until("extra sub ready", || get(&s, &sub_extra)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    // Regular child sub-agent spawned by main_a.
+    let sub_child = rpc_ok(
+        &s,
+        "agent.run",
+        serde_json::json!({
+            "agent": "fake",
+            "cwd": repo_str,
+            "caller": main_a,
+            "prompt": "ready",
+        }),
+    )["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_until("child sub ready", || get(&s, &sub_child)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    rpc_ok(&s, "agent.kill", serde_json::json!({ "agent": main_a }));
+    wait_until("paired sub closed when ACP main killed", || get(&s, &sub_pair)["state"] == "finished");
+    wait_until("extra paired sub closed when ACP main killed", || get(&s, &sub_extra)["state"] == "finished");
+    wait_until("child sub closed when ACP main killed", || get(&s, &sub_child)["state"] == "finished");
+    assert_eq!(get(&s, &sub_pair)["reason"], "killed");
+    assert_eq!(get(&s, &sub_extra)["reason"], "killed");
+    assert_eq!(get(&s, &sub_child)["reason"], "killed");
+    wait_until("pair binding removed when ACP main killed", || {
+        s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty)
+    });
+
+    // 2. ACP main agent closed by trashing (`herdr.trashed` label): paired sub-agent must close immediately.
+    let main_a2 = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("main ACP 2 ready", || get(&s, &main_a2)["turn"].as_u64().is_some_and(|t| t >= 1));
+    let bound2 = s.json(&["pair", "bind", "--main", &main_a2, "--agent", "fake", "--sandbox", "false"]);
+    let sub_pair2 = bound2["subAddr"].as_str().expect("eager pair sub 2").to_owned();
+
+    rpc_ok(
+        &s,
+        "agent.label",
+        serde_json::json!({
+            "agent": main_a2,
+            "labels": { "herdr.trashed": "1700000000000" },
+        }),
+    );
+    wait_until("paired sub closed when ACP main trashed", || get(&s, &sub_pair2)["state"] == "finished");
+    assert_eq!(get(&s, &sub_pair2)["reason"], "killed");
+    wait_until("pair labels cleared on trashed ACP main", || {
+        get(&s, &main_a2)["labels"].get("pair.sub").is_none()
+    });
+    wait_until("pair binding removed when ACP main trashed", || {
+        s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty)
+    });
+
+    // 3. CLI terminal main agent closed by trashing (`herdr.trashed` label): paired sub-agent must close immediately.
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let bound3 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let sub_t = bound3["subAddr"].as_str().expect("eager pair sub for terminal").to_owned();
+
+    rpc_ok(
+        &s,
+        "terminal.label",
+        serde_json::json!({
+            "terminal": main_t,
+            "labels": { "herdr.trashed": "1700000000001" },
+        }),
+    );
+    wait_until("paired sub closed when CLI terminal main trashed", || get(&s, &sub_t)["state"] == "finished");
+    assert_eq!(get(&s, &sub_t)["reason"], "killed");
+    wait_until("pair binding removed when CLI terminal main trashed", || {
+        s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty)
+    });
+}
+
+#[test]
+fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-gate");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // Unsupported CLI / bare shell terminal (`sleep 60`, `opencode`, etc.) must be rejected on `pair.bind`.
+    let unsupported_term = rpc_ok(
+        &s,
+        "terminal.run",
+        serde_json::json!({
+            "cwd": repo_str,
+            "line": "sleep 60",
+        }),
+    )["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (_, bind_err) = s.err(&["--json", "pair", "bind", "--main", &unsupported_term, "--agent", "fake"]);
+    assert_eq!(bind_err["error"]["kind"], "unsupported", "{bind_err}");
+
+    // Enable `auto_bind_new_sessions`: supported ACP & Claude CLI sessions auto-bind lazily,
+    // whereas unsupported CLI terminals and child sub-agents do NOT auto-bind.
+    s.json(&[
+        "pair",
+        "config-set",
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--auto-bind",
+        "true",
+    ]);
+
+    let unsupported_t2 = rpc_ok(
+        &s,
+        "terminal.run",
+        serde_json::json!({
+            "cwd": repo_str,
+            "line": "sleep 60",
+        }),
+    )["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(s.json(&["pair", "status", "--main", &unsupported_t2])["bound"], false);
+
+    let claude_t = spawn_mock_claude_terminal(&s, repo_str);
+    let claude_st = s.json(&["pair", "status", "--main", &claude_t]);
+    assert_eq!(claude_st["bound"], true, "{claude_st}");
+    assert_eq!(claude_st["binding"]["spec"]["agent"], "fake", "{claude_st}");
+
+    let acp_main = run_fake(&s, &["--cwd", repo_str, "--prompt", "first turn"]);
+    wait_until("auto-bound ACP main ready", || get(&s, &acp_main)["turn"].as_u64().is_some_and(|t| t >= 1));
+    let acp_st = s.json(&["pair", "status", "--main", &acp_main]);
+    assert_eq!(acp_st["bound"], true, "{acp_st}");
+
+    // First turn of auto-bound ACP main already received the invisible `<h2-pair event="bound"` onboarding block!
+    let first_reply = s.json(&["read", "--last", &acp_main])["text"].as_str().unwrap().to_owned();
+    assert!(first_reply.contains("<h2-pair event=\"bound\""), "expected onboarding Pair block on Turn 1: {first_reply}");
+}
+
+#[test]
+fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and_unbind() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-inject-acp");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "hello"]);
+    wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_a,
+        "--agent",
+        "fake",
+        "--model",
+        "gpt-test-1",
+        "--sandbox",
+        "false",
+    ]);
+    let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
+
+    // 1. First turn after bind: receives FULL `<h2-pair event="bound" ...>` onboarding spec on the wire,
+    //    while UI transcript `Entry::User` stays 100% clean!
+    s.json(&["send", "--wait", &main_a, "implement auth middleware"]);
+    let r1 = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(r1.contains("<h2-pair event=\"bound\""), "expected full bound spec on Turn 2: {r1}");
+    assert!(r1.contains("DELEGATION GATE"), "expected delegation gate in full spec: {r1}");
+
+    let tr = rpc_ok(&s, "agent.read", serde_json::json!({ "agent": main_a, "json_entries": true }));
+    if let Some(entries) = tr["entries"].as_array() {
+        for entry in entries {
+            if entry["kind"] == "user" {
+                let user_txt = entry["text"].as_str().unwrap_or("");
+                assert!(!user_txt.contains("<h2-pair"), "UI Entry::User must stay clean of hidden pair tags: {user_txt}");
+            }
+        }
+    }
+    // Also verify on-disk transcript JSONL user entries directly.
+    let tr_file = s.root.join("state/herdr2/test/transcripts").join(format!("{main_a}.jsonl"));
+    if tr_file.is_file() {
+        for line in std::fs::read_to_string(&tr_file).unwrap().lines() {
+            if let Ok(val) = serde_json::from_str::<Value>(line)
+                && (val["kind"] == "user" || val["type"] == "user")
+            {
+                let user_txt = val["text"].as_str().unwrap_or("");
+                assert!(!user_txt.contains("<h2-pair"), "disk Entry::User must stay clean of hidden pair tags: {user_txt}");
+            }
+        }
+    }
+
+    // 2. Subsequent turns: every turn receives the compact per-turn micro-anchor (`<h2-pair sub=...>`),
+    //    never forgetting the paired sub-agent in long conversations!
+    s.json(&["send", "--wait", &main_a, "check edge cases"]);
+    let r2 = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(r2.contains(&format!("<h2-pair sub=\"{sub_1}\"")), "expected micro-anchor on Turn 3: {r2}");
+    assert!(!r2.contains("event=\"bound\""), "subsequent turn should send compact micro-anchor, not full spec: {r2}");
+
+    // 3. `/compact` command: does not inject into `/compact` itself, and re-injects full spec on the next turn!
+    s.json(&["send", "--wait", &main_a, "/compact"]);
+    let r_compact = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(!r_compact.contains("<h2-pair"), "must not inject into /compact slash command itself: {r_compact}");
+
+    s.json(&["send", "--wait", &main_a, "continue after compact"]);
+    let r_after_compact = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(
+        r_after_compact.contains("<h2-pair event=\"bound\""),
+        "expected full Pair re-hydration after /compact: {r_after_compact}"
+    );
+    // `/compact` keeps the existing warm sub-agent alive!
+    assert_eq!(get(&s, &sub_1)["state"], "live");
+
+    // 4. `/clear` command: resets stale sub-agent (`sub_1` terminated) AND re-injects full spec on the next turn!
+    s.json(&["send", "--wait", &main_a, "/clear"]);
+    wait_until("stale sub-agent killed on /clear", || get(&s, &sub_1)["state"] == "finished");
+
+    s.json(&["send", "--wait", &main_a, "fresh topic after clear"]);
+    let r_after_clear = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(
+        r_after_clear.contains("<h2-pair event=\"bound\""),
+        "expected full Pair spec after /clear: {r_after_clear}"
+    );
+
+    // 5. `unbind`: injects one-shot `<h2-pair event="unbound">` on the next turn, then goes completely silent.
+    s.json(&["pair", "unbind", "--main", &main_a]);
+    s.json(&["send", "--wait", &main_a, "turn right after unbind"]);
+    let r_unbound = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(r_unbound.contains("<h2-pair event=\"unbound\">"), "expected one-shot unbound notice: {r_unbound}");
+
+    s.json(&["send", "--wait", &main_a, "second turn after unbind"]);
+    let r_silent = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(!r_silent.contains("<h2-pair"), "expected zero pair tags after unbound notice consumed: {r_silent}");
+}
+
+#[test]
+fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_stdin_dispatch() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-cli-hooks");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let sub_a = bound["subAddr"].as_str().unwrap().to_owned();
+
+    let run_hook = |source: &str, extra_args: &[&str], payload: Value| -> Value {
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &main_t)
+            .args(["checkpoint", "hook", "--source", source])
+            .args(extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "hook failed: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 1. Claude Code `UserPromptSubmit` hook (`phase=pre`): Turn 1 gets full spec in `hookSpecificOutput.additionalContext`.
+    let h1 = run_hook(
+        "claude",
+        &["--phase", "pre"],
+        serde_json::json!({ "session_id": "sid-1", "prompt": "implement feature X" }),
+    );
+    let ctx1 = h1["hookSpecificOutput"]["additionalContext"].as_str().expect("claude additionalContext");
+    assert_eq!(h1["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    assert!(ctx1.contains("<h2-pair event=\"bound\""), "{ctx1}");
+    assert!(ctx1.contains("h2 pair dispatch --stdin"), "{ctx1}");
+
+    // 2. Codex CLI `UserPromptSubmit` hook (`phase=pre`, same `sid-1`): Turn 2 gets compact per-turn micro-anchor!
+    let h2 = run_hook(
+        "codex",
+        &["--phase", "pre"],
+        serde_json::json!({ "session_id": "sid-1", "prompt": "add unit tests" }),
+    );
+    let ctx2 = h2["hookSpecificOutput"]["additionalContext"].as_str().expect("codex additionalContext");
+    assert!(ctx2.contains(&format!("<h2-pair sub=\"{sub_a}\"")), "{ctx2}");
+    assert!(!ctx2.contains("event=\"bound\""), "Turn 2 should emit compact micro-anchor: {ctx2}");
+
+    // 3. Antigravity (`agy`) `PreInvocation` hook with a new conversationId (`sid-2`, simulating `/clear`):
+    //    resets stale sub-agent `sub_a` AND emits full spec inside `injectSteps[0].systemMessage.systemMessage`
+    //    with NO `user_markdown` (100% invisible on terminal screen).
+    let h3 = run_hook(
+        "agy",
+        &["--event", "PreInvocation"],
+        serde_json::json!({ "conversationId": "sid-2", "lastUserInput": "new topic" }),
+    );
+    let sys_msg = h3["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().expect("agy systemMessage");
+    assert!(h3["injectSteps"][0]["systemMessage"].get("metadata").is_none(), "must omit user_markdown for silent injection");
+    assert!(sys_msg.contains("<h2-pair event=\"bound\""), "{sys_msg}");
+    wait_until("old sub-agent recycled on CLI session change", || get(&s, &sub_a)["state"] == "finished");
+
+    // 4. Test `h2 pair dispatch --stdin` with multi-line unescaped shell content (`$VAR`, backticks, quotes).
+    let mut disp = s.cmd();
+    disp.env("H2_TERMINAL_ID", &main_t)
+        .args([
+            "--json",
+            "pair",
+            "dispatch",
+            "--stdin",
+            "--files",
+            "hello.txt",
+            "--verify",
+            "grep -q 'via-stdin' hello.txt",
+            "--sync-context",
+            "false",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = disp.spawn().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"SH:echo 'via-stdin' >> hello.txt\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "stdin dispatch failed: {}", String::from_utf8_lossy(&out.stderr));
+    let dj: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(dj["status"], "done", "{dj}");
+    assert_eq!(dj["verify"]["ok"], true, "{dj}");
+
+    // 5. DeepSeek Harness (`dsh-tui`) PTY launch splices `--patch <hooks_dir>/dsh-herdr2.patch.yml`
+    //    and its generated `dsh-herdr2-pair.mjs` plugin resolves per-turn Pair context cleanly
+    //    (deduplicating across tool steps within the same turn while refreshing on each new turn).
+    let bin_dir = s.root.join("mock-cli-bin");
+    let dsh_bin = bin_dir.join("dsh-tui");
+    std::fs::write(&dsh_bin, "#!/bin/sh\nsleep 60\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dsh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let dsh_term = rpc_ok(
+        &s,
+        "terminal.run",
+        serde_json::json!({
+            "cwd": repo_str,
+            "argv": [dsh_bin.display().to_string(), repo_str],
+        }),
+    );
+    let dsh_t = dsh_term["address"]
+        .as_str()
+        .or_else(|| dsh_term["terminal"]["address"].as_str())
+        .unwrap()
+        .to_owned();
+    let dsh_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": dsh_t }));
+    let dsh_argv: Vec<String> = dsh_info["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(dsh_argv.get(1).map(String::as_str), Some("--patch"), "expected leading --patch flag: {dsh_argv:?}");
+    assert!(
+        dsh_argv.get(2).is_some_and(|p| p.ends_with("dsh-herdr2.patch.yml")),
+        "expected dsh-herdr2.patch.yml path: {dsh_argv:?}"
+    );
+
+    let dsh_bound = s.json(&["pair", "bind", "--main", &dsh_t, "--agent", "fake", "--sandbox", "false"]);
+    let dsh_sub = dsh_bound["subAddr"].as_str().unwrap().to_owned();
+
+    let h_dsh_1 = {
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &dsh_t)
+            .args(["checkpoint", "hook", "--source", "dsh", "--phase", "pre"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":1}")
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let dsh_ctx_1 = h_dsh_1["hookSpecificOutput"]["additionalContext"].as_str().expect("dsh turn 1 context");
+    assert!(dsh_ctx_1.contains("<h2-pair event=\"bound\""), "{dsh_ctx_1}");
+
+    let h_dsh_2 = {
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &dsh_t)
+            .args(["checkpoint", "hook", "--source", "dsh", "--phase", "pre"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":2}")
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let dsh_ctx_2 = h_dsh_2["hookSpecificOutput"]["additionalContext"].as_str().expect("dsh turn 2 context");
+    assert!(dsh_ctx_2.contains(&format!("<h2-pair sub=\"{dsh_sub}\"")), "{dsh_ctx_2}");
 }

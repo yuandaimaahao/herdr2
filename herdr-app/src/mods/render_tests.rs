@@ -4849,7 +4849,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "drove" }),
         updates("current", "current"),
-        Some("this.droveAiConfigMode = 'models'; this.droveRolesBackup = { mode: 'models', roles: {} }; this.droveData = { config: { note: 'Avoid GLM between 14:00 and 18:00', roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'claude', model: 'claude-sonnet-4-5', effort: 'high', strengths: ['Security Audit', 'Architecture Review'], note: 'Prefer for security audits' }, fallbacks: [{ agent: 'codex', model: 'gpt-5.4', effort: 'xhigh', fast: true, strengths: ['Concurrency & Locks'] }, { agent: 'agy', model: 'gemini-4-carbon-high', effort: 'high' }, { agent: 'cursor', model: 'grok-4.7', effort: 'high', context: '500k' }, { agent: 'cursor', model: 'grok-4.7-high', effort: 'high', context: '256k' }] } }, ai: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-sonnet-4-5', 'claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }, { id: 'agy', installed: true, models: ['gemini-4-carbon-high'] }, { id: 'cursor', installed: true, models: ['grok-4.7', 'grok-4.7-high'], modelContexts: { 'grok-4.7': ['256k', '500k'] } }] } }; this.syncDroveInputs(this.droveData);"),
+        Some("this.droveAiConfigMode = 'models'; this.droveRolesBackup = { mode: 'models', roles: {} }; this.droveData = { config: { note: 'Avoid GLM between 14:00 and 18:00', roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'claude', model: 'claude-sonnet-4-5', effort: 'high', strengths: ['Security Audit', 'Architecture Review'], note: 'Prefer for security audits' }, fallbacks: [{ agent: 'codex', model: 'gpt-5.4', effort: 'xhigh', fast: true, strengths: ['Concurrency & Locks'] }, { agent: 'agy', model: 'gemini-4-carbon-high', effort: 'high' }, { agent: 'grok', model: 'grok-4.7', effort: 'high' }] } }, ai: { enabled: true, baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-sonnet-4-5', 'claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }, { id: 'agy', installed: true, models: ['gemini-4-carbon-high'] }, { id: 'grok', installed: true, models: ['grok-4.7', 'ergou-grok-4.6'] }] } }; this.syncDroveInputs(this.droveData);"),
     )
     .unwrap();
     assert!(
@@ -4955,7 +4955,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "drove" }),
         updates("current", "current"),
-        Some("this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['opus'] }, { id: 'cursor', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
+        Some("this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['opus'] }, { id: 'grok', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
     )
     .unwrap();
     assert!(
@@ -4982,7 +4982,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "agents" }),
         updates("current", "current"),
-        Some("this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['opus'] }, { id: 'cursor', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } }; this.adapterStatus = { adapters_dir: '/home/.local/share/herdr2/adapters', auto_install: true, default_permissions: 'approve-reads', inject_mcp: true, adapters: [{ preset_id: 'claude', binary_name: 'claude-agent-acp', companion_cli: 'claude', companion_installed: true, installed: true, source: 'managed', state: 'ready', version: '0.9.0' }, { preset_id: 'codex', binary_name: 'codex-acp', companion_cli: 'codex', companion_installed: true, installed: false, source: 'npx_fallback', state: 'missing' }] };"),
+        Some("this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['opus'] }, { id: 'grok', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } }; this.adapterStatus = { adapters_dir: '/home/.local/share/herdr2/adapters', auto_install: true, default_permissions: 'approve-reads', inject_mcp: true, adapters: [{ preset_id: 'claude', binary_name: 'claude-agent-acp', companion_cli: 'claude', companion_installed: true, installed: true, source: 'managed', state: 'ready', version: '0.9.0' }, { preset_id: 'codex', binary_name: 'codex-acp', companion_cli: 'codex', companion_installed: true, installed: false, source: 'npx_fallback', state: 'missing' }] };"),
     )
     .unwrap();
     assert!(
@@ -5030,7 +5030,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         "Uninstalled supported agent should expose one-click CLI install button: {probe_err_tree}"
     );
     assert!(
-        probe_err_tree.contains("st-ag-row-ai-cursor"),
+        probe_err_tree.contains("st-ag-row-ai-grok"),
         "Errored agent row should expose direct AI fix button: {probe_err_tree}"
     );
     assert!(
@@ -5146,7 +5146,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "agents" }),
         updates("current", "current"),
-        Some("this.droveProbeFixOpen = true; this.droveProbeFixAgent = 'codex'; this.droveProbeFixModel = 'gpt-5.4'; this.droveProbeFixEffort = 'xhigh'; this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }, { id: 'cursor', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
+        Some("this.droveProbeFixOpen = true; this.droveProbeFixAgent = 'codex'; this.droveProbeFixModel = 'gpt-5.4'; this.droveProbeFixEffort = 'xhigh'; this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }, { id: 'grok', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
     )
     .unwrap();
     assert!(
@@ -5184,7 +5184,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "agents" }),
         updates("current", "current"),
-        Some("this.droveProbeFixOpen = true; this.droveProbeFixAgent = 'agy'; this.droveProbeFixModel = 'gemini-4-carbon-high'; this.droveProbeFixEffort = 'high'; this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'agy', installed: true, models: ['gemini-4-carbon-high'] }, { id: 'cursor', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
+        Some("this.droveProbeFixOpen = true; this.droveProbeFixAgent = 'agy'; this.droveProbeFixModel = 'gemini-4-carbon-high'; this.droveProbeFixEffort = 'high'; this.droveData = { config: { roles: { coder: { label: 'Coder', access: 'writable', primary: { agent: 'claude', model: 'opus', effort: 'high' }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'agy', installed: true, models: ['gemini-4-carbon-high'] }, { id: 'grok', installed: true, models: [], error: 'ACP probe timed out after 60s' }] } };"),
     )
     .unwrap();
     let fix_eff_group = probe_fix_embedded_tree
@@ -5287,21 +5287,13 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         aligned_tree.contains("st-dr-eff-group-reviewer-2"),
         "Agy candidate row should render effort container: {aligned_tree}"
     );
-    assert!(
-        aligned_tree.contains("st-drp-reviewer-c3-ctx"),
-        "Cursor candidate row should render context picker: {aligned_tree}"
-    );
-    assert!(
-        aligned_tree.contains("Ctx 500K"),
-        "Cursor candidate row should show selected 500K context: {aligned_tree}"
-    );
     let eff_group_3 = aligned_tree
         .lines()
         .find(|l| l.contains("st-dr-eff-group-reviewer-3"))
         .unwrap();
     assert!(
         !eff_group_3.contains("0.35"),
-        "Base Cursor model effort selector should stay enabled: {eff_group_3}"
+        "Grok model effort selector should stay enabled: {eff_group_3}"
     );
     let eff_pill_3 = aligned_tree
         .lines()
@@ -5309,41 +5301,13 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         .unwrap();
     assert!(
         eff_pill_3.contains("on_click"),
-        "Base Cursor model effort pill should remain clickable: {eff_pill_3}"
+        "Grok model effort pill should remain clickable: {eff_pill_3}"
     );
     assert!(
         eff_pill_3.contains("cursor_pointer"),
-        "Base Cursor model effort pill should show pointer cursor: {eff_pill_3}"
+        "Grok model effort pill should show pointer cursor: {eff_pill_3}"
     );
-    let eff_group_4 = aligned_tree
-        .lines()
-        .find(|l| l.contains("st-dr-eff-group-reviewer-4"))
-        .unwrap();
-    assert!(
-        eff_group_4.contains("0.35"),
-        "Embedded-effort Cursor model should gray out effort selector: {eff_group_4}"
-    );
-    assert!(
-        eff_group_4.contains("Selected Cursor model already includes reasoning effort"),
-        "Embedded-effort Cursor model should explain disabled effort in tooltip: {eff_group_4}"
-    );
-    let eff_pill_4 = aligned_tree
-        .lines()
-        .find(|l| l.contains("st-dr-eff-reviewer-4-high"))
-        .unwrap();
-    assert!(
-        !eff_pill_4.contains("on_click"),
-        "Embedded-effort Cursor model effort pill must not be clickable: {eff_pill_4}"
-    );
-    assert!(
-        aligned_tree.contains("st-drp-reviewer-c4-ctx"),
-        "Embedded-effort Cursor row should still render context picker: {aligned_tree}"
-    );
-    assert!(
-        aligned_tree.contains("Ctx 256K"),
-        "Embedded-effort Cursor row should show selected 256K context: {aligned_tree}"
-    );
-    for idx in 0..5 {
+    for idx in 0..4 {
         let popup_line = aligned_tree
             .lines()
             .find(|l| l.contains(&format!("st-drpp-reviewer-c{idx}-agent")))
@@ -13619,4 +13583,196 @@ fn settings_im_page_renders_agent_machine_model_effort_cwd_within_bounds(cx: &mu
     assert!(!tree.contains("im-plat-wechat"), "wechat tab should stay hidden: {tree}");
     assert!(!tree.contains("im-plat-qq"), "qq tab should stay hidden: {tree}");
     assert!(!tree.contains("im-plat-telegram"), "telegram tab should stay hidden: {tree}");
+}
+
+#[gpui::test]
+fn files_markdown_split_syncs_vertical_scroll_bidirectionally(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+    use std::ops::Deref;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // Build a long Markdown document so both left source editor and right preview overflow vertically.
+    let long_md = (1..=30)
+        .map(|i| {
+            format!(
+                "## Section {i}\n\nParagraph content for section {i} with enough detail to span multiple wrapped lines in the split preview pane and exercise vertical scroll synchronization cleanly across both panes.\n\n- Item A for section {i}\n- Item B for section {i}\n- Item C for section {i}\n"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    calls
+        .borrow_mut()
+        .files
+        .insert("/fixture/project/README.md".into(), long_md);
+    calls
+        .borrow_mut()
+        .shared
+        .insert("files.treeOpen".into(), json!(false));
+    calls
+        .borrow_mut()
+        .shared
+        .insert("files.mdMode".into(), json!("split"));
+
+    let wrapper_dir = staged.0.clone();
+    std::fs::write(
+        wrapper_dir.join("main.js"),
+        r#"import Real from './mods/files/main.js';
+import { div } from 'gpui-kit';
+import { setShared } from 'herdr';
+export default class SplitScrollProbe extends Real {
+  render(cx) {
+    const base = super.render(cx);
+    return div().size_full().relative().child(base).child(
+      div()
+        .id("test-scroll-probe-btn")
+        .absolute()
+        .top(0)
+        .left(0)
+        .w(8)
+        .h(8)
+        .on_click(() => {
+          setShared("test.scrollProbe", {
+            leftOff: this.code?.scroll_offset?.() ?? null,
+            leftMax: this.code?.max_scroll_offset?.() ?? null,
+            rightOff: this.mdScrollHandle?.offset?.() ?? null,
+            rightMax: this.mdScrollHandle?.max_offset?.() ?? null,
+          });
+        })
+    );
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-files-split-scroll-sync.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(
+                fixture(
+                    true,
+                    json!({ "file": "README.md" }),
+                    updates("current", "current"),
+                ),
+                calls.clone(),
+            ))
+            .unwrap(),
+    );
+
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let win = cx.add_window(|window, cx| {
+        RootedView(runtime.try_load(&wrapper_dir, window, cx).unwrap())
+    });
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+
+    let read_probe = |visual: &mut VisualTestContext| -> serde_json::Value {
+        visual.simulate_click(point(px(4.), px(4.)), Modifiers::default());
+        visual.run_until_parked();
+        calls
+            .borrow()
+            .shared
+            .get("test.scrollProbe")
+            .cloned()
+            .expect("probe button should populate test.scrollProbe")
+    };
+
+    let initial = read_probe(&mut visual);
+    let left_max = initial["leftMax"]["y"].as_f64().unwrap_or(0.0);
+    let right_max = initial["rightMax"]["y"].as_f64().unwrap_or(0.0);
+    assert!(
+        left_max > 50.0,
+        "left editor should overflow vertically: {initial}"
+    );
+    assert!(
+        right_max > 50.0,
+        "right preview should overflow vertically: {initial}"
+    );
+
+    // 1. Scroll the left pane (code editor) via mouse wheel and verify right preview follows.
+    let bounds = visual.update(|window, _| window.viewport_size());
+    let left_pt = point(bounds.width * 0.25, bounds.height * 0.5);
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: left_pt,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1200.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+
+    let after_left = read_probe(&mut visual);
+    let left_y = after_left["leftOff"]["y"].as_f64().unwrap_or(0.0);
+    let right_y = after_left["rightOff"]["y"].as_f64().unwrap_or(0.0);
+    assert!(
+        left_y < -100.0,
+        "left editor should have scrolled down: {after_left}"
+    );
+    assert!(
+        right_y < -50.0,
+        "right preview should have followed left scroll: {after_left}"
+    );
+    let left_ratio = -left_y / after_left["leftMax"]["y"].as_f64().unwrap();
+    let right_ratio = -right_y / after_left["rightMax"]["y"].as_f64().unwrap();
+    assert!(
+        (left_ratio - right_ratio).abs() < 0.02,
+        "left/right scroll progress should match after scrolling left: left={left_ratio:.3} right={right_ratio:.3} ({after_left})"
+    );
+
+    // Wait past the echo suppression window before scrolling the opposite pane.
+    std::thread::sleep(std::time::Duration::from_millis(130));
+
+    // 2. Scroll the right pane (markdown preview) via mouse wheel and verify left editor follows.
+    let right_pt = point(bounds.width * 0.75, bounds.height * 0.5);
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: right_pt,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-250.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    for _ in 0..4 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+
+    let after_right = read_probe(&mut visual);
+    let left_y2 = after_right["leftOff"]["y"].as_f64().unwrap_or(0.0);
+    let right_y2 = after_right["rightOff"]["y"].as_f64().unwrap_or(0.0);
+    assert!(
+        right_y2 < right_y - 50.0,
+        "right preview should have scrolled further down: before={right_y} after={after_right}"
+    );
+    assert!(
+        left_y2 < left_y - 100.0,
+        "left editor should have followed right scroll: before={left_y} after={after_right}"
+    );
+    let left_ratio2 = -left_y2 / after_right["leftMax"]["y"].as_f64().unwrap();
+    let right_ratio2 = -right_y2 / after_right["rightMax"]["y"].as_f64().unwrap();
+    assert!(
+        (left_ratio2 - right_ratio2).abs() < 0.02,
+        "left/right scroll progress should match after scrolling right: left={left_ratio2:.3} right={right_ratio2:.3} ({after_right})"
+    );
 }

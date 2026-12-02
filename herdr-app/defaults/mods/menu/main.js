@@ -10,6 +10,26 @@ import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+
+function supportsPairMain(term, paneInfo = null) {
+  if (!term && !paneInfo) return false;
+  const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
+  if (lineageKind === "side-chat") return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
+  const addr = String(term?.address || paneInfo?.terminal || "").trim();
+  const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
+  if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
+  const progKey = String(
+    paneInfo?.program?.key
+    || term?.program?.key
+    || term?.report?.app
+    || "",
+  ).trim().toLowerCase();
+  return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
+}
+
 function acpPermItem(term) {
   if (!term?.acp || term?.state === "finished") return null;
   const isClaude = term?.agent === "claude"
@@ -82,7 +102,7 @@ function items(p, git) {
               [tr("Context handoff…", "上下文接力…"), "agent.handoff", { source: term.address, kind: "handoff" }],
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: term.address, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: term.address, kind: "side-chat" }]] : []),
-              ...(!isSideChat && term?.labels?.["pair.role"] !== "sub"
+              ...(supportsPairMain(term, paneInfo)
                 ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: term.address }]]
                 : []),
               ...(lineageParent
@@ -145,7 +165,7 @@ function items(p, git) {
               [tr("Context handoff…", "上下文接力…"), "agent.handoff", { source: tg.terminal, kind: "handoff" }],
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: tg.terminal, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: tg.terminal, kind: "side-chat" }]] : []),
-              ...(!isSideChat && term?.labels?.["pair.role"] !== "sub"
+              ...(supportsPairMain(term, tg.pane ? panes().find((p) => p.pane === tg.pane) : null)
                 ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: tg.terminal }]]
                 : []),
               ...(lineageParent

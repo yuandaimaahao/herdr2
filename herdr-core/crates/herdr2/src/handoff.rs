@@ -204,9 +204,7 @@ pub fn default_pty_argv(preset: &str) -> Vec<String> {
         "qwen" | "qwen-code" => vec!["qwen".into()],
         "pi" | "omp" | "oh-my-pi" => vec!["pi".into()],
         "opencode" => vec!["opencode".into(), "--auto".into()],
-        "cursor" | "cursor-agent" => {
-            vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()]
-        }
+        "grok" => vec!["grok".into(), "--always-approve".into()],
         "zcode" | "zcode-cli" => vec!["zcode".into(), "--mode".into(), "yolo".into()],
         "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
         "goose" => vec!["goose".into()],

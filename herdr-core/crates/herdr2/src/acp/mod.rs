@@ -198,7 +198,6 @@ pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcErr
     }
     presets::check_claude_acp_readiness(&spec.argv, &spec.env, Some(&spec.cwd))?;
     presets::apply_claude_env_quirks(&spec.argv, &mut spec.env);
-    presets::apply_cursor_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_codex_env_quirks(&spec.argv, &mut spec.env);
     let t_spawn = std::time::Instant::now();
     let (transport, waiter, mut inbound_rx) = Transport::spawn(&spec.argv, &spec.env, &spec.cwd)?;
@@ -524,11 +523,6 @@ pub fn model_has_embedded_effort(model: &str) -> bool {
 
 fn find_model_choice(candidate: &str, model_opt: &AcpConfigOption) -> Option<String> {
     if let Some(found) = model_opt.options.iter().find(|c| c.value == candidate) {
-        return Some(found.value.clone());
-    }
-    if let Some(stripped) = candidate.strip_prefix("cursor-")
-        && let Some(found) = model_opt.options.iter().find(|c| c.value == stripped)
-    {
         return Some(found.value.clone());
     }
     None
@@ -1532,9 +1526,9 @@ fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64
 }
 
 async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
-    let (refresh_turn0, capture_pre_turn, handoff) = {
+    let (addr, acp_sid, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
-        let Some(addr) = st.reg.agents.get(&id).map(|a| a.address.clone()) else {
+        let Some((addr, acp_sid)) = st.reg.agents.get(&id).map(|a| (a.address.clone(), a.acp_session_id.clone())) else {
             return raw_prompt.to_string();
         };
         let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -1547,7 +1541,7 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
         let refresh_turn0 = should_refresh_turn0(&tc, turn_num, crate::runtime::now_ms());
         let capture_pre_turn = !refresh_turn0 && (turn_num > 1 || (turn_num == 1 && turn0_is_manual));
         core.save_target_checkpoints(&mut st, tc);
-        (refresh_turn0, capture_pre_turn, handoff)
+        (addr, acp_sid, refresh_turn0, capture_pre_turn, handoff)
     };
 
     if refresh_turn0 {
@@ -1566,9 +1560,23 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
             crate::checkpoint::capture_pre_turn_baseline(core, crate::runtime::TargetKey::Agent(id), turn_num).await;
     }
 
-    match handoff {
-        Some(h) if !h.is_empty() => format!("{h}\n\n{raw_prompt}"),
-        _ => raw_prompt.to_string(),
+    let pair_ctx = core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt));
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(ref h) = handoff
+        && !h.is_empty()
+    {
+        parts.push(h.as_str());
+    }
+    if let Some(ref pc) = pair_ctx
+        && !pc.is_empty()
+    {
+        parts.push(pc.as_str());
+    }
+    if parts.is_empty() {
+        raw_prompt.to_string()
+    } else {
+        parts.push(raw_prompt);
+        parts.join("\n\n")
     }
 }
 

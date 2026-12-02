@@ -686,8 +686,10 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                 })
                 .await;
             }
+            let addr = crate::agents::address(id);
+            core.pair.on_session_closed(&core.core, &addr);
             core.flush_saved().await?;
-            Ok(RemoveResult { removed: crate::agents::address(id) })
+            Ok(RemoveResult { removed: addr })
         }
     }
 }

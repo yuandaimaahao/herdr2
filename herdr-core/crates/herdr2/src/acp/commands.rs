@@ -30,8 +30,8 @@ pub fn detect_agent_kind(preset: Option<&str>, argv: &[String], app_hint: Option
     if presets::is_agy_agent(None, argv) {
         return "agy".into();
     }
-    if presets::is_cursor_agent(None, argv) {
-        return "cursor".into();
+    if presets::is_grok_agent(None, argv) {
+        return "grok".into();
     }
     for arg in argv {
         let lower = arg.replace('\\', "/").to_ascii_lowercase();
@@ -47,7 +47,7 @@ pub fn detect_agent_kind(preset: Option<&str>, argv: &[String], app_hint: Option
             "codex" | "codex-acp" => return "codex".into(),
             "agy" | "antigravity" | "antigravity-cli" => return "agy".into(),
             "opencode" => return "opencode".into(),
-            "cursor" | "cursor-agent" => return "cursor".into(),
+            "grok" => return "grok".into(),
             "copilot" => return "copilot".into(),
             "kimi" => return "kimi".into(),
             "qwen" => return "qwen".into(),
@@ -77,8 +77,8 @@ fn normalize_kind_token(raw: &str) -> String {
         "codex".into()
     } else if lower == "agy" || lower.contains("antigravity") {
         "agy".into()
-    } else if lower.contains("cursor") {
-        "cursor".into()
+    } else if lower.contains("grok") {
+        "grok".into()
     } else if lower.contains("opencode") {
         "opencode".into()
     } else if lower.contains("copilot") {
@@ -281,15 +281,12 @@ fn builtin_commands_for(kind: &str) -> Vec<AcpAvailableCommand> {
             cmd("sessions", "List and switch sessions", None),
             cmd("status", "Show current session status", None),
         ],
-        "cursor" => vec![
-            cmd("help", "Show available commands", None),
-            cmd("clear", "Clear conversation history", None),
-            cmd("compact", "Compact conversation context", None),
-            cmd("plan", "Switch to plan mode", None),
-            cmd("model", "Switch active model", Some("[model]")),
-            cmd("review", "Review workspace changes", Some("[instructions]")),
-            cmd("mcp", "Inspect MCP servers", None),
-            cmd("status", "Show session status", None),
+        "grok" => vec![
+            cmd("compact", "Compress conversation history to save context window", None),
+            cmd("always-approve", "Toggle always-approve mode (skip all permission prompts)", Some("on|off")),
+            cmd("context", "Show context window usage and session stats", None),
+            cmd("session-info", "Show session details (model, turns, context usage)", None),
+            cmd("feedback", "Send feedback about the current session", Some("feedback text")),
         ],
         _ => vec![
             cmd("help", "Show available commands", None),
@@ -338,12 +335,12 @@ fn command_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf>
                 push_dir(&mut dirs, h.join(".gemini/commands"));
             }
         }
-        "cursor" => {
+        "grok" => {
             if has_cwd {
-                push_dir(&mut dirs, cwd.join(".cursor/commands"));
+                push_dir(&mut dirs, cwd.join(".grok/commands"));
             }
             if let Some(h) = home {
-                push_dir(&mut dirs, h.join(".cursor/commands"));
+                push_dir(&mut dirs, h.join(".grok/commands"));
             }
         }
         "opencode" => {
@@ -401,13 +398,13 @@ fn skill_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
                 push_dir(&mut dirs, h.join(".agents/skills"));
             }
         }
-        "cursor" => {
+        "grok" => {
             if has_cwd {
-                push_dir(&mut dirs, cwd.join(".cursor/skills"));
+                push_dir(&mut dirs, cwd.join(".grok/skills"));
                 push_dir(&mut dirs, cwd.join(".agents/skills"));
             }
             if let Some(h) = home {
-                push_dir(&mut dirs, h.join(".cursor/skills"));
+                push_dir(&mut dirs, h.join(".grok/skills"));
                 push_dir(&mut dirs, h.join(".agents/skills"));
             }
         }

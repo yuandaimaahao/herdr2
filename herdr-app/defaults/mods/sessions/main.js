@@ -19,7 +19,7 @@ const BUILTIN_CLI_AGENTS = [
   { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false },
   { key: "codex", name: "Codex", icon: "icons/codex.svg", tint: false },
   { key: "agy", name: "Antigravity", icon: "icons/antigravity.svg", tint: false },
-  { key: "cursor", name: "Cursor", icon: "icons/cursor.svg", tint: true },
+  { key: "grok", name: "Grok", icon: "icons/grok.svg", tint: true },
   { key: "zcode", name: "ZCode", icon: "icons/zcode.svg", tint: true },
   { key: "opencode", name: "OpenCode", icon: "icons/opencode.svg", tint: true },
   { key: "qwen", name: "Qwen Code", icon: "icons/agent.svg", tint: true },
@@ -41,7 +41,7 @@ function normalizeAgentKey(raw) {
   if (s === "claude" || s === "claude-code" || s === "claude code") return "claude";
   if (s === "codex" || s === "codex-cli") return "codex";
   if (s === "agy" || s === "antigravity" || s === "antigravity-cli") return "agy";
-  if (s === "cursor" || s === "cursor-agent") return "cursor";
+  if (s === "grok" || s === "grok-cli" || s === "grok-build") return "grok";
   if (s === "zcode" || s === "zcode-cli") return "zcode";
   if (s === "opencode") return "opencode";
   if (s === "qwen" || s === "qwen-code") return "qwen";

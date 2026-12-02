@@ -422,7 +422,7 @@ fn is_auto_program_label(lower: &str) -> bool {
         "terminal" | "shell" | "zsh" | "bash" | "sh" | "fish" | "nu" | "nushell" | "dash"
             | "pwsh" | "powershell" | "powershell 7" | "windows powershell" | "cmd"
             | "claude" | "claude code" | "claude-code" | "codex"
-            | "antigravity" | "agy" | "agy.real" | "opencode" | "cursor" | "cursor-agent"
+            | "antigravity" | "agy" | "agy.real" | "opencode"
             | "pi" | "omp" | "oh-my-pi" | "kimi" | "kimi-code" | "qwen" | "qwen-code"
             | "kiro" | "kiro-cli" | "qoder" | "qodercli" | "copilot" | "github-copilot"
             | "amp" | "grok" | "hermes" | "goose" | "crush" | "dsh" | "dsh-tui"
@@ -489,7 +489,7 @@ fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) -> Option<S
 }
 
 /// Fallback deterministic digest from raw terminal screen text when a CLI agent has no structured
-/// transcript file yet (e.g., opencode, cursor-agent, copilot, or pre-flush sessions).
+/// transcript file yet (e.g., opencode, copilot, or pre-flush sessions).
 pub fn build_deterministic_screen_digest(screen_text: &str, existing_title: Option<&str>) -> DeterministicDigest {
     build_deterministic_screen_digest_with_title(screen_text, existing_title, None, None)
 }

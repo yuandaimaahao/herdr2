@@ -80,7 +80,7 @@ pub(crate) enum SkillAction {
         /// Only install into agents actually detected on disk/PATH (do not create fallback dirs).
         #[arg(long)]
         detected_only: bool,
-        /// Target a specific known agent ID (e.g. claude, codex, agy, cursor, opencode, hermes, zcode, trae, qoder, ...).
+        /// Target a specific known agent ID (e.g. claude, codex, agy, grok, opencode, hermes, zcode, trae, qoder, ...).
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
         /// Target a custom skills root directory.
@@ -153,15 +153,6 @@ const KNOWN_AGENTS: &[KnownAgentSpec] = &[
         markers: &[&[".gemini", "antigravity"], &[".gemini", "antigravity-cli"]],
         skills_rel: &[".gemini", "skills"],
         shared_skills_dir: true,
-    },
-    KnownAgentSpec {
-        id: "cursor",
-        aliases: &[],
-        name: "Cursor",
-        bins: &["cursor-agent", "cursor"],
-        markers: &[&[".cursor"]],
-        skills_rel: &[".cursor", "skills"],
-        shared_skills_dir: false,
     },
     KnownAgentSpec {
         id: "opencode",
@@ -791,7 +782,6 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
                     ".gemini"
                         | ".claude"
                         | ".codex"
-                        | ".cursor"
                         | ".codeium"
                         | ".kiro"
                         | ".hermes"
@@ -828,7 +818,6 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
                     "opencode"
                         | "claude"
                         | "codex"
-                        | "cursor"
                         | "windsurf"
                         | "kiro"
                         | "hermes"
@@ -1667,7 +1656,7 @@ mod tests {
     #[test]
     fn known_agents_align_with_supported_agents_and_preserve_antigravity_alias() {
         for id in [
-            "claude", "codex", "agy", "cursor", "opencode", "pi", "kimi", "copilot", "qwen",
+            "claude", "codex", "agy", "opencode", "pi", "kimi", "copilot", "qwen",
             "hermes", "zcode", "trae", "glm", "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
         ] {
             assert!(lookup_known_agent(id).is_some(), "missing known agent {id}");

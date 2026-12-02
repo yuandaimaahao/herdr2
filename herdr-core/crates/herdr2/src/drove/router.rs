@@ -1219,9 +1219,9 @@ mod tests {
             assert_eq!(dec.fast, *expected_agent == "codex", "fast flag mismatch at failures={fail_count}");
         }
 
-        // Cursor target propagates configured context window size.
+        // Grok target propagates configured context window size.
         cfg.roles.get_mut("coder").unwrap().primary = RoleTarget {
-            agent: "cursor".into(),
+            agent: "grok".into(),
             model: Some("grok-4.7".into()),
             effort: Effort::High,
             fast: false,
@@ -1229,10 +1229,10 @@ mod tests {
             strengths: Vec::new(),
             note: None,
         };
-        let mut cursor_task = sample_task("coder");
-        cursor_task.assign = None;
-        let dec = route_task_with_quotas(&cfg, &cursor_task, "/tmp", &[], &ProbeSnapshot::default(), None);
-        assert_eq!(dec.agent, "cursor");
+        let mut grok_task = sample_task("coder");
+        grok_task.assign = None;
+        let dec = route_task_with_quotas(&cfg, &grok_task, "/tmp", &[], &ProbeSnapshot::default(), None);
+        assert_eq!(dec.agent, "grok");
         assert_eq!(dec.context.as_deref(), Some("500k"));
 
         // User-pinned override stays pinned even when retries increment.

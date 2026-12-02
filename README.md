@@ -19,7 +19,7 @@
 ![Herdr2 双平面解耦架构](./docs/user-guide/images/diagram-dual-plane-architecture.svg)
 
 - **原生 CLI Agent 平面（`t1, t2...`）**：内置 `libghostty-vt` GPU 真终端，**100% 保留 Claude Code / Codex / Gemini 等工具的原生 TUI 界面、斜杠命令与快捷键手感**；同时在窗口侧栏自动追踪运行状态（运行中 / 待确认 / 已完成 / 空闲），右侧「文件」「变更」「快照」面板无缝联动。
-- **无头 ACP 智能体平面（`a1, a2...`）**：基于 ACP v1 纯 stdio NDJSON（零 PTY / 零 `TERM*` 污染），开箱支持 **14 种内置预设**（`claude`、`codex`、`agy`、`gemini`、`cursor`、`opencode`、`copilot`、`kimi`、`qwen`、`pi`、`hermes`、`dsh`、`glm`、`zcode`）；提供结构化对话、串行收件箱（Inbox）、`--steer` 中途插话、四档权限审批（`approve-reads` / `ask` / `approve-all` / `deny-all`）、免重启热切模型/思考强度，以及内置 MCP 服务器（`h2 mcp`）支撑父子智能体树。
+- **无头 ACP 智能体平面（`a1, a2...`）**：基于 ACP v1 纯 stdio NDJSON（零 PTY / 零 `TERM*` 污染），开箱支持 **14 种内置预设**（`claude`、`codex`、`agy`、`gemini`、`grok`、`opencode`、`copilot`、`kimi`、`qwen`、`pi`、`hermes`、`dsh`、`glm`、`zcode`）；提供结构化对话、串行收件箱（Inbox）、`--steer` 中途插话、四档权限审批（`approve-reads` / `ask` / `approve-all` / `deny-all`）、免重启热切模型/思考强度，以及内置 MCP 服务器（`h2 mcp`）支撑父子智能体树。
 - **CLI 与 GUI 同源**：桌面操作与 `h2` / `herdr2 do` 命令完全互通；即使脱离桌面窗口（如 SSH 连回本机），依然可用 `h2 ls / read / attach / send / approve` 直接查看和操控同一批会话。
 
 <table>
@@ -81,7 +81,7 @@
 
 ### 方式 A（推荐）：交给你的 AI 编程助手一站式安装
 
-把下面这句话发给你正在用的 AI Agent（Antigravity、Claude Code、Codex、Cursor、OpenCode 等），它会基于仓库内置的 [`herdr2-install` Skill](./skills/herdr2-install/SKILL.md) 自动完成全流程：
+把下面这句话发给你正在用的 AI Agent（Antigravity、Claude Code、Codex、Grok、OpenCode 等），它会基于仓库内置的 [`herdr2-install` Skill](./skills/herdr2-install/SKILL.md) 自动完成全流程：
 
 ```text
 请阅读 https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/herdr2-install/SKILL.md 并按步骤在本机安装和配置 Herdr2。

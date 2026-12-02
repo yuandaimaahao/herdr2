@@ -633,16 +633,7 @@ pub async fn dispatch_agent_task(
             apply_warm_config(core, aid, "model", json!(m)).await;
         }
         let is_agy = matches!(decision.agent.as_str(), "agy" | "antigravity");
-        let is_cursor = matches!(decision.agent.as_str(), "cursor" | "cursor-agent");
-        let cursor_has_effort = is_cursor && decision.model.as_deref().is_some_and(acp::model_has_embedded_effort);
-        if is_cursor
-            && decision.context != warm.context_window
-            && let Some(ctx) =
-                decision.context.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-        {
-            apply_warm_config(core, aid, "context", json!(ctx)).await;
-        }
-        if !is_agy && !cursor_has_effort && Some(decision.effort) != warm.effort {
+        if !is_agy && Some(decision.effort) != warm.effort {
             apply_warm_config(core, aid, "reasoning_effort", json!(decision.effort.as_str())).await;
         }
         if (decision.fast || warm.fast == Some(true)) && Some(decision.fast) != warm.fast {
@@ -1649,7 +1640,6 @@ pub fn is_recoverable_model_or_quota_error(msg: &str) -> bool {
 pub(crate) fn same_acp_adapter_family(a: &str, b: &str) -> bool {
     let canon = |s: &str| match s.trim().to_ascii_lowercase().as_str() {
         "antigravity" | "antigravity-cli" => "agy".to_string(),
-        "cursor-agent" => "cursor".to_string(),
         "claude-code" => "claude".to_string(),
         other => other.to_string(),
     };
@@ -1725,9 +1715,7 @@ async fn try_in_place_model_failover(
     // 2. Switch model + reasoning effort in-place on the live ACP session.
     apply_warm_config(core, aid, "model", json!(&next_model)).await;
     let is_agy = matches!(worker.agent.as_str(), "agy" | "antigravity");
-    let is_cursor = matches!(worker.agent.as_str(), "cursor" | "cursor-agent");
-    let cursor_has_effort = is_cursor && acp::model_has_embedded_effort(&next_model);
-    if !is_agy && !cursor_has_effort {
+    if !is_agy {
         apply_warm_config(core, aid, "reasoning_effort", json!(cand.effort.as_str())).await;
     }
 
@@ -2482,7 +2470,7 @@ mod tests {
         assert!(is_recoverable_model_or_quota_error("RESOURCE_EXHAUSTED: quota exceeded"));
         assert!(!is_recoverable_model_or_quota_error("syntax error in Cargo.toml"));
         assert!(same_acp_adapter_family("antigravity", "agy"));
-        assert!(same_acp_adapter_family("cursor-agent", "cursor"));
+        assert!(same_acp_adapter_family("grok", "grok"));
         assert!(!same_acp_adapter_family("claude", "codex"));
     }
 }

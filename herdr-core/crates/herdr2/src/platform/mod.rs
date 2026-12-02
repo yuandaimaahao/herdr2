@@ -364,7 +364,7 @@ pub(crate) fn restored_environment(
 
 /// Strips Antigravity (`agy`) wrapper-scoped proxy & tool-call variables when `herdr2` was
 /// launched from inside an `agy` subprocess so `agy`'s private proxy wrapper never leaks into
-/// sibling agents (`cursor-agent`, `claude`, `codex`) or user terminals, while keeping any
+/// sibling agents (`grok`, `claude`, `codex`) or user terminals, while keeping any
 /// proxy explicitly configured in the login/systemd manager environment.
 pub(crate) fn strip_agy_wrapper_env(
     env: &mut std::collections::BTreeMap<String, String>,

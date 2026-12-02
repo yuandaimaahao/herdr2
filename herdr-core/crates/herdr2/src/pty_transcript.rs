@@ -1,5 +1,5 @@
 //! Structured transcript extraction for terminal-hosted coding agents (Claude Code,
-//! Codex CLI, Cursor CLI, Qwen Code, Pi / oh-my-pi, and Antigravity CLI)
+//! Codex CLI, Grok CLI, Qwen Code, Pi / oh-my-pi, and Antigravity CLI)
 //! plus optimistic merging of prompts sent via `h2 send`.
 
 use crate::acp::proto::AcpContextUsage;
@@ -40,7 +40,7 @@ pub struct PtySnapshot {
 enum Provider {
     Claude,
     Codex,
-    Cursor,
+    Grok,
     Qwen,
     Pi,
     Agy,
@@ -51,7 +51,7 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
-            Provider::Cursor => "cursor",
+            Provider::Grok => "grok",
             Provider::Qwen => "qwen",
             Provider::Pi => "pi",
             Provider::Agy => "agy",
@@ -109,13 +109,14 @@ struct Candidate {
 
 fn candidate_session_id(c: &Candidate) -> Option<String> {
     match c.provider {
-        Provider::Claude | Provider::Cursor | Provider::Qwen => c
+        Provider::Claude | Provider::Qwen => c
             .path
             .file_stem()
             .and_then(|s| s.to_str())
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with("agent-"))
             .map(str::to_string),
+        Provider::Grok => grok_sid_from_path(&c.path),
         Provider::Codex => codex_sid_from_header(&c.path),
         Provider::Agy => agy_cid_from_path(&c.path),
         Provider::Pi => None,
@@ -329,8 +330,8 @@ fn extract_transcript_with_home(
                 &norm_cwd,
                 if snap.pinned_session_id.is_some() { 0 } else { min_mtime },
             ),
-            Provider::Cursor => {
-                discover_cursor(home, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            Provider::Grok => {
+                discover_grok(home, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
             }
             Provider::Qwen => discover_qwen(home, &norm_cwd, min_mtime),
             Provider::Pi => discover_pi(home, &norm_cwd, min_mtime),
@@ -371,7 +372,7 @@ fn extract_transcript_with_home(
             let (entries, mut meta) = match best.provider {
                 Provider::Claude => parse_claude_jsonl(&best.path),
                 Provider::Codex => parse_codex_jsonl(&best.path),
-                Provider::Cursor => parse_cursor_jsonl(&best.path),
+                Provider::Grok => parse_grok_jsonl(&best.path),
                 Provider::Qwen => {
                     if best.path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                         parse_claude_jsonl(&best.path)
@@ -399,7 +400,7 @@ fn ordered_providers(hint: Option<&str>) -> Vec<Provider> {
     match hint {
         Some("claude") => vec![Provider::Claude],
         Some("codex") => vec![Provider::Codex],
-        Some("cursor") => vec![Provider::Cursor],
+        Some("grok") => vec![Provider::Grok],
         Some("qwen") => vec![Provider::Qwen],
         Some("pi") => vec![Provider::Pi],
         Some("agy") => vec![Provider::Agy],
@@ -418,8 +419,8 @@ fn hint_from_label(raw: &str) -> Option<&'static str> {
     if lower == "codex" {
         return Some("codex");
     }
-    if lower == "cursor" || lower == "cursor-agent" || lower == "cursor agent" {
-        return Some("cursor");
+    if lower == "grok" || lower == "grok-cli" || lower == "grok-build" {
+        return Some("grok");
     }
     if lower == "qwen" || lower == "qwen-code" {
         return Some("qwen");
@@ -2759,7 +2760,7 @@ pub(crate) fn discover_cli_transcript(
     let mut candidates = match kind {
         "claude" => discover_claude(&home, None, cwd, scan_min_mtime),
         "codex" => discover_codex(&home, None, cwd, scan_min_mtime),
-        "cursor" => discover_cursor(&home, cwd, scan_min_mtime),
+        "grok" => discover_grok(&home, cwd, scan_min_mtime),
         "agy" => discover_agy(&home, scan_min_mtime, fg_pid),
         _ => return None,
     };
@@ -2776,223 +2777,98 @@ pub(crate) fn parse_cli_transcript(kind: &str, path: &Path) -> Vec<Entry> {
     match kind {
         "claude" => parse_claude_jsonl(path).0,
         "codex" => parse_codex_jsonl(path).0,
-        "cursor" => parse_cursor_jsonl(path).0,
+        "grok" => parse_grok_jsonl(path).0,
         "agy" => parse_agy_jsonl(path).0,
         _ => Vec::new(),
     }
 }
 
-pub(crate) fn cursor_project_slug(cwd: &str) -> String {
-    let mut out = String::with_capacity(cwd.len());
-    let mut prev_dash = true;
-    for ch in cwd.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_dash = false;
-        } else if !prev_dash {
-            out.push('-');
-            prev_dash = true;
+pub(crate) fn grok_project_slug(cwd: &str) -> String {
+    let mut out = String::with_capacity(cwd.len() * 2);
+    for b in cwd.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
         }
-    }
-    while out.ends_with('-') {
-        out.pop();
     }
     out
 }
 
-fn discover_cursor(home: &Path, cwd: &str, min_mtime: u64) -> Vec<Candidate> {
-    let projects_dir = home.join(".cursor").join("projects");
-    if !projects_dir.is_dir() {
+pub(crate) fn grok_sid_from_path(path: &Path) -> Option<String> {
+    path.parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+        .map(str::to_string)
+}
+
+fn discover_grok(home: &Path, cwd: &str, min_mtime: u64) -> Vec<Candidate> {
+    let sessions_dir = home.join(".grok").join("sessions");
+    if !sessions_dir.is_dir() {
         return Vec::new();
     }
-    let slug = cursor_project_slug(cwd);
+    let slug = grok_project_slug(cwd);
     if slug.is_empty() {
         return Vec::new();
     }
-    let direct_dir = projects_dir.join(&slug);
+    let direct_dir = sessions_dir.join(&slug);
     let slug_dir = if direct_dir.is_dir() {
         Some(direct_dir)
     } else {
-        // On Windows, drive letter casing can differ (`d-Users-...` vs `D-Users-...`).
-        fs::read_dir(&projects_dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| {
+        fs::read_dir(&sessions_dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| {
             p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(&slug))
         })
     };
     let Some(slug_dir) = slug_dir else {
         return Vec::new();
     };
-    let transcripts_dir = slug_dir.join("agent-transcripts");
-    let Ok(entries) = fs::read_dir(&transcripts_dir) else {
+    let Ok(entries) = fs::read_dir(&slug_dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let jsonl = if path.is_dir() {
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let nested = path.join(format!("{name}.jsonl"));
-            if nested.is_file() {
-                nested
-            } else {
-                let Some(found) = fs::read_dir(&path)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
-                else {
-                    continue;
-                };
-                found
-            }
-        } else if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-            path
-        } else {
+        if !path.is_dir() {
             continue;
-        };
+        }
+        let jsonl = path.join("chat_history.jsonl");
+        if !jsonl.is_file() {
+            continue;
+        }
         let mt = mtime_ms(&jsonl);
         if mt > 0 && mt < min_mtime {
             continue;
         }
-        let first_ts = cursor_first_ts_ms(&jsonl, mt);
-        out.push(Candidate { path: jsonl, provider: Provider::Cursor, mtime_ms: mt, first_ts_ms: first_ts });
+        let first_ts = grok_first_ts_ms(&path, &jsonl);
+        out.push(Candidate { path: jsonl, provider: Provider::Grok, mtime_ms: mt, first_ts_ms: first_ts });
     }
     out
 }
 
-fn cursor_first_ts_ms(path: &Path, mtime: u64) -> u64 {
-    // Prefer exact filesystem creation time (NTFS/APFS/ext4 statx) because Cursor's inline
-    // `<timestamp>` tag has minute granularity (`11:19 AM`), which can precede `started_ms` by up to 59s.
-    let ctime = created_ms(path);
-    if ctime > 0 {
-        return ctime;
-    }
-    if let Ok(file) = File::open(path) {
-        for line in BufReader::new(file).lines().take(8).flatten() {
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if let Some(ts) = extract_cursor_message_ts_ms(&v) {
-                // Minute-granular timestamp: clamp upper bound to mtime if written within the same minute.
-                return if mtime >= ts { mtime.min(ts.saturating_add(59_999)) } else { ts };
-            }
-        }
-    }
-    0
-}
-
-fn extract_cursor_message_ts_ms(v: &Value) -> Option<u64> {
-    if let Some(ts) = v.get("timestamp").and_then(Value::as_str).map(parse_ts_ms).filter(|&t| t > 0) {
-        return Some(ts);
-    }
-    let content = v.pointer("/message/content")?;
-    match content {
-        Value::String(s) => parse_cursor_timestamp_tag(s),
-        Value::Array(blocks) => {
-            blocks.iter().find_map(|b| b.get("text").and_then(Value::as_str).and_then(parse_cursor_timestamp_tag))
-        }
-        _ => None,
-    }
-}
-
-/// Parses Cursor's inline `<timestamp>Thursday, Nov 26, 2026, 11:19 AM (UTC+8)</timestamp>` into UTC ms.
-fn parse_cursor_timestamp_tag(raw: &str) -> Option<u64> {
-    let start = raw.find("<timestamp>")?;
-    let after = &raw[start + "<timestamp>".len()..];
-    let end = after.find("</timestamp>")?;
-    parse_cursor_human_ts(&after[..end])
-}
-
-fn parse_cursor_human_ts(raw: &str) -> Option<u64> {
-    let mut s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let mut tz_offset_secs: i64 = 0;
-    if let Some(open) = s.rfind('(')
-        && let Some(inside) = s[open + 1..].strip_suffix(')')
+fn grok_first_ts_ms(session_dir: &Path, jsonl: &Path) -> u64 {
+    if let Ok(raw) = fs::read_to_string(session_dir.join("summary.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && let Some(ts) = v.get("created_at").and_then(Value::as_str).map(parse_ts_ms).filter(|&t| t > 0)
     {
-        let tz = inside.trim();
-        if let Some(rest) = tz.strip_prefix("UTC").or_else(|| tz.strip_prefix("GMT")) {
-            let rest = rest.trim();
-            if !rest.is_empty() && (rest.starts_with('+') || rest.starts_with('-')) {
-                let sign = if rest.starts_with('+') { 1i64 } else { -1i64 };
-                let off = &rest[1..];
-                let (hh, mm) = if let Some((h, m)) = off.split_once(':') {
-                    (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
-                } else {
-                    (off.parse::<i64>().ok()?, 0)
-                };
-                tz_offset_secs = sign * (hh * 3600 + mm * 60);
-            }
-        }
-        s = s[..open].trim();
+        return ts;
     }
-    // Strip optional leading weekday (`Thursday, `).
-    let parts: Vec<&str> = s.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
-    let (month_day, year_str, time_str) = match parts.as_slice() {
-        [_, md, yr, tm] => (*md, *yr, *tm),
-        [md, yr, tm] => (*md, *yr, *tm),
-        _ => return None,
-    };
-    let mut md_it = month_day.split_whitespace();
-    let mon_str = md_it.next()?;
-    let day: u32 = md_it.next()?.parse().ok()?;
-    let month: u32 = match mon_str.to_ascii_lowercase().as_str() {
-        "jan" | "january" => 1,
-        "feb" | "february" => 2,
-        "mar" | "march" => 3,
-        "apr" | "april" => 4,
-        "may" => 5,
-        "jun" | "june" => 6,
-        "jul" | "july" => 7,
-        "aug" | "august" => 8,
-        "sep" | "sept" | "september" => 9,
-        "oct" | "october" => 10,
-        "nov" | "november" => 11,
-        "dec" | "december" => 12,
-        _ => return None,
-    };
-    let year: i64 = year_str.parse().ok()?;
-    let mut tm_it = time_str.split_whitespace();
-    let clock = tm_it.next()?;
-    let ampm = tm_it.next().map(|a| a.to_ascii_uppercase());
-    let mut clock_it = clock.split(':');
-    let mut hour: i64 = clock_it.next()?.parse().ok()?;
-    let min: i64 = clock_it.next()?.parse().ok()?;
-    let sec: i64 = clock_it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-    if let Some(mer) = ampm.as_deref() {
-        match mer {
-            "AM" => {
-                if hour == 12 {
-                    hour = 0;
-                }
-            }
-            "PM" => {
-                if hour < 12 {
-                    hour += 12;
-                }
-            }
-            _ => {}
-        }
-    }
-    let days = days_from_civil(year, month, day)?;
-    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs;
-    (secs >= 0).then_some((secs as u64) * 1000)
+    created_ms(jsonl)
 }
 
-pub(crate) fn clean_cursor_user_text(raw: &str) -> String {
+pub(crate) fn clean_grok_user_text(raw: &str) -> String {
     let mut s = raw.to_string();
-    while let Some(start) = s.find("<timestamp>") {
-        let after_start = start + "<timestamp>".len();
-        if let Some(rel_end) = s[after_start..].find("</timestamp>") {
-            let end = after_start + rel_end + "</timestamp>".len();
-            s.replace_range(start..end, "");
-        } else {
-            break;
+    for (open, close) in [("<timestamp>", "</timestamp>"), ("<user_info>", "</user_info>")] {
+        while let Some(start) = s.find(open) {
+            let after_start = start + open.len();
+            if let Some(rel_end) = s[after_start..].find(close) {
+                let end = after_start + rel_end + close.len();
+                s.replace_range(start..end, "");
+            } else {
+                break;
+            }
         }
     }
     if let Some(start) = s.find("<user_query>") {
@@ -3003,116 +2879,27 @@ pub(crate) fn clean_cursor_user_text(raw: &str) -> String {
     strip_system_reminders(&s)
 }
 
-fn summarize_cursor_tool(name: &str, input: &Value) -> (Option<String>, String) {
-    let str_field = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    match name {
-        "Shell" | "Bash" | "RunCommand" => {
-            let title = str_field("command").or_else(|| str_field("description")).unwrap_or(name);
-            (Some("execute".into()), title.to_string())
-        }
-        "AwaitShell" => {
-            let title = match str_field("shell_id") {
-                Some(id) => format!("AwaitShell {id}"),
-                None => "AwaitShell".to_string(),
-            };
-            (Some("execute".into()), title)
-        }
-        "Read" | "ReadFile" => {
-            let path = str_field("path").or_else(|| str_field("file_path"));
-            let title = match path {
-                Some(p) => format!("Read {p}"),
-                None => "Read".to_string(),
-            };
-            (Some("read".into()), title)
-        }
-        "ReadLints" => {
-            let first_path = input
-                .get("paths")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let title = match first_path {
-                Some(p) => format!("ReadLints {p}"),
-                None => "ReadLints".to_string(),
-            };
-            (Some("read".into()), title)
-        }
-        "Write" | "StrReplace" | "Edit" | "EditFile" | "ApplyPatch" | "Delete" => {
-            let path = str_field("path").or_else(|| str_field("file_path"));
-            let title = match path {
-                Some(p) => format!("{name} {p}"),
-                None => name.to_string(),
-            };
-            (Some("edit".into()), title)
-        }
-        "Glob" | "Grep" | "SemanticSearch" | "WebSearch" | "WebFetch" => {
-            let q = str_field("glob_pattern")
-                .or_else(|| str_field("pattern"))
-                .or_else(|| str_field("query"))
-                .or_else(|| str_field("search_term"))
-                .or_else(|| str_field("url"));
-            let title = match q {
-                Some(q) => format!("{name} {q}"),
-                None => name.to_string(),
-            };
-            (Some("search".into()), title)
-        }
-        _ => (None, name.to_string()),
-    }
-}
-
-fn cursor_tool_detail(name: &str, input: &Value) -> Option<String> {
-    match name {
-        "StrReplace" | "Edit" | "EditFile" => {
-            let path = input.get("path").or_else(|| input.get("file_path")).and_then(Value::as_str).unwrap_or("file");
-            let old_t = input.get("old_string").and_then(Value::as_str).unwrap_or("");
-            let new_t = input.get("new_string").and_then(Value::as_str).unwrap_or("");
-            if old_t.is_empty() && new_t.is_empty() {
-                return None;
-            }
-            let mut diff = format!("--- {path}\n+++ {path}");
-            for line in old_t.lines().take(25) {
-                diff.push_str("\n- ");
-                diff.push_str(line);
-            }
-            for line in new_t.lines().take(25) {
-                diff.push_str("\n+ ");
-                diff.push_str(line);
-            }
-            cap_tool_detail(&diff)
-        }
-        "Write" => {
-            input.get("contents").or_else(|| input.get("content")).and_then(Value::as_str).and_then(cap_tool_detail)
-        }
-        "ApplyPatch" => input.as_str().or_else(|| input.get("patch").and_then(Value::as_str)).and_then(cap_tool_detail),
-        "Shell" | "Bash" | "RunCommand" => {
-            let cmd = input.get("command").and_then(Value::as_str)?.trim();
-            if cmd.contains('\n') || cmd.len() > 120 { cap_tool_detail(cmd) } else { None }
-        }
-        _ => None,
-    }
-}
-
-fn complete_open_tools(entries: &mut [Entry], open_tools: &mut Vec<usize>, new_status: &str) {
-    for idx in open_tools.drain(..) {
-        if let Some(Entry::ToolCall { status, .. }) = entries.get_mut(idx)
-            && status == "in_progress"
-        {
-            *status = new_status.to_string();
-        }
-    }
-}
-
-pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
+pub(crate) fn parse_grok_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
     let lines = read_bounded_lines(path);
     let mut entries: Vec<Entry> = Vec::new();
     let mut meta = ReadSessionMeta::default();
-    let mut open_tools: Vec<usize> = Vec::new();
     let mut turn: u64 = 0;
-    let mut tool_seq: usize = 0;
     let mut last_ts_ms: u64 = created_ms(path);
+
+    if let Some(dir) = path.parent()
+        && let Ok(raw) = fs::read_to_string(dir.join("summary.json"))
+        && let Ok(sv) = serde_json::from_str::<Value>(&raw)
+    {
+        if let Some(sid) = sv.pointer("/info/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            meta.session_id = Some(sid.to_string());
+        }
+        if let Some(m) = sv.get("current_model_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            meta.model = Some(m.to_string());
+        }
+        if let Some(c) = sv.get("created_at").and_then(Value::as_str).map(parse_ts_ms).filter(|&t| t > 0) {
+            last_ts_ms = c;
+        }
+    }
 
     for line in lines {
         let trimmed = line.trim();
@@ -3122,35 +2909,24 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if v.get("type").and_then(Value::as_str) == Some("turn_ended") {
-            let status_str = v.get("status").and_then(Value::as_str).unwrap_or("success");
-            let is_err = matches!(status_str, "error" | "failed");
-            complete_open_tools(&mut entries, &mut open_tools, if is_err { "failed" } else { "completed" });
-            if is_err
-                && let Some(err_msg) = v
-                    .get("error")
-                    .and_then(|e| e.as_str().or_else(|| e.get("message").and_then(Value::as_str)))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                entries.push(Entry::Error { turn, message: err_msg.to_string(), ts_ms: last_ts_ms });
-            }
-            continue;
+        if let Some(ts) = v
+            .get("ts")
+            .or_else(|| v.get("timestamp"))
+            .and_then(Value::as_str)
+            .map(parse_ts_ms)
+            .filter(|&t| t > 0)
+        {
+            last_ts_ms = ts;
         }
-        let role = v.get("role").and_then(Value::as_str);
-        match role {
+        match v.get("type").and_then(Value::as_str) {
             Some("user") => {
-                complete_open_tools(&mut entries, &mut open_tools, "completed");
-                if let Some(ts) = extract_cursor_message_ts_ms(&v) {
-                    last_ts_ms = ts;
-                }
-                let Some(content) = v.pointer("/message/content") else {
+                let Some(content) = v.get("content") else {
                     continue;
                 };
                 let mut text_parts = Vec::new();
                 match content {
                     Value::String(s) => {
-                        let clean = clean_cursor_user_text(s);
+                        let clean = clean_grok_user_text(s);
                         if !clean.is_empty() {
                             text_parts.push(clean);
                         }
@@ -3160,7 +2936,7 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                             if block.get("type").and_then(Value::as_str) == Some("text")
                                 && let Some(raw) = block.get("text").and_then(Value::as_str)
                             {
-                                let clean = clean_cursor_user_text(raw);
+                                let clean = clean_grok_user_text(raw);
                                 if !clean.is_empty() {
                                     text_parts.push(clean);
                                 }
@@ -3180,15 +2956,27 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     });
                 }
             }
+            Some("reasoning") => {
+                if let Some(summary) = v.get("summary").and_then(Value::as_array) {
+                    let parts: Vec<&str> = summary
+                        .iter()
+                        .filter_map(|item| {
+                            item.as_str()
+                                .or_else(|| item.get("text").and_then(Value::as_str))
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .collect();
+                    if !parts.is_empty() {
+                        entries.push(Entry::Thought { turn, text: parts.join("\n"), ts_ms: last_ts_ms });
+                    }
+                }
+            }
             Some("assistant") => {
-                // Each subsequent assistant message implies tools from the prior message finished.
-                complete_open_tools(&mut entries, &mut open_tools, "completed");
-                if let Some(m) =
-                    v.pointer("/message/model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                {
+                if let Some(m) = v.get("model_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                     meta.model = Some(m.to_string());
                 }
-                let Some(content) = v.pointer("/message/content") else {
+                let Some(content) = v.get("content") else {
                     continue;
                 };
                 match content {
@@ -3205,69 +2993,18 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     }
                     Value::Array(blocks) => {
                         for block in blocks {
-                            match block.get("type").and_then(Value::as_str) {
-                                Some("thinking") => {
-                                    if let Some(text) =
-                                        block.get("thinking").or_else(|| block.get("text")).and_then(Value::as_str)
-                                    {
-                                        let clean = text.trim();
-                                        if !clean.is_empty() {
-                                            entries.push(Entry::Thought {
-                                                turn,
-                                                text: clean.to_string(),
-                                                ts_ms: last_ts_ms,
-                                            });
-                                        }
-                                    }
-                                }
-                                Some("tool_use") => {
-                                    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                                    let input = block.get("input").unwrap_or(&Value::Null);
-                                    if matches!(name, "TodoWrite" | "CreatePlan")
-                                        && let Some(todos) = input.get("todos").and_then(Value::as_array)
-                                    {
-                                        let items = format_todos(todos);
-                                        if !items.is_empty() {
-                                            entries.push(Entry::Plan { turn, items, ts_ms: last_ts_ms });
-                                            continue;
-                                        }
-                                    }
-                                    tool_seq += 1;
-                                    let id = block
-                                        .get("id")
-                                        .and_then(Value::as_str)
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| format!("cursor-tool-{turn}-{tool_seq}"));
-                                    let (tool_kind, title) = summarize_cursor_tool(name, input);
-                                    let detail = cursor_tool_detail(name, input);
-                                    let idx = entries.len();
-                                    entries.push(Entry::ToolCall {
+                            if block.get("type").and_then(Value::as_str) == Some("text")
+                                && let Some(text) = block.get("text").and_then(Value::as_str)
+                            {
+                                let clean = text.trim();
+                                if !clean.is_empty() {
+                                    entries.push(Entry::Assistant {
                                         turn,
-                                        id,
-                                        title,
-                                        tool_kind,
-                                        status: "in_progress".to_string(),
-                                        detail,
+                                        text: clean.to_string(),
                                         attachments: vec![],
                                         ts_ms: last_ts_ms,
                                     });
-                                    open_tools.push(idx);
                                 }
-                                Some("text") => {
-                                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                        let clean = text.trim();
-                                        if !clean.is_empty() {
-                                            entries.push(Entry::Assistant {
-                                                turn,
-                                                text: clean.to_string(),
-                                                attachments: vec![],
-                                                ts_ms: last_ts_ms,
-                                            });
-                                        }
-                                    }
-                                }
-                                _ => {}
                             }
                         }
                     }
@@ -3279,12 +3016,10 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
     }
 
     if !entries.is_empty() || !meta.is_empty() {
-        if meta.session_id.is_none()
-            && let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty())
-        {
-            meta.session_id = Some(stem.to_string());
+        if meta.session_id.is_none() {
+            meta.session_id = grok_sid_from_path(path);
         }
-        meta.provider.get_or_insert_with(|| "cursor".to_string());
+        meta.provider.get_or_insert_with(|| "grok".to_string());
     }
     (entries, meta)
 }
@@ -4155,78 +3890,52 @@ mod tests {
     }
 
     #[test]
-    fn cursor_hint_and_structured_transcript_discovery_and_parsing_work() {
+    fn grok_hint_and_structured_transcript_discovery_and_parsing_work() {
         assert_eq!(
-            hint_from_words(
-                [
-                    "node.exe",
-                    r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe",
-                    r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\index.js",
-                    "--yolo",
-                    "--trust",
-                ]
-                .into_iter()
-            ),
-            Some("cursor")
+            hint_from_words(["grok", "--always-approve", "--model", "grok-4.6"].into_iter()),
+            Some("grok")
         );
-        assert_eq!(
-            hint_from_words(
-                [
-                    "powershell.exe",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-NoExit",
-                    "-Command",
-                    "& 'cursor-agent' '--yolo' '--trust'",
-                ]
-                .into_iter()
-            ),
-            Some("cursor")
-        );
-        assert_eq!(cursor_project_slug(r"D:\Users\zhihao.zou"), "D-Users-zhihao-zou");
-        assert_eq!(cursor_project_slug("/home/u/Work/co_agent"), "home-u-Work-co-agent");
-        assert!(parse_cursor_human_ts("Thursday, Nov 26, 2026, 11:19 AM (UTC+8)").is_some());
+        assert_eq!(grok_project_slug("/home/u/Work/co_agent"), "%2Fhome%2Fu%2FWork%2Fco_agent");
 
-        let root = tmp_dir("cursor-transcript");
-        let sid = "c28c6c39-c785-4904-b150-e5b421191e0a";
-        let tx_dir = root.join(".cursor/projects/D-Users-zhihao-zou/agent-transcripts").join(sid);
+        let root = tmp_dir("grok-transcript");
+        let sid = "01a1e95c-ee08-7361-bea8-c849df922a31";
+        let tx_dir = root.join(".grok/sessions").join(grok_project_slug("/home/u/Work/co_agent")).join(sid);
         fs::create_dir_all(&tx_dir).unwrap();
-        let tx_path = tx_dir.join(format!("{sid}.jsonl"));
+        fs::write(
+            tx_dir.join("summary.json"),
+            serde_json::json!({
+                "info": { "id": sid, "cwd": "/home/u/Work/co_agent" },
+                "current_model_id": "ergou-grok-4.6",
+                "created_at": "2026-11-17T11:55:44Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let tx_path = tx_dir.join("chat_history.jsonl");
         let lines = [
+            serde_json::json!({ "type": "system", "content": "You are Grok." }),
             serde_json::json!({
-                "role": "user",
-                "message": {
-                    "content": [{
-                        "type": "text",
-                        "text": "<timestamp>Thursday, Nov 26, 2026, 11:19 AM (UTC+8)</timestamp>\n<user_query>\n检查构建脚本并修改端口\n</user_query>"
-                    }]
-                }
+                "type": "user",
+                "content": [{ "type": "text", "text": "<user_info>\nOS Version: linux\n</user_info>" }]
             }),
             serde_json::json!({
-                "role": "assistant",
-                "message": {
-                    "content": [
-                        { "type": "tool_use", "name": "Read", "input": { "path": "src/main.rs" } },
-                        { "type": "tool_use", "name": "StrReplace", "input": { "path": "src/main.rs", "old_string": "8080", "new_string": "9090" } },
-                        { "type": "tool_use", "name": "Shell", "input": { "command": "cargo test", "description": "Run tests" } }
-                    ]
-                }
+                "type": "user",
+                "content": [{ "type": "text", "text": "<user_query>\n检查构建脚本并修改端口\n</user_query>" }],
+                "prompt_index": 0
             }),
             serde_json::json!({
-                "role": "assistant",
-                "message": {
-                    "content": [{ "type": "text", "text": "已将端口更新为 9090 并通过测试。" }]
-                }
+                "type": "assistant",
+                "content": "已将端口更新为 9090 并通过测试。",
+                "model_id": "ergou-grok-4.6"
             }),
-            serde_json::json!({ "type": "turn_ended", "status": "success" }),
         ];
         fs::write(&tx_path, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
 
         let now_ms = mtime_ms(&tx_path);
         let snap = PtySnapshot {
-            cwd: r"d:\Users\zhihao.zou".into(),
+            cwd: "/home/u/Work/co_agent".into(),
             started_ms: now_ms.saturating_sub(1_000),
-            agent_hint: Some("cursor".into()),
+            agent_hint: Some("grok".into()),
             sent_prompts: Vec::new(),
             turn: 0,
             resumed: false,
@@ -4234,28 +3943,14 @@ mod tests {
             ..Default::default()
         };
         let (entries, meta) = extract_transcript_with_home(&snap, &root, None, None);
-        let meta = meta.expect("cursor session meta");
-        assert_eq!(meta.provider.as_deref(), Some("cursor"));
+        let meta = meta.expect("grok session meta");
+        assert_eq!(meta.provider.as_deref(), Some("grok"));
         assert_eq!(meta.session_id.as_deref(), Some(sid));
-        assert_eq!(entries.len(), 5);
+        assert_eq!(meta.model.as_deref(), Some("ergou-grok-4.6"));
+        assert_eq!(entries.len(), 2);
         assert!(matches!(&entries[0], Entry::User { turn: 1, text, .. } if text == "检查构建脚本并修改端口"));
-        assert!(matches!(
-            &entries[1],
-            Entry::ToolCall { title, tool_kind, status, .. }
-            if title == "Read src/main.rs" && tool_kind.as_deref() == Some("read") && status == "completed"
-        ));
-        assert!(matches!(
-            &entries[2],
-            Entry::ToolCall { title, tool_kind, status, detail: Some(d), .. }
-            if title == "StrReplace src/main.rs" && tool_kind.as_deref() == Some("edit") && status == "completed" && d.contains("- 8080") && d.contains("+ 9090")
-        ));
-        assert!(matches!(
-            &entries[3],
-            Entry::ToolCall { title, tool_kind, status, .. }
-            if title == "cargo test" && tool_kind.as_deref() == Some("execute") && status == "completed"
-        ));
         assert!(
-            matches!(&entries[4], Entry::Assistant { turn: 1, text, .. } if text == "已将端口更新为 9090 并通过测试。")
+            matches!(&entries[1], Entry::Assistant { turn: 1, text, .. } if text == "已将端口更新为 9090 并通过测试。")
         );
         fs::remove_dir_all(root).ok();
     }

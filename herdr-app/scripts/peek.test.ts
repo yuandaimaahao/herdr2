@@ -36,6 +36,7 @@ import {
   applyComposerCompletion,
   parseTaskSlashCommand,
   parsePairSlashCommand,
+  supportsPairMain,
   isQuestionTool,
   formatAskingTitle,
   normalizePendingQuestion,
@@ -1774,6 +1775,32 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       effort: "",
       fast: false,
     });
+  });
+
+  test("supportsPairMain allows ACP mains and Hook-capable CLIs while hiding unsupported CLIs and shells", () => {
+    // ACP main sessions are always supported (unless sub-agent / drove worker / side-chat).
+    expect(supportsPairMain({ address: "a1", acp: true })).toBe(true);
+    expect(supportsPairMain({ address: "remote/a7", acp: true, program: { key: "opencode" } })).toBe(true);
+    expect(supportsPairMain({ address: "a2", acp: true, labels: { "pair.role": "sub" } })).toBe(false);
+    expect(supportsPairMain({ address: "a3", acp: true, labels: { "drove.worker": "w1" } })).toBe(false);
+    expect(supportsPairMain({ address: "a4", acp: true, lineage: { kind: "side-chat" } })).toBe(false);
+
+    // Supported CLI agents in PTY terminals (t*).
+    expect(supportsPairMain({ address: "t1", program: { key: "claude" } })).toBe(true);
+    expect(supportsPairMain({ address: "t2", program: { key: "codex" } })).toBe(true);
+    expect(supportsPairMain({ address: "t3", program: { key: "antigravity" } })).toBe(true);
+    expect(supportsPairMain({ address: "t4", program: { key: "agy" } })).toBe(true);
+    expect(supportsPairMain({ address: "t5", program: { key: "zcode" } })).toBe(true);
+    expect(supportsPairMain({ address: "t6", program: { key: "dsh-tui" } })).toBe(true);
+    expect(supportsPairMain({ address: "t7", program: { key: "dsh" } })).toBe(true);
+
+    // Unsupported CLI agents and bare shells must hide Pair controls.
+    for (const key of ["opencode", "cursor", "kimi", "pi", "copilot", "hermes", "trae", "qoder", "shell", "vim"]) {
+      expect(supportsPairMain({ address: "t9", program: { key } })).toBe(false);
+    }
+
+    // Already-bound terminal stays accessible so user can inspect or unbind even after exiting back to shell.
+    expect(supportsPairMain({ address: "t9", program: { key: "shell" }, labels: { "pair.agent": "codex" } })).toBe(true);
   });
 });
 

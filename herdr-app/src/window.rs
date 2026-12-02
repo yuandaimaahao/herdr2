@@ -844,51 +844,6 @@ fn detect_cli_agent_key(cmd: &[String]) -> String {
     key
 }
 
-fn format_cursor_cli_model(model: &str, effort: Option<&str>) -> String {
-    let trimmed = model.trim();
-    // Strip ACP-style bracket overrides (`grok-4.7[effort=high,fast=true]`) into hyphenated CLI slugs
-    // because `cursor-agent --model` rejects bracket syntax on non-parameterized models.
-    let mut base = trimmed.to_owned();
-    let mut bracket_effort: Option<String> = None;
-    let mut bracket_fast = false;
-    if let Some(b) = trimmed.find('[')
-        && trimmed.ends_with(']')
-    {
-        base = trimmed[..b].trim().to_owned();
-        for entry in trimmed[b + 1..trimmed.len() - 1].split(',') {
-            if let Some((k, v)) = entry.split_once('=') {
-                let k = k.trim().to_ascii_lowercase();
-                let v = v.trim();
-                if matches!(k.as_str(), "effort" | "reasoning_effort" | "reasoning" | "thought_level" | "thinking")
-                    && !v.is_empty()
-                    && !matches!(v.to_ascii_lowercase().as_str(), "auto" | "default")
-                {
-                    bracket_effort = Some(v.to_ascii_lowercase());
-                } else if k == "fast" && matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes") {
-                    bracket_fast = true;
-                }
-            }
-        }
-    }
-    if bracket_fast && !base.to_ascii_lowercase().ends_with("-fast") {
-        base.push_str("-fast");
-    }
-    let eff = effort
-        .map(str::trim)
-        .filter(|e| !e.is_empty() && !matches!(e.to_ascii_lowercase().as_str(), "auto" | "default"))
-        .map(str::to_ascii_lowercase)
-        .or(bracket_effort);
-    if let Some(eff) = eff
-        && !cli_model_has_embedded_effort(&base)
-    {
-        if let Some(stem) = base.strip_suffix("-fast") {
-            return format!("{stem}-{eff}-fast");
-        }
-        return format!("{base}-{eff}");
-    }
-    base
-}
-
 fn apply_cli_agent_flags(mut cmd: Vec<String>, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     if cmd.is_empty() {
         return cmd;
@@ -906,13 +861,8 @@ fn apply_cli_agent_flags(mut cmd: Vec<String>, model: Option<&str>, effort: Opti
         let accepts_model_flag = key != "zcode";
         let has_model = cmd.iter().any(|a| a == "--model" || a.starts_with("--model=") || a == "-m");
         if accepts_model_flag && !has_model {
-            let effective_model = if key == "cursor" {
-                format_cursor_cli_model(m, clean_effort)
-            } else {
-                m.to_owned()
-            };
             cmd.push("--model".into());
-            cmd.push(effective_model);
+            cmd.push(m.to_owned());
         }
     }
 
@@ -921,6 +871,17 @@ fn apply_cli_agent_flags(mut cmd: Vec<String>, model: Option<&str>, effort: Opti
             "claude" => {
                 if !cmd.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
                     cmd.push("--effort".into());
+                    cmd.push(eff.to_owned());
+                }
+            }
+            "grok" => {
+                if !cmd.iter().any(|a| {
+                    a == "--reasoning-effort"
+                        || a.starts_with("--reasoning-effort=")
+                        || a == "--effort"
+                        || a.starts_with("--effort=")
+                }) {
+                    cmd.push("--reasoning-effort".into());
                     cmd.push(eff.to_owned());
                 }
             }
@@ -1021,7 +982,7 @@ fn launch_failure(record: &Value, output: impl FnOnce() -> String) -> Option<Str
 
 fn acp_login_command(agent_key: &str) -> Option<&'static [&'static str]> {
     match agent_key.trim().to_ascii_lowercase().as_str() {
-        "cursor" | "cursor-agent" => Some(&["cursor-agent", "login"]),
+        "grok" => Some(&["grok", "login"]),
         // Interactive `claude` handles both first-time onboarding (theme selection + login) and `/login`.
         "claude" | "claude-code" => Some(&["claude"]),
         "codex" => Some(&["codex", "login"]),
@@ -1051,7 +1012,7 @@ fn acp_agent_identity(record: &Value) -> (String, String) {
         .unwrap_or("agent");
     let lower = raw.to_ascii_lowercase();
     let display = match lower.as_str() {
-        "cursor" | "cursor-agent" => "Cursor".to_string(),
+        "grok" => "Grok".to_string(),
         "claude" | "claude-code" => "Claude".to_string(),
         "codex" => "Codex".to_string(),
         "copilot" | "github-copilot" => "Copilot".to_string(),
@@ -1075,9 +1036,8 @@ fn is_acp_auth_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("authentication required")
         || lower.contains("auth_required")
-        || lower.contains("cursor_login")
+        || lower.contains("grok login")
         || lower.contains("agent login")
-        || lower.contains("cursor-agent login")
         || lower.contains("onboarding is incomplete")
         || lower.contains("please run /login")
         || lower.contains("not logged in")
@@ -7895,7 +7855,12 @@ impl AppWindow {
         if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }
-        self.ended_acp.retain(|a, rec| !self.live.contains_key(a) && self.model.acp_pane_of(a).is_some() && !is_side_chat_record(rec));
+        self.ended_acp.retain(|a, rec| {
+            !self.live.contains_key(a)
+                && self.model.acp_pane_of(a).is_some()
+                && !is_side_chat_record(rec)
+                && !is_pair_sub_record(rec)
+        });
         // Side-chat agents belong strictly in their parent's right-side panel, never in tabs.
         let mounted_side_chats: Vec<String> = self
             .model
@@ -8352,7 +8317,7 @@ impl AppWindow {
                 | "pwsh" | "powershell" | "powershell 7" | "windows powershell" | "cmd" | "command prompt"
                 | "git bash" | "wsl" | "dos prompt" | "headless"
                 | "claude" | "claude code" | "claude-code" | "codex" | "antigravity" | "agy" | "agy.real"
-                | "opencode" | "cursor" | "cursor-agent" | "pi" | "pig" | "qwen" | "kimi" | "kimi-code"
+                | "opencode" | "pi" | "pig" | "qwen" | "kimi" | "kimi-code"
                 | "kiro" | "kiro-cli" | "qoder" | "qodercli" | "copilot" | "github-copilot" | "amp" | "grok"
                 | "hermes" | "goose" | "crush" | "omp" | "oh-my-pi" | "dsh" | "dsh-tui" | "deepseek"
                 | "deepseek harness" | "mastra code" | "mastracode" | "command code" | "command-code"
@@ -9049,23 +9014,71 @@ impl AppWindow {
         }
     }
 
-    /// Kills terminals and their sub-agents, all the way down. Core keeps a
-    /// sub-agent running when its parent dies; closing one here means done with
-    /// its whole tree. Kept sub-agents (given a tab) are the person's: spared.
-    fn kill(&mut self, addresses: &[String], cx: &mut Context<Self>) {
-        let mut doomed: Vec<String> = addresses.to_vec();
+    /// Collects all descendant sub-agents (including paired ACP sub-agents and child sub-agents)
+    /// belonging to `roots`, excluding `roots` themselves.
+    fn collect_descendant_sub_agents(&self, roots: &[String]) -> Vec<String> {
+        let mut queue: Vec<String> = roots.to_vec();
+        let mut subs: Vec<String> = Vec::new();
         let mut i = 0;
-        while i < doomed.len() {
-            let parent = doomed[i].clone();
-            for (addr, rec) in &self.live {
-                let child = rec.get("parent").and_then(Value::as_str) == Some(parent.as_str());
-                let kept = rec.get("labels").and_then(|l| l.get("herdr.space")).and_then(Value::as_str).is_some_and(|w| !w.is_empty());
-                if child && !kept && !doomed.contains(addr) {
-                    doomed.push(addr.clone());
+        while i < queue.len() {
+            let parent = queue[i].clone();
+            for (addr, rec) in self.live.iter().chain(self.ended_acp.iter()) {
+                if is_sub_agent_of(addr, rec, &parent) && !queue.contains(addr) {
+                    queue.push(addr.clone());
+                    subs.push(addr.clone());
                 }
             }
             i += 1;
         }
+        subs
+    }
+
+    /// Closes peek overlay, mounted panes, and `ended_acp` entries for sub-agents whose main agent is closing.
+    fn close_sub_agent_panes_and_peek(
+        &mut self,
+        sub_addrs: &[String],
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if sub_addrs.is_empty() {
+            return;
+        }
+        if self.peeked_agent.as_ref().is_some_and(|p| sub_addrs.contains(p)) {
+            if let Some(w) = window.as_deref_mut() {
+                self.close_overlay("terminal-peek", w, cx);
+            } else {
+                self.peeked_agent = None;
+            }
+        }
+        for sub in sub_addrs {
+            self.ended_acp.remove(sub);
+            if let Some(pane) = self.model.any_pane_of(sub) {
+                if let Some(w) = window.as_deref_mut()
+                    && let Some(sp) = self.model.space_of(&pane)
+                    && sp.tabs.len() == 1
+                    && self.model.tab_of(&pane).is_some_and(|t| t.root.panes().len() == 1)
+                {
+                    let space_id = sp.id.clone();
+                    let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, w);
+                }
+                self.model.remove_pane(&pane);
+            }
+        }
+    }
+
+    /// Kills terminals and their sub-agents, all the way down. Core keeps a
+    /// sub-agent running when its parent dies; closing one here means done with
+    /// its whole tree. Kept non-pair sub-agents (given a tab) are spared;
+    /// paired sub-agents (`pair.role=sub`) always close with their main agent.
+    fn kill(&mut self, addresses: &[String], cx: &mut Context<Self>) {
+        let sub_addrs = self.collect_descendant_sub_agents(addresses);
+        let mut doomed: Vec<String> = addresses.to_vec();
+        for sub in &sub_addrs {
+            if !doomed.contains(sub) {
+                doomed.push(sub.clone());
+            }
+        }
+        self.close_sub_agent_panes_and_peek(&sub_addrs, None, cx);
         self.closing_terminals.extend(doomed.iter().cloned().map(|a| (a, false)));
         if self.peeked_agent.as_ref().is_some_and(|p| doomed.contains(p)) {
             self.peeked_agent = None;
@@ -9105,19 +9118,14 @@ impl AppWindow {
         if addresses.is_empty() {
             return;
         }
+        let sub_addrs = self.collect_descendant_sub_agents(addresses);
         let mut doomed: Vec<String> = addresses.to_vec();
-        let mut i = 0;
-        while i < doomed.len() {
-            let parent = doomed[i].clone();
-            for (addr, rec) in &self.live {
-                let child = rec.get("parent").and_then(Value::as_str) == Some(parent.as_str());
-                let kept = rec.get("labels").and_then(|l| l.get("herdr.space")).and_then(Value::as_str).is_some_and(|w| !w.is_empty());
-                if child && !kept && !doomed.contains(addr) {
-                    doomed.push(addr.clone());
-                }
+        for sub in &sub_addrs {
+            if !doomed.contains(sub) {
+                doomed.push(sub.clone());
             }
-            i += 1;
         }
+        self.close_sub_agent_panes_and_peek(&sub_addrs, None, cx);
         let wt_targets: Vec<(Option<String>, String)> = doomed
             .iter()
             .filter_map(|addr| {
@@ -10029,6 +10037,8 @@ impl AppWindow {
     }
 
     fn trash_detached(&mut self, addr: &str, entry: Value, cx: &mut Context<Self>) {
+        let sub_addrs = self.collect_descendant_sub_agents(&[addr.to_owned()]);
+        self.close_sub_agent_panes_and_peek(&sub_addrs, None, cx);
         self.ended_acp.remove(addr);
         if self.peeked_agent.as_deref() == Some(addr) {
             self.peeked_agent = None;
@@ -10062,6 +10072,18 @@ impl AppWindow {
                     labels.insert("herdr.trashed".into(), json!(trashed_at));
                     labels.insert("herdr.trash_space".into(), json!(trash_space));
                     labels.insert("herdr.trash_name".into(), json!(trash_name));
+                    for k in [
+                        "pair.agent",
+                        "pair.model",
+                        "pair.effort",
+                        "pair.fast",
+                        "pair.sub",
+                        "pair.status",
+                        "pair.last_dispatch",
+                        "pair.last_files",
+                    ] {
+                        labels.remove(k);
+                    }
                 }
             }
             let core = self.core.clone();
@@ -10096,7 +10118,13 @@ impl AppWindow {
         list.retain(|v| v.get("address").and_then(Value::as_str) != Some(addr));
         list.insert(0, entry);
         self.save_trash_list(list, cx);
-        if mods::publish_terminals(self.ordered_live_values()) {
+        let live_subs: Vec<String> = sub_addrs
+            .into_iter()
+            .filter(|a| self.live.contains_key(a) && !self.closing_terminals.contains_key(a))
+            .collect();
+        if !live_subs.is_empty() {
+            self.kill(&live_subs, cx);
+        } else if mods::publish_terminals(self.ordered_live_values()) {
             self.refresh_snapshot_mods(cx);
         }
     }
@@ -10106,6 +10134,8 @@ impl AppWindow {
             return Err(format!("no running terminal {addr:?}"));
         };
         let entry = self.trash_snapshot(addr, &rec);
+        let sub_addrs = self.collect_descendant_sub_agents(&[addr.to_owned()]);
+        self.close_sub_agent_panes_and_peek(&sub_addrs, Some(window), cx);
         if self.peeked_agent.as_deref() == Some(addr) {
             self.close_overlay("terminal-peek", window, cx);
         }
@@ -10214,7 +10244,7 @@ impl AppWindow {
     fn normalize_agent_program_key(raw: &str) -> &str {
         match raw.trim() {
             "claude-code" => "claude",
-            "cursor-agent" => "cursor",
+            "grok-build" => "grok",
             "qwen-code" => "qwen",
             "kiro-cli" => "kiro",
             "antigravity-cli" | "agy" | "agy.real" => "antigravity",
@@ -10434,7 +10464,7 @@ impl AppWindow {
                 "claude"
                     | "codex"
                     | "opencode"
-                    | "cursor"
+                    | "grok"
                     | "kimi"
                     | "qwen"
                     | "kiro"
@@ -15378,11 +15408,63 @@ fn is_trashed_record(rec: &Value) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// Returns `true` for paired ACP sub-agents (`labels["pair.role"] == "sub"`).
+fn is_pair_sub_record(rec: &Value) -> bool {
+    rec.pointer("/labels/pair.role")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == "sub")
+}
+
+/// Qualifies a local address with the machine prefix of `sibling_addr` when needed.
+fn qualify_peer_addr(raw: &str, sibling_addr: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('/') {
+        return trimmed.to_owned();
+    }
+    if let Some((machine, _)) = sibling_addr.split_once('/') {
+        format!("{machine}/{trimmed}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Returns whether `rec` (at `addr`) is a sub-agent that should automatically close when `parent` closes.
+/// Paired sub-agents (`pair.role == "sub"`) always close with their main agent even if opened in a tab.
+/// Standalone `handoff` / `fork` sessions never close with their origin session.
+fn is_sub_agent_of(addr: &str, rec: &Value, parent: &str) -> bool {
+    let lineage_kind = rec
+        .pointer("/lineage/kind")
+        .and_then(Value::as_str)
+        .map(|k| k.to_ascii_lowercase().replace('_', "-"));
+    if matches!(lineage_kind.as_deref(), Some("handoff" | "fork")) {
+        return false;
+    }
+    if is_pair_sub_record(rec)
+        && rec
+            .pointer("/labels/pair.main")
+            .and_then(Value::as_str)
+            .is_some_and(|m| qualify_peer_addr(m, addr) == parent)
+    {
+        return true;
+    }
+    let child = rec
+        .get("parent")
+        .and_then(Value::as_str)
+        .is_some_and(|p| qualify_peer_addr(p, addr) == parent);
+    let kept = rec
+        .pointer("/labels/herdr.space")
+        .and_then(Value::as_str)
+        .is_some_and(|w| !w.is_empty());
+    child && (!kept || is_pair_sub_record(rec))
+}
+
 /// Returns `true` for sub-agents spawned by a parent session or Drove worker pool.
 fn is_acp_subagent(rec: &Value) -> bool {
-    rec.get("parent")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
+    is_pair_sub_record(rec)
+        || rec
+            .get("parent")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
         || rec
             .pointer("/labels/drove.worker")
             .and_then(Value::as_str)
@@ -16350,8 +16432,8 @@ mod tests {
                 };
                 assert_eq!(run[2], expected);
                 // Whatever the wrapper, a pane shows the agent it runs, not the shell.
-                let agent = super::unix_agent_argv(sh.into(), vec!["cursor-agent".into()], login, true);
-                assert_eq!(crate::programs::of(None, &agent)["key"], "cursor", "{agent:?}");
+                let agent = super::unix_agent_argv(sh.into(), vec!["grok".into()], login, true);
+                assert_eq!(crate::programs::of(None, &agent)["key"], "grok", "{agent:?}");
             }
         }
     }
@@ -16437,37 +16519,16 @@ mod tests {
             vec!["codex", "--no-daemon", "--model", "gpt-5.4", "-c", "model_reasoning_effort=xhigh", "refactor parser"]
         );
 
-        // Cursor CLI expects hyphenated effort slugs (`--model gpt-5.4-high` / `grok-4.7-high-fast`)
-        // rather than ACP bracket overrides (`grok-4.7[effort=high]`) or an unknown `--effort` flag.
-        let cursor = super::build_cli_agent_argv(
-            vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()],
-            Some("grok-4.7"),
+        // Grok CLI accepts `--model` and `--reasoning-effort`.
+        let grok = super::build_cli_agent_argv(
+            vec!["grok".into(), "--always-approve".into()],
+            Some("ergou-grok-4.6"),
             Some("high"),
             Some("audit types"),
         );
         assert_eq!(
-            cursor,
-            vec!["cursor-agent", "--yolo", "--trust", "--model", "grok-4.7-high", "audit types"]
-        );
-        let cursor_fast = super::build_cli_agent_argv(
-            vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()],
-            Some("grok-4.7-fast"),
-            Some("xhigh"),
-            None,
-        );
-        assert_eq!(
-            cursor_fast,
-            vec!["cursor-agent", "--yolo", "--trust", "--model", "grok-4.7-xhigh-fast"]
-        );
-        let cursor_bracket = super::build_cli_agent_argv(
-            vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()],
-            Some("grok-4.7[effort=high]"),
-            None,
-            None,
-        );
-        assert_eq!(
-            cursor_bracket,
-            vec!["cursor-agent", "--yolo", "--trust", "--model", "grok-4.7-high"]
+            grok,
+            vec!["grok", "--always-approve", "--model", "ergou-grok-4.6", "--reasoning-effort", "high", "audit types"]
         );
 
         // ZCode rejects `--model` / `--effort` and reads a bare first word as a subcommand, not a message.
@@ -16546,8 +16607,8 @@ mod tests {
                 assert_eq!(out.status.code(), Some(127), "{sh}");
                 assert!(String::from_utf8_lossy(&out.stderr).contains("cannot start \"no-such-program\": No such file or directory"), "{sh}: {}", String::from_utf8_lossy(&out.stderr));
                 // Until the shell becomes it, a pane shows the agent, not the shell.
-                let agent = super::unix_agent_argv(sh.into(), vec!["cursor-agent".into()], login, false);
-                assert_eq!(crate::programs::of(None, &agent)["key"], "cursor", "{agent:?}");
+                let agent = super::unix_agent_argv(sh.into(), vec!["grok".into()], login, false);
+                assert_eq!(crate::programs::of(None, &agent)["key"], "grok", "{agent:?}");
             }
         }
         // A shell that can't parse the wrapper (nushell): the program as given.
@@ -16576,27 +16637,27 @@ mod tests {
 
     #[test]
     fn acp_launch_failure_notifies_user_when_login_is_required() {
-        let cursor_rec = serde_json::json!({
-            "agent": "cursor",
+        let grok_rec = serde_json::json!({
+            "agent": "grok",
             "reason": "spawn_failed",
             "cwd": r"D:\Users\zhihao.zou",
         });
-        let auth_err = "ACP session/new failed: Authentication required: Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'. (code -32000)";
+        let auth_err = "ACP session/new failed: Authentication required. Please run 'grok login' first. (code -32000)";
 
-        let zh = super::acp_launch_failure_toast_spec(&cursor_rec, Some(auth_err), true, false);
-        assert_eq!(zh["notification"]["title"], "Cursor 需要先登录");
+        let zh = super::acp_launch_failure_toast_spec(&grok_rec, Some(auth_err), true, false);
+        assert_eq!(zh["notification"]["title"], "Grok 需要先登录");
         assert_eq!(zh["notification"]["level"], "warning");
-        assert!(zh["notification"]["body"].as_str().unwrap().contains("cursor-agent login"));
+        assert!(zh["notification"]["body"].as_str().unwrap().contains("grok login"));
         assert_eq!(zh["notification"]["actionLabel"], "打开终端登录");
         assert_eq!(zh["notification"]["buttonAction"]["name"], "tab.new");
-        assert_eq!(zh["notification"]["buttonAction"]["args"]["argv"], serde_json::json!(["cursor-agent", "login"]));
+        assert_eq!(zh["notification"]["buttonAction"]["args"]["argv"], serde_json::json!(["grok", "login"]));
         assert_eq!(zh["notification"]["buttonAction"]["args"]["folder"], r"D:\Users\zhihao.zou");
 
-        let en = super::acp_launch_failure_toast_spec(&cursor_rec, Some(auth_err), false, false);
-        assert_eq!(en["notification"]["title"], "Cursor login required");
+        let en = super::acp_launch_failure_toast_spec(&grok_rec, Some(auth_err), false, false);
+        assert_eq!(en["notification"]["title"], "Grok login required");
         assert_eq!(en["notification"]["actionLabel"], "Sign in");
 
-        let remote = super::acp_launch_failure_toast_spec(&cursor_rec, Some(auth_err), true, true);
+        let remote = super::acp_launch_failure_toast_spec(&grok_rec, Some(auth_err), true, true);
         assert!(remote["notification"].get("buttonAction").is_none());
 
         let generic = super::acp_launch_failure_toast_spec(
@@ -18473,10 +18534,9 @@ export default class SystemToast extends View {
         assert!(exec_ps1_idx < exec_cmd_idx);
 
         let multiline_cli = vec![
-            "cursor-agent".to_owned(),
-            "--yolo".to_owned(),
-            "--trust".to_owned(),
-            "请帮我排查 Herdr2 在目标主机「本机（local）」上检测到的智能体与 ACP 异常：\n\n- agent: cursor\n  error: timeout".to_owned(),
+            "grok".to_owned(),
+            "--always-approve".to_owned(),
+            "请帮我排查 Herdr2 在目标主机「本机（local）」上检测到的智能体与 ACP 异常：\n\n- agent: grok\n  error: timeout".to_owned(),
         ];
         let gb_multiline = super::wrap_windows_command_with("git-bash", multiline_cli.clone(), true, Some(&path_joined), Some(pf_str), None, None, None);
         assert_eq!(&gb_multiline[4..], multiline_cli.as_slice());
@@ -18689,7 +18749,7 @@ export default class SystemToast extends View {
 
             // Dead/exited agent key and shell-wrapped argv normalization.
             assert_eq!(super::AppWindow::normalize_agent_program_key("claude-code"), "claude");
-            assert_eq!(super::AppWindow::normalize_agent_program_key("cursor-agent"), "cursor");
+            assert_eq!(super::AppWindow::normalize_agent_program_key("grok-build"), "grok");
             assert_eq!(super::AppWindow::normalize_agent_program_key("zcode-cli"), "zcode");
             assert_eq!(super::AppWindow::normalize_agent_program_key("agy.real"), "antigravity");
             assert_eq!(
@@ -19836,6 +19896,112 @@ export default class SystemToast extends View {
                 this.resolve_local_file_path("~/docs/a.md", None, None).unwrap(),
                 home.join("docs/a.md")
             );
+        });
+    }
+
+    #[test]
+    fn closing_main_agent_closes_all_sub_agents_in_ui() {
+        in_own_process("closing_main_agent_cascades_to_all_sub_agents");
+    }
+
+    #[gpui::test]
+    fn closing_main_agent_cascades_to_all_sub_agents(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("closing_main_agent_cascades_to_all_sub_agents") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "test", "/tmp", super::Tab::new("tb1", "shell", "pa", "term-a"));
+            this.model.add_tab_unselected("space", super::Tab::with_pane("tb2", "Main", super::AppWindow::acp_pane_node("acp-main", "a1")));
+            this.model.add_tab_unselected("space", super::Tab::with_pane("tb3", "SubTab", super::AppWindow::acp_pane_node("acp-sub", "a2")));
+            this.live.insert("term-a".into(), json!({ "address": "term-a", "state": "live", "argv": ["zsh"] }));
+            this.live.insert("a1".into(), json!({
+                "address": "a1",
+                "acp": true,
+                "agent": "claude",
+                "state": "live",
+                "keep": true,
+                "cwd": "/tmp",
+                "labels": {
+                    "herdr.space": "space",
+                    "herdr.tab": "tb2",
+                    "pair.agent": "codex",
+                    "pair.sub": "a2",
+                    "pair.status": "ready"
+                }
+            }));
+            // Paired sub-agent even if mounted in a tab and currently peeked.
+            this.live.insert("a2".into(), json!({
+                "address": "a2",
+                "acp": true,
+                "agent": "codex",
+                "parent": "a1",
+                "state": "live",
+                "keep": false,
+                "cwd": "/tmp",
+                "labels": {
+                    "herdr.space": "space",
+                    "herdr.tab": "tb3",
+                    "pair.role": "sub",
+                    "pair.main": "a1"
+                }
+            }));
+            // Regular child sub-agent of a1.
+            this.live.insert("a3".into(), json!({
+                "address": "a3",
+                "acp": true,
+                "agent": "codex",
+                "parent": "a1",
+                "state": "live",
+                "keep": false,
+                "cwd": "/tmp",
+                "labels": {}
+            }));
+            // Grandchild sub-agent under a2.
+            this.live.insert("a4".into(), json!({
+                "address": "a4",
+                "acp": true,
+                "agent": "codex",
+                "parent": "a2",
+                "state": "live",
+                "keep": false,
+                "cwd": "/tmp",
+                "labels": {}
+            }));
+            // Independent fork session must NOT be closed with a1.
+            this.live.insert("a5".into(), json!({
+                "address": "a5",
+                "acp": true,
+                "agent": "claude",
+                "parent": "a1",
+                "lineage": { "kind": "fork", "parent": "a1" },
+                "state": "live",
+                "keep": true,
+                "cwd": "/tmp",
+                "labels": { "herdr.space": "space" }
+            }));
+            this.peeked_agent = Some("a2".into());
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+
+            let out = this.run_as("agent.trash", json!({ "terminal": "a1" }), true, window, cx);
+            assert!(out.get("error").is_none(), "{out}");
+
+            assert!(this.model.acp_pane_of("a1").is_none(), "main pane closed");
+            assert!(this.model.acp_pane_of("a2").is_none(), "paired sub-agent pane closed");
+            assert_eq!(this.peeked_agent, None, "peeked paired sub-agent overlay closed");
+            assert!(this.live["a1"]["labels"].get("pair.agent").is_none(), "pair labels cleared on main");
+            assert!(this.live["a1"]["labels"].get("pair.sub").is_none(), "pair.sub label cleared on main");
+
+            assert!(this.closing_terminals.contains_key("a2"), "paired sub-agent must close");
+            assert!(this.closing_terminals.contains_key("a3"), "child sub-agent must close");
+            assert!(this.closing_terminals.contains_key("a4"), "grandchild sub-agent must close");
+            assert!(!this.closing_terminals.contains_key("a5"), "independent fork must NOT close");
+
+            let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            assert_eq!(trash.len(), 1, "only main agent enters recycle bin, not sub-agents");
+            assert_eq!(trash[0]["address"], json!("a1"));
         });
     }
 }

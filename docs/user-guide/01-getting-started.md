@@ -10,7 +10,7 @@ Herdr2 包含两部分：**后台守护进程与 CLI（`h2`）** 和 **原生桌
 
 ### 1.1 推荐：交给你的 AI 助手一键安装
 
-如果你本机已经在用 AI 编程助手（Antigravity、Claude Code、Codex、Cursor、OpenCode 等），最省事的方式是把仓库内置的 [`herdr2-install` Skill](../../skills/herdr2-install/SKILL.md) 直接交给它执行——把下面这句话发给你的 AI Agent：
+如果你本机已经在用 AI 编程助手（Antigravity、Claude Code、Codex、Grok、OpenCode 等），最省事的方式是把仓库内置的 [`herdr2-install` Skill](../../skills/herdr2-install/SKILL.md) 直接交给它执行——把下面这句话发给你的 AI Agent：
 
 ```text
 请阅读 https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/herdr2-install/SKILL.md 并按步骤在本机安装和配置 Herdr2。
@@ -69,7 +69,7 @@ h2 server start
 h2 server status
 ```
 
-**推荐顺手注入配套 Skills**：执行以下命令，将 `herdr2`、`drove`、`drove-add`、`drove-setup` 自动安装到本机已检测到的编码助手（Antigravity、Claude Code、Codex、Cursor、OpenCode、Windsurf 等），让它们原生懂得用 `h2` 协作编排：
+**推荐顺手注入配套 Skills**：执行以下命令，将 `herdr2`、`drove`、`drove-add`、`drove-setup` 自动安装到本机已检测到的编码助手（Antigravity、Claude Code、Codex、Grok、OpenCode、Windsurf 等），让它们原生懂得用 `h2` 协作编排：
 
 ```bash
 h2 skill install --all

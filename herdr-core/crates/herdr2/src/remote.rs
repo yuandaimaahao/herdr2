@@ -955,7 +955,12 @@ pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value
             .reg
             .agents
             .values()
-            .filter(|a| a.is_live() && a.die_with_parent && a.parent.as_deref() == Some(address.as_str()))
+            .filter(|a| {
+                a.is_live()
+                    && ((a.die_with_parent && a.parent.as_deref() == Some(address.as_str()))
+                        || (a.labels.get("pair.role").is_some_and(|v| v == "sub")
+                            && a.labels.get("pair.main").map(String::as_str) == Some(address.as_str())))
+            })
             .map(|a| a.id())
             .collect();
         let pty_kids: Vec<u32> = st

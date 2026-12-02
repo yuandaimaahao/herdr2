@@ -366,9 +366,9 @@ pub fn execute(paths: &Paths, cli: CheckpointCli) -> Result<Out, RpcError> {
                 }),
             )
             .unwrap_or_else(|_| json!({}));
-            // `agy` reads the steps itself. ZCode reads Claude Code's hook output, so the one
-            // step Herdr2 has for it is answered in that shape.
-            let printed = if source == "zcode" {
+            // `agy` reads `injectSteps` directly. Claude Code, Codex CLI, ZCode, and DeepSeek Harness (`dsh`)
+            // read `{ "hookSpecificOutput": { ... } }` at the top level.
+            let printed = if matches!(source.as_str(), "claude" | "codex" | "zcode" | "dsh") {
                 resp.pointer("/injectSteps/0/hookSpecificOutput")
                     .cloned()
                     .map(|out| json!({ "hookSpecificOutput": out }))

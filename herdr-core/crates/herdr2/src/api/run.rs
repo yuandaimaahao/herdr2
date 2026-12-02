@@ -114,7 +114,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         _ => None,
     };
 
-    let (id, address, env, created_async, startup_cancel) = {
+    let (id, address, env, mut created_async, startup_cancel) = {
         let mut st = core.lock();
         not_stopping(&st)?;
         if let Some(name) = p.name.as_deref()
@@ -167,13 +167,18 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         }
         (id, address, env, created, startup_cancel)
     };
+    core.pair.maybe_auto_bind_new_session(core.core, &address, &cwd);
+    if async_mode
+        && let Some(refreshed) = core.lock().reg.agents.get(&id).cloned()
+    {
+        created_async = refreshed;
+    }
 
     let spec_skip = (p.dangerously_skip_permissions || default_claude_skip) && explicit_mode.is_none();
     let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let mut config_overrides = BTreeMap::new();
     let is_agy = presets::is_agy_agent(resolved.preset.as_deref(), &resolved.argv);
-    let is_cursor = matches!(resolved.preset.as_deref(), Some("cursor" | "cursor-agent"));
-    let model_has_effort = (is_cursor || is_agy) && model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
+    let model_has_effort = is_agy && model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
     if !model_has_effort
         && let Some(eff) =
             p.effort.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
@@ -737,21 +742,11 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
 
     let mut overrides = BTreeMap::new();
     let is_agy = matches!(req.agent.as_str(), "agy" | "antigravity");
-    let is_cursor = matches!(req.agent.as_str(), "cursor" | "cursor-agent");
-    let cursor_has_effort = is_cursor && req.model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
     if !is_agy
-        && !cursor_has_effort
         && let Some(eff) = &req.effort
         && !eff.trim().is_empty()
     {
         overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.clone()));
-    }
-    if is_cursor
-        && let Some(ctx) = req.context.as_deref().map(str::trim)
-        && !ctx.is_empty()
-        && !ctx.eq_ignore_ascii_case("auto")
-    {
-        overrides.insert("context".into(), serde_json::Value::String(ctx.to_string()));
     }
     if let Some(fast) = req.fast
         && (fast || req.agent == "codex")

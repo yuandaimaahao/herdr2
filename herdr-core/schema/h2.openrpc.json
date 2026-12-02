@@ -5719,6 +5719,13 @@
               "null"
             ]
           },
+          "bindingEpoch": {
+            "default": 1,
+            "description": "Monotonic configuration revision incremented on initial bind and whenever `spec` changes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "boundMs": {
             "format": "uint64",
             "minimum": 0,
@@ -5731,17 +5738,38 @@
           "cwd": {
             "type": "string"
           },
+          "fullSpecInjectedEpoch": {
+            "default": 0,
+            "description": "Latest `binding_epoch` for which the full onboarding Pair protocol was injected into the main agent.\nSubsequent turns receive a compact per-turn micro-anchor so long conversations never forget the sub-agent.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "history": {
             "items": {
               "$ref": "#/components/schemas/PairDispatchRecord"
             },
             "type": "array"
           },
+          "injectedSessionId": {
+            "description": "Active `acp_session_id` or `cli_session_id` of the main session when full spec was last injected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lastError": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "lastSyncedMainTurn": {
+            "default": 0,
+            "description": "Latest main-session turn number whose context was distilled into the paired sub-agent.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "mainAddr": {
             "type": "string"
@@ -16084,11 +16112,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
+          "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
           "name": "agent",
           "required": false,
           "schema": {
-            "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
+            "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
             "type": [
               "string",
               "null"
@@ -16182,11 +16210,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `zcode`, `opencode`, ...).",
+          "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).",
           "name": "agent",
           "required": false,
           "schema": {
-            "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `zcode`, `opencode`, ...).",
+            "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).",
             "type": [
               "string",
               "null"

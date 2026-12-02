@@ -400,7 +400,7 @@ test("Welcome Agents & ACP step summarizes detected agents, installs adapters, a
       fullProbe: true,
       agents: [
         { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"] },
-        { id: "cursor", installed: true, models: [], error: "ACP initialize failed\nstderr:\nPlease login" },
+        { id: "grok", installed: true, models: [], error: "ACP initialize failed\nstderr:\nPlease login" },
       ],
     }),
   );

@@ -94,7 +94,7 @@ herdr2 --version
 
 ## Step 4: Install Herdr2 Companion Skills into Local Agents
 
-Install the bundled companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) into all detected coding agents (Antigravity, Claude Code, Codex, Cursor, OpenCode, Windsurf):
+Install the bundled companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) into all detected coding agents (Antigravity, Claude Code, Codex, Grok, OpenCode, Windsurf):
 
 ```bash
 h2 skill install --all

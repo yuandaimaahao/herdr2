@@ -25,10 +25,12 @@ When a paired headless ACP sub-agent is bound to your session, you act as the **
   ```bash
   h2 pair status                                   # Check current binding
   h2 pair bind --agent codex                       # Bind (or omit --agent to use configured default)
-  h2 pair dispatch "Implement rate limiter middleware and unit tests" \
+  h2 pair dispatch --stdin \
     --files src/rate_limit.rs,tests/rate_limit_test.rs \
     --acceptance "All unit tests pass; no breaking signature changes" \
-    --verify "cargo test rate_limit"
+    --verify "cargo test rate_limit" <<'EOF'
+  Implement rate limiter middleware and unit tests.
+  EOF
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair steer "Use token bucket instead of fixed window"
   h2 pair rollback                                 # Restore workspace to pre-dispatch checkpoint
