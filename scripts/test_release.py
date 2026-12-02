@@ -45,6 +45,37 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("frame/settings/main.js", names)
             self.assertNotIn("mods/pane/jsconfig.json", names)
 
+    def test_pack_ui_bundle_rejects_duplicate_js_declarations(self):
+        import shutil
+
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            defaults = root / "defaults"
+            (defaults / "mods" / "peek").mkdir(parents=True)
+            (defaults / "mods" / "peek" / "acp_model.js").write_text(
+                "export function isQuestionTool() { return true; }\n"
+                "export function isQuestionTool() { return true; }\n",
+                encoding="utf-8",
+            )
+
+            out = root / "releases"
+            with self.assertRaises(ValueError) as ctx:
+                release.pack_ui_bundle(
+                    defaults_dir=defaults,
+                    out_root=out,
+                    version="2.0.36-ui.1",
+                    base_url="http://127.0.0.1:8787/",
+                    app_version_min="2.0.36",
+                    app_version_max=None,
+                    host_api_generation=1,
+                )
+            self.assertIn("mods/peek/acp_model.js", str(ctx.exception))
+            self.assertIn("isQuestionTool", str(ctx.exception))
+            self.assertFalse((out / "ui" / "2.0.36-ui.1" / "herdr2-ui-bundle.tar.gz").exists())
+
     def test_write_binary_manifests(self):
         with tempfile.TemporaryDirectory() as td:
             out = pathlib.Path(td)

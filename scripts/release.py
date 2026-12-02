@@ -12,6 +12,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
@@ -325,6 +326,62 @@ def read_core_version_and_generation(repo_root: pathlib.Path = REPO_ROOT) -> tup
     return vm.group(1), int(gm.group(1))
 
 
+def validate_ui_js_modules(defaults_dir: pathlib.Path) -> int:
+    """Validate every UI JS/MJS module with Node's strict ES module syntax checker.
+
+    QuickJS enforces ECMA-262 module early errors (such as duplicate top-level
+    function/export declarations), which Bun's test loader silently accepts.
+    Running `node --input-type=module --check` before packing catches broken
+    merges before an OTA UI bundle can be published.
+    """
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return 0
+
+    js_files: list[tuple[pathlib.Path, pathlib.Path]] = []
+    for sub in UI_SUBDIRS:
+        src_sub = defaults_dir / sub
+        if not src_sub.is_dir():
+            continue
+        for path in sorted(src_sub.rglob("*")):
+            if not path.is_file() or path.suffix not in {".js", ".mjs"}:
+                continue
+            rel = path.relative_to(defaults_dir)
+            if any(p.startswith(".") or p in SKIP_NAMES for p in rel.parts):
+                continue
+            js_files.append((rel, path))
+
+    if not js_files:
+        return 0
+
+    def _check_one(item: tuple[pathlib.Path, pathlib.Path]) -> tuple[str, str] | None:
+        rel, path = item
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "--check"],
+            input=path.read_bytes(),
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            return (rel.as_posix(), err or f"exit code {proc.returncode}")
+        return None
+
+    failures: list[tuple[str, str]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(js_files))) as pool:
+        for res in pool.map(_check_one, js_files):
+            if res is not None:
+                failures.append(res)
+
+    if failures:
+        lines = ["UI JS strict ES module validation failed:"]
+        for rel_path, err in failures:
+            summary = "\n".join(err.splitlines()[:6])
+            lines.append(f"- {rel_path}:\n{summary}")
+        raise ValueError("\n".join(lines))
+
+    return len(js_files)
+
+
 def pack_ui_bundle(
     defaults_dir: pathlib.Path,
     out_root: pathlib.Path,
@@ -336,6 +393,8 @@ def pack_ui_bundle(
     notes: str | None = None,
     github_release: bool = False,
 ) -> dict[str, Any]:
+    validate_ui_js_modules(defaults_dir)
+
     if github_release:
         ver_dir = out_root
         ver_dir.mkdir(parents=True, exist_ok=True)
