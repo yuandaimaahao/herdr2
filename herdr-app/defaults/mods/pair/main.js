@@ -2,9 +2,9 @@
 // Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent is always headless ACP (a*).
 // Props: { overlay, main }.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { terminals, run, h2, props, closeOverlay, theme, settings, notify } from "herdr";
+import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -48,10 +48,12 @@ function statusMeta(status) {
 export default class PairDialog extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    const { machine, local } = splitRemoteAddress(p.main || p.terminal || p.source || "");
+    const fallbackMain = typeof focused === "function" ? (focused()?.terminal || "") : "";
+    const resolvedMain = p.main || p.terminal || p.source || fallbackMain || "";
+    const { machine, local } = splitRemoteAddress(resolvedMain);
     this.machine = machine;
     this.mainLocal = local;
-    this.mainFull = p.main || p.terminal || p.source || "";
+    this.mainFull = resolvedMain;
     this.loading = true;
     this.busy = null;
     this.error = null;
@@ -67,9 +69,11 @@ export default class PairDialog extends View {
     this.autoCheckpoint = true;
     this.autoSyncContext = true;
 
-    this.modelInput = InputState.create(cx, {
+    this.modelInput = InputState.new({
+      value: "",
       placeholder: tr("Optional model ID (leave blank for preset default)", "可选模型 ID（留空使用预设默认）"),
     });
+    this.modelInput.on("change", (_e, cx) => cx.notify());
     this.handle = cx.focus_handle();
     this.handle.focus();
 
@@ -132,7 +136,7 @@ export default class PairDialog extends View {
         this.sandbox = spec.sandbox !== false;
         this.autoCheckpoint = spec.autoCheckpoint !== false;
         this.autoSyncContext = spec.autoSyncContext !== false;
-        this.modelInput?.set_value?.(String(spec.model || ""), cx);
+        this.modelInput?.set_value?.(String(spec.model || ""));
       }
     } catch (e) {
       this.error = String(e?.message || e);
@@ -375,7 +379,19 @@ export default class PairDialog extends View {
         v_flex()
           .gap(6)
           .child(div().text_size(12).text_color(t.muted).child(tr("Model Override (optional)", "模型覆盖（可选）")))
-          .child(Input.create(this.modelInput).small())
+          .child(
+            Input.new(this.modelInput)
+              .id("pair-model-input")
+              .w_full()
+              .h(28)
+              .px(8)
+              .rounded(6)
+              .border_1()
+              .border_color(t.input ?? t.border)
+              .bg(t.raised)
+              .text_size(12)
+              .text_color(t.foreground),
+          )
           .when(knownModels.length > 0, (el) =>
             el.child(
               h_flex()
@@ -384,7 +400,7 @@ export default class PairDialog extends View {
                 .children(
                   knownModels.slice(0, 6).map((m, idx) =>
                     this.pill(`pair-mdl-${idx}`, m, String(this.modelInput?.value?.() ?? "").trim() === m, (_e, cx) => {
-                      this.modelInput?.set_value?.(m, cx);
+                      this.modelInput?.set_value?.(m);
                       cx.notify();
                     }),
                   ),
