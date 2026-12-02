@@ -8,6 +8,7 @@
 //! - Typing indicator (`input_notify`) and media upload/send
 
 use crate::im::config::{ImAccountConfig, ImAccountSecret, ImPaths, ImPlatformKind, append_diagnostic};
+use crate::im::formatting::{markdown_to_plain_text, normalize_feishu_markdown};
 use crate::im::platform::{
     ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction, InboundActionKind,
     InboundAttachment, InboundEvent, InboundMessage, PlatformCapabilities, PlatformGateway, SendOpts, SentCardHandle,
@@ -579,15 +580,17 @@ impl QqGateway {
 
         let build_body = |md: bool, passive_id: Option<&str>| {
             let mut body = if md {
+                let md_text = normalize_feishu_markdown(text);
                 json!({
                     "msg_type": 2,
-                    "markdown": { "content": text },
+                    "markdown": { "content": md_text },
                     "msg_seq": next_msg_seq(),
                 })
             } else {
+                let plain = markdown_to_plain_text(text);
                 json!({
                     "msg_type": 0,
-                    "content": text,
+                    "content": plain,
                     "msg_seq": next_msg_seq(),
                 })
             };

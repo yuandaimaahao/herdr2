@@ -9,7 +9,7 @@ use crate::im::crypto::{
     aes128_ecb_decrypt, aes128_ecb_encrypt, aes128_padded_size, encode_wechat_aes_key_for_api, hex_encode, md5_hex,
     parse_wechat_aes_key,
 };
-use crate::im::formatting::render_qr_payload;
+use crate::im::formatting::{markdown_to_plain_text, render_qr_payload};
 use crate::im::platform::{
     BotIdentity, BoxFuture, ConnectionStatus, InboundAttachment, InboundEvent, InboundMessage, LoginState,
     PlatformCapabilities, PlatformGateway, SendOpts,
@@ -649,7 +649,8 @@ impl PlatformGateway for WechatGateway {
 
     fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
-            let item = json!({ "type": 1, "text_item": { "text": text } });
+            let plain = markdown_to_plain_text(text);
+            let item = json!({ "type": 1, "text_item": { "text": plain } });
             self.send_item(peer_id, item).await?;
             Ok(None)
         })

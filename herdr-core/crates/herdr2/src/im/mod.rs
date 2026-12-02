@@ -60,6 +60,8 @@ pub struct ImAccountPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_executor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_output_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_machine: Option<String>,
@@ -1010,6 +1012,12 @@ fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImA
         let clean = v.trim().to_ascii_lowercase();
         if matches!(clean.as_str(), "acp" | "cli") {
             cfg.default_executor = clean;
+        }
+    }
+    if let Some(v) = &patch.cli_output_mode {
+        let clean = v.trim().to_ascii_lowercase();
+        if matches!(clean.as_str(), "auto" | "transcript" | "clean" | "raw") {
+            cfg.cli_output_mode = clean;
         }
     }
     if let Some(v) = &patch.default_preset {

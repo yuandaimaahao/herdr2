@@ -5,11 +5,12 @@
 use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};
 use crate::im::formatting::{
-    extract_send_file_directives, resolve_allowed_send_file, split_for_im, validate_safe_workspace_path,
+    clean_terminal_output, extract_pty_delta, extract_send_file_directives, format_pty_for_im,
+    resolve_allowed_send_file, split_for_im, validate_safe_workspace_path,
 };
 use crate::im::platform::{
-    ApprovalPrompt, AskPrompt, AskPromptOption, InboundAction, InboundActionKind, InboundMessage, PlatformGateway,
-    SendOpts, SentCardHandle, StreamSession,
+    AgentListItem, ApprovalPrompt, AskPrompt, AskPromptOption, InboundAction, InboundActionKind, InboundMessage,
+    PlatformGateway, SendOpts, SentCardHandle, StreamSession,
 };
 use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey};
@@ -108,11 +109,32 @@ pub struct ConversationBridge {
 #[derive(Clone)]
 struct SessionEntry {
     address: String,
+    name: Option<String>,
     is_pty: bool,
     cwd: String,
-    label: String,
     status: String,
+    status_detail: Option<String>,
     preset_or_prog: String,
+    completed_turns: u64,
+    completed_tasks: Vec<String>,
+    summary: Option<String>,
+    is_live: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PtyReplyBaseline {
+    before_screen: String,
+    before_entries_len: usize,
+    before_last_turn: u64,
+    sent_prompt: String,
+    cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PtyTranscriptDelta {
+    assistant_text: String,
+    last_activity: Option<String>,
+    error_message: Option<String>,
 }
 
 impl ConversationBridge {
@@ -398,32 +420,52 @@ impl ConversationBridge {
             }
         }
 
+        // 3. Direct agent mention shortcut: `@a1 <消息>`, `@t2 <消息>`, `@devbox/a1 <消息>`, or bare `@a1`
+        if let Some(after_at) = trimmed.strip_prefix('@')
+            && !after_at.is_empty()
+        {
+            let (selector, trailing) = split_first_token(after_at);
+            if let Some(chosen) = self.resolve_live_agent_mention(selector) {
+                if trailing.is_empty() && msg.attachments.is_empty() {
+                    self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, reply_opts).await;
+                } else {
+                    if !self.host.is_peer_target_pinned(&cfg.id, &msg.peer_id) {
+                        self.host.set_active_target(&cfg.id, &msg.peer_id, Some(chosen.address.clone()), false);
+                    }
+                    self.deliver_message_to_target(cfg, gw, msg, &chosen.address, trailing).await;
+                }
+                return true;
+            }
+        }
+
         if !trimmed.starts_with('/') {
             return false;
         }
 
         // Strip optional @bot_username suffix on Telegram commands like `/help@mybot`
-        let mut parts = trimmed[1..].split_whitespace();
-        let raw_cmd = parts.next().unwrap_or("");
-        let cmd = raw_cmd.split('@').next().unwrap_or(raw_cmd).to_ascii_lowercase();
-        let rest: Vec<&str> = parts.collect();
-        let rest_joined = rest.join(" ");
+        let (raw_cmd_token, rest_raw) = split_first_token(&trimmed[1..]);
+        let cmd = raw_cmd_token.split('@').next().unwrap_or(raw_cmd_token).to_ascii_lowercase();
+        let rest: Vec<&str> = rest_raw.split_whitespace().collect();
+        let rest_joined = rest_raw.trim().to_string();
 
         match cmd.as_str() {
             "help" | "start" => {
                 let _ = self.send_chunked(cfg, gw, &msg.peer_id, &help_text(), reply_opts).await;
                 true
             }
-            "sessions" | "list" => {
-                let body = self.render_sessions(cfg, &msg.peer_id);
-                let _ = self.send_chunked(cfg, gw, &msg.peer_id, &body, reply_opts).await;
+            "agents" | "agent" | "sessions" | "list" | "ls" => {
+                self.cmd_agents(cfg, gw, &msg.peer_id, &rest_joined, reply_opts).await;
                 true
             }
-            "use" | "resume" => {
-                self.cmd_use(cfg, gw, &msg.peer_id, &rest_joined, reply_opts).await;
+            "use" | "select" | "chat" | "switch" | "resume" => {
+                self.cmd_use(cfg, gw, msg, &rest_joined, reply_opts).await;
                 true
             }
-            "new" => {
+            "send" | "tell" | "to" => {
+                self.cmd_send(cfg, gw, msg, &rest_joined, reply_opts).await;
+                true
+            }
+            "new" | "create" | "spawn" => {
                 self.cmd_new(cfg, gw, msg, &rest_joined, reply_opts, true).await;
                 true
             }
@@ -470,14 +512,19 @@ impl ConversationBridge {
             }
             "read" => {
                 let lines = rest.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(60).clamp(10, 300);
-                self.cmd_read(cfg, gw, &msg.peer_id, lines, reply_opts).await;
+                self.cmd_read(cfg, gw, &msg.peer_id, lines, false, reply_opts).await;
+                true
+            }
+            "raw" => {
+                let lines = rest.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(60).clamp(10, 300);
+                self.cmd_read(cfg, gw, &msg.peer_id, lines, true, reply_opts).await;
                 true
             }
             _ => false,
         }
     }
 
-    async fn cmd_use(
+    async fn cmd_agents(
         &self,
         cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
@@ -485,35 +532,176 @@ impl ConversationBridge {
         arg: &str,
         opts: SendOpts,
     ) {
-        let arg = arg.trim();
+        let include_finished = matches!(arg.trim().to_ascii_lowercase().as_str(), "all" | "--all" | "-a");
+        let sessions = self.collect_sessions_with_options(include_finished);
+        let active = self.host.active_target(&cfg.id, peer_id);
+        let body = render_agents_markdown(&sessions, active.as_deref(), include_finished);
+        if sessions.is_empty() || body.chars().count() > cfg.effective_max_chars() {
+            let _ = self.send_chunked(cfg, gw, peer_id, &body, opts).await;
+            return;
+        }
+        let items: Vec<AgentListItem> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| AgentListItem {
+                index: i + 1,
+                address: s.address.clone(),
+                name: s.name.clone(),
+                is_pty: s.is_pty,
+                preset_or_prog: s.preset_or_prog.clone(),
+                cwd: s.cwd.clone(),
+                status_state: s.status.clone(),
+                status_detail: s.status_detail.clone(),
+                completed_turns: s.completed_turns,
+                completed_tasks: s.completed_tasks.clone(),
+                summary: s.summary.clone(),
+                is_active: active.as_deref() == Some(s.address.as_str()),
+                is_live: s.is_live,
+            })
+            .collect();
+        if gw.send_agent_list(peer_id, &items, &body, opts.clone()).await.is_err() {
+            let _ = self.send_chunked(cfg, gw, peer_id, &body, opts).await;
+        }
+    }
+
+    fn resolve_session_selector(&self, selector: &str) -> Option<SessionEntry> {
+        let sel = selector.trim();
+        if sel.is_empty() {
+            return None;
+        }
         let sessions = self.collect_sessions();
+        if let Ok(idx) = sel.parse::<usize>() {
+            return idx.checked_sub(1).and_then(|i| sessions.get(i).cloned());
+        }
+        sessions
+            .iter()
+            .find(|s| s.address.eq_ignore_ascii_case(sel))
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel)))
+            })
+            .cloned()
+    }
+
+    fn resolve_live_agent_mention(&self, selector: &str) -> Option<SessionEntry> {
+        let sel = selector.trim();
+        if sel.is_empty() {
+            return None;
+        }
+        let sessions = self.collect_sessions();
+        sessions
+            .iter()
+            .find(|s| s.address.eq_ignore_ascii_case(sel))
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel)))
+            })
+            .cloned()
+    }
+
+    async fn bind_and_announce_target(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        chosen: &SessionEntry,
+        opts: SendOpts,
+    ) {
+        self.host.set_active_target(&cfg.id, peer_id, Some(chosen.address.clone()), true);
+        let kind_label = if chosen.is_pty { "CLI (PTY)" } else { "ACP 智能体" };
+        let status_badge = format_status_badge(&chosen.status, chosen.status_detail.as_deref(), chosen.is_live);
+        let name_part = chosen
+            .name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| format!(" · 名称 `{n}`"))
+            .unwrap_or_default();
+        let lines = vec![
+            format!("✓ **已选中 `{}`**（{kind_label} · `{}`{name_part}）", chosen.address, chosen.preset_or_prog),
+            format!("- **当前状态**：{status_badge}"),
+            format!("- **工作目录**：`{}`", chosen.cwd),
+            format!("- **已完成任务**：{}", format_completed_tasks_inline(chosen)),
+            String::new(),
+            "> 现在直接发送消息即可与该 Agent 持续对话；也可发 `/send <id> <消息>` 或 `@<id> <消息>` 向其他 Agent 发消息。".into(),
+        ];
+        let _ = gw.send_text(peer_id, &lines.join("\n"), opts).await;
+    }
+
+    async fn cmd_use(
+        self: &Arc<Self>,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        msg: &InboundMessage,
+        arg: &str,
+        opts: SendOpts,
+    ) {
+        let arg = arg.trim();
         if arg.is_empty() {
             let _ = gw
-                .send_text(peer_id, "❌ 缺少会话编号或地址。\n\n> 用法：`/use 1` 或 `/use a1` / `/use t1`（先发 `/sessions` 查看）", opts)
+                .send_text(
+                    &msg.peer_id,
+                    "❌ 缺少 Agent ID、编号或名称。\n\n> 用法：`/use a1`、`/use 1` 或 `/use a1 你好`（先发 `/agents` 查看列表）",
+                    opts,
+                )
                 .await;
             return;
         }
 
-        let found = if let Ok(idx) = arg.parse::<usize>() {
-            idx.checked_sub(1).and_then(|i| sessions.get(i).cloned())
-        } else {
-            sessions.into_iter().find(|s| s.address.eq_ignore_ascii_case(arg))
-        };
-
-        let Some(chosen) = found else {
+        let (selector, trailing_msg) = split_first_token(arg);
+        let Some(chosen) = self.resolve_session_selector(selector) else {
             let _ = gw
-                .send_text(peer_id, &format!("❌ 未找到会话 `{arg}`。\n\n> 请发送 `/sessions` 查看可用会话列表。"), opts)
+                .send_text(
+                    &msg.peer_id,
+                    &format!("❌ 未找到在线 Agent `{selector}`。\n\n> 请发送 `/agents` 查看全部可用 Agent。"),
+                    opts,
+                )
                 .await;
             return;
         };
 
-        self.host.set_active_target(&cfg.id, peer_id, Some(chosen.address.clone()), true);
-        let kind_label = if chosen.is_pty { "PTY 终端" } else { "ACP 智能体" };
-        let reply = format!(
-            "✓ **已切换到 `{}`**（{kind_label} · {}）\n- **标题**：{}\n- **目录**：`{}`\n- **状态**：{}",
-            chosen.address, chosen.preset_or_prog, chosen.label, chosen.cwd, chosen.status
-        );
-        let _ = gw.send_text(peer_id, &reply, opts).await;
+        if trailing_msg.is_empty() && msg.attachments.is_empty() {
+            self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, opts).await;
+        } else {
+            self.host.set_active_target(&cfg.id, &msg.peer_id, Some(chosen.address.clone()), true);
+            self.deliver_message_to_target(cfg, gw, msg, &chosen.address, trailing_msg).await;
+        }
+    }
+
+    async fn cmd_send(
+        self: &Arc<Self>,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        msg: &InboundMessage,
+        arg: &str,
+        opts: SendOpts,
+    ) {
+        let arg = arg.trim();
+        let (selector, body) = split_first_token(arg);
+        if selector.is_empty() || (body.is_empty() && msg.attachments.is_empty()) {
+            let _ = gw
+                .send_text(
+                    &msg.peer_id,
+                    "❌ 用法：`/send <agent_id|编号|名称> <消息内容>`\n\n> 示例：`/send a1 帮我跑一下单测` 或直接发 `@a1 帮我跑一下单测`",
+                    opts,
+                )
+                .await;
+            return;
+        }
+
+        let Some(chosen) = self.resolve_session_selector(selector) else {
+            let _ = gw
+                .send_text(
+                    &msg.peer_id,
+                    &format!("❌ 未找到在线 Agent `{selector}`。\n\n> 请发送 `/agents` 查看全部可用 Agent。"),
+                    opts,
+                )
+                .await;
+            return;
+        };
+
+        self.deliver_message_to_target(cfg, gw, msg, &chosen.address, body).await;
     }
 
     async fn cmd_new(
@@ -528,7 +716,8 @@ impl ConversationBridge {
         let mut cwd: Option<String> = cfg.default_cwd.clone();
         let mut preset: Option<String> = cfg.default_preset.clone();
         let mut is_cli = cfg.is_cli_mode();
-        let mut explicit_override = false;
+        let mut agent_name: Option<String> = None;
+        let mut explicit_override = allow_overrides;
         let target_machine: Option<String> = cfg
             .default_machine
             .as_deref()
@@ -536,54 +725,53 @@ impl ConversationBridge {
             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"))
             .map(String::from);
 
-        // Parse trailing `@N` / `@path` and `#preset` / `#cli` / `#acp` flags when invoked via `/new`
         let prompt = if allow_overrides {
-            let mut tokens: Vec<&str> = raw_args.split_whitespace().collect();
-            let mut kept: Vec<&str> = Vec::new();
-            for tok in tokens.drain(..) {
-                if let Some(sel) = tok.strip_prefix('@') {
-                    if let Ok(idx) = sel.parse::<usize>() {
+            let parsed = parse_new_agent_args(raw_args);
+            if let Some(p) = parsed.preset {
+                preset = Some(p);
+                explicit_override = true;
+            }
+            if let Some(mode_cli) = parsed.is_cli {
+                is_cli = mode_cli;
+                explicit_override = true;
+            }
+            if let Some(name) = parsed.name {
+                agent_name = Some(name);
+            }
+            if let Some(path_spec) = parsed.path {
+                match path_spec {
+                    NewAgentPath::WorkspaceIndex(idx) => {
                         let ws = self.all_workspaces();
                         if let Some(dir) = idx.checked_sub(1).and_then(|i| ws.get(i)) {
                             cwd = Some(dir.clone());
                         } else {
                             let _ = gw
-                                .send_text(&msg.peer_id, &format!("❌ 无效工作区编号 `@{sel}`，请发 `/workspaces` 查看。"), opts)
+                                .send_text(&msg.peer_id, &format!("❌ 无效工作区编号 `@{idx}`，请发 `/workspaces` 查看。"), opts)
                                 .await;
                             return;
                         }
-                    } else if target_machine.is_some() {
-                        let clean = sel.trim();
-                        if clean.is_empty() {
-                            let _ = gw.send_text(&msg.peer_id, "❌ 工作区路径不能为空", opts).await;
-                            return;
-                        }
-                        cwd = Some(clean.to_string());
-                    } else {
-                        match validate_safe_workspace_path(sel) {
-                            Ok(p) => cwd = Some(p.display().to_string()),
-                            Err(e) => {
-                                let _ = gw.send_text(&msg.peer_id, &format!("❌ 工作区路径无效：{e}"), opts).await;
+                    }
+                    NewAgentPath::RawPath(raw_path) => {
+                        if target_machine.is_some() {
+                            let clean = raw_path.trim();
+                            if clean.is_empty() {
+                                let _ = gw.send_text(&msg.peer_id, "❌ 工作区路径不能为空", opts).await;
                                 return;
+                            }
+                            cwd = Some(clean.to_string());
+                        } else {
+                            match validate_safe_workspace_path(&raw_path) {
+                                Ok(p) => cwd = Some(p.display().to_string()),
+                                Err(e) => {
+                                    let _ = gw.send_text(&msg.peer_id, &format!("❌ 指定路径无效：{e}"), opts).await;
+                                    return;
+                                }
                             }
                         }
                     }
-                } else if let Some(p) = tok.strip_prefix('#') {
-                    if p.eq_ignore_ascii_case("cli") {
-                        is_cli = true;
-                        explicit_override = true;
-                    } else if p.eq_ignore_ascii_case("acp") {
-                        is_cli = false;
-                        explicit_override = true;
-                    } else if !p.is_empty() {
-                        preset = Some(p.to_string());
-                        explicit_override = true;
-                    }
-                } else {
-                    kept.push(tok);
                 }
             }
-            kept.join(" ").trim().to_string()
+            parsed.prompt
         } else {
             raw_args.trim().to_string()
         };
@@ -630,6 +818,9 @@ impl ConversationBridge {
                 "keep": true,
                 "no_parent": true,
             });
+            if let Some(name) = &agent_name {
+                term_payload["name"] = json!(name);
+            }
             if let Some(dir) = &target_cwd {
                 term_payload["cwd"] = json!(dir);
             }
@@ -666,10 +857,8 @@ impl ConversationBridge {
                                             | crate::pty_adapters::PtyCliKind::Codex
                                             | crate::pty_adapters::PtyCliKind::Agy
                                     );
-                                    let before_lines = {
-                                        let st = bridge.core.lock();
-                                        bridge.core.screen_text(&st, tid).unwrap_or_default()
-                                    };
+                                    let use_transcript = matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
+                                    let baseline = bridge.capture_local_pty_baseline(tid, &prompt_clone, use_transcript).await;
                                     let fm = bridge.core.pty_first_message(tid, use_quiet, &prompt_clone, None).await;
                                     if !fm.sent {
                                         let _ = gw_clone.send_typing(&peer, false).await;
@@ -679,19 +868,21 @@ impl ConversationBridge {
                                             .await;
                                         return;
                                     }
-                                    bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, before_lines).await;
+                                    bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, baseline).await;
                                 }
                                 Some((Some(_), TargetKey::Terminal(_))) => {
                                     // Wait briefly for remote CLI prompt readiness before submitting first message
                                     let _ = bridge
                                         .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 12.0 }))
                                         .await;
+                                    let use_transcript = matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
+                                    let baseline = bridge.capture_remote_pty_baseline(&addr, &prompt_clone, use_transcript).await;
                                     match bridge
                                         .call_rpc("terminal.send", json!({ "terminal": addr, "text": prompt_clone }))
                                         .await
                                     {
                                         Ok(_) => {
-                                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr).await;
+                                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline).await;
                                         }
                                         Err(e) => {
                                             let _ = gw_clone.send_typing(&peer, false).await;
@@ -712,6 +903,9 @@ impl ConversationBridge {
                             "- **接入方式**：`CLI (PTY)`".to_string(),
                             format!("- **Agent**：`{preset_name}`"),
                         ];
+                        if let Some(name) = &agent_name {
+                            info_lines.push(format!("- **名称**：`{name}`"));
+                        }
                         if let Some(machine) = &target_machine {
                             info_lines.push(format!("- **主机**：`{machine}`"));
                         }
@@ -753,6 +947,9 @@ impl ConversationBridge {
             "keep": true,
             "no_parent": true,
         });
+        if let Some(name) = &agent_name {
+            run_payload["name"] = json!(name);
+        }
         if !prompt.is_empty() {
             run_payload["prompt"] = json!(prompt);
         }
@@ -781,6 +978,9 @@ impl ConversationBridge {
                         format!("✓ **已创建并切换到会话 `{addr}`**"),
                         format!("- **Agent**：`{preset_name}`"),
                     ];
+                    if let Some(name) = &agent_name {
+                        info_lines.push(format!("- **名称**：`{name}`"));
+                    }
                     if let Some(machine) = &target_machine {
                         info_lines.push(format!("- **主机**：`{machine}`"));
                     }
@@ -1047,12 +1247,17 @@ impl ConversationBridge {
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
         lines: usize,
+        force_raw: bool,
         opts: SendOpts,
     ) {
         let Some(target) = self.host.active_target(&cfg.id, peer_id) else {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话。", opts).await;
             return;
         };
+        let mode = if force_raw { "raw" } else { cfg.effective_cli_output_mode() };
+        let try_transcript = matches!(mode, "auto" | "transcript");
+        let raw_mode = mode == "raw";
+
         match parse_target_kind(&target) {
             Some((None, TargetKey::Agent(aid))) => match self.core.read_transcript(aid, Some(lines), true) {
                 Ok((text, _, _)) if !text.trim().is_empty() => {
@@ -1081,28 +1286,61 @@ impl ConversationBridge {
                 }
             }
             Some((None, TargetKey::Terminal(tid))) => {
+                if try_transcript {
+                    let entries = self.poll_local_pty_transcript(tid).await;
+                    if let Some(reply) = extract_latest_assistant_from_entries(&entries) {
+                        let _ = self.send_chunked(cfg, gw, peer_id, &reply, opts).await;
+                        return;
+                    }
+                }
                 let text = {
                     let st = self.core.lock();
                     self.core.screen_text(&st, tid).unwrap_or_default()
                 };
-                let tail: Vec<&str> = text.trim_end().lines().rev().take(lines).collect::<Vec<_>>().into_iter().rev().collect();
-                let out = if tail.is_empty() {
-                    format!("ℹ️ 终端 `{target}` 屏幕暂无内容。")
-                } else {
-                    format!("## 🖥️ `{target}` 终端输出\n```text\n{}\n```", tail.join("\n"))
-                };
-                let _ = self.send_chunked(cfg, gw, peer_id, &out, opts).await;
+                let tail: Vec<&str> = text
+                    .trim_end()
+                    .lines()
+                    .rev()
+                    .take(lines)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let joined = tail.join("\n");
+                if joined.trim().is_empty() {
+                    let _ = gw.send_text(peer_id, &format!("ℹ️ 终端 `{target}` 屏幕暂无内容。"), opts).await;
+                    return;
+                }
+                let content = if raw_mode { joined } else { clean_terminal_output(&joined) };
+                let formatted = format_pty_for_im(&content, &target, cfg.effective_max_chars(), raw_mode, None);
+                let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, opts).await;
+                if let Some(full) = formatted.attachment_text {
+                    self.send_pty_log_attachment(gw, peer_id, &target, &full).await;
+                }
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
+                if try_transcript
+                    && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": target })).await
+                {
+                    let entries = parse_entries_from_rpc(&v);
+                    if let Some(reply) = extract_latest_assistant_from_entries(&entries) {
+                        let _ = self.send_chunked(cfg, gw, peer_id, &reply, opts).await;
+                        return;
+                    }
+                }
                 match self.call_rpc("terminal.read", json!({ "terminal": target, "lines": lines })).await {
                     Ok(v) => {
                         let text = v["text"].as_str().unwrap_or("").trim_end();
-                        let out = if text.is_empty() {
-                            format!("ℹ️ 终端 `{target}` 屏幕暂无内容。")
-                        } else {
-                            format!("## 🖥️ `{target}` 终端输出\n```text\n{text}\n```")
-                        };
-                        let _ = self.send_chunked(cfg, gw, peer_id, &out, opts).await;
+                        if text.is_empty() {
+                            let _ = gw.send_text(peer_id, &format!("ℹ️ 终端 `{target}` 屏幕暂无内容。"), opts).await;
+                            return;
+                        }
+                        let content = if raw_mode { text.to_string() } else { clean_terminal_output(text) };
+                        let formatted = format_pty_for_im(&content, &target, cfg.effective_max_chars(), raw_mode, None);
+                        let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, opts).await;
+                        if let Some(full) = formatted.attachment_text {
+                            self.send_pty_log_attachment(gw, peer_id, &target, &full).await;
+                        }
                     }
                     Err(e) => {
                         let _ = gw.send_text(peer_id, &format!("❌ 读取终端 `{target}` 失败：{}", e.message), opts).await;
@@ -1162,6 +1400,19 @@ impl ConversationBridge {
             }
         }
         let target_addr = target.unwrap();
+        self.deliver_message_to_target(cfg, gw, msg, &target_addr, text).await;
+    }
+
+    async fn deliver_message_to_target(
+        self: &Arc<Self>,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        msg: &InboundMessage,
+        target_addr: &str,
+        text: &str,
+    ) {
+        let reply_opts = SendOpts { reply_to: Some(msg.message_id.clone()), thread_id: msg.thread_id.clone() };
+        let target_addr = target_addr.to_string();
 
         match parse_target_kind(&target_addr) {
             Some((None, TargetKey::Agent(aid))) => {
@@ -1244,10 +1495,8 @@ impl ConversationBridge {
                 }
             }
             Some((None, TargetKey::Terminal(tid))) => {
-                let before_lines = {
-                    let st = self.core.lock();
-                    self.core.screen_text(&st, tid).unwrap_or_default()
-                };
+                let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
+                let baseline = self.capture_local_pty_baseline(tid, text, use_transcript).await;
                 match self.core.pty_send(tid, text, false, None).await {
                     Ok(_) => {
                         let _ = gw.send_typing(&msg.peer_id, true).await;
@@ -1257,7 +1506,7 @@ impl ConversationBridge {
                         let peer = msg.peer_id.clone();
                         let addr = target_addr.clone();
                         tokio::spawn(async move {
-                            bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, before_lines).await;
+                            bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, baseline).await;
                         });
                     }
                     Err(err) => {
@@ -1268,6 +1517,8 @@ impl ConversationBridge {
                 }
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
+                let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
+                let baseline = self.capture_remote_pty_baseline(&target_addr, text, use_transcript).await;
                 match self.call_rpc("terminal.send", json!({ "terminal": target_addr, "text": text })).await {
                     Ok(_) => {
                         let _ = gw.send_typing(&msg.peer_id, true).await;
@@ -1277,7 +1528,7 @@ impl ConversationBridge {
                         let peer = msg.peer_id.clone();
                         let addr = target_addr.clone();
                         tokio::spawn(async move {
-                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr).await;
+                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline).await;
                         });
                     }
                     Err(err) => {
@@ -1293,6 +1544,179 @@ impl ConversationBridge {
         }
     }
 
+    async fn capture_local_pty_baseline(&self, tid: u32, sent_prompt: &str, use_transcript: bool) -> PtyReplyBaseline {
+        let (before_screen, cwd, snap) = {
+            let mut st = self.core.lock();
+            let before_screen = self.core.screen_text(&st, tid).unwrap_or_default();
+            let cwd = st.pty_reg.terminals.get(&tid).map(|t| {
+                t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())
+            });
+            let snap = if use_transcript {
+                let mut s = st
+                    .pty_reg
+                    .terminals
+                    .get(&tid)
+                    .map(|t| crate::pty_transcript::snapshot_from_terminal(t, st.pty_prompts.get(&tid)));
+                if let Some(ref mut snap_ref) = s {
+                    let addr = crate::terminals::address(tid);
+                    crate::pty_transcript::populate_session_affinity(snap_ref, &addr, &self.core, &mut st);
+                }
+                s
+            } else {
+                None
+            };
+            (before_screen, cwd, snap)
+        };
+        let (before_entries_len, before_last_turn) = if let Some(s) = snap {
+            tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0)
+                .await
+                .ok()
+                .map(|entries| (entries.len(), max_entry_turn(&entries)))
+                .unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        PtyReplyBaseline {
+            before_screen,
+            before_entries_len,
+            before_last_turn,
+            sent_prompt: sent_prompt.to_string(),
+            cwd,
+        }
+    }
+
+    async fn poll_local_pty_transcript(&self, tid: u32) -> Vec<Entry> {
+        let snap = {
+            let mut st = self.core.lock();
+            let mut s = st
+                .pty_reg
+                .terminals
+                .get(&tid)
+                .map(|t| crate::pty_transcript::snapshot_from_terminal(t, st.pty_prompts.get(&tid)));
+            if let Some(ref mut snap_ref) = s {
+                let addr = crate::terminals::address(tid);
+                crate::pty_transcript::populate_session_affinity(snap_ref, &addr, &self.core, &mut st);
+            }
+            s
+        };
+        let Some(s) = snap else {
+            return Vec::new();
+        };
+        tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0)
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn capture_remote_pty_baseline(&self, addr: &str, sent_prompt: &str, use_transcript: bool) -> PtyReplyBaseline {
+        let mut baseline = PtyReplyBaseline {
+            sent_prompt: sent_prompt.to_string(),
+            cwd: self.lookup_mirror_terminal(addr).and_then(|v| {
+                v["reported_cwd"]
+                    .as_str()
+                    .or_else(|| v["last_cwd"].as_str())
+                    .or_else(|| v["cwd"].as_str())
+                    .map(String::from)
+            }),
+            ..Default::default()
+        };
+        if use_transcript
+            && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await
+        {
+            let entries = parse_entries_from_rpc(&v);
+            baseline.before_entries_len = entries.len();
+            baseline.before_last_turn = max_entry_turn(&entries);
+            if let Some(text) = v["text"].as_str() {
+                baseline.before_screen = text.to_string();
+            }
+        }
+        if baseline.before_screen.is_empty()
+            && let Ok(v) = self.call_rpc("terminal.read", json!({ "terminal": addr, "lines": 80 })).await
+            && let Some(text) = v["text"].as_str()
+        {
+            baseline.before_screen = text.to_string();
+        }
+        baseline
+    }
+
+    async fn send_pty_log_attachment(&self, gw: &Arc<dyn PlatformGateway>, peer_id: &str, addr: &str, full_log: &str) {
+        if !gw.capabilities().supports_media || full_log.trim().is_empty() {
+            return;
+        }
+        let _ = self.host.paths().ensure_dirs();
+        let safe_addr: String = addr
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let path = self
+            .host
+            .paths()
+            .media_dir
+            .join(format!("terminal-{safe_addr}-{}.log", crate::runtime::now_ms()));
+        if std::fs::write(&path, full_log.as_bytes()).is_ok() {
+            let _ = gw.send_media(peer_id, &path, Some(&format!("{addr} 完整终端输出"))).await;
+        }
+    }
+
+    async fn deliver_pty_structured_reply(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        cwd: Option<&str>,
+        delta: PtyTranscriptDelta,
+        blocked_notice: Option<&str>,
+        stream: Option<Box<dyn StreamSession>>,
+    ) {
+        let (mut body, send_files) = extract_send_file_directives(&delta.assistant_text);
+        if let Some(notice) = blocked_notice.filter(|s| !s.trim().is_empty()) {
+            body = if body.is_empty() {
+                notice.to_string()
+            } else {
+                format!("{notice}\n\n{body}")
+            };
+        }
+        if let Some(err_msg) = delta.error_message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("> ⚠️ **错误**：{err_msg}"));
+        }
+        if cfg.changes_digest
+            && let Some(dir) = cwd.filter(|d| !d.trim().is_empty())
+            && !addr.contains('/')
+            && let Some(digest) = self.turn_changes_summary_for_target(addr, dir).await
+        {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(&digest);
+        }
+
+        if let Some(s) = stream {
+            if s.finish(&body).await.is_err() {
+                let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+            }
+        } else {
+            let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+        }
+
+        if gw.capabilities().supports_media {
+            for raw_path in send_files {
+                if let Some(safe_path) = resolve_allowed_send_file(&raw_path, cwd) {
+                    let _ = gw.send_media(peer_id, &safe_path, None).await;
+                } else {
+                    append_diagnostic(
+                        self.host.paths(),
+                        &cfg.id,
+                        "warn",
+                        &format!("blocked SEND_FILE outside allowed dirs: {raw_path}"),
+                    );
+                }
+            }
+        }
+    }
+
     async fn watch_pty_reply(
         &self,
         cfg: &ImAccountConfig,
@@ -1300,47 +1724,154 @@ impl ConversationBridge {
         peer_id: &str,
         tid: u32,
         addr: &str,
-        before: String,
+        baseline: PtyReplyBaseline,
     ) {
+        let mode = cfg.effective_cli_output_mode();
+        let try_transcript = matches!(mode, "auto" | "transcript");
+        let raw_mode = mode == "raw";
+
         let start = Instant::now();
-        let mut last_seen = before.clone();
+        let mut last_seen = baseline.before_screen.clone();
         let mut last_change = Instant::now();
+        let mut last_transcript_poll = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+        let mut last_stream_at = Instant::now().checked_sub(STREAM_THROTTLE).unwrap_or_else(Instant::now);
+        let mut stream: Option<Box<dyn StreamSession>> = None;
+        let mut latest_delta = PtyTranscriptDelta::default();
+        let mut blocked_info: Option<(Option<String>, String)> = None;
+
         loop {
             tokio::time::sleep(Duration::from_millis(800)).await;
-            let (live, state_str, cur_text) = {
+            let (live, state_str, status_kind, status_msg, cur_text) = {
                 let st = self.core.lock();
                 let Some(t) = st.pty_reg.terminals.get(&tid) else {
                     break;
                 };
                 let state = t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
+                let kind = t.status.as_ref().and_then(|s| s.kind.clone());
+                let msg = t.status.as_ref().map(|s| s.msg.clone()).unwrap_or_default();
                 let txt = self.core.screen_text(&st, tid).unwrap_or_default();
-                (t.is_live(), state, txt)
+                (t.is_live(), state, kind, msg, txt)
             };
             if cur_text != last_seen {
                 last_seen = cur_text;
                 last_change = Instant::now();
             }
+            if state_str == "blocked" {
+                blocked_info = Some((status_kind, status_msg));
+            } else {
+                blocked_info = None;
+            }
+
+            if try_transcript && last_transcript_poll.elapsed() >= Duration::from_millis(1200) {
+                last_transcript_poll = Instant::now();
+                let entries = self.poll_local_pty_transcript(tid).await;
+                let new_delta = extract_transcript_delta_from_entries(
+                    &entries,
+                    baseline.before_entries_len,
+                    baseline.before_last_turn,
+                );
+                if new_delta.assistant_text != latest_delta.assistant_text
+                    || new_delta.last_activity != latest_delta.last_activity
+                {
+                    latest_delta = new_delta;
+                    last_change = Instant::now();
+                    if cfg.stream_reply
+                        && gw.capabilities().supports_streaming
+                        && last_stream_at.elapsed() >= STREAM_THROTTLE
+                    {
+                        let mut render = String::new();
+                        if cfg.show_activity
+                            && let Some(act) = &latest_delta.last_activity
+                        {
+                            render.push_str(&format!("> _{act}_\n\n"));
+                        }
+                        render.push_str(&latest_delta.assistant_text);
+                        if !render.trim().is_empty() {
+                            last_stream_at = Instant::now();
+                            if stream.is_none()
+                                && let Ok(Some(s)) = gw.start_stream(peer_id, SendOpts::default()).await
+                            {
+                                stream = Some(s);
+                            }
+                            if let Some(s) = &stream {
+                                let _ = s.update(&render).await;
+                            }
+                        }
+                    }
+                }
+            }
+
             let settled = state_str != "working" && last_change.elapsed() >= Duration::from_secs(2);
             if !live || settled || start.elapsed() >= Duration::from_secs(90) {
                 break;
             }
         }
+
+        // Final transcript read after settlement so we never miss the last JSONL flush.
+        if try_transcript {
+            let entries = self.poll_local_pty_transcript(tid).await;
+            let final_delta = extract_transcript_delta_from_entries(
+                &entries,
+                baseline.before_entries_len,
+                baseline.before_last_turn,
+            );
+            if !final_delta.assistant_text.trim().is_empty() || final_delta.error_message.is_some() {
+                latest_delta = final_delta;
+            }
+        }
+
         let _ = gw.send_typing(peer_id, false).await;
-        let tail: Vec<&str> = last_seen
-            .trim_end()
-            .lines()
-            .rev()
-            .take(45)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let body = if tail.is_empty() {
-            format!("✓ 已投递给 `{addr}`（无新增输出）。")
+        let blocked_notice = blocked_info.as_ref().map(|(kind, msg)| format_blocked_notice(addr, kind.as_deref(), msg));
+
+        // Layer 1: Structured coding-CLI transcript (clean Markdown, streaming, SEND_FILE, git digest).
+        if try_transcript && !latest_delta.assistant_text.trim().is_empty() {
+            self.deliver_pty_structured_reply(
+                cfg,
+                gw,
+                peer_id,
+                addr,
+                baseline.cwd.as_deref(),
+                latest_delta,
+                blocked_notice.as_deref(),
+                stream,
+            )
+            .await;
+            return;
+        }
+
+        // Layer 2: Incremental PTY delta + ANSI/TUI cleaning + smart formatting (+ log attachment if long).
+        let screen_changed = last_seen != baseline.before_screen;
+        let content = if raw_mode {
+            if screen_changed { last_seen.clone() } else { String::new() }
+        } else if !screen_changed {
+            String::new()
         } else {
-            format!("🖥️ **`{addr}` 终端响应**\n```text\n{}\n```", tail.join("\n"))
+            let delta = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
+            let cleaned = clean_terminal_output(&delta);
+            if cleaned.trim().is_empty() {
+                clean_terminal_output(&last_seen)
+            } else {
+                cleaned
+            }
         };
-        let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+
+        let formatted = format_pty_for_im(
+            &content,
+            addr,
+            cfg.effective_max_chars(),
+            raw_mode,
+            blocked_notice.as_deref(),
+        );
+        if let Some(s) = stream {
+            if s.finish(&formatted.body).await.is_err() {
+                let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
+            }
+        } else {
+            let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
+        }
+        if let Some(full_log) = formatted.attachment_text {
+            self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
+        }
     }
 
     async fn watch_remote_pty_reply(
@@ -1349,24 +1880,87 @@ impl ConversationBridge {
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
         addr: &str,
+        baseline: PtyReplyBaseline,
     ) {
+        let mode = cfg.effective_cli_output_mode();
+        let try_transcript = matches!(mode, "auto" | "transcript");
+        let raw_mode = mode == "raw";
+
         let _ = self
             .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 90.0 }))
             .await;
         let _ = gw.send_typing(peer_id, false).await;
+
+        let blocked_notice = self.lookup_mirror_terminal(addr).and_then(|rec| {
+            let state = rec["status"]["state"].as_str().unwrap_or("");
+            if state == "blocked" {
+                let kind = rec["status"]["kind"].as_str();
+                let msg = rec["status"]["msg"].as_str().unwrap_or("");
+                Some(format_blocked_notice(addr, kind, msg))
+            } else {
+                None
+            }
+        });
+
+        // Layer 1: Try structured transcript via remote `agent.read` (supports `machine/tN`).
+        if try_transcript
+            && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await
+        {
+            let entries = parse_entries_from_rpc(&v);
+            let delta = extract_transcript_delta_from_entries(
+                &entries,
+                baseline.before_entries_len,
+                baseline.before_last_turn,
+            );
+            if !delta.assistant_text.trim().is_empty() {
+                self.deliver_pty_structured_reply(
+                    cfg,
+                    gw,
+                    peer_id,
+                    addr,
+                    baseline.cwd.as_deref(),
+                    delta,
+                    blocked_notice.as_deref(),
+                    None,
+                )
+                .await;
+                return;
+            }
+        }
+
+        // Layer 2: Fallback to remote `terminal.read` + incremental delta + TUI cleaning + smart formatting.
         let text = self
-            .call_rpc("terminal.read", json!({ "terminal": addr, "lines": 45 }))
+            .call_rpc("terminal.read", json!({ "terminal": addr, "lines": 80 }))
             .await
             .ok()
             .and_then(|v| v["text"].as_str().map(String::from))
             .unwrap_or_default();
-        let trimmed = text.trim_end();
-        let body = if trimmed.is_empty() {
-            format!("✓ 已投递给远程终端 `{addr}`（暂无新增输出）。")
+        let screen_changed = text.trim_end() != baseline.before_screen.trim_end();
+        let content = if raw_mode {
+            if screen_changed { text } else { String::new() }
+        } else if !screen_changed {
+            String::new()
         } else {
-            format!("🖥️ **`{addr}` 终端响应**\n```text\n{trimmed}\n```")
+            let delta = extract_pty_delta(&baseline.before_screen, &text, Some(&baseline.sent_prompt));
+            let cleaned = clean_terminal_output(&delta);
+            if cleaned.trim().is_empty() {
+                clean_terminal_output(&text)
+            } else {
+                cleaned
+            }
         };
-        let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+
+        let formatted = format_pty_for_im(
+            &content,
+            addr,
+            cfg.effective_max_chars(),
+            raw_mode,
+            blocked_notice.as_deref(),
+        );
+        let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
+        if let Some(full_log) = formatted.attachment_text {
+            self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
+        }
     }
 
     async fn register_active_turn(
@@ -1870,104 +2464,214 @@ impl ConversationBridge {
     }
 
     fn collect_sessions(&self) -> Vec<SessionEntry> {
+        self.collect_sessions_with_options(false)
+    }
+
+    fn collect_sessions_with_options(&self, include_finished: bool) -> Vec<SessionEntry> {
         let st = self.core.lock();
         let mut out = Vec::new();
-        let mut agents: Vec<_> = st.reg.agents.values().filter(|a| a.is_live()).collect();
-        agents.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
+        let mut agents: Vec<_> = st
+            .reg
+            .agents
+            .values()
+            .filter(|a| a.is_live() || include_finished)
+            .collect();
+        agents.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
+        let max_finished_per_kind = 10usize;
+        let mut finished_agents = 0usize;
         for a in agents {
-            let label = a
-                .semantic_title
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(a.name.as_deref())
-                .or((!a.title.trim().is_empty()).then_some(a.title.as_str()))
-                .unwrap_or(&a.address)
-                .to_string();
-            let status = a.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
+            let live = a.is_live();
+            if !live {
+                if finished_agents >= max_finished_per_kind {
+                    continue;
+                }
+                finished_agents += 1;
+            }
+            let status = if live {
+                a.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string()
+            } else {
+                "finished".to_string()
+            };
+            let status_detail = if live {
+                a.status.as_ref().and_then(|s| {
+                    if !s.msg.trim().is_empty() {
+                        Some(s.msg.trim().to_string())
+                    } else {
+                        s.kind.clone()
+                    }
+                })
+            } else {
+                a.reason.clone()
+            };
             let preset = a
                 .agent
                 .clone()
                 .or_else(|| a.argv.first().cloned())
                 .unwrap_or_else(|| "acp".into());
-            out.push(SessionEntry {
-                address: a.address.clone(),
-                is_pty: false,
-                cwd: a.cwd.clone(),
-                label,
-                status,
-                preset_or_prog: preset,
-            });
-        }
-        let mut terms: Vec<_> = st.pty_reg.terminals.values().filter(|t| t.is_live()).collect();
-        terms.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
-        for t in terms {
-            let label = t
-                .name
+            let aid = a.id();
+            let entries = st
+                .transcripts
+                .get(&aid)
+                .map(|t| t.entries().to_vec())
+                .unwrap_or_else(|| {
+                    crate::transcript::load(&self.core.paths.state, &a.address)
+                        .map(|t| t.entries().to_vec())
+                        .unwrap_or_default()
+                });
+            let completed_tasks = extract_completed_tasks_from_entries(&entries, a.turn, &status);
+            let summary = a
+                .micro_summary
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| t.argv.first().map(String::as_str))
-                .unwrap_or(&t.address)
-                .to_string();
-            let status = t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
-            let prog = t.argv.first().cloned().unwrap_or_else(|| "shell".into());
-            let cwd = t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone());
+                .or_else(|| a.semantic_title.as_deref().filter(|s| !s.trim().is_empty()))
+                .map(String::from);
             out.push(SessionEntry {
-                address: t.address.clone(),
-                is_pty: true,
-                cwd,
-                label,
+                address: a.address.clone(),
+                name: a.name.clone().filter(|s| !s.trim().is_empty()),
+                is_pty: false,
+                cwd: a.cwd.clone(),
                 status,
-                preset_or_prog: prog,
+                status_detail,
+                preset_or_prog: preset,
+                completed_turns: a.turn,
+                completed_tasks,
+                summary,
+                is_live: live,
             });
         }
-        // Include mirrored remote ACP agents & terminals so `/sessions`, `/use`, and `default_machine` work seamlessly.
+        let mut terms: Vec<_> = st
+            .pty_reg
+            .terminals
+            .values()
+            .filter(|t| t.is_live() || include_finished)
+            .collect();
+        terms.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
+        let mut finished_terms = 0usize;
+        for t in terms {
+            let live = t.is_live();
+            if !live {
+                if finished_terms >= max_finished_per_kind {
+                    continue;
+                }
+                finished_terms += 1;
+            }
+            let status = if live {
+                t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string()
+            } else {
+                "finished".to_string()
+            };
+            let status_detail = if live {
+                t.status.as_ref().and_then(|s| {
+                    if !s.msg.trim().is_empty() {
+                        Some(s.msg.trim().to_string())
+                    } else {
+                        s.kind.clone()
+                    }
+                })
+            } else {
+                t.reason.clone()
+            };
+            let prog = t.argv.first().cloned().unwrap_or_else(|| "shell".into());
+            let cwd = t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone());
+            let tid = t.id();
+            let completed_tasks = st
+                .pty_prompts
+                .get(&tid)
+                .map(|prompts| extract_completed_tasks_from_pty_prompts(prompts, t.turn, &status))
+                .unwrap_or_default();
+            let summary = t
+                .micro_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| t.semantic_title.as_deref().filter(|s| !s.trim().is_empty()))
+                .map(String::from);
+            out.push(SessionEntry {
+                address: t.address.clone(),
+                name: t.name.clone().filter(|s| !s.trim().is_empty()),
+                is_pty: true,
+                cwd,
+                status,
+                status_detail,
+                preset_or_prog: prog,
+                completed_turns: t.turn,
+                completed_tasks,
+                summary,
+                is_live: live,
+            });
+        }
+        // Include mirrored remote ACP agents & terminals so `/agents`, `/use`, `/send`, and `default_machine` work seamlessly.
         for mirror in st.mirrors.values() {
             for rec in mirror.values() {
-                if rec["state"].as_str() != Some("live") {
+                let live = rec["state"].as_str() == Some("live");
+                if !live && !include_finished {
                     continue;
                 }
                 let Some(address) = rec["address"].as_str().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let label = rec["semantic_title"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| rec["name"].as_str())
-                    .or_else(|| rec["title"].as_str().filter(|s| !s.trim().is_empty()))
-                    .unwrap_or(address)
-                    .to_string();
-                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let status = if live {
+                    rec["status"]["state"].as_str().unwrap_or("idle").to_string()
+                } else {
+                    "finished".to_string()
+                };
+                let status_detail = if live {
+                    rec["status"]["msg"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| rec["status"]["kind"].as_str())
+                        .map(String::from)
+                } else {
+                    rec["reason"].as_str().map(String::from)
+                };
                 let preset = rec["agent"]
                     .as_str()
                     .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
                     .unwrap_or("acp")
                     .to_string();
                 let cwd = rec["cwd"].as_str().unwrap_or("").to_string();
+                let summary = rec["micro_summary"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["semantic_title"].as_str().filter(|s| !s.trim().is_empty()))
+                    .map(String::from);
                 out.push(SessionEntry {
                     address: address.to_string(),
+                    name: rec["name"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
                     is_pty: false,
                     cwd,
-                    label,
                     status,
+                    status_detail,
                     preset_or_prog: preset,
+                    completed_turns: rec["turn"].as_u64().unwrap_or(0),
+                    completed_tasks: Vec::new(),
+                    summary,
+                    is_live: live,
                 });
             }
         }
         for mirror in st.terminal_mirrors.values() {
             for rec in mirror.values() {
-                if rec["state"].as_str() != Some("live") {
+                let live = rec["state"].as_str() == Some("live");
+                if !live && !include_finished {
                     continue;
                 }
                 let Some(address) = rec["address"].as_str().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let label = rec["name"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
-                    .unwrap_or(address)
-                    .to_string();
-                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let status = if live {
+                    rec["status"]["state"].as_str().unwrap_or("idle").to_string()
+                } else {
+                    "finished".to_string()
+                };
+                let status_detail = if live {
+                    rec["status"]["msg"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| rec["status"]["kind"].as_str())
+                        .map(String::from)
+                } else {
+                    rec["reason"].as_str().map(String::from)
+                };
                 let prog = rec["argv"]
                     .as_array()
                     .and_then(|a| a.first())
@@ -1980,45 +2684,27 @@ impl ConversationBridge {
                     .or_else(|| rec["cwd"].as_str())
                     .unwrap_or("")
                     .to_string();
+                let summary = rec["micro_summary"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["semantic_title"].as_str().filter(|s| !s.trim().is_empty()))
+                    .map(String::from);
                 out.push(SessionEntry {
                     address: address.to_string(),
+                    name: rec["name"].as_str().filter(|s| !s.trim().is_empty()).map(String::from),
                     is_pty: true,
                     cwd,
-                    label,
                     status,
+                    status_detail,
                     preset_or_prog: prog,
+                    completed_turns: rec["turn"].as_u64().unwrap_or(0),
+                    completed_tasks: Vec::new(),
+                    summary,
+                    is_live: live,
                 });
             }
         }
         out
-    }
-
-    fn render_sessions(&self, cfg: &ImAccountConfig, peer_id: &str) -> String {
-        let sessions = self.collect_sessions();
-        if sessions.is_empty() {
-            return "## 💬 在线会话\n\n> 当前没有运行中的 ACP 智能体或终端。\n> 发送 `/new <提示词>` 创建新会话！".into();
-        }
-        let active = self.host.active_target(&cfg.id, peer_id);
-        let mut grouped: BTreeMap<String, Vec<(usize, &SessionEntry)>> = BTreeMap::new();
-        for (i, s) in sessions.iter().enumerate() {
-            grouped.entry(s.cwd.clone()).or_default().push((i + 1, s));
-        }
-        let mut lines = vec![format!("## 💬 在线会话（共 {} 个）", sessions.len())];
-        lines.push("> 发送 `/use <编号>` 或 `/use a1` / `/use t1` 切换目标。".into());
-        for (cwd, items) in grouped {
-            let base = Path::new(&cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&cwd);
-            lines.push(String::new());
-            lines.push(format!("### 📁 {base} (`{cwd}`)"));
-            for (idx, s) in items {
-                let mark = if active.as_deref() == Some(s.address.as_str()) { " ✅" } else { "" };
-                let icon = if s.is_pty { "🖥️" } else { "🤖" };
-                lines.push(format!(
-                    "- **#{idx}** {icon} `{}` · {} · `{}` — {}{mark}",
-                    s.address, s.preset_or_prog, s.status, s.label
-                ));
-            }
-        }
-        lines.join("\n")
     }
 
     fn all_workspaces(&self) -> Vec<String> {
@@ -2074,8 +2760,13 @@ impl ConversationBridge {
             format!("- **在线会话**：{live_agents} 个 ACP 智能体 · {live_terms} 个 PTY 终端"),
             format!("- **IM 机器人**：{}（`{}`）", cfg.name, cfg.platform.as_str()),
             format!(
-                "- **默认执行**：模式 `{}` · 主机 `{}` · Agent `{}` · 模型 `{}` · 思考强度 `{}`",
+                "- **默认执行**：模式 `{}`{} · 主机 `{}` · Agent `{}` · 模型 `{}` · 思考强度 `{}`",
                 if cfg.is_cli_mode() { "CLI (PTY)" } else { "ACP" },
+                if cfg.is_cli_mode() {
+                    format!("（输出 `{}`）", cfg.effective_cli_output_mode())
+                } else {
+                    String::new()
+                },
                 cfg.default_machine.as_deref().unwrap_or("本机"),
                 cfg.default_preset.as_deref().unwrap_or("自动"),
                 cfg.default_model.as_deref().unwrap_or("默认"),
@@ -2340,11 +3031,15 @@ impl ConversationBridge {
     }
 
     async fn turn_changes_summary(&self, agent_id: u32, cwd: &str) -> Option<String> {
-        // First check if Herdr2 captured a checkpoint for this turn
         let addr = crate::agents::address(agent_id);
+        self.turn_changes_summary_for_target(&addr, cwd).await
+    }
+
+    async fn turn_changes_summary_for_target(&self, addr: &str, cwd: &str) -> Option<String> {
+        // First check if Herdr2 captured a checkpoint for this turn
         let ckpt_files: Vec<String> = {
             let mut st = self.core.lock();
-            let tc = self.core.target_checkpoints(&mut st, &addr);
+            let tc = self.core.target_checkpoints(&mut st, addr);
             tc.checkpoints
                 .last()
                 .map(|c| c.files.iter().map(|f| format!("`{}` (+{}/-{})", f.path, f.added, f.deleted)).collect())
@@ -2376,6 +3071,422 @@ impl ConversationBridge {
 
     fn collect_always_notify_accounts(&self, _addr: &str) -> Vec<String> {
         self.host.always_notify_account_ids()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NewAgentPath {
+    WorkspaceIndex(usize),
+    RawPath(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ParsedNewAgentArgs {
+    path: Option<NewAgentPath>,
+    preset: Option<String>,
+    is_cli: Option<bool>,
+    name: Option<String>,
+    prompt: String,
+}
+
+fn split_first_token(raw: &str) -> (&str, &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ("", "");
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(idx) => (&trimmed[..idx], trimmed[idx..].trim_start()),
+        None => (trimmed, ""),
+    }
+}
+
+/// Splits a command argument string into tokens while preserving `"..."` and `'...'` quoted spans
+/// (so workspace paths containing spaces work naturally).
+fn split_shell_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match in_quote {
+            Some(q) => {
+                if ch == q {
+                    in_quote = None;
+                } else if ch == '\\' && q == '"' && let Some(&next) = chars.peek() {
+                    if matches!(next, '"' | '\\') {
+                        chars.next();
+                        cur.push(next);
+                    } else {
+                        cur.push(ch);
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    in_quote = Some(ch);
+                } else if ch.is_whitespace() {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn looks_like_explicit_path(tok: &str) -> bool {
+    let t = tok.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t == "~" || t.starts_with("~/") || t.starts_with("~\\") {
+        return true;
+    }
+    if t.starts_with('/') && t.len() > 1 && !t.starts_with("//") {
+        return true;
+    }
+    let b = t.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn parse_new_agent_args(raw: &str) -> ParsedNewAgentArgs {
+    let tokens = split_shell_tokens(raw);
+    let mut out = ParsedNewAgentArgs::default();
+    let mut prompt_tokens: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if let Some(sel) = tok.strip_prefix('@') {
+            if let Ok(idx) = sel.parse::<usize>() {
+                out.path = Some(NewAgentPath::WorkspaceIndex(idx));
+            } else if !sel.trim().is_empty() {
+                out.path = Some(NewAgentPath::RawPath(sel.trim().to_string()));
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(tok, "--cwd" | "-C" | "--dir" | "--path") && i + 1 < tokens.len() {
+            out.path = Some(NewAgentPath::RawPath(tokens[i + 1].trim().to_string()));
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok
+            .strip_prefix("--cwd=")
+            .or_else(|| tok.strip_prefix("--dir="))
+            .or_else(|| tok.strip_prefix("--path="))
+            .or_else(|| tok.strip_prefix("cwd="))
+            .or_else(|| tok.strip_prefix("dir="))
+            .or_else(|| tok.strip_prefix("path="))
+        {
+            out.path = Some(NewAgentPath::RawPath(val.trim().to_string()));
+            i += 1;
+            continue;
+        }
+        if matches!(tok, "--name" | "-n") && i + 1 < tokens.len() {
+            let n = tokens[i + 1].trim();
+            if !n.is_empty() {
+                out.name = Some(n.to_string());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok.strip_prefix("--name=").or_else(|| tok.strip_prefix("name=")) {
+            let n = val.trim();
+            if !n.is_empty() {
+                out.name = Some(n.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(p) = tok.strip_prefix('#') {
+            if p.eq_ignore_ascii_case("cli") {
+                out.is_cli = Some(true);
+            } else if p.eq_ignore_ascii_case("acp") {
+                out.is_cli = Some(false);
+            } else if !p.is_empty() {
+                out.preset = Some(p.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        // Accept a bare filesystem path when it appears before prompt text (e.g. `/new /path/to/repo 修 bug`).
+        if out.path.is_none() && prompt_tokens.is_empty() && looks_like_explicit_path(tok) {
+            out.path = Some(NewAgentPath::RawPath(tok.to_string()));
+            i += 1;
+            continue;
+        }
+        prompt_tokens.push(tokens[i].clone());
+        i += 1;
+    }
+    out.prompt = prompt_tokens.join(" ").trim().to_string();
+    out
+}
+
+fn compact_task_line(raw: &str, max_chars: usize) -> Option<String> {
+    let stripped = crate::ai::digest::strip_h2_envelope(raw);
+    let one_line: String = stripped
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if one_line.is_empty() {
+        return None;
+    }
+    let count = one_line.chars().count();
+    if count <= max_chars {
+        Some(one_line)
+    } else {
+        let mut s: String = one_line.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+fn extract_completed_tasks_from_entries(entries: &[Entry], completed_turns: u64, status: &str) -> Vec<String> {
+    let mut tasks: Vec<String> = Vec::new();
+    let active_working = status == "working";
+    let max_turn = entries.iter().filter_map(Entry::turn).max().unwrap_or(0);
+    for entry in entries {
+        if let Entry::User { turn, text, .. } = entry {
+            if active_working && *turn >= max_turn && *turn > completed_turns {
+                continue;
+            }
+            if completed_turns > 0 && *turn > completed_turns {
+                continue;
+            }
+            if let Some(line) = compact_task_line(text, 44) {
+                if tasks.last().is_none_or(|prev| prev != &line) {
+                    tasks.push(line);
+                }
+            }
+        }
+    }
+    const MAX_SHOW: usize = 3;
+    if tasks.len() > MAX_SHOW {
+        tasks.split_off(tasks.len() - MAX_SHOW)
+    } else {
+        tasks
+    }
+}
+
+fn extract_completed_tasks_from_pty_prompts(
+    prompts: &[(u64, u64, String)],
+    completed_turns: u64,
+    status: &str,
+) -> Vec<String> {
+    let active_working = status == "working";
+    let last_idx = prompts.len().saturating_sub(1);
+    let mut tasks: Vec<String> = Vec::new();
+    for (idx, (turn, _, text)) in prompts.iter().enumerate() {
+        if active_working && idx == last_idx && *turn >= completed_turns {
+            continue;
+        }
+        if let Some(line) = compact_task_line(text, 44) {
+            if tasks.last().is_none_or(|prev| prev != &line) {
+                tasks.push(line);
+            }
+        }
+    }
+    const MAX_SHOW: usize = 3;
+    if tasks.len() > MAX_SHOW {
+        tasks.split_off(tasks.len() - MAX_SHOW)
+    } else {
+        tasks
+    }
+}
+
+fn format_status_badge(status: &str, detail: Option<&str>, is_live: bool) -> String {
+    let base = if !is_live || status == "finished" {
+        "⏹ 已结束"
+    } else {
+        match status {
+            "working" => "🔄 执行中",
+            "blocked" => "⏸️ 等待确认",
+            "done" => "✅ 已完成",
+            "error" => "❌ 出错",
+            _ => "🟢 空闲",
+        }
+    };
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("{base}（{}）", truncate_chars(d, 40)),
+        None => base.to_string(),
+    }
+}
+
+fn format_completed_tasks_inline(s: &SessionEntry) -> String {
+    if !s.completed_tasks.is_empty() {
+        let count_prefix = if s.completed_turns > 0 {
+            format!("共 {} 轮 · ", s.completed_turns)
+        } else {
+            String::new()
+        };
+        let joined = s
+            .completed_tasks
+            .iter()
+            .map(|t| format!("「{t}」"))
+            .collect::<Vec<_>>()
+            .join("、");
+        format!("{count_prefix}{joined}")
+    } else if s.completed_turns > 0 {
+        match s.summary.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(sum) => format!("共 {} 轮 · {}", s.completed_turns, truncate_chars(sum, 60)),
+            None => format!("已完成 {} 轮任务", s.completed_turns),
+        }
+    } else if let Some(sum) = s.summary.as_deref().filter(|t| !t.trim().is_empty()) {
+        format!("0 轮（{}）", truncate_chars(sum, 60))
+    } else {
+        "暂无已完成任务".into()
+    }
+}
+
+fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&str>, include_finished: bool) -> String {
+    if sessions.is_empty() {
+        return "## 🤖 Agent 列表\n\n> 当前没有运行中的 Agent。\n> 发送 `/new /你的/项目路径 [提示词]` 新建一个 Agent！".into();
+    }
+    let live_count = sessions.iter().filter(|s| s.is_live).count();
+    let title = if include_finished {
+        format!("## 🤖 全部 Agent（在线 {live_count} / 共 {}）", sessions.len())
+    } else {
+        format!("## 🤖 当前在线 Agent（共 {live_count} 个）")
+    };
+    let mut lines = vec![
+        title,
+        "> 发 `/use <id>` 选中并持续对话 · `/send <id> <消息>` 或 `@<id> <消息>` 直接对话 · `/new <路径> [提示词]` 新建。".into(),
+    ];
+    for (idx, s) in sessions.iter().enumerate() {
+        let num = idx + 1;
+        let is_active = active == Some(s.address.as_str());
+        let mark = if is_active { " · ✅ 当前对话" } else { "" };
+        let icon = if s.is_pty { "🖥️" } else { "🤖" };
+        let plane = if s.is_pty { "CLI" } else { "ACP" };
+        let name_part = s
+            .name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        let status_badge = format_status_badge(&s.status, s.status_detail.as_deref(), s.is_live);
+        let tasks_text = format_completed_tasks_inline(s);
+        let dir_short = Path::new(&s.cwd)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&s.cwd);
+        lines.push(String::new());
+        lines.push(format!(
+            "### #{num} {icon} `{}`{name_part} · {plane}/`{}`{mark}",
+            s.address, s.preset_or_prog
+        ));
+        lines.push(format!("- **当前状态**：{status_badge}"));
+        lines.push(format!("- **已完成任务**：{tasks_text}"));
+        lines.push(format!("- **工作路径**：{dir_short} (`{}`)", s.cwd));
+    }
+    if !include_finished {
+        lines.push(String::new());
+        lines.push("> 发送 `/agents all` 可同时查看近期已结束的 Agent。".into());
+    }
+    lines.join("\n")
+}
+
+fn max_entry_turn(entries: &[Entry]) -> u64 {
+    entries.iter().filter_map(Entry::turn).max().unwrap_or(0)
+}
+
+fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
+    v.get("entries")
+        .cloned()
+        .and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok())
+        .unwrap_or_default()
+}
+
+fn extract_transcript_delta_from_entries(
+    entries: &[Entry],
+    before_entries_len: usize,
+    before_last_turn: u64,
+) -> PtyTranscriptDelta {
+    let slice: Vec<&Entry> = if entries.len() > before_entries_len {
+        entries[before_entries_len..].iter().collect()
+    } else if before_last_turn > 0 {
+        entries.iter().filter(|e| e.turn().is_some_and(|t| t > before_last_turn)).collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut assistant_parts: Vec<String> = Vec::new();
+    let mut last_activity: Option<String> = None;
+    let mut error_message: Option<String> = None;
+    for entry in slice {
+        match entry {
+            Entry::Assistant { text, .. } => {
+                let t = text.trim();
+                if !t.is_empty() {
+                    assistant_parts.push(t.to_string());
+                }
+            }
+            Entry::ToolCall { title, status, .. } => {
+                if status == "completed" || status == "done" {
+                    last_activity = None;
+                } else if !title.trim().is_empty() {
+                    last_activity = Some(format!("⚙️ 正在处理：{}", title.trim()));
+                }
+            }
+            Entry::Error { message, .. } => {
+                if !message.trim().is_empty() {
+                    error_message = Some(message.trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    PtyTranscriptDelta {
+        assistant_text: assistant_parts.join("\n\n"),
+        last_activity,
+        error_message,
+    }
+}
+
+fn extract_latest_assistant_from_entries(entries: &[Entry]) -> Option<String> {
+    let target_turn = entries.iter().rev().find_map(|e| match e {
+        Entry::Assistant { turn, text, .. } if !text.trim().is_empty() => Some(*turn),
+        _ => None,
+    })?;
+    let mut parts: Vec<&str> = Vec::new();
+    for e in entries {
+        if let Entry::Assistant { turn, text, .. } = e
+            && *turn == target_turn
+        {
+            let t = text.trim();
+            if !t.is_empty() {
+                parts.push(t);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+fn format_blocked_notice(addr: &str, kind: Option<&str>, msg: &str) -> String {
+    let kind_label = match kind.map(str::trim) {
+        Some("permission") => "权限确认",
+        Some("question") => "交互提问",
+        Some("auth") => "登录/鉴权",
+        _ => "输入确认",
+    };
+    let detail = msg.trim();
+    if detail.is_empty() {
+        format!("> ⚠️ **`{addr}` 正在等待{kind_label}** — 可直接回复内容继续（如 `y` / `n` / 选项编号），或发 `/raw` 查看原屏。")
+    } else {
+        format!("> ⚠️ **`{addr}` 正在等待{kind_label}**：{detail}（可直接回复继续，或发 `/raw` 查看原屏）")
     }
 }
 
@@ -2519,16 +3630,18 @@ pub fn help_text() -> String {
         "",
         "| 指令 | 说明 |",
         "| :--- | :--- |",
-        "| *(直接发消息)* | 向当前绑定的 ACP 智能体或 PTY 终端发送指令（支持图片/文件） |",
-        "| `/sessions`（`/list`） | 列出所有在线 ACP 智能体（`a*`）与 PTY 终端（`t*`） |",
-        "| `/use <编号或地址>` | 切换活动会话（如 `/use 1`、`/use a1`、`/use t2`） |",
-        "| `/new <提示词> [@N] [#preset]` | 创建并切换到新 ACP 会话（可选指定工作区与预设） |",
+        "| *(直接发消息)* | 向当前选中的 Agent（ACP / CLI）发送消息（支持图片/文件） |",
+        "| `/agents [all]`（`/sessions`、`/ls`） | 查看所有 Agent 的 ID、已完成任务、当前状态与路径 |",
+        r"| `/use <id\|序号\|名称> [消息]` | 选中指定 Agent 持续对话，可附带首条消息一步发送 |",
+        r"| `/send <id\|序号\|名称> <消息>` | 直接向指定 Agent 发消息（也支持 `@a1 <消息>` 快捷语法） |",
+        "| `/new [路径] [提示词] [#preset] [#cli]` | 新建 Agent，支持 `/new /abs/path`、`~/proj`、`--cwd <路径>`、`@序号`、`--name <名称>` |",
         "| `/workspaces` | 查看可用工作区目录及 `@编号` |",
         "| `/addworkspace <路径>` | 注册新的本地项目工作区 |",
-        "| `/read [行数]` | 读取当前会话最近回复或终端屏幕输出 |",
+        "| `/read [行数]` | 读取当前会话最近回复（CLI 模式优先提取结构化回复或清洗后输出） |",
+        "| `/raw [行数]` | 读取当前终端原始屏显（跳过清洗与排版） |",
         "| `/diff`（`/patch`） | 查看工作区代码改动摘要并导出 `.patch` 补丁 |",
         "| `/model [编号或名称]` | 查看或热切换当前 ACP 会话模型 |",
-        "| `/preset [名称]` | 查看或切换 `/new` 默认 ACP 预设（`claude`/`codex`/`agy`/`dsh` 等） |",
+        "| `/preset [名称]` | 查看或切换 `/new` 默认预设（`claude`/`codex`/`agy`/`dsh` 等） |",
         "| `/stop` | 立即中断当前运行中的任务 |",
         "| `/end` | 解除当前会话绑定 |",
         "| `/yes` / `/no`（或 `1`/`2`） | 响应权限审批（也支持直接点击卡片/按钮） |",
@@ -2598,5 +3711,100 @@ mod tests {
         assert!(!session_matches_preset("claude", Some("codex")));
         assert!(!session_matches_preset("agy", Some("claude")));
         assert!(!session_matches_preset("zsh", Some("claude")));
+    }
+
+    #[test]
+    fn extract_transcript_delta_and_latest_assistant_work() {
+        let entries = vec![
+            Entry::User { turn: 1, from: None, text: "first".into(), attachments: vec![], ts_ms: 1 },
+            Entry::Assistant { turn: 1, text: "old reply".into(), attachments: vec![], ts_ms: 2 },
+            Entry::User { turn: 2, from: None, text: "second".into(), attachments: vec![], ts_ms: 3 },
+            Entry::ToolCall {
+                turn: 2,
+                id: "tc1".into(),
+                title: "cargo test".into(),
+                tool_kind: None,
+                status: "running".into(),
+                detail: None,
+                attachments: vec![],
+                ts_ms: 4,
+            },
+            Entry::Assistant { turn: 2, text: "## Done\nAll tests pass.".into(), attachments: vec![], ts_ms: 5 },
+        ];
+        let delta = extract_transcript_delta_from_entries(&entries, 2, 1);
+        assert_eq!(delta.assistant_text, "## Done\nAll tests pass.");
+        assert_eq!(delta.last_activity.as_deref(), Some("⚙️ 正在处理：cargo test"));
+        assert_eq!(
+            extract_latest_assistant_from_entries(&entries).as_deref(),
+            Some("## Done\nAll tests pass.")
+        );
+    }
+
+    #[test]
+    fn parse_new_agent_args_supports_paths_flags_quotes_and_prompts() {
+        // 1. Bare leading absolute path + prompt
+        let p1 = parse_new_agent_args("/home/dev/myrepo 帮我排查构建失败");
+        assert_eq!(p1.path, Some(NewAgentPath::RawPath("/home/dev/myrepo".into())));
+        assert_eq!(p1.prompt, "帮我排查构建失败");
+
+        // 2. Quoted path with spaces + #cli + --name
+        let p2 = parse_new_agent_args("#cli \"/home/dev/my app\" --name worker1 #codex 检查单测");
+        assert_eq!(p2.is_cli, Some(true));
+        assert_eq!(p2.preset.as_deref(), Some("codex"));
+        assert_eq!(p2.name.as_deref(), Some("worker1"));
+        assert_eq!(p2.path, Some(NewAgentPath::RawPath("/home/dev/my app".into())));
+        assert_eq!(p2.prompt, "检查单测");
+
+        // 3. Explicit --cwd / path= flag anywhere (even after prompt)
+        let p3 = parse_new_agent_args("重构登录模块 --cwd ~/work/auth");
+        assert_eq!(p3.path, Some(NewAgentPath::RawPath("~/work/auth".into())));
+        assert_eq!(p3.prompt, "重构登录模块");
+
+        // 4. Bare path inside prompt text is NOT stolen as cwd
+        let p4 = parse_new_agent_args("帮我查看 /etc/hosts 配置");
+        assert_eq!(p4.path, None);
+        assert_eq!(p4.prompt, "帮我查看 /etc/hosts 配置");
+
+        // 5. Workspace index @2 + Windows drive path
+        let p5 = parse_new_agent_args("@2 运行测试");
+        assert_eq!(p5.path, Some(NewAgentPath::WorkspaceIndex(2)));
+        assert_eq!(p5.prompt, "运行测试");
+
+        let p6 = parse_new_agent_args(r"C:\Work\proj");
+        assert_eq!(p6.path, Some(NewAgentPath::RawPath(r"C:\Work\proj".into())));
+        assert_eq!(p6.prompt, "");
+    }
+
+    #[test]
+    fn render_agents_markdown_shows_id_completed_tasks_and_status() {
+        let entries = vec![
+            Entry::User { turn: 1, from: None, text: "初始化项目骨架".into(), attachments: vec![], ts_ms: 1 },
+            Entry::Assistant { turn: 1, text: "done".into(), attachments: vec![], ts_ms: 2 },
+            Entry::User { turn: 2, from: None, text: "修复登录鉴权超时".into(), attachments: vec![], ts_ms: 3 },
+            Entry::Assistant { turn: 2, text: "done".into(), attachments: vec![], ts_ms: 4 },
+            Entry::User { turn: 3, from: None, text: "正在运行全量回归测试".into(), attachments: vec![], ts_ms: 5 },
+        ];
+        let tasks = extract_completed_tasks_from_entries(&entries, 2, "working");
+        assert_eq!(tasks, vec!["初始化项目骨架", "修复登录鉴权超时"]);
+
+        let sessions = vec![SessionEntry {
+            address: "a1".into(),
+            name: Some("backend".into()),
+            is_pty: false,
+            cwd: "/home/dev/herdr2".into(),
+            status: "working".into(),
+            status_detail: Some("running cargo test".into()),
+            preset_or_prog: "claude".into(),
+            completed_turns: 2,
+            completed_tasks: tasks,
+            summary: None,
+            is_live: true,
+        }];
+        let md = render_agents_markdown(&sessions, Some("a1"), false);
+        assert!(md.contains("`a1` (backend)"));
+        assert!(md.contains("✅ 当前对话"));
+        assert!(md.contains("🔄 执行中（running cargo test）"));
+        assert!(md.contains("共 2 轮 · 「初始化项目骨架」、「修复登录鉴权超时」"));
+        assert!(md.contains("/home/dev/herdr2"));
     }
 }

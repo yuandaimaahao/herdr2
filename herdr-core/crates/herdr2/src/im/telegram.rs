@@ -4,9 +4,9 @@
 use crate::im::config::{ImAccountConfig, ImAccountSecret, ImPaths, ImPlatformKind, append_diagnostic};
 use crate::im::formatting::format_telegram_html;
 use crate::im::platform::{
-    ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction, InboundActionKind,
-    InboundAttachment, InboundEvent, InboundMessage, PlatformCapabilities, PlatformGateway, SendOpts, SentCardHandle,
-    StreamSession,
+    AgentListItem, ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction,
+    InboundActionKind, InboundAttachment, InboundEvent, InboundMessage, PlatformCapabilities, PlatformGateway,
+    SendOpts, SentCardHandle, StreamSession,
 };
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
@@ -632,6 +632,41 @@ impl PlatformGateway for TelegramGateway {
                 prompt.ask_id, prompt.target_label, prompt.question
             );
             let _ = self.edit_message_raw(peer_id, mid, &updated, Some(json!({"inline_keyboard": []}))).await;
+        })
+    }
+
+    fn send_agent_list<'a>(
+        &'a self,
+        peer_id: &'a str,
+        items: &'a [AgentListItem],
+        fallback_markdown: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let mut rows: Vec<Vec<Value>> = Vec::new();
+            let mut cur_row: Vec<Value> = Vec::new();
+            for item in items.iter().filter(|it| it.is_live).take(12) {
+                let cb = format!("cmd:use:{}", item.address);
+                if cb.len() > 64 {
+                    continue;
+                }
+                let text = if item.is_active {
+                    format!("✅ {}", item.address)
+                } else {
+                    format!("💬 {}", item.address)
+                };
+                cur_row.push(json!({ "text": text, "callback_data": cb }));
+                if cur_row.len() >= 2 {
+                    rows.push(std::mem::take(&mut cur_row));
+                }
+            }
+            if !cur_row.is_empty() {
+                rows.push(cur_row);
+            }
+            let markup = (!rows.is_empty()).then(|| json!({ "inline_keyboard": rows }));
+            self.send_message_raw(peer_id, fallback_markdown, markup, opts.reply_to.as_deref())
+                .await?;
+            Ok(())
         })
     }
 

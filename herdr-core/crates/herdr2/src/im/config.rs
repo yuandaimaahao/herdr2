@@ -120,6 +120,9 @@ fn default_feishu_domain() -> String {
 fn default_executor() -> String {
     "acp".into()
 }
+fn default_cli_output_mode() -> String {
+    "auto".into()
+}
 fn default_wechat_base_url() -> String {
     "https://ilinkai.weixin.qq.com".into()
 }
@@ -146,6 +149,13 @@ pub struct ImAccountConfig {
     /// or `"cli"` (interactive PTY CLI agent).
     #[serde(default = "default_executor")]
     pub default_executor: String,
+    /// Output formatting mode for CLI (PTY) sessions:
+    /// `"auto"` (structured transcript first, fallback to cleaned diff & smart format),
+    /// `"transcript"` (prefer structured CLI transcript),
+    /// `"clean"` (skip transcript, use cleaned incremental terminal output),
+    /// or `"raw"` (raw terminal tail inside a code fence).
+    #[serde(default = "default_cli_output_mode")]
+    pub cli_output_mode: String,
     /// Default ACP/CLI preset for `/new` (e.g. "claude", "codex", "agy", "dsh").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_preset: Option<String>,
@@ -230,6 +240,7 @@ impl ImAccountConfig {
             allow_from: Vec::new(),
             group_auto_approve: false,
             default_executor: default_executor(),
+            cli_output_mode: default_cli_output_mode(),
             default_preset: None,
             default_machine: None,
             default_cwd: None,
@@ -262,6 +273,15 @@ impl ImAccountConfig {
 
     pub fn is_cli_mode(&self) -> bool {
         self.default_executor.trim().eq_ignore_ascii_case("cli")
+    }
+
+    pub fn effective_cli_output_mode(&self) -> &'static str {
+        match self.cli_output_mode.trim().to_ascii_lowercase().as_str() {
+            "transcript" => "transcript",
+            "clean" => "clean",
+            "raw" => "raw",
+            _ => "auto",
+        }
     }
 }
 

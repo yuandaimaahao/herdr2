@@ -47,6 +47,9 @@ pub enum ImCmd {
         /// Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent).
         #[arg(long, alias = "executor", alias = "kind", value_name = "acp|cli")]
         mode: Option<String>,
+        /// Output rendering mode for CLI (PTY) sessions: `auto`, `transcript`, `clean`, or `raw`.
+        #[arg(long, value_name = "auto|transcript|clean|raw")]
+        cli_output_mode: Option<String>,
         #[arg(long)]
         preset: Option<String>,
         #[arg(long)]
@@ -85,6 +88,9 @@ pub enum ImCmd {
         /// Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent).
         #[arg(long, alias = "executor", alias = "kind", value_name = "acp|cli")]
         mode: Option<String>,
+        /// Output rendering mode for CLI (PTY) sessions: `auto`, `transcript`, `clean`, or `raw`.
+        #[arg(long, value_name = "auto|transcript|clean|raw")]
+        cli_output_mode: Option<String>,
         #[arg(long)]
         preset: Option<String>,
         #[arg(long)]
@@ -213,6 +219,7 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             domain,
             proxy,
             mode,
+            cli_output_mode,
             preset,
             machine,
             model,
@@ -235,6 +242,7 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
             if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
             if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
+            if let Some(v) = cli_output_mode { obj.insert("cliOutputMode".into(), json!(v)); }
             if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
             if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
             if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }
@@ -262,6 +270,7 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             domain,
             proxy,
             mode,
+            cli_output_mode,
             preset,
             machine,
             model,
@@ -280,6 +289,7 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
             if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
             if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
+            if let Some(v) = cli_output_mode { obj.insert("cliOutputMode".into(), json!(v)); }
             if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
             if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
             if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }

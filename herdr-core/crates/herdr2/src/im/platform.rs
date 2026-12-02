@@ -159,6 +159,23 @@ pub struct AskPrompt {
 }
 
 #[derive(Clone, Debug)]
+pub struct AgentListItem {
+    pub index: usize,
+    pub address: String,
+    pub name: Option<String>,
+    pub is_pty: bool,
+    pub preset_or_prog: String,
+    pub cwd: String,
+    pub status_state: String,
+    pub status_detail: Option<String>,
+    pub completed_turns: u64,
+    pub completed_tasks: Vec<String>,
+    pub summary: Option<String>,
+    pub is_active: bool,
+    pub is_live: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct SentCardHandle {
     pub message_id: String,
     pub card_id: Option<String>,
@@ -249,6 +266,20 @@ pub trait PlatformGateway: Send + Sync {
         _answer_summary: &'a str,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async {})
+    }
+
+    /// Sends an interactive agent list card/keyboard when supported; default falls back to `send_text`.
+    fn send_agent_list<'a>(
+        &'a self,
+        peer_id: &'a str,
+        _items: &'a [AgentListItem],
+        fallback_markdown: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.send_text(peer_id, fallback_markdown, opts).await?;
+            Ok(())
+        })
     }
 
     /// Gracefully stops the gateway's background tasks.

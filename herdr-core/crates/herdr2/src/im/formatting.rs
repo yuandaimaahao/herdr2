@@ -1,6 +1,7 @@
 //! Outbound formatting, code-fence-safe IM chunk splitting, Telegram HTML conversion,
-//! Feishu Markdown normalization, `[SEND_FILE: ...]` parsing, path safety validation,
-//! and QR code rendering (SVG data URL + Unicode terminal art).
+//! Feishu Markdown normalization, PTY terminal output delta/cleaning/classification,
+//! plain-text Markdown downgrade (WeChat / QQ), `[SEND_FILE: ...]` parsing,
+//! path safety validation, and QR code rendering (SVG data URL + Unicode terminal art).
 
 use base64::Engine as _;
 use qrcode::QrCode;
@@ -310,8 +311,15 @@ pub fn format_telegram_html(text: &str) -> String {
     }
     for (idx, (lang, code)) in code_blocks.iter().enumerate() {
         let token = format!("%%TG_CODE_{idx}%%");
-        let esc_code = html_escape(code.trim_matches('\n'));
-        let html = if lang.is_empty() {
+        let trimmed_code = code.trim_matches('\n');
+        let esc_code = html_escape(trimmed_code);
+        let html = if lang == "terminal" {
+            if trimmed_code.lines().count() > 12 {
+                format!("<blockquote expandable><pre><code>{esc_code}</code></pre></blockquote>")
+            } else {
+                format!("<pre><code>{esc_code}</code></pre>")
+            }
+        } else if lang.is_empty() {
             format!("<pre><code>{esc_code}</code></pre>")
         } else {
             format!("<pre><code class=\"language-{lang}\">{esc_code}</code></pre>")
@@ -399,7 +407,12 @@ pub fn normalize_feishu_markdown(text: &str) -> String {
         let trimmed = line.trim();
         if trimmed.starts_with("```") {
             in_code = !in_code;
-            out.push((*line).to_string());
+            if in_code && trimmed == "```terminal" {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                out.push(format!("{indent}```text"));
+            } else {
+                out.push((*line).to_string());
+            }
             continue;
         }
         if !in_code {
@@ -439,6 +452,775 @@ pub fn has_markdown_table(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Structured result of formatting PTY terminal output for IM delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PtyFormattedOutput {
+    /// IM-ready Markdown body to send inline (may include a `terminal` or `diff` code fence).
+    pub body: String,
+    /// Full cleaned output to upload as a `.log` file attachment when the output is too long inline.
+    pub attachment_text: Option<String>,
+}
+
+/// Strips ANSI CSI/OSC/DCS/charset escape sequences, simulates `\r` carriage-return overwrites
+/// and `\x08` backspaces (common in progress bars & spinners), and removes non-printable control chars.
+pub fn sanitize_terminal_text(raw: &str) -> String {
+    let mut stripped = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    // CSI: ESC [ ... final byte 0x40..=0x7E
+                    i += 1;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                b']' | b'P' | b'^' | b'_' => {
+                    // OSC / DCS / PM / APC: terminated by BEL (0x07) or ST (ESC \)
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                b'(' | b')' | b'*' | b'+' => {
+                    // Charset selection: ESC ( X
+                    i = (i + 2).min(bytes.len());
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if !ch.is_control() || matches!(ch, '\n' | '\r' | '\t' | '\x08') {
+            stripped.push(ch);
+        }
+        i += len;
+    }
+
+    // Normalize \r\n -> \n, then apply single-line \r overwrite & \x08 backspace simulation.
+    let normalized = stripped.replace("\r\n", "\n");
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw_line in normalized.split('\n') {
+        let mut buf: Vec<char> = Vec::new();
+        let mut cursor: usize = 0;
+        for ch in raw_line.chars() {
+            match ch {
+                '\r' => {
+                    cursor = 0;
+                }
+                '\x08' => {
+                    cursor = cursor.saturating_sub(1);
+                }
+                _ => {
+                    if cursor < buf.len() {
+                        buf[cursor] = ch;
+                    } else {
+                        buf.push(ch);
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        let line: String = buf.into_iter().collect();
+        out_lines.push(line.trim_end().to_string());
+    }
+    out_lines.join("\n")
+}
+
+/// Extracts the incremental output added between `before` and `after` terminal snapshots,
+/// stripping echoed `sent_prompt` lines at the top when present.
+pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -> String {
+    let before_clean = sanitize_terminal_text(before);
+    let after_clean = sanitize_terminal_text(after);
+
+    let mut before_lines: Vec<&str> = before_clean.lines().collect();
+    let mut after_lines: Vec<&str> = after_clean.lines().collect();
+    while before_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        before_lines.pop();
+    }
+    while after_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        after_lines.pop();
+    }
+    if after_lines.is_empty() {
+        return String::new();
+    }
+
+    let delta_slice: &[&str] = if before_lines.is_empty() {
+        &after_lines
+    } else {
+        // 1. Check longest common prefix first.
+        let lcp = before_lines
+            .iter()
+            .zip(after_lines.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+
+        if lcp == before_lines.len() {
+            &after_lines[lcp..]
+        } else {
+            // 2. Anchor search on the trailing non-chrome lines of `before` (handles scrollback shift
+            //    and bottom prompt line replacement).
+            let anchor_pool: Vec<&str> = before_lines
+                .iter()
+                .copied()
+                .filter(|l| !l.trim().is_empty() && !is_tui_box_or_rule(l) && !is_bare_prompt_line(l))
+                .collect();
+            let mut anchored_start: Option<usize> = None;
+            for anchor_len in [3usize, 2, 1] {
+                if anchor_pool.len() < anchor_len {
+                    continue;
+                }
+                let anchor = &anchor_pool[anchor_pool.len() - anchor_len..];
+                if anchor_len == 1 && anchor[0].trim().chars().count() < 8 {
+                    continue;
+                }
+                // Find the last occurrence of `anchor` inside `after_lines` (allowing blank/chrome lines only for len==1).
+                for idx in (0..=after_lines.len().saturating_sub(anchor_len)).rev() {
+                    if &after_lines[idx..idx + anchor_len] == anchor {
+                        anchored_start = Some(idx + anchor_len);
+                        break;
+                    }
+                }
+                if anchored_start.is_some() {
+                    break;
+                }
+            }
+
+            if let Some(start) = anchored_start {
+                &after_lines[start..]
+            } else if lcp >= 2 {
+                &after_lines[lcp..]
+            } else {
+                &after_lines
+            }
+        }
+    };
+
+    // Strip leading echoed prompt lines when `sent_prompt` is provided.
+    let mut lines: Vec<&str> = delta_slice.to_vec();
+    if let Some(prompt) = sent_prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        let prompt_first = prompt.lines().next().unwrap_or(prompt).trim();
+        let prompt_line_count = prompt.lines().count();
+        let mut drop_idx: Option<usize> = None;
+        let scan_limit = lines.len().min(8);
+        for (i, raw) in lines.iter().take(scan_limit).enumerate() {
+            let unwrapped = unwrap_box_sides(raw);
+            let stripped = strip_leading_prompt_marker(unwrapped.trim());
+            if !stripped.is_empty()
+                && (stripped == prompt_first
+                    || stripped == prompt
+                    || (prompt_first.chars().count() >= 6 && stripped.starts_with(prompt_first)))
+            {
+                drop_idx = Some((i + prompt_line_count).min(lines.len()));
+                break;
+            }
+        }
+        if let Some(end) = drop_idx {
+            lines.drain(0..end);
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// Cleans PTY terminal output for IM reading: strips ANSI/control chars, drops TUI chrome
+/// (box borders, spinners, shortcut footers, bare prompts), unwraps framed box content,
+/// collapses repetitive lines, and trims excess blank lines.
+pub fn clean_terminal_output(raw: &str) -> String {
+    let sanitized = sanitize_terminal_text(raw);
+    let mut kept: Vec<String> = Vec::new();
+    for raw_line in sanitized.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            kept.push(String::new());
+            continue;
+        }
+        if is_tui_box_or_rule(trimmed) {
+            continue;
+        }
+        let line = unwrap_box_sides(raw_line);
+        let t = line.trim();
+        if t.is_empty()
+            || is_tui_box_or_rule(t)
+            || is_spinner_or_transient_status(t)
+            || is_tui_chrome_footer(t)
+            || is_bare_prompt_line(t)
+        {
+            continue;
+        }
+        kept.push(line.trim_end().to_string());
+    }
+
+    // Collapse consecutive identical non-empty lines (when repeated >= 3 times) and extra blank lines.
+    let mut collapsed: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < kept.len() {
+        if kept[i].is_empty() {
+            if !collapsed.is_empty() && !collapsed.last().is_some_and(String::is_empty) {
+                collapsed.push(String::new());
+            }
+            i += 1;
+            continue;
+        }
+        let mut run = 1usize;
+        while i + run < kept.len() && kept[i + run] == kept[i] {
+            run += 1;
+        }
+        if run >= 3 {
+            collapsed.push(format!("{} [x{run}]", kept[i]));
+        } else {
+            for _ in 0..run {
+                collapsed.push(kept[i].clone());
+            }
+        }
+        i += run;
+    }
+
+    while collapsed.last().is_some_and(String::is_empty) {
+        collapsed.pop();
+    }
+    while collapsed.first().is_some_and(String::is_empty) {
+        collapsed.remove(0);
+    }
+    collapsed.join("\n")
+}
+
+/// Formats cleaned (or raw) PTY output into IM-friendly Markdown plus an optional `.log` attachment
+/// when terminal log output is too long to read comfortably inline.
+pub fn format_pty_for_im(
+    text: &str,
+    addr: &str,
+    max_inline_chars: usize,
+    raw_mode: bool,
+    blocked_notice: Option<&str>,
+) -> PtyFormattedOutput {
+    let trimmed = text.trim();
+    let prefix = blocked_notice
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}\n\n"))
+        .unwrap_or_default();
+
+    if trimmed.is_empty() {
+        let body = if prefix.is_empty() {
+            format!("✓ 已投递给 `{addr}`（暂无新增输出）。")
+        } else {
+            prefix.trim_end().to_string()
+        };
+        return PtyFormattedOutput { body, attachment_text: None };
+    }
+
+    if raw_mode {
+        let sanitized = sanitize_terminal_text(trimmed);
+        let tail: Vec<&str> = sanitized
+            .trim_end()
+            .lines()
+            .rev()
+            .take(60)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let safe = escape_code_fence_lines(&tail.join("\n"));
+        return PtyFormattedOutput {
+            body: format!("{prefix}🖥️ **`{addr}` 终端原屏**\n```terminal\n{safe}\n```"),
+            attachment_text: None,
+        };
+    }
+
+    let is_diff = looks_like_unified_diff(trimmed);
+    let is_prose = !is_diff && looks_like_markdown_or_prose(trimmed);
+
+    if is_prose {
+        // Natural language / Markdown response: render directly without wrapping in a code fence!
+        let char_count = trimmed.chars().count();
+        let attachment_text = (char_count > 12_000).then(|| trimmed.to_string());
+        return PtyFormattedOutput {
+            body: format!("{prefix}{trimmed}"),
+            attachment_text,
+        };
+    }
+
+    // Terminal log or unified diff output.
+    let lang = if is_diff { "diff" } else { "terminal" };
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let inline_limit = max_inline_chars.clamp(600, 2400);
+    let char_count = trimmed.chars().count();
+
+    if lines.len() > 45 || char_count > inline_limit {
+        let head_n = 10usize.min(lines.len());
+        let tail_n = 25usize.min(lines.len().saturating_sub(head_n));
+        let omitted = lines.len().saturating_sub(head_n + tail_n);
+        let mut preview_lines: Vec<String> = lines[..head_n].iter().map(|s| (*s).to_string()).collect();
+        if omitted > 0 {
+            preview_lines.push(format!("…（已省略 {omitted} 行，完整日志见附件）…"));
+        }
+        preview_lines.extend(lines[lines.len().saturating_sub(tail_n)..].iter().map(|s| (*s).to_string()));
+        let mut preview = preview_lines.join("\n");
+        if preview.chars().count() > inline_limit {
+            let take = inline_limit.saturating_sub(32);
+            let tail_chars: String = preview.chars().rev().take(take).collect::<Vec<_>>().into_iter().rev().collect();
+            preview = format!("…（前文已省略，完整日志见附件）…\n{tail_chars}");
+        }
+        let safe = escape_code_fence_lines(&preview);
+        return PtyFormattedOutput {
+            body: format!(
+                "{prefix}🖥️ **`{addr}` 终端输出**（共 {} 行，完整内容已附文件）\n```{lang}\n{safe}\n```",
+                lines.len()
+            ),
+            attachment_text: Some(trimmed.to_string()),
+        };
+    }
+
+    let safe = escape_code_fence_lines(trimmed);
+    let header = if is_diff {
+        format!("📝 **`{addr}` Diff 输出**")
+    } else {
+        format!("🖥️ **`{addr}` 终端输出**")
+    };
+    PtyFormattedOutput {
+        body: format!("{prefix}{header}\n```{lang}\n{safe}\n```"),
+        attachment_text: None,
+    }
+}
+
+/// Converts Markdown into clean, readable plain text for IM platforms without native Markdown
+/// rendering (e.g. WeChat iLink, or QQ accounts with `markdown_support = false`).
+pub fn markdown_to_plain_text(md: &str) -> String {
+    if md.is_empty() {
+        return String::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for raw_line in md.split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if !in_code {
+                in_code = true;
+                let lang = trimmed.trim_start_matches('`').trim();
+                if lang.is_empty() || lang == "text" || lang == "terminal" {
+                    out.push("────────────".into());
+                } else {
+                    out.push(format!("── {lang} ──"));
+                }
+            } else {
+                in_code = false;
+                out.push("────────────".into());
+            }
+            continue;
+        }
+        if in_code {
+            out.push(raw_line.to_string());
+            continue;
+        }
+
+        // Horizontal rule
+        if trimmed.len() >= 3
+            && (trimmed.chars().all(|c| c == '-')
+                || trimmed.chars().all(|c| c == '*')
+                || trimmed.chars().all(|c| c == '_'))
+        {
+            out.push("───────────────".into());
+            continue;
+        }
+
+        // Markdown table separator row `| :--- | :--- |` -> skip
+        if trimmed.starts_with('|')
+            && trimmed.ends_with('|')
+            && trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+            && trimmed.contains("---")
+        {
+            continue;
+        }
+
+        // Markdown table data row -> clean `col1 | col2`
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<String> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(|c| strip_inline_md(c.trim()))
+                .collect();
+            out.push(cells.join(" | "));
+            continue;
+        }
+
+        // Headings
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+            let title = strip_inline_md(trimmed[hashes + 1..].trim());
+            if hashes <= 2 {
+                out.push(format!("【{title}】"));
+            } else {
+                out.push(format!("▸ {title}"));
+            }
+            continue;
+        }
+
+        // Blockquotes
+        if let Some(q) = trimmed.strip_prefix("> ").or_else(|| trimmed.strip_prefix('>')) {
+            out.push(format!("▎ {}", strip_inline_md(q.trim())));
+            continue;
+        }
+
+        // Bullet lists
+        let indent_len = raw_line.len() - raw_line.trim_start().len();
+        let after_indent = &raw_line[indent_len..];
+        if let Some(item) = after_indent.strip_prefix("- ").or_else(|| after_indent.strip_prefix("* ")) {
+            out.push(format!("{}• {}", &raw_line[..indent_len], strip_inline_md(item)));
+            continue;
+        }
+
+        out.push(strip_inline_md(raw_line));
+    }
+    out.join("\n")
+}
+
+fn strip_inline_md(line: &str) -> String {
+    let mut s = strip_md_links(line);
+    s = strip_paired_delim(&s, "**");
+    s = strip_paired_delim(&s, "__");
+    s = strip_paired_delim(&s, "~~");
+    s = strip_paired_delim(&s, "`");
+    s
+}
+
+fn strip_paired_delim(input: &str, delim: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(delim) {
+        let after_start = &rest[start + delim.len()..];
+        if let Some(end) = after_start.find(delim) {
+            let inner = &after_start[..end];
+            if !inner.is_empty() {
+                out.push_str(&rest[..start]);
+                out.push_str(inner);
+                rest = &after_start[end + delim.len()..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..start + delim.len()]);
+        rest = after_start;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_md_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(lbr) = rest.find('[') {
+        out.push_str(&rest[..lbr]);
+        let after_lbr = &rest[lbr + 1..];
+        if let Some(rbr) = after_lbr.find("](") {
+            let label = &after_lbr[..rbr];
+            let after_url = &after_lbr[rbr + 2..];
+            if let Some(rparen) = after_url.find(')') {
+                let url = &after_url[..rparen];
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    if label.is_empty() || label == url {
+                        out.push_str(url);
+                    } else {
+                        out.push_str(&format!("{label} ({url})"));
+                    }
+                    rest = &after_url[rparen + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('[');
+        rest = after_lbr;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn escape_code_fence_lines(text: &str) -> String {
+    text.lines()
+        .map(|l| {
+            if l.trim_start().starts_with("```") {
+                l.replacen("```", "``\u{200b}`", 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_tui_box_or_rule(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return true;
+    }
+    t.chars().all(|c| {
+        matches!(
+            c,
+            '─' | '━'
+                | '═'
+                | '│'
+                | '┃'
+                | '║'
+                | '╭'
+                | '╮'
+                | '╰'
+                | '╯'
+                | '┌'
+                | '┐'
+                | '└'
+                | '┘'
+                | '├'
+                | '┤'
+                | '┬'
+                | '┴'
+                | '┼'
+                | '╌'
+                | '╍'
+                | '┄'
+                | '┅'
+                | '┈'
+                | '┉'
+                | '▀'
+                | '▄'
+                | '█'
+                | '▓'
+                | '▒'
+                | '░'
+                | '-'
+                | '='
+                | '_'
+                | '~'
+                | '+'
+                | ' '
+                | '\t'
+        )
+    })
+}
+
+fn unwrap_box_sides(line: &str) -> &str {
+    let trimmed = line.trim();
+    for ch in ['│', '┃', '║'] {
+        if let Some(rest) = trimmed.strip_prefix(ch)
+            && let Some(inner) = rest.strip_suffix(ch)
+        {
+            return inner.trim();
+        }
+    }
+    line
+}
+
+fn is_spinner_glyph(c: char) -> bool {
+    matches!(
+        c,
+        '⠋' | '⠙'
+            | '⠹'
+            | '⠸'
+            | '⠼'
+            | '⠴'
+            | '⠦'
+            | '⠧'
+            | '⠇'
+            | '⠏'
+            | '⣾'
+            | '⣽'
+            | '⣻'
+            | '⢿'
+            | '⡿'
+            | '⣟'
+            | '⣯'
+            | '⣷'
+            | '◐'
+            | '◓'
+            | '◑'
+            | '◒'
+            | '⠁'
+            | '⠂'
+            | '⠄'
+            | '⡀'
+            | '⢀'
+            | '⠠'
+            | '⠐'
+            | '⠈'
+            | '✳'
+            | '✶'
+            | '✻'
+            | '✽'
+            | '✢'
+            | '·'
+    )
+}
+
+fn is_spinner_or_transient_status(trimmed: &str) -> bool {
+    let Some(first) = trimmed.chars().next() else {
+        return false;
+    };
+    if !is_spinner_glyph(first) {
+        return false;
+    }
+    let rest = trimmed[first.len_utf8()..].trim();
+    if rest.is_empty() {
+        return true;
+    }
+    let lower = rest.to_ascii_lowercase();
+    lower.contains("esc to interrupt")
+        || lower.contains("esc to cancel")
+        || lower.starts_with("thinking")
+        || lower.starts_with("working")
+        || lower.starts_with("loading")
+        || lower.starts_with("running")
+        || lower.starts_with("generating")
+        || lower.starts_with("pondering")
+        || lower.starts_with("boondoggling")
+        || lower.starts_with("churning")
+        || lower.starts_with("思考中")
+        || lower.starts_with("处理中")
+        || rest.chars().all(|c| c.is_ascii_digit() || matches!(c, 's' | 'm' | '.' | ' ' | '…' | '(' | ')'))
+}
+
+fn is_tui_chrome_footer(trimmed: &str) -> bool {
+    if trimmed.chars().count() > 140 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let patterns = [
+        "? for shortcuts",
+        "for shortcuts",
+        "esc to interrupt",
+        "esc to cancel",
+        "shift+tab to cycle",
+        "ctrl+c to exit",
+        "ctrl+d to exit",
+        "ctrl+o to expand",
+        "ctrl+r to expand",
+        "ctrl+t to hide",
+        "bypass permissions on",
+        "accept edits on",
+        "auto-accept edits",
+        "plan mode on",
+        "press enter to continue",
+        "press enter to submit",
+        "type a message",
+        "send a message",
+        "ask anything",
+    ];
+    patterns.iter().any(|p| lower.contains(p))
+}
+
+fn is_bare_prompt_line(trimmed: &str) -> bool {
+    let t = trimmed.trim();
+    if matches!(t, ">" | "❯" | "›" | "»" | "$" | "%" | "#" | ">>>" | "...") {
+        return true;
+    }
+    // Typical shell prompt with no command: `user@host:~/dir$` or `~/proj %`
+    if t.chars().count() <= 80
+        && (t.ends_with("$") || t.ends_with("%") || t.ends_with("#"))
+        && (t.contains('@') || t.contains("~/") || t.contains(":/"))
+        && !t.contains(' ')
+    {
+        return true;
+    }
+    false
+}
+
+fn strip_leading_prompt_marker(s: &str) -> &str {
+    let mut cur = s.trim_start();
+    for marker in ["❯", "›", "»", ">>>", ">", "$", "%", "#"] {
+        if let Some(rest) = cur.strip_prefix(marker) {
+            cur = rest.trim_start();
+            break;
+        }
+    }
+    cur
+}
+
+fn looks_like_unified_diff(text: &str) -> bool {
+    let has_git_diff = text.lines().any(|l| l.starts_with("diff --git "));
+    let has_hunk = text.lines().any(|l| l.starts_with("@@ -") && l.contains(" @@"));
+    let has_headers = text.lines().any(|l| l.starts_with("--- a/")) && text.lines().any(|l| l.starts_with("+++ b/"));
+    has_git_diff || (has_hunk && has_headers)
+}
+
+fn looks_like_markdown_or_prose(text: &str) -> bool {
+    // Never wrap text that already contains fenced code blocks inside another code fence.
+    if text.lines().any(|l| l.trim_start().starts_with("```")) {
+        return true;
+    }
+    let non_empty: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if non_empty.is_empty() {
+        return false;
+    }
+
+    let md_signals = non_empty
+        .iter()
+        .filter(|l| {
+            l.starts_with("# ")
+                || l.starts_with("## ")
+                || l.starts_with("### ")
+                || l.contains("**")
+                || l.starts_with("> ")
+                || (l.starts_with("- ") && l.chars().count() > 8)
+                || (l.starts_with("1. ") && l.chars().count() > 8)
+        })
+        .count();
+    if md_signals >= 2 {
+        return true;
+    }
+
+    let log_signals = non_empty
+        .iter()
+        .filter(|l| {
+            let u = l.to_ascii_uppercase();
+            u.contains(" INFO ")
+                || u.contains(" WARN ")
+                || u.contains(" ERROR ")
+                || u.contains(" DEBUG ")
+                || u.contains(" TRACE ")
+                || l.starts_with("[") && l.contains("] ")
+                || l.starts_with("at ")
+                || l.starts_with("Traceback")
+                || l.starts_with("error[E")
+                || l.starts_with("warning:")
+                || l.starts_with("Compiling ")
+                || l.starts_with("Finished ")
+                || l.starts_with("test ") && (l.ends_with("... ok") || l.ends_with("... FAILED"))
+        })
+        .count();
+    if log_signals * 3 >= non_empty.len() {
+        return false;
+    }
+
+    let prose_lines = non_empty
+        .iter()
+        .filter(|l| {
+            let has_cjk = l.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+            let words = l.split_whitespace().count();
+            let looks_like_sentence = (has_cjk && l.chars().count() >= 6)
+                || (words >= 5 && !l.contains("::") && !l.starts_with('/') && !l.starts_with("./"));
+            looks_like_sentence
+        })
+        .count();
+    prose_lines * 2 >= non_empty.len()
 }
 
 /// Generates a crisp QR code as a `data:image/svg+xml;base64,...` data URL (for GPUI settings UI)
@@ -533,5 +1315,85 @@ mod tests {
         let (svg_url, term) = render_qr_payload("https://herdr2.work").unwrap();
         assert!(svg_url.starts_with("data:image/svg+xml;base64,"));
         assert!(!term.is_empty());
+    }
+
+    #[test]
+    fn sanitize_terminal_strips_ansi_and_applies_carriage_returns() {
+        let raw = "\x1b[32mDownloading 10%\rDownloading 60%\r\x1b[1mDone!\x1b[0m\n\x1b]0;window title\x07ab\x08c";
+        let clean = sanitize_terminal_text(raw);
+        assert_eq!(clean, "Done!oading 60%\nac");
+    }
+
+    #[test]
+    fn extract_pty_delta_strips_history_and_prompt_echo() {
+        let before = "Welcome to CLI\nPrevious answer line 1\nPrevious answer line 2\n❯ ";
+        let after = "Welcome to CLI\nPrevious answer line 1\nPrevious answer line 2\n❯ explain main.rs\n\n## Summary\nThe entry point initializes the daemon.\n❯ ";
+        let delta = extract_pty_delta(before, after, Some("explain main.rs"));
+        assert!(!delta.contains("Previous answer"));
+        assert!(!delta.contains("explain main.rs"));
+        assert!(delta.contains("## Summary"));
+        assert!(delta.contains("The entry point initializes the daemon."));
+    }
+
+    #[test]
+    fn clean_terminal_output_filters_tui_chrome_and_spinners() {
+        let raw = "\
+╭────────────────────────────────────╮
+│ ⠋ Thinking... (esc to interrupt)   │
+│ 已完成代码检查，共发现 2 处问题：     │
+│ - 缺少错误处理                       │
+│ - 未释放锁                           │
+╰────────────────────────────────────╯
+? for shortcuts · shift+tab to cycle
+❯ ";
+        let cleaned = clean_terminal_output(raw);
+        assert!(cleaned.contains("已完成代码检查，共发现 2 处问题："));
+        assert!(cleaned.contains("- 缺少错误处理"));
+        assert!(!cleaned.contains("Thinking"));
+        assert!(!cleaned.contains("for shortcuts"));
+        assert!(!cleaned.contains("╭"));
+        assert!(!cleaned.contains("❯"));
+    }
+
+    #[test]
+    fn format_pty_for_im_renders_prose_directly_and_attaches_long_logs() {
+        let prose = "## 分析结论\n- **原因**：连接超时\n- **建议**：增加重试间隔";
+        let out_prose = format_pty_for_im(prose, "t1", 2000, false, None);
+        assert!(!out_prose.body.contains("```terminal"));
+        assert!(out_prose.body.contains("## 分析结论"));
+        assert!(out_prose.attachment_text.is_none());
+
+        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new";
+        let out_diff = format_pty_for_im(diff, "t1", 2000, false, None);
+        assert!(out_diff.body.contains("```diff\n"));
+        assert!(out_diff.attachment_text.is_none());
+
+        let long_log = (0..80).map(|i| format!("[INFO] step {i}: compiling crate_{i}")).collect::<Vec<_>>().join("\n");
+        let out_long = format_pty_for_im(&long_log, "t1", 2000, false, None);
+        assert!(out_long.body.contains("```terminal\n"));
+        assert!(out_long.body.contains("已省略"));
+        assert_eq!(out_long.attachment_text.as_deref(), Some(long_log.as_str()));
+    }
+
+    #[test]
+    fn telegram_html_uses_expandable_blockquote_for_long_terminal_blocks() {
+        let lines = (0..18).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let md = format!("🖥️ **`t1` 终端输出**\n```terminal\n{lines}\n```");
+        let html = format_telegram_html(&md);
+        assert!(html.contains("<blockquote expandable><pre><code>"));
+        assert!(html.contains("</code></pre></blockquote>"));
+    }
+
+    #[test]
+    fn markdown_to_plain_text_strips_syntax_cleanly() {
+        let md = "## 标题\n- **粗体** 和 `code` 以及 [官网](https://herdr2.work)\n> 提示信息\n```rust\nlet x = **1**;\n```";
+        let plain = markdown_to_plain_text(md);
+        assert!(plain.contains("【标题】"));
+        assert!(plain.contains("• 粗体 和 code 以及 官网 (https://herdr2.work)"));
+        assert!(plain.contains("▎ 提示信息"));
+        assert!(plain.contains("── rust ──"));
+        // Inside code blocks, symbols are preserved verbatim
+        assert!(plain.contains("let x = **1**;"));
+        assert!(!plain.contains("```"));
     }
 }

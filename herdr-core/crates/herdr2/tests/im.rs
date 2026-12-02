@@ -93,6 +93,7 @@ fn im_account_crud_secrets_allowlist_and_schema() {
             "showActivity": true,
             "alwaysNotifyAsk": true,
             "defaultExecutor": "cli",
+            "cliOutputMode": "clean",
             "defaultPreset": "codex",
             "defaultMachine": "ubuntu-wsl",
             "defaultModel": "gpt-5.4",
@@ -111,15 +112,17 @@ fn im_account_crud_secrets_allowlist_and_schema() {
     assert_eq!(updated["config"]["showActivity"], true);
     assert_eq!(updated["config"]["alwaysNotifyAsk"], true);
     assert_eq!(updated["config"]["defaultExecutor"], "cli");
+    assert_eq!(updated["config"]["cliOutputMode"], "clean");
     assert_eq!(updated["config"]["defaultPreset"], "codex");
     assert_eq!(updated["config"]["defaultMachine"], "ubuntu-wsl");
     assert_eq!(updated["config"]["defaultModel"], "gpt-5.4");
     assert_eq!(updated["config"]["defaultEffort"], "high");
     assert_eq!(updated["config"]["defaultCwd"], "/home/tester/project");
 
-    // Switching back via CLI flags --mode acp and --machine local works cleanly.
-    let reset_machine = s.json(&["im", "update", "feishu", "--mode", "acp", "--machine", "local"]);
+    // Switching back via CLI flags --mode acp, --cli-output-mode auto, and --machine local works cleanly.
+    let reset_machine = s.json(&["im", "update", "feishu", "--mode", "acp", "--cli-output-mode", "auto", "--machine", "local"]);
     assert_eq!(reset_machine["config"]["defaultExecutor"], "acp");
+    assert_eq!(reset_machine["config"]["cliOutputMode"], "auto");
     assert!(reset_machine["config"].get("defaultMachine").is_none());
 
     // 6. Allowlist add / rm / clear

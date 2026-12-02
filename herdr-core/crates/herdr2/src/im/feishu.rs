@@ -11,9 +11,9 @@ use crate::im::config::{ImAccountConfig, ImAccountSecret, ImPaths, ImPlatformKin
 use crate::im::feishu_pb::{PbFrame, PbHeader};
 use crate::im::formatting::{has_markdown_table, normalize_feishu_markdown, render_qr_payload};
 use crate::im::platform::{
-    ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction, InboundActionKind,
-    InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities, PlatformGateway, SendOpts,
-    SentCardHandle, StreamSession,
+    AgentListItem, ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction,
+    InboundActionKind, InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities,
+    PlatformGateway, SendOpts, SentCardHandle, StreamSession,
 };
 use crate::im::ws::{build_http_client, connect_ws};
 use base64::Engine as _;
@@ -813,6 +813,14 @@ impl FeishuGateway {
                 let opt = val["askOption"].as_u64().unwrap_or(0) as usize;
                 (Some(InboundActionKind::AskAnswer { ask_id: qid, option_index: opt }), "已提交回答")
             }
+            "command" => {
+                let cmd = val["command"].as_str().map(str::trim).unwrap_or("");
+                if cmd.is_empty() {
+                    (None, "无效操作")
+                } else {
+                    (Some(InboundActionKind::Command { text: cmd.to_string() }), "已执行操作")
+                }
+            }
             _ => (None, "已收到操作"),
         };
 
@@ -933,11 +941,13 @@ impl FeishuGateway {
 
     async fn sync_slash_commands(&self) -> Result<(), String> {
         let defs = [
-            ("sessions", "查看在线 ACP 智能体与终端", "List live ACP agents and terminals"),
-            ("use", "切换活动会话", "Switch active session"),
-            ("new", "创建新 ACP 会话", "Start a new ACP session"),
+            ("agents", "查看所有 Agent（ID/任务/状态）", "List all agents with status and tasks"),
+            ("use", "选中并切换指定 Agent 对话", "Select an agent to chat with"),
+            ("send", "直接向指定 Agent 发送消息", "Send a message to a specific agent"),
+            ("new", "新建 Agent（支持指定路径）", "Create a new agent (supports path)"),
             ("workspaces", "查看可用工作区", "List workspaces"),
             ("read", "读取最新回复或终端屏幕", "Read latest output"),
+            ("raw", "读取终端原始屏显", "Read raw terminal screen"),
             ("diff", "查看代码改动并导出补丁", "Show workspace diff"),
             ("model", "查看或热切模型", "View or switch model"),
             ("status", "查看 Herdr2 状态看板", "Show status dashboard"),
@@ -1072,6 +1082,105 @@ fn build_markdown_card(md: &str) -> Value {
     })
 }
 
+/// Builds a Feishu Card 2.0 with a collapsed `collapsible_panel` when `raw_text` contains a long
+/// ```` ```terminal ```` block (> 12 lines), keeping IM chats clean and scannable.
+fn build_collapsible_terminal_card(raw_text: &str) -> Option<Value> {
+    let start_tag = "```terminal\n";
+    let start = raw_text.find(start_tag)?;
+    let after_start = &raw_text[start + start_tag.len()..];
+    let end_rel = after_start.find("\n```").or_else(|| after_start.find("```"))?;
+    let term_body = after_start[..end_rel].trim_matches('\n');
+    let line_count = term_body.lines().count();
+    if line_count <= 12 {
+        return None;
+    }
+
+    let before = raw_text[..start].trim();
+    let close_skip = if after_start[end_rel..].starts_with("\n```") { 4 } else { 3 };
+    let after = after_start[end_rel + close_skip..].trim();
+
+    let mut elements: Vec<Value> = Vec::new();
+    if !before.is_empty() {
+        elements.push(json!({
+            "tag": "markdown",
+            "content": normalize_feishu_markdown(before),
+        }));
+    }
+    elements.push(json!({
+        "tag": "collapsible_panel",
+        "expanded": false,
+        "header": {
+            "title": {
+                "tag": "plain_text",
+                "content": format!("🖥️ 展开完整终端输出（{line_count} 行）"),
+            }
+        },
+        "border": { "color": "grey", "corner_radius": "6px" },
+        "vertical_spacing": "4px",
+        "padding": "6px 10px 6px 10px",
+        "elements": [{
+            "tag": "markdown",
+            "content": format!("```text\n{term_body}\n```"),
+        }]
+    }));
+    if !after.is_empty() {
+        elements.push(json!({
+            "tag": "markdown",
+            "content": normalize_feishu_markdown(after),
+        }));
+    }
+    Some(json!({
+        "schema": "2.0",
+        "config": { "wide_screen_mode": true, "update_multi": true },
+        "body": { "elements": elements }
+    }))
+}
+
+fn build_agent_list_card(items: &[AgentListItem], markdown: &str) -> Value {
+    let live_items: Vec<&AgentListItem> = items.iter().filter(|it| it.is_live).collect();
+    let mut elements = vec![json!({
+        "tag": "markdown",
+        "content": normalize_feishu_markdown(markdown),
+    })];
+    if !live_items.is_empty() {
+        let mut columns: Vec<Value> = Vec::new();
+        for item in live_items.iter().take(12) {
+            let label = if item.is_active {
+                format!("✓ {}", item.address)
+            } else {
+                format!("对话 {}", item.address)
+            };
+            columns.push(json!({
+                "tag": "column",
+                "width": "auto",
+                "elements": [{
+                    "tag": "button",
+                    "text": { "tag": "plain_text", "content": label },
+                    "type": if item.is_active { "primary" } else { "default" },
+                    "value": { "action": "command", "command": format!("/use {}", item.address) }
+                }]
+            }));
+        }
+        elements.push(json!({
+            "tag": "column_set",
+            "flex_mode": "flow",
+            "columns": columns
+        }));
+    }
+    json!({
+        "schema": "2.0",
+        "config": { "wide_screen_mode": true, "update_multi": true },
+        "header": {
+            "template": "blue",
+            "title": {
+                "tag": "plain_text",
+                "content": format!("🤖 Agent 列表（共 {} 个）", items.len())
+            }
+        },
+        "body": { "elements": elements }
+    })
+}
+
 fn build_approval_card(prompt: &ApprovalPrompt, resolved: Option<(bool, &str)>) -> Value {
     let (title, template) = match resolved {
         None => (format!("⚠️ 操作权限确认 (#{})", prompt.approval_id), "orange"),
@@ -1184,6 +1293,11 @@ impl PlatformGateway for FeishuGateway {
 
     fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
+            if let Some(card) = build_collapsible_terminal_card(text)
+                && let Ok(mid) = self.send_im_message(peer_id, "interactive", card, &opts).await
+            {
+                return Ok(Some(mid));
+            }
             let normalized = normalize_feishu_markdown(text);
             if has_markdown_table(&normalized) {
                 let card = build_markdown_card(&normalized);
@@ -1372,6 +1486,25 @@ impl PlatformGateway for FeishuGateway {
         })
     }
 
+    fn send_agent_list<'a>(
+        &'a self,
+        peer_id: &'a str,
+        items: &'a [AgentListItem],
+        fallback_markdown: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if !items.is_empty() && fallback_markdown.chars().count() <= 3400 {
+                let card = build_agent_list_card(items, fallback_markdown);
+                if self.send_im_message(peer_id, "interactive", card, &opts).await.is_ok() {
+                    return Ok(());
+                }
+            }
+            self.send_text(peer_id, fallback_markdown, opts).await?;
+            Ok(())
+        })
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         self.stop_notify.notify_waiters();
@@ -1447,5 +1580,63 @@ mod tests {
         let cb: Arc<dyn Fn(LoginState) + Send + Sync> = Arc::new(|_| {});
         let res = run_feishu_qr_register("feishu", "", cancel, notify, cb).await;
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn collapsible_terminal_card_triggers_only_for_long_blocks() {
+        let short = "🖥️ **`t1` 终端输出**\n```terminal\nline 1\nline 2\n```";
+        assert!(build_collapsible_terminal_card(short).is_none());
+
+        let long_lines = (0..16).map(|i| format!("row {i}")).collect::<Vec<_>>().join("\n");
+        let long = format!("🖥️ **`t1` 终端输出**\n```terminal\n{long_lines}\n```");
+        let card = build_collapsible_terminal_card(&long).expect("should build collapsible card");
+        let elems = card["body"]["elements"].as_array().unwrap();
+        assert_eq!(elems[0]["tag"], "markdown");
+        assert_eq!(elems[1]["tag"], "collapsible_panel");
+        assert_eq!(elems[1]["expanded"], false);
+        assert!(elems[1]["header"]["title"]["content"].as_str().unwrap().contains("16 行"));
+    }
+
+    #[test]
+    fn agent_list_card_builds_quick_switch_buttons_for_live_agents() {
+        let items = vec![
+            AgentListItem {
+                index: 1,
+                address: "a1".into(),
+                name: Some("api".into()),
+                is_pty: false,
+                preset_or_prog: "claude".into(),
+                cwd: "/work/app".into(),
+                status_state: "idle".into(),
+                status_detail: None,
+                completed_turns: 2,
+                completed_tasks: vec!["完成接口设计".into()],
+                summary: None,
+                is_active: true,
+                is_live: true,
+            },
+            AgentListItem {
+                index: 2,
+                address: "t2".into(),
+                name: None,
+                is_pty: true,
+                preset_or_prog: "codex".into(),
+                cwd: "/work/app".into(),
+                status_state: "finished".into(),
+                status_detail: None,
+                completed_turns: 1,
+                completed_tasks: vec![],
+                summary: None,
+                is_active: false,
+                is_live: false,
+            },
+        ];
+        let card = build_agent_list_card(&items, "## agents");
+        let elems = card["body"]["elements"].as_array().unwrap();
+        assert_eq!(elems.len(), 2);
+        let cols = elems[1]["columns"].as_array().unwrap();
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0]["elements"][0]["value"]["action"], "command");
+        assert_eq!(cols[0]["elements"][0]["value"]["command"], "/use a1");
     }
 }
