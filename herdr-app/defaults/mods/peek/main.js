@@ -5,7 +5,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
-import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
+import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "./mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "./math_svg.js";
 import { escapeXml } from "./svg_utils.js";
@@ -1211,6 +1211,66 @@ export default class Peek extends View {
     const text = (this.input?.value?.() ?? "").trim();
     const attachments = Array.isArray(this.draftAttachments) ? [...this.draftAttachments] : [];
     if (!terminal || (!text && attachments.length === 0) || checking() || this.busyAction) return;
+
+    // Handle `/pair [agent|--model|--effort|status|reset|rollback|unbind]` directly in the Agent composer.
+    const pairCmd = attachments.length === 0 && text ? parsePairSlashCommand(text) : null;
+    if (pairCmd) {
+      this.recordPromptHistory(terminal, text);
+      this.resetPromptHistoryNav();
+      this.applyComposerText("", 0);
+      this.writeSavedDraft(terminal, "");
+      this.error = null;
+      if (pairCmd.action === "dialog") {
+        openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: terminal } });
+        this.cx?.notify?.();
+        return;
+      }
+      const machine = this.activeMachine();
+      const localMain = terminal.includes("/") ? terminal.slice(terminal.lastIndexOf("/") + 1) : terminal;
+      const args = ["pair", pairCmd.action, "--main", localMain];
+      if (pairCmd.action === "bind") {
+        if (pairCmd.agent) args.push("--agent", pairCmd.agent);
+        if (pairCmd.model) args.push("--model", pairCmd.model);
+        if (pairCmd.effort) args.push("--effort", pairCmd.effort);
+      }
+      if (machine) args.push("--on", machine);
+      args.push("--json");
+      this.busyAction = "pair";
+      this.cx?.notify?.();
+      try {
+        const res = await h2(args, { timeout: 30000 });
+        if (res?.code !== 0) {
+          let msg = String(res?.stderr || res?.stdout || "").trim();
+          try {
+            const parsed = JSON.parse(msg);
+            if (parsed?.error?.message) msg = parsed.error.message;
+          } catch {}
+          throw new Error(msg || tr("Pair command failed", "主从协同命令失败"));
+        }
+        let parsed = {};
+        try { parsed = res.stdout ? JSON.parse(res.stdout) : {}; } catch {}
+        const body = pairCmd.action === "bind"
+          ? tr(`Bound ACP sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ACP 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
+          : pairCmd.action === "unbind"
+            ? tr("Unbound paired sub-agent", "已解绑副 Agent")
+            : pairCmd.action === "reset"
+              ? tr("Reset paired sub-agent context", "已重置副手上下文")
+              : pairCmd.action === "rollback"
+                ? tr(`Rolled back dispatch ${parsed?.dispatchId || ""}`, `已回滚上次派发 ${parsed?.dispatchId || ""}`)
+                : parsed?.bound
+                  ? tr(`Paired with ${parsed?.binding?.spec?.agent} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}（${parsed?.binding?.status}）`)
+                  : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
+        if (typeof notify === "function") {
+          notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });
+        }
+      } catch (e) {
+        this.error = String(e?.message || e);
+      } finally {
+        this.busyAction = null;
+        this.cx?.notify?.();
+      }
+      return;
+    }
 
     // Handle `/task #<no> [--new|--current] [extra note]` directly in the Agent composer.
     const taskCmd = attachments.length === 0 && text ? parseTaskSlashCommand(text) : null;

@@ -1,0 +1,43 @@
+---
+name: pair
+description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP sub-agent with automatic checkpoints, incremental diff review, and one-click rollback.
+---
+
+# `/pair`: Master/Sub-Agent 1-to-1 Collaboration
+
+When a paired headless ACP sub-agent is bound to your session, you act as the **Main Agent** (architect, planner, reviewer, verifier) and delegate routine implementation work to your **Paired Sub-Agent** (`a*`) while keeping the human user's interaction strictly in this single conversation.
+
+## 1. Division of Labor
+
+- **Keep in Main Agent (you)**:
+  - Requirement clarification, architecture/interface design, read-only codebase exploration.
+  - Tiny 1–2 line edits where writing a delegation spec would cost more than editing directly.
+  - Diff review, edge-case auditing, and final acceptance reporting to the user.
+- **Delegate to Paired Sub-Agent**:
+  - Feature implementation once the spec & touched files are clear.
+  - Multi-file mechanical refactors and boilerplate generation.
+  - Unit/integration test authoring and compile/test fix loops.
+
+## 2. How to Call Pair Tools
+
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`).
+- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically):
+  ```bash
+  h2 pair status                                   # Check current binding
+  h2 pair bind --agent codex                       # Bind (or omit --agent to use configured default)
+  h2 pair dispatch "Implement rate limiter middleware and unit tests" \
+    --files src/rate_limit.rs,tests/rate_limit_test.rs \
+    --acceptance "All unit tests pass; no breaking signature changes" \
+    --verify "cargo test rate_limit"
+  h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
+  h2 pair steer "Use token bucket instead of fixed window"
+  h2 pair rollback                                 # Restore workspace to pre-dispatch checkpoint
+  h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
+  ```
+
+## 3. Mandatory Review & 2-Round Circuit-Breaker
+
+1. Every `dispatch` automatically captures a hidden Git Ref checkpoint before and after execution and returns `files`, `diffExcerpt`, `verify`, and `subReply`.
+2. **Always review the returned diff and verification result** before reporting completion to the user.
+3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
+4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.

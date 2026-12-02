@@ -606,6 +606,7 @@ impl Core {
                         (acp_kids, pty_kids)
                     };
                     let core = self.clone();
+                    core.pair.on_session_closed(&core, &address);
                     tokio::spawn(async move {
                         core.kill(&acp_kids).await;
                         core.pty_kill(&pty_kids).await;

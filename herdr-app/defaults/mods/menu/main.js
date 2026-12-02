@@ -82,6 +82,9 @@ function items(p, git) {
               [tr("Context handoff…", "上下文接力…"), "agent.handoff", { source: term.address, kind: "handoff" }],
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: term.address, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: term.address, kind: "side-chat" }]] : []),
+              ...(!isSideChat && term?.labels?.["pair.role"] !== "sub"
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: term.address }]]
+                : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: term.address, into: lineageParent, kind: "merge-back" }]]
                 : []),
@@ -142,6 +145,9 @@ function items(p, git) {
               [tr("Context handoff…", "上下文接力…"), "agent.handoff", { source: tg.terminal, kind: "handoff" }],
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: tg.terminal, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: tg.terminal, kind: "side-chat" }]] : []),
+              ...(!isSideChat && term?.labels?.["pair.role"] !== "sub"
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: tg.terminal }]]
+                : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: tg.terminal, into: lineageParent, kind: "merge-back" }]]
                 : []),
@@ -391,6 +397,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "pair.dialog") openOverlay({ mod: "pair", kind: "dialog", width: 540, props: it[2] });
     else if (it[1] === "acp.config") Promise.resolve(h2(["config", "--json", it[2].terminal, "--id", it[2].id, "--value", String(it[2].value)])).catch(() => {});
     else if (it[1] === "clipboard.copy") {
       const text = String(it[2]?.text ?? "");

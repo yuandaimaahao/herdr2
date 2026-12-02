@@ -2106,24 +2106,44 @@ Arguments:
   [PLATFORM]  Platform (currently: feishu)
 
 Options:
-      --file <FILE>              JSON payload file (safe for passing secrets; combine with --consume)
-      --json                     JSON output even in a terminal
-      --consume                  Delete --file immediately after reading
-      --name <NAME>              
-      --app-id <APP_ID>          
-      --app-secret <APP_SECRET>  
-      --bot-token <BOT_TOKEN>    
-      --domain <DOMAIN>          
-      --proxy <PROXY>            
-      --mode <acp|cli>           Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
-      --preset <PRESET>          
-      --machine <MACHINE>        
-      --model <MODEL>            
-      --effort <EFFORT>          
-      --cwd <CWD>                
-      --no-start                 
-      --on <MACHINE>             
-  -h, --help                     Print help
+      --file <FILE>
+          JSON payload file (safe for passing secrets; combine with --consume)
+      --json
+          JSON output even in a terminal
+      --consume
+          Delete --file immediately after reading
+      --name <NAME>
+          
+      --app-id <APP_ID>
+          
+      --app-secret <APP_SECRET>
+          
+      --bot-token <BOT_TOKEN>
+          
+      --domain <DOMAIN>
+          
+      --proxy <PROXY>
+          
+      --mode <acp|cli>
+          Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
+      --cli-output-mode <auto|transcript|clean|raw>
+          Output rendering mode for CLI (PTY) sessions: `auto`, `transcript`, `clean`, or `raw`
+      --preset <PRESET>
+          
+      --machine <MACHINE>
+          
+      --model <MODEL>
+          
+      --effort <EFFORT>
+          
+      --cwd <CWD>
+          
+      --no-start
+          
+      --on <MACHINE>
+          
+  -h, --help
+          Print help
 ```
 
 ## h2 im allowlist
@@ -2296,24 +2316,44 @@ Arguments:
   <ID>  Account ID (e.g. feishu)
 
 Options:
-      --file <FILE>              
-      --json                     JSON output even in a terminal
-      --consume                  
-      --name <NAME>              
-      --app-id <APP_ID>          
-      --app-secret <APP_SECRET>  
-      --bot-token <BOT_TOKEN>    
-      --domain <DOMAIN>          
-      --proxy <PROXY>            
-      --mode <acp|cli>           Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
-      --preset <PRESET>          
-      --machine <MACHINE>        
-      --model <MODEL>            
-      --effort <EFFORT>          
-      --cwd <CWD>                
-      --reconnect                
-      --on <MACHINE>             
-  -h, --help                     Print help
+      --file <FILE>
+          
+      --json
+          JSON output even in a terminal
+      --consume
+          
+      --name <NAME>
+          
+      --app-id <APP_ID>
+          
+      --app-secret <APP_SECRET>
+          
+      --bot-token <BOT_TOKEN>
+          
+      --domain <DOMAIN>
+          
+      --proxy <PROXY>
+          
+      --mode <acp|cli>
+          Execution mode: `acp` (headless structured agent) or `cli` (interactive PTY agent)
+      --cli-output-mode <auto|transcript|clean|raw>
+          Output rendering mode for CLI (PTY) sessions: `auto`, `transcript`, `clean`, or `raw`
+      --preset <PRESET>
+          
+      --machine <MACHINE>
+          
+      --model <MODEL>
+          
+      --effort <EFFORT>
+          
+      --cwd <CWD>
+          
+      --reconnect
+          
+      --on <MACHINE>
+          
+  -h, --help
+          Print help
 ```
 
 ## h2 inbox
@@ -2649,6 +2689,249 @@ Options:
       --json               JSON output even in a terminal
       --profile <PROFILE>  Tool surface profile (`default` or `drove-worker`)
   -h, --help               Print help
+```
+
+## h2 pair
+
+```text
+1-to-1 Master/Sub-Agent pairing (`bind`, `unbind`, `status`, `ls`, `dispatch`, `steer`, `diff`, `rollback`, `reset`, `config`, `config-set`)
+
+Usage: h2 pair [OPTIONS] <COMMAND>
+
+Commands:
+  config      Read global and per-workspace default Pair Mode configuration
+  config-set  Update global Pair Mode default sub-agent configuration (`pair.json`)
+  bind        Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch)
+  unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
+  status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
+  ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
+  dispatch    Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result
+  steer       Send mid-turn steering guidance to the paired sub-agent
+  diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
+  rollback    Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+  reset       Terminate the live paired sub-agent and clear its context while keeping the binding
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 pair bind
+
+```text
+Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch)
+
+Usage: h2 pair bind [OPTIONS]
+
+Options:
+      --json
+          JSON output even in a terminal
+      --main <MAIN>
+          Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`
+      --agent <AGENT>
+          ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default
+      --model <MODEL>
+          Optional model override
+      --effort <EFFORT>
+          Optional reasoning effort (`low`, `medium`, `high`, `xhigh`)
+      --permissions <PERMISSIONS>
+          ACP permission policy (`approve-all` by default) [possible values: approve-all, approve-reads, deny-all, ask]
+      --sandbox <SANDBOX>
+          Run the sub-agent under Herdr2's OS sandbox (default true) [possible values: true, false]
+      --auto-checkpoint <AUTO_CHECKPOINT>
+          Capture hidden Git Ref checkpoints before/after each dispatch (default true) [possible values: true, false]
+      --auto-sync-context <AUTO_SYNC_CONTEXT>
+          Sync recent main-session context to the sub-agent on first dispatch (default true) [possible values: true, false]
+      --timeout <TIMEOUT>
+          Default wait timeout in seconds per dispatch
+      --system-prompt <SYSTEM_PROMPT>
+          Optional system prompt appended to the sub-agent
+      --cwd <CWD>
+          Optional working directory override
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+  -h, --help
+          Print help
+```
+
+## h2 pair config
+
+```text
+Read global and per-workspace default Pair Mode configuration
+
+Usage: h2 pair config [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair config-set
+
+```text
+Update global Pair Mode default sub-agent configuration (`pair.json`)
+
+Usage: h2 pair config-set [OPTIONS]
+
+Options:
+      --agent <AGENT>
+          Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...)
+      --json
+          JSON output even in a terminal
+      --model <MODEL>
+          Default model override
+      --effort <EFFORT>
+          Default reasoning effort (`low`, `medium`, `high`, `xhigh`)
+      --permissions <PERMISSIONS>
+          Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`) [possible values: approve-all, approve-reads, deny-all, ask]
+      --sandbox <SANDBOX>
+          Enable or disable OS process sandboxing for paired sub-agents [possible values: true, false]
+      --auto-checkpoint <AUTO_CHECKPOINT>
+          Enable or disable automatic hidden Git Ref checkpoints around dispatches [possible values: true, false]
+      --auto-sync-context <AUTO_SYNC_CONTEXT>
+          Enable or disable first-turn distilled context sync from main -> sub [possible values: true, false]
+      --timeout <TIMEOUT>
+          Default wait timeout in seconds per dispatch
+      --auto-bind <AUTO_BIND>
+          Auto-bind newly opened main sessions with the default sub-agent [possible values: true, false]
+      --clear-default
+          Clear the configured default sub-agent
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+  -h, --help
+          Print help
+```
+
+## h2 pair diff
+
+```text
+Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
+
+Usage: h2 pair diff [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints
+      --path <PATH>                Filter unified diff to a specific relative file path
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
+## h2 pair dispatch
+
+```text
+Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result
+
+Usage: h2 pair dispatch [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Concrete task specification for the sub-agent
+
+Options:
+      --json                         JSON output even in a terminal
+      --main <MAIN>                  Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --title <TITLE>                Optional concise title for history/UI display
+      --files <FILES>                Focus file paths (comma-separated or repeatable)
+      --acceptance <ACCEPTANCE>      Acceptance criteria for the delegated task
+      --constraints <CONSTRAINTS>    Guardrails or out-of-scope constraints
+      --verify <VERIFY>              Optional shell verification command run independently after the sub-agent completes
+      --sync-context <SYNC_CONTEXT>  Force or skip first-turn main->sub context sync [possible values: true, false]
+      --no-wait                      Return immediately without waiting for the sub-agent turn to settle
+      --timeout <TIMEOUT>            Timeout in seconds for waiting on this dispatch
+      --on <MACHINE>                 Target remote machine (`h2 machine ls`)
+  -h, --help                         Print help
+```
+
+## h2 pair ls
+
+```text
+List all active 1-to-1 pair bindings and default Pair Mode configuration
+
+Usage: h2 pair ls [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair reset
+
+```text
+Terminate the live paired sub-agent and clear its context while keeping the binding
+
+Usage: h2 pair reset [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair rollback
+
+```text
+Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+
+Usage: h2 pair rollback [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
+## h2 pair status
+
+```text
+Show the paired sub-agent status, config, and recent dispatch history for a main session
+
+Usage: h2 pair status [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair steer
+
+```text
+Send mid-turn steering guidance to the paired sub-agent
+
+Usage: h2 pair steer [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>  Steering guidance text
+
+Options:
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --no-interrupt  Queue behind the current turn instead of interrupting immediately
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair unbind
+
+```text
+Unbind the paired sub-agent from a main session (optionally keeping its process alive)
+
+Usage: h2 pair unbind [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --keep-sub      Keep any live sub-agent process running instead of terminating it
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
 ```
 
 ## h2 put

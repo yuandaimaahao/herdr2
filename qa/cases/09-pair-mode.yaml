@@ -1,0 +1,78 @@
+suite: 09-pair-mode
+cases:
+  - id: TC-PAIR-001
+    feature: F20
+    title: CLI 主 Agent 绑定 ACP 副手、懒启动派发、验证、增量 Diff 与一键回滚
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.config.get
+        - pair.config.set
+        - pair.bind
+        - pair.unbind
+        - pair.get
+        - pair.list
+        - pair.dispatch
+        - pair.steer
+        - pair.diff
+        - pair.rollback
+        - pair.reset
+      cli:
+        - "h2 pair config"
+        - "h2 pair config-set"
+        - "h2 pair bind"
+        - "h2 pair unbind"
+        - "h2 pair status"
+        - "h2 pair ls"
+        - "h2 pair dispatch"
+        - "h2 pair steer"
+        - "h2 pair diff"
+        - "h2 pair rollback"
+        - "h2 pair reset"
+      app_commands: []
+      mods:
+        - pair
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon running with a Git repository workspace and mock ACP preset configured."
+    steps:
+      - "Configure default sub-agent with `h2 pair config-set --agent fake`."
+      - "Launch a PTY main terminal (`t*`) and bind via `h2 pair bind --main <t*>`."
+      - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`."
+      - "Run a second dispatch to confirm warm sub-agent reuse, then inspect `h2 pair diff` and run `h2 pair rollback`."
+      - "Run `h2 pair reset` and verify killing the main terminal automatically stops any live sub-agent and cleans up the binding."
+    oracles:
+      - "Sub-agent stays lazy (`subAddr: null`) until first dispatch, then spawns as headless ACP (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`)."
+      - "Pre/post hidden Git Ref checkpoints accurately capture changes and `rollback` restores workspace files cleanly."
+      - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status` for desktop UI pills."
+
+  - id: TC-PAIR-002
+    feature: F20
+    title: ACP 主 Agent 经内置 MCP `h2_pair` 委托编码与防递归护栏
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.bind
+        - pair.dispatch
+        - pair.get
+        - pair.unbind
+      cli: []
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon running with an ACP main agent (`a*`) and built-in `h2 mcp` enabled."
+    steps:
+      - "Have the ACP main agent call MCP `h2_pair` with `action: bind` and `action: dispatch`."
+      - "Attempt to bind a sub-agent under the paired sub-agent or dispatch with `caller = <sub_addr>`."
+      - "Bind with `--permissions approve-reads`, dispatch `WRITE_TOOL`, and verify `blocked` + `pendingPermission` propagation."
+    oracles:
+      - "MCP `h2_pair` routes cleanly to `pair.*` RPC methods and returns structured diff & verify results."
+      - "Recursive delegation from a paired sub-agent is rejected with `invalid_params`."
+      - "Sub-agent permission blocks propagate immediately to `pair.dispatch` and main `pair.status=blocked`."

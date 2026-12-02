@@ -868,59 +868,6 @@ function isGenericQuestionToolTitle(rawTitle) {
 }
 
 /**
- * Returns true when a tool call represents an interactive user-question tool
- * (`ask_question`, `AskUserQuestion`, `request_user_input`, or `Asking "..."`).
- */
-export function isQuestionTool(toolKind, title = "") {
-  const kind = String(toolKind ?? "").trim().toLowerCase();
-  const label = String(title ?? "").trim().toLowerCase();
-  if (
-    kind === "ask_question" ||
-    kind === "ask_user_question" ||
-    kind === "askuserquestion" ||
-    kind === "request_user_input" ||
-    kind === "ask_user" ||
-    kind === "prompt_user"
-  ) {
-    return true;
-  }
-  return (
-    /\b(ask_question|ask_user_question|askuserquestion|request_user_input|ask_user|prompt_user)\b/.test(label) ||
-    /^asking\s+["'“]/.test(label)
-  );
-}
-
-/**
- * Formats a compact `Asking "<question>"...` label matching Image-1's question step style.
- */
-export function formatAskingTitle(questionText, maxChars = 110) {
-  const clean = String(questionText ?? "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^["“]+|["”]+$/g, "");
-  if (!clean) return "Asking a question";
-  if (clean.length <= maxChars) return `Asking "${clean}"`;
-  return `Asking "${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}"...`;
-}
-
-function isGenericQuestionToolTitle(rawTitle) {
-  const low = String(rawTitle ?? "").trim().toLowerCase();
-  return (
-    !low ||
-    low === "ask_question" ||
-    low === "run ask_question" ||
-    low === "askuserquestion" ||
-    low === "run askuserquestion" ||
-    low === "ask_user_question" ||
-    low === "request_user_input" ||
-    low === "asking for your input" ||
-    low === "asking question" ||
-    low === "tool call"
-  );
-}
-
-/**
  * Picks an existing shipped SVG icon matching a tool call kind or title.
  */
 export function toolIconPath(toolKind, title = "") {
@@ -3258,6 +3205,58 @@ export function parseTaskSlashCommand(raw) {
     extraPrompt: extraParts.join(" ").trim(),
     invalid: !jobRef,
   };
+}
+
+/**
+ * Parses `/pair ...` composer slash commands for 1-to-1 Master/Sub-Agent pairing:
+ * - `/pair`                          -> `{ action: "dialog" }`
+ * - `/pair status`                   -> `{ action: "status" }`
+ * - `/pair unbind`                   -> `{ action: "unbind" }`
+ * - `/pair reset`                    -> `{ action: "reset" }`
+ * - `/pair rollback`                 -> `{ action: "rollback" }`
+ * - `/pair codex [--model m] [--effort e]` -> `{ action: "bind", agent: "codex", model, effort }`
+ */
+export function parsePairSlashCommand(raw) {
+  const s = String(raw ?? "").trim();
+  const headMatch = /^\/pair(?:\s+([\s\S]*))?$/i.exec(s);
+  if (!headMatch) return null;
+  const rest = String(headMatch[1] ?? "").trim();
+  if (!rest) {
+    return { action: "dialog" };
+  }
+  const tokens = rest.split(/\s+/);
+  const first = tokens[0].toLowerCase();
+  if (first === "status" || first === "unbind" || first === "reset" || first === "rollback") {
+    return { action: first };
+  }
+  let agent = "";
+  let model = "";
+  let effort = "";
+  let i = first === "bind" ? 1 : 0;
+  for (; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const lower = tok.toLowerCase();
+    if ((lower === "--model" || lower === "-m") && i + 1 < tokens.length) {
+      model = tokens[++i];
+      continue;
+    }
+    if (lower.startsWith("--model=")) {
+      model = tok.slice("--model=".length);
+      continue;
+    }
+    if ((lower === "--effort" || lower === "-e") && i + 1 < tokens.length) {
+      effort = tokens[++i];
+      continue;
+    }
+    if (lower.startsWith("--effort=")) {
+      effort = tok.slice("--effort=".length);
+      continue;
+    }
+    if (!agent && !tok.startsWith("-")) {
+      agent = tok;
+    }
+  }
+  return { action: "bind", agent, model, effort };
 }
 
 /**

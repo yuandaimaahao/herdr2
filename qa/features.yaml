@@ -653,3 +653,37 @@ features:
       app_commands: []
       mods: []
       frames: []
+
+  - id: F20
+    subsystem: cross-cutting
+    name: 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副）
+    description: >
+      1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
+      `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
+      Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless
+      ACP (`a*`) with lazy spawn, warm reuse, anti-recursion guardrails (`H2_PAIR_ROLE=sub`),
+      hidden Git Ref checkpoints, independent verify execution, incremental diff, and rollback.
+    tiers: [L0-static, L1-core-isolated]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/pair/**/*.rs"
+      - "herdr-core/crates/herdr2/src/api/pair.rs"
+      - "herdr-core/crates/herdr2/src/cli/pair.rs"
+      - "herdr-app/defaults/mods/pair/**/*"
+      - "skills/pair/SKILL.md"
+    covers:
+      rpc:
+        - pair.config.get
+        - pair.config.set
+        - pair.bind
+        - pair.unbind
+        - pair.get
+        - pair.list
+        - pair.dispatch
+        - pair.steer
+        - pair.diff
+        - pair.rollback
+        - pair.reset
+      app_commands: []
+      mods:
+        - pair
+      frames: []

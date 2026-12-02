@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "multimodal",
     "cron",
     "im",
+    "pair",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Agent and terminal identity variables stripped unless explicitly passed by a caller.
@@ -44,12 +45,14 @@ pub const IDENTITY_VARS: &[&str] = &[
 mod doc;
 pub(crate) mod handoff;
 mod im;
+mod pair;
 mod pty;
 mod review;
 pub(crate) mod run;
 mod types;
 use doc::*;
 use im::*;
+use pair::*;
 use pty::*;
 pub(crate) use pty::{pty_child_env, terminal_env};
 mod waiting;
@@ -434,6 +437,39 @@ methods! { Ctx<'_>;
     "im.logs" => im_logs, ImLogsParams => ImLogsResult,
         "Read recent IM diagnostics log lines.",
         errors ["machine_unknown", "unavailable"];
+    "pair.config.get" => pair_config_get, crate::pair::types::PairConfigGetParams => crate::pair::types::PairConfig,
+        "Read global and per-workspace default Pair Mode ACP sub-agent configuration.",
+        errors ["machine_unknown", "unavailable"];
+    "pair.config.set" => pair_config_set, crate::pair::types::PairConfigSetParams => crate::pair::types::PairConfig,
+        "Update global and per-workspace default Pair Mode ACP sub-agent configuration.",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
+    "pair.bind" => pair_bind, crate::pair::types::PairBindParams => crate::pair::types::PairBindingView,
+        "Bind a headless ACP sub-agent configuration 1-to-1 to a main CLI or ACP session (lazy-spawned on first dispatch).",
+        errors ["not_found", "finished", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.unbind" => pair_unbind, crate::pair::types::PairUnbindParams => crate::pair::types::PairUnbindResult,
+        "Unbind the paired sub-agent from a main session and optionally terminate it.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.get" => pair_get, crate::pair::types::PairGetParams => crate::pair::types::PairGetResult,
+        "Inspect the paired ACP sub-agent binding, live status, and recent dispatch history for a main session.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.list" => pair_list, crate::pair::types::PairListParams => crate::pair::types::PairListResult,
+        "List all active 1-to-1 pair bindings and current Pair Mode configuration.",
+        errors ["machine_unknown", "unavailable"];
+    "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
+        "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, and diff summary.",
+        errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "machine_unknown", "unavailable"];
+    "pair.steer" => pair_steer, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
+        "Send mid-turn steering guidance to a live paired ACP sub-agent.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.diff" => pair_diff, crate::pair::types::PairDiffParams => crate::pair::types::PairDiffResult,
+        "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
+        errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];
+    "pair.rollback" => pair_rollback, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
+        "Restore the workspace back to the pre-dispatch hidden Git Ref checkpoint.",
+        errors ["not_found", "busy", "invalid_params", "unavailable", "machine_unknown"];
+    "pair.reset" => pair_reset, crate::pair::types::PairResetParams => crate::pair::types::PairResetResult,
+        "Terminate the current paired sub-agent process and clear its context while keeping the binding.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];

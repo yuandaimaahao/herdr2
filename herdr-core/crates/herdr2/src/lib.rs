@@ -27,6 +27,7 @@ pub mod locale;
 pub mod machines;
 pub mod mcp;
 pub mod notes;
+pub mod pair;
 pub mod paths;
 pub mod permissions;
 pub mod picker;

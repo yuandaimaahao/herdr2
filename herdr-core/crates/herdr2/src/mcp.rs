@@ -291,6 +291,58 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             };
             (method, Value::Object(obj))
         }
+        "h2_pair" => {
+            let mut obj = args.as_object().cloned().unwrap_or_default();
+            let action = obj.remove("action").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
+            if is_pair_sub && !matches!(action.as_str(), "status" | "get" | "list" | "ls" | "diff") {
+                return tool_error(
+                    "pair sub-agent cannot invoke pair orchestration mutations or dispatches (recursive delegation is disabled)"
+                        .into(),
+                );
+            }
+            if let Some(caller) = &me
+                && !obj.contains_key("caller")
+            {
+                obj.insert("caller".into(), json!(caller));
+            }
+            // Accept snake_case aliases for ergonomics in LLM tool calls.
+            for (snake, camel) in [
+                ("files_hint", "filesHint"),
+                ("verify_cmd", "verifyCmd"),
+                ("sync_context", "syncContext"),
+                ("dispatch_id", "dispatchId"),
+                ("kill_sub", "killSub"),
+                ("auto_checkpoint", "autoCheckpoint"),
+                ("auto_sync_context", "autoSyncContext"),
+                ("dispatch_timeout_sec", "dispatchTimeoutSec"),
+                ("system_prompt", "systemPrompt"),
+            ] {
+                if !obj.contains_key(camel)
+                    && let Some(v) = obj.remove(snake)
+                {
+                    obj.insert(camel.into(), v);
+                }
+            }
+            let method = match action.as_str() {
+                "status" | "get" => "pair.get",
+                "list" | "ls" => "pair.list",
+                "bind" => "pair.bind",
+                "unbind" => "pair.unbind",
+                "dispatch" => "pair.dispatch",
+                "steer" => "pair.steer",
+                "diff" => "pair.diff",
+                "rollback" => "pair.rollback",
+                "reset" => "pair.reset",
+                "config" => "pair.config.get",
+                other => {
+                    return tool_error(format!(
+                        "unknown h2_pair action {other:?} (use status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config)"
+                    ));
+                }
+            };
+            (method, Value::Object(obj))
+        }
         other => {
             return tool_error(format!("unknown tool {other:?}"));
         }
@@ -782,8 +834,46 @@ fn tool_definitions() -> Value {
                 }
             }
         },
-        cron_tool_definition()
+        cron_tool_definition(),
+        pair_tool_definition()
     ])
+}
+
+fn pair_tool_definition() -> Value {
+    json!({
+        "name": "h2_pair",
+        "description": "Collaborate 1-to-1 with your paired headless ACP sub-agent (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Use `action: \"dispatch\"` to delegate concrete implementation, test writing, or compile-fix loops while keeping planning, architecture, and diff review in the main session. Always review the returned `files`, `diffExcerpt`, and `verify` output before reporting completion to the user.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "rollback", "reset", "config"]
+                },
+                "main": { "type": "string", "description": "Optional main session address (defaults to current session)" },
+                "agent": { "type": "string", "description": "For bind: ACP sub-agent preset (codex, claude, agy, qwen, ...). Omit to use configured default." },
+                "model": { "type": "string", "description": "For bind: optional model override" },
+                "effort": { "type": "string", "description": "For bind: optional reasoning effort override (low, medium, high, xhigh)" },
+                "permissions": { "type": "string", "enum": ["approve-all", "approve-reads", "ask", "deny-all"] },
+                "sandbox": { "type": "boolean" },
+                "task": { "type": "string", "description": "For dispatch: clear, actionable specification for the sub-agent" },
+                "title": { "type": "string", "description": "For dispatch: short title for history/UI display" },
+                "files_hint": { "type": "array", "items": { "type": "string" }, "description": "For dispatch: focus file paths" },
+                "acceptance": { "type": "string", "description": "For dispatch: acceptance criteria" },
+                "constraints": { "type": "string", "description": "For dispatch: guardrails or out-of-scope constraints" },
+                "verify_cmd": { "type": "string", "description": "For dispatch: optional verification command run independently after completion" },
+                "sync_context": { "type": "boolean", "description": "For dispatch: override whether to distill recent main context on first turn" },
+                "wait": { "type": "boolean", "description": "For dispatch: wait for completion (default true)" },
+                "timeout": { "type": "number", "description": "For dispatch: timeout in seconds" },
+                "text": { "type": "string", "description": "For steer: mid-turn steering text" },
+                "interrupt": { "type": "boolean", "description": "For steer: interrupt active turn immediately (default true)" },
+                "dispatch_id": { "type": "string", "description": "For diff/rollback: specific dispatch ID (defaults to latest)" },
+                "path": { "type": "string", "description": "For diff: filter unified diff to one relative file path" },
+                "kill_sub": { "type": "boolean", "description": "For unbind: terminate live sub-agent (default true)" }
+            }
+        }
+    })
 }
 
 fn cron_tool_definition() -> Value {
@@ -862,10 +952,11 @@ mod tests {
         let (_, json_part) = text.split_once("\r\n\r\n").unwrap();
         let list: Value = serde_json::from_str(json_part).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         assert!(tools.iter().any(|t| t["name"] == "h2_handoff"));
         assert!(tools.iter().any(|t| t["name"] == "h2_answer"));
         assert!(tools.iter().any(|t| t["name"] == "h2_cron"));
+        assert!(tools.iter().any(|t| t["name"] == "h2_pair"));
     }
 
     #[test]

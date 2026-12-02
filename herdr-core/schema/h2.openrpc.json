@@ -4935,6 +4935,11 @@
             "description": "Append workspace git file-change summary at turn end (default true).",
             "type": "boolean"
           },
+          "cliOutputMode": {
+            "default": "auto",
+            "description": "Output formatting mode for CLI (PTY) sessions:\n`\"auto\"` (structured transcript first, fallback to cleaned diff & smart format),\n`\"transcript\"` (prefer structured CLI transcript),\n`\"clean\"` (skip transcript, use cleaned incremental terminal output),\nor `\"raw\"` (raw terminal tail inside a code fence).",
+            "type": "string"
+          },
           "defaultCwd": {
             "description": "Default workspace directory for `/new`.",
             "type": [
@@ -5702,6 +5707,596 @@
           "gatewayUrl",
           "cardsCount",
           "providers"
+        ],
+        "type": "object"
+      },
+      "PairBindingView": {
+        "description": "Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.",
+        "properties": {
+          "activeDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "boundMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextSynced": {
+            "default": false,
+            "type": "boolean"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/PairDispatchRecord"
+            },
+            "type": "array"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "mainLive": {
+            "type": "boolean"
+          },
+          "pendingPermission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicPermission"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pendingQuestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spec": {
+            "$ref": "#/components/schemas/PairSubSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PairStatus",
+            "default": "ready"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subLive": {
+            "type": "boolean"
+          },
+          "subState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mainAddr",
+          "cwd",
+          "spec",
+          "boundMs",
+          "updatedMs",
+          "mainLive",
+          "subLive"
+        ],
+        "type": "object"
+      },
+      "PairConfig": {
+        "description": "Persistent user configuration stored in `~/.config/herdr2/pair.json`.",
+        "properties": {
+          "autoBindNewSessions": {
+            "default": false,
+            "description": "Whether newly launched main agents auto-bind the resolved default sub-agent.",
+            "type": "boolean"
+          },
+          "defaultSub": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Global default paired ACP sub-agent configuration."
+          },
+          "workspaces": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PairSubSpec"
+            },
+            "description": "Per-workspace (`cwd`) default sub-agent overrides.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "PairDiffResult": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "postRef": {
+            "type": "string"
+          },
+          "preRef": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "preRef",
+          "postRef",
+          "files",
+          "patch",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "PairDispatchRecord": {
+        "description": "Historical record of one delegated task execution.",
+        "properties": {
+          "createdMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "elapsedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "postRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"dispatching\" | \"done\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "type": "string"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "taskTitle": {
+            "type": "string"
+          },
+          "verify": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerifyResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "taskTitle",
+          "task",
+          "status",
+          "summary",
+          "createdMs",
+          "elapsedMs"
+        ],
+        "type": "object"
+      },
+      "PairDispatchResult": {
+        "properties": {
+          "checkpointSkipped": {
+            "default": false,
+            "type": "boolean"
+          },
+          "diffExcerpt": {
+            "type": "string"
+          },
+          "diffTruncated": {
+            "default": false,
+            "type": "boolean"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "elapsedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "pendingPermission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicPermission"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pendingQuestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "postRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"done\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
+            "type": "string"
+          },
+          "subAddr": {
+            "type": "string"
+          },
+          "subReply": {
+            "default": "",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "verify": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerifyResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "subAddr",
+          "status",
+          "summary",
+          "elapsedMs"
+        ],
+        "type": "object"
+      },
+      "PairGetResult": {
+        "properties": {
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairBindingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bound": {
+            "type": "boolean"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "suggestedDefault": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mainAddr",
+          "bound"
+        ],
+        "type": "object"
+      },
+      "PairListResult": {
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/PairBindingView"
+            },
+            "type": "array"
+          },
+          "config": {
+            "$ref": "#/components/schemas/PairConfig"
+          }
+        },
+        "required": [
+          "bindings",
+          "config"
+        ],
+        "type": "object"
+      },
+      "PairResetResult": {
+        "properties": {
+          "killedSub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mainAddr",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PairRollbackResult": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "restoredFiles": {
+            "type": "boolean"
+          },
+          "restoredRef": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "restoredRef",
+          "restoredFiles",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PairStatus": {
+        "description": "Lifecycle state of a 1-to-1 pair binding.",
+        "enum": [
+          "ready",
+          "dispatching",
+          "blocked",
+          "error"
+        ],
+        "type": "string"
+      },
+      "PairSteerResult": {
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subAddr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mainAddr",
+          "subAddr",
+          "delivered",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PairSubSpec": {
+        "description": "Configuration for a paired headless ACP sub-agent.",
+        "properties": {
+          "agent": {
+            "description": "ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.",
+            "type": "string"
+          },
+          "autoCheckpoint": {
+            "default": true,
+            "description": "Automatically capture hidden Git Ref checkpoints before/after each dispatch (default true).",
+            "type": "boolean"
+          },
+          "autoSyncContext": {
+            "default": true,
+            "description": "Automatically distill recent main-session context into the sub-agent on first dispatch (default true).",
+            "type": "boolean"
+          },
+          "dispatchTimeoutSec": {
+            "default": 300,
+            "description": "Default wait timeout in seconds per dispatch (default 300).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effort": {
+            "description": "Optional reasoning effort override (`low`, `medium`, `high`, `xhigh`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/PermissionMode",
+            "default": "approve-all",
+            "description": "ACP permission policy for the paired sub-agent (defaults to `approve-all`)."
+          },
+          "sandbox": {
+            "default": true,
+            "description": "Run the sub-agent under Herdr2's OS process sandbox when available (default true).",
+            "type": "boolean"
+          },
+          "systemPrompt": {
+            "description": "Optional system prompt appended to the sub-agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
+      "PairUnbindResult": {
+        "properties": {
+          "killedSub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "unbound": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mainAddr",
+          "unbound"
+        ],
+        "type": "object"
+      },
+      "PairVerifyResult": {
+        "description": "Result of an optional independent verification command executed after a dispatch.",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          },
+          "durationMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exitCode": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cmd",
+          "ok",
+          "output",
+          "durationMs"
         ],
         "type": "object"
       },
@@ -8049,7 +8644,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.35"
+    "version": "2.0.36"
   },
   "methods": [
     {
@@ -17985,6 +18580,16 @@
           }
         },
         {
+          "name": "cliOutputMode",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "defaultCwd",
           "required": false,
           "schema": {
@@ -18336,6 +18941,16 @@
           "schema": {
             "type": [
               "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "cliOutputMode",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -19094,6 +19709,1073 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ImLogsResult"
+        }
+      }
+    },
+    {
+      "description": "Read global and per-workspace default Pair Mode ACP sub-agent configuration.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.config.get",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairConfig"
+        }
+      }
+    },
+    {
+      "description": "Update global and per-workspace default Pair Mode ACP sub-agent configuration.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.config.set",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "autoBindNewSessions",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "clearDefault",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "defaultSub",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "workspaces",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PairSubSpec"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairConfig"
+        }
+      }
+    },
+    {
+      "description": "Bind a headless ACP sub-agent configuration 1-to-1 to a main CLI or ACP session (lazy-spawned on first dispatch).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.bind",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "ACP sub-agent preset or command spec. Omit to use configured default for this workspace.",
+          "name": "agent",
+          "required": false,
+          "schema": {
+            "description": "ACP sub-agent preset or command spec. Omit to use configured default for this workspace.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "autoCheckpoint",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "autoSyncContext",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional workspace directory override (defaults to main session's cwd).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Optional workspace directory override (defaults to main session's cwd).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "dispatchTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "effort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target main agent (`t*`, `a*`, or name). Defaults to caller.",
+          "name": "main",
+          "required": false,
+          "schema": {
+            "description": "Target main agent (`t*`, `a*`, or name). Defaults to caller.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "permissions",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PermissionMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "sandbox",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "systemPrompt",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairBindingView"
+        }
+      }
+    },
+    {
+      "description": "Unbind the paired sub-agent from a main session and optionally terminate it.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.unbind",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Also terminate any live paired sub-agent process (default true).",
+          "name": "killSub",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Also terminate any live paired sub-agent process (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairUnbindResult"
+        }
+      }
+    },
+    {
+      "description": "Inspect the paired ACP sub-agent binding, live status, and recent dispatch history for a main session.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.get",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairGetResult"
+        }
+      }
+    },
+    {
+      "description": "List all active 1-to-1 pair bindings and current Pair Mode configuration.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairListResult"
+        }
+      }
+    },
+    {
+      "description": "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, and diff summary.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.dispatch",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Acceptance criteria the sub-agent must satisfy.",
+          "name": "acceptance",
+          "required": false,
+          "schema": {
+            "description": "Acceptance criteria the sub-agent must satisfy.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Explicit guardrails or out-of-scope constraints.",
+          "name": "constraints",
+          "required": false,
+          "schema": {
+            "description": "Explicit guardrails or out-of-scope constraints.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target file paths or globs the sub-agent should focus on.",
+          "name": "filesHint",
+          "required": false,
+          "schema": {
+            "description": "Target file paths or globs the sub-agent should focus on.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Override whether to sync main-session context before this dispatch.",
+          "name": "syncContext",
+          "required": false,
+          "schema": {
+            "description": "Override whether to sync main-session context before this dispatch.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Concrete task specification to delegate to the paired ACP sub-agent.",
+          "name": "task",
+          "required": true,
+          "schema": {
+            "description": "Concrete task specification to delegate to the paired ACP sub-agent.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Optional timeout override in seconds.",
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "description": "Optional timeout override in seconds.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional concise title for history/UI display.",
+          "name": "title",
+          "required": false,
+          "schema": {
+            "description": "Optional concise title for history/UI display.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional shell command run independently by Core after the sub-agent finishes.",
+          "name": "verifyCmd",
+          "required": false,
+          "schema": {
+            "description": "Optional shell command run independently by Core after the sub-agent finishes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Wait for the sub-agent turn to settle (default true).",
+          "name": "wait",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Wait for the sub-agent turn to settle (default true).",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairDispatchResult"
+        }
+      }
+    },
+    {
+      "description": "Send mid-turn steering guidance to a live paired ACP sub-agent.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.steer",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Interrupt current sub-agent turn immediately and steer (default true).",
+          "name": "interrupt",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Interrupt current sub-agent turn immediately and steer (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairSteerResult"
+        }
+      }
+    },
+    {
+      "description": "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.diff",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional relative file path filter.",
+          "name": "path",
+          "required": false,
+          "schema": {
+            "description": "Optional relative file path filter.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairDiffResult"
+        }
+      }
+    },
+    {
+      "description": "Restore the workspace back to the pre-dispatch hidden Git Ref checkpoint.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.rollback",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRollbackResult"
+        }
+      }
+    },
+    {
+      "description": "Terminate the current paired sub-agent process and clear its context while keeping the binding.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.reset",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairResetResult"
         }
       }
     },

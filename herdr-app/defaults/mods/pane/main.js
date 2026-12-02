@@ -852,6 +852,78 @@ export default class Pane extends View {
           ),
         ),
       )
+      .when(
+        showHandoffBtns
+          && String(term?.lineage?.kind || "").toLowerCase().replace("_", "-") !== "side-chat"
+          && term?.labels?.["pair.role"] !== "sub",
+        (el) => {
+          const pairAgent = String(term?.labels?.["pair.agent"] || "").trim();
+          const pairStatus = String(term?.labels?.["pair.status"] || "").trim().toLowerCase();
+          const pairSubRaw = String(term?.labels?.["pair.sub"] || "").trim();
+          const addrStr = String(p.terminal || "");
+          const slashIdx = addrStr.lastIndexOf("/");
+          const pairSubFull = pairSubRaw
+            ? (!pairSubRaw.includes("/") && slashIdx > 0 ? `${addrStr.slice(0, slashIdx + 1)}${pairSubRaw}` : pairSubRaw)
+            : "";
+          const bound = Boolean(pairAgent);
+          const dotColor = pairStatus === "dispatching"
+            ? "#3b82f6"
+            : pairStatus === "blocked"
+              ? "#f59e0b"
+              : pairStatus === "error"
+                ? "#ef4444"
+                : "#22c55e";
+          const statusSuffix = pairStatus === "dispatching"
+            ? tr(" · coding…", " · 编码中…")
+            : pairStatus === "blocked"
+              ? tr(" · blocked", " · 待确认")
+              : pairStatus === "error"
+                ? tr(" · error", " · 异常")
+                : "";
+          const label = bound
+            ? `${tr("Pair", "副手")} · ${pairAgent}${statusSuffix}`
+            : tr("+ Pair", "+ 副手");
+          const tip = bound
+            ? (pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")
+              ? tr(`Click to Peek live sub-agent (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek 副手 (${pairSubFull})；右键管理主从配置`)
+              : tr(`Paired ACP sub-agent: ${pairAgent} (${pairStatus || "ready"}). Click to manage or Peek.`, `已绑定 ACP 副手：${pairAgent}（${pairStatus || "ready"}）。点击配置、Peek 或回滚。`))
+            : tr("Bind a headless ACP sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个无头 ACP 副 Agent（1 对 1 主从协同）");
+          return el.child(
+            h_flex()
+              .id(`ph-pair-${pane}`)
+              .flex_none()
+              .h(20)
+              .px(7)
+              .gap(4)
+              .items_center()
+              .rounded(6)
+              .bg(bound ? (alpha(dotColor, "22") ?? t.raised) : t.raised)
+              .border_1()
+              .border_color(bound ? (alpha(dotColor, "66") ?? t.border) : t.border)
+              .text_size(11)
+              .font_medium()
+              .text_color(bound ? t.foreground : t.muted)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(tip)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_mouse_down("right", (_e, cx) => {
+                cx.stop_propagation();
+                openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: p.terminal } });
+              })
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (bound && pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")) {
+                  run("terminal.peek", { terminal: pairSubFull });
+                } else {
+                  openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: p.terminal } });
+                }
+              })
+              .when(bound, (s) => s.child(div().size(6).rounded(999).flex_none().bg(dotColor)))
+              .child(label),
+          );
+        },
+      )
       .when(showViewToggle, el => el.child(
         h_flex()
           .id(`ph-view-${pane}`)

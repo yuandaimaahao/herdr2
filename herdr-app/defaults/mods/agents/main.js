@@ -68,6 +68,9 @@ const deviceLabelOf = (m) => m ?? tr("This computer", "本机");
 const STATUS_BY_RANK = { 4: "blocked", 3: "done", 2: "working", 1: "idle" };
 
 function lineageBadgeInfo(rec) {
+  if (rec?.labels?.["pair.role"] === "sub") {
+    return { label: tr("Pair", "副手"), color: "#f59e0b", bg: "#f59e0b22", border: "#f59e0b55" };
+  }
   const kind = String(rec?.lineage?.kind || "").toLowerCase();
   if (kind === "side-chat" || kind === "side_chat") {
     return { label: tr("Side", "旁路"), color: "#14b8a6", bg: "#14b8a622", border: "#14b8a655" };

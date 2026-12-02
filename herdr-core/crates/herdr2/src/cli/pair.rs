@@ -1,0 +1,664 @@
+//! `h2 pair`: 1-to-1 Master (`t*` / `a*`) <-> Sub-Agent (headless ACP `a*`) collaboration CLI.
+
+use super::Out;
+use crate::client;
+use crate::pair::types::PairSubSpec;
+use crate::paths::Paths;
+use crate::permissions::PermissionMode;
+use crate::rpc::RpcError;
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+
+#[derive(Args)]
+pub struct PairCli {
+    #[command(subcommand)]
+    pub sub: PairSub,
+}
+
+#[derive(Subcommand)]
+pub enum PairSub {
+    /// Read global and per-workspace default Pair Mode configuration.
+    Config {
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Update global Pair Mode default sub-agent configuration (`pair.json`).
+    ConfigSet {
+        /// Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Default model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
+        #[arg(long, value_enum)]
+        permissions: Option<PermissionMode>,
+        /// Enable or disable OS process sandboxing for paired sub-agents.
+        #[arg(long)]
+        sandbox: Option<bool>,
+        /// Enable or disable automatic hidden Git Ref checkpoints around dispatches.
+        #[arg(long)]
+        auto_checkpoint: Option<bool>,
+        /// Enable or disable first-turn distilled context sync from main -> sub.
+        #[arg(long)]
+        auto_sync_context: Option<bool>,
+        /// Default wait timeout in seconds per dispatch.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Auto-bind newly opened main sessions with the default sub-agent.
+        #[arg(long)]
+        auto_bind: Option<bool>,
+        /// Clear the configured default sub-agent.
+        #[arg(long)]
+        clear_default: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch).
+    Bind {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
+        #[arg(long)]
+        main: Option<String>,
+        /// ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Optional model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        effort: Option<String>,
+        /// ACP permission policy (`approve-all` by default).
+        #[arg(long, value_enum)]
+        permissions: Option<PermissionMode>,
+        /// Run the sub-agent under Herdr2's OS sandbox (default true).
+        #[arg(long)]
+        sandbox: Option<bool>,
+        /// Capture hidden Git Ref checkpoints before/after each dispatch (default true).
+        #[arg(long)]
+        auto_checkpoint: Option<bool>,
+        /// Sync recent main-session context to the sub-agent on first dispatch (default true).
+        #[arg(long)]
+        auto_sync_context: Option<bool>,
+        /// Default wait timeout in seconds per dispatch.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Optional system prompt appended to the sub-agent.
+        #[arg(long)]
+        system_prompt: Option<String>,
+        /// Optional working directory override.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Unbind the paired sub-agent from a main session (optionally keeping its process alive).
+    Unbind {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Keep any live sub-agent process running instead of terminating it.
+        #[arg(long)]
+        keep_sub: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Show the paired sub-agent status, config, and recent dispatch history for a main session.
+    #[command(visible_alias = "get")]
+    Status {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// List all active 1-to-1 pair bindings and default Pair Mode configuration.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result.
+    Dispatch {
+        /// Concrete task specification for the sub-agent.
+        task: String,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Optional concise title for history/UI display.
+        #[arg(long)]
+        title: Option<String>,
+        /// Focus file paths (comma-separated or repeatable).
+        #[arg(long = "files", value_delimiter = ',')]
+        files: Vec<String>,
+        /// Acceptance criteria for the delegated task.
+        #[arg(long)]
+        acceptance: Option<String>,
+        /// Guardrails or out-of-scope constraints.
+        #[arg(long)]
+        constraints: Option<String>,
+        /// Optional shell verification command run independently after the sub-agent completes.
+        #[arg(long)]
+        verify: Option<String>,
+        /// Force or skip first-turn main->sub context sync.
+        #[arg(long)]
+        sync_context: Option<bool>,
+        /// Return immediately without waiting for the sub-agent turn to settle.
+        #[arg(long)]
+        no_wait: bool,
+        /// Timeout in seconds for waiting on this dispatch.
+        #[arg(long)]
+        timeout: Option<f64>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Send mid-turn steering guidance to the paired sub-agent.
+    Steer {
+        /// Steering guidance text.
+        text: String,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Queue behind the current turn instead of interrupting immediately.
+        #[arg(long)]
+        no_interrupt: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Read the checkpoint unified diff produced by the latest (or specified) paired dispatch.
+    Diff {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints.
+        #[arg(long)]
+        dispatch_id: Option<String>,
+        /// Filter unified diff to a specific relative file path.
+        #[arg(long)]
+        path: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch.
+    Rollback {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
+        #[arg(long)]
+        dispatch_id: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Terminate the live paired sub-agent and clear its context while keeping the binding.
+    Reset {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+}
+
+fn current_caller() -> Option<String> {
+    client::agent_id().or_else(client::terminal_id)
+}
+
+fn rpc_call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
+    let stream = client::connect_or_start(paths)?;
+    client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
+}
+
+pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
+    let caller = current_caller();
+    match cli.sub {
+        PairSub::Config { on } => {
+            let mut params = json!({});
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.config.get", params)?;
+            let human = format_config(&r);
+            Ok(Out { json: r, human })
+        }
+        PairSub::ConfigSet {
+            agent,
+            model,
+            effort,
+            permissions,
+            sandbox,
+            auto_checkpoint,
+            auto_sync_context,
+            timeout,
+            auto_bind,
+            clear_default,
+            on,
+        } => {
+            let mut params = json!({ "clearDefault": clear_default });
+            if let Some(m) = on.clone() {
+                params["on"] = json!(m);
+            }
+            if let Some(ab) = auto_bind {
+                params["autoBindNewSessions"] = json!(ab);
+            }
+            let has_sub_fields = agent.is_some()
+                || model.is_some()
+                || effort.is_some()
+                || permissions.is_some()
+                || sandbox.is_some()
+                || auto_checkpoint.is_some()
+                || auto_sync_context.is_some()
+                || timeout.is_some();
+            if has_sub_fields {
+                let mut cur_params = json!({});
+                if let Some(m) = on {
+                    cur_params["on"] = json!(m);
+                }
+                let cur = rpc_call(paths, "pair.config.get", cur_params).unwrap_or_else(|_| json!({}));
+                let mut spec: PairSubSpec = cur
+                    .get("defaultSub")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_else(|| PairSubSpec::with_agent(agent.clone().unwrap_or_default()));
+                if let Some(a) = agent {
+                    spec.agent = a;
+                }
+                if let Some(m) = model {
+                    spec.model = (!m.trim().is_empty()).then_some(m);
+                }
+                if let Some(e) = effort {
+                    spec.effort = (!e.trim().is_empty()).then_some(e);
+                }
+                if let Some(p) = permissions {
+                    spec.permissions = p;
+                }
+                if let Some(sb) = sandbox {
+                    spec.sandbox = sb;
+                }
+                if let Some(cp) = auto_checkpoint {
+                    spec.auto_checkpoint = cp;
+                }
+                if let Some(sc) = auto_sync_context {
+                    spec.auto_sync_context = sc;
+                }
+                if let Some(t) = timeout {
+                    spec.dispatch_timeout_sec = t;
+                }
+                params["defaultSub"] = serde_json::to_value(spec).map_err(|e| RpcError::internal(e.to_string()))?;
+            }
+            let r = rpc_call(paths, "pair.config.set", params)?;
+            let human = format_config(&r);
+            Ok(Out { json: r, human })
+        }
+        PairSub::Bind {
+            main,
+            agent,
+            model,
+            effort,
+            permissions,
+            sandbox,
+            auto_checkpoint,
+            auto_sync_context,
+            timeout,
+            system_prompt,
+            cwd,
+            on,
+        } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(a) = agent {
+                params["agent"] = json!(a);
+            }
+            if let Some(m) = model {
+                params["model"] = json!(m);
+            }
+            if let Some(e) = effort {
+                params["effort"] = json!(e);
+            }
+            if let Some(p) = permissions {
+                params["permissions"] = json!(p);
+            }
+            if let Some(sb) = sandbox {
+                params["sandbox"] = json!(sb);
+            }
+            if let Some(cp) = auto_checkpoint {
+                params["autoCheckpoint"] = json!(cp);
+            }
+            if let Some(sc) = auto_sync_context {
+                params["autoSyncContext"] = json!(sc);
+            }
+            if let Some(t) = timeout {
+                params["dispatchTimeoutSec"] = json!(t);
+            }
+            if let Some(sp) = system_prompt {
+                params["systemPrompt"] = json!(sp);
+            }
+            if let Some(d) = cwd {
+                params["cwd"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.bind", params)?;
+            let main_a = r["mainAddr"].as_str().unwrap_or("?");
+            let sub_agent = r["spec"]["agent"].as_str().unwrap_or("?");
+            let model_str = r["spec"]["model"].as_str().map(|m| format!(" ({m})")).unwrap_or_default();
+            let human = format!("Bound {main_a} -> ACP sub-agent {sub_agent}{model_str} (lazy-spawn on first dispatch)");
+            Ok(Out { json: r, human })
+        }
+        PairSub::Unbind { main, keep_sub, on } => {
+            let mut params = json!({ "killSub": !keep_sub });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.unbind", params)?;
+            let main_a = r["mainAddr"].as_str().unwrap_or("?");
+            let human = if r["unbound"].as_bool() == Some(true) {
+                match r["killedSub"].as_str() {
+                    Some(sub) => format!("Unbound {main_a} and stopped sub-agent {sub}"),
+                    None => format!("Unbound {main_a}"),
+                }
+            } else {
+                format!("{main_a} had no paired sub-agent")
+            };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Status { main, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.get", params)?;
+            let human = format_status(&r);
+            Ok(Out { json: r, human })
+        }
+        PairSub::Ls { on } => {
+            let mut params = json!({});
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.list", params)?;
+            let human = format_list(&r);
+            Ok(Out { json: r, human })
+        }
+        PairSub::Dispatch {
+            task,
+            main,
+            title,
+            files,
+            acceptance,
+            constraints,
+            verify,
+            sync_context,
+            no_wait,
+            timeout,
+            on,
+        } => {
+            let mut params = json!({
+                "task": task,
+                "wait": !no_wait,
+            });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(t) = title {
+                params["title"] = json!(t);
+            }
+            if !files.is_empty() {
+                params["filesHint"] = json!(files);
+            }
+            if let Some(a) = acceptance {
+                params["acceptance"] = json!(a);
+            }
+            if let Some(c) = constraints {
+                params["constraints"] = json!(c);
+            }
+            if let Some(v) = verify {
+                params["verifyCmd"] = json!(v);
+            }
+            if let Some(sc) = sync_context {
+                params["syncContext"] = json!(sc);
+            }
+            if let Some(t) = timeout {
+                params["timeout"] = json!(t);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.dispatch", params)?;
+            let human = format_dispatch(&r);
+            Ok(Out { json: r, human })
+        }
+        PairSub::Steer { text, main, no_interrupt, on } => {
+            let mut params = json!({ "text": text, "interrupt": !no_interrupt });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.steer", params)?;
+            let sub = r["subAddr"].as_str().unwrap_or("?");
+            let human = format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working"));
+            Ok(Out { json: r, human })
+        }
+        PairSub::Diff { main, dispatch_id, path, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(p) = path {
+                params["path"] = json!(p);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.diff", params)?;
+            let patch = r["patch"].as_str().unwrap_or("");
+            let human = if patch.is_empty() {
+                format!("No diff changes for dispatch {}", r["dispatchId"].as_str().unwrap_or("?"))
+            } else {
+                patch.to_string()
+            };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Rollback { main, dispatch_id, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.rollback", params)?;
+            let human = format!(
+                "Rolled back {} to pre-dispatch checkpoint {} (dispatch {})",
+                r["mainAddr"].as_str().unwrap_or("?"),
+                r["restoredRef"].as_str().unwrap_or("?"),
+                r["dispatchId"].as_str().unwrap_or("?"),
+            );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Reset { main, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.reset", params)?;
+            let main_a = r["mainAddr"].as_str().unwrap_or("?");
+            let human = match r["killedSub"].as_str() {
+                Some(sub) => format!("Reset paired sub-agent for {main_a} (stopped {sub}; next dispatch spawns fresh)"),
+                None => format!("Reset paired sub-agent state for {main_a}"),
+            };
+            Ok(Out { json: r, human })
+        }
+    }
+}
+
+fn format_config(r: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(sub) = r.get("defaultSub").filter(|v| !v.is_null()) {
+        let agent = sub["agent"].as_str().unwrap_or("?");
+        let model = sub["model"].as_str().unwrap_or("default");
+        let effort = sub["effort"].as_str().unwrap_or("default");
+        let perm = sub["permissions"].as_str().unwrap_or("approve-all");
+        lines.push(format!("Default ACP sub-agent: {agent} (model={model}, effort={effort}, permissions={perm})"));
+    } else {
+        lines.push("Default ACP sub-agent: (not configured)".into());
+    }
+    let auto_bind = r["autoBindNewSessions"].as_bool().unwrap_or(false);
+    lines.push(format!("Auto-bind new sessions: {auto_bind}"));
+    if let Some(ws) = r.get("workspaces").and_then(Value::as_object)
+        && !ws.is_empty()
+    {
+        lines.push(format!("Workspace overrides: {}", ws.len()));
+        for (dir, spec) in ws {
+            lines.push(format!("  {dir} -> {}", spec["agent"].as_str().unwrap_or("?")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_status(r: &Value) -> String {
+    let main_a = r["mainAddr"].as_str().unwrap_or("?");
+    if r["bound"].as_bool() != Some(true) {
+        let hint = r
+            .get("suggestedDefault")
+            .and_then(|v| v["agent"].as_str())
+            .map(|a| format!(" (default configured: {a}; run `h2 pair bind`)"))
+            .unwrap_or_else(|| " (run `h2 pair bind --agent <preset>`)".into());
+        return format!("{main_a}: not bound{hint}");
+    }
+    let b = &r["binding"];
+    let agent = b["spec"]["agent"].as_str().unwrap_or("?");
+    let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
+    let sub = b["subAddr"].as_str().unwrap_or("lazy");
+    let status = b["status"].as_str().unwrap_or("ready");
+    let mut lines = vec![format!("{main_a} -> {agent}{model} [sub={sub}, status={status}]")];
+    if let Some(hist) = b["history"].as_array()
+        && let Some(last) = hist.last()
+    {
+        lines.push(format!(
+            "Last dispatch: {} [{}] {}",
+            last["id"].as_str().unwrap_or("?"),
+            last["status"].as_str().unwrap_or("?"),
+            last["summary"].as_str().unwrap_or(""),
+        ));
+    }
+    lines.join("\n")
+}
+
+fn format_list(r: &Value) -> String {
+    let bindings = r["bindings"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if bindings.is_empty() {
+        return format!("No active pair bindings.\n{}", format_config(&r["config"]));
+    }
+    let mut lines = vec![format!("{:<8} {:<16} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "SUB", "STATUS", "CWD")];
+    for b in bindings {
+        let main_a = b["mainAddr"].as_str().unwrap_or("-");
+        let agent = b["spec"]["agent"].as_str().unwrap_or("-");
+        let sub = b["subAddr"].as_str().unwrap_or("lazy");
+        let status = b["status"].as_str().unwrap_or("-");
+        let cwd = b["cwd"].as_str().unwrap_or("-");
+        lines.push(format!("{main_a:<8} {agent:<16} {sub:<10} {status:<12} {cwd}"));
+    }
+    lines.join("\n")
+}
+
+fn format_dispatch(r: &Value) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "Dispatch {} [{}] via {} ({} ms)",
+        r["dispatchId"].as_str().unwrap_or("?"),
+        r["status"].as_str().unwrap_or("?"),
+        r["subAddr"].as_str().unwrap_or("?"),
+        r["elapsedMs"].as_u64().unwrap_or(0),
+    ));
+    if let Some(summary) = r["summary"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Summary: {summary}"));
+    }
+    if let Some(files) = r["files"].as_array()
+        && !files.is_empty()
+    {
+        lines.push("Changed files:".into());
+        for f in files {
+            lines.push(format!(
+                "  {} (+{} / -{})",
+                f["path"].as_str().unwrap_or("?"),
+                f["added"].as_u64().unwrap_or(0),
+                f["deleted"].as_u64().unwrap_or(0),
+            ));
+        }
+    }
+    if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
+        let ok = if v["ok"].as_bool() == Some(true) { "PASS" } else { "FAIL" };
+        lines.push(format!("Verify [{ok}]: {}", v["cmd"].as_str().unwrap_or("")));
+        if let Some(out) = v["output"].as_str().filter(|s| !s.is_empty()) {
+            lines.push(out.to_string());
+        }
+    }
+    if let Some(reply) = r["subReply"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("\nSub-agent reply:\n{reply}"));
+    }
+    if let Some(diff) = r["diffExcerpt"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("\nDiff excerpt:\n{diff}"));
+        if r["diffTruncated"].as_bool() == Some(true) {
+            lines.push("(diff truncated; run `h2 pair diff --path <file>` for full patch)".into());
+        }
+    }
+    lines.join("\n")
+}

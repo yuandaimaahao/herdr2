@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 19
-- **Test Cases**: 93
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 59, `L2-app-sandbox`: 24, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 22, `scripted`: 69
-- **By Priority**: `P0`: 54, `P1`: 31, `P2`: 8
+- **Features**: 20
+- **Test Cases**: 95
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 61, `L2-app-sandbox`: 24, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 22, `scripted`: 71
+- **By Priority**: `P0`: 56, `P1`: 31, `P2`: 8
 
 ## Feature Coverage
 
@@ -33,6 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 21 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated | 2 | 11 / 0 / 1 / 0 |
 
 ## Cases by Feature
 
@@ -299,3 +300,14 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 | `TC-CONTRACT-001` | 跨仓契约静态校验：OpenRPC 87 方法与 App Commands 94 命令一致性 (h2.openrpc.json <-> api.rs; commands.rs <-> AGENTS.md) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
 | `TC-CONTRACT-002` | 跨仓类型与布局静态契约：Layouts <-> Mods 与 Drove Web Types <-> Rust Types (Layouts/Mods & TS/Rust type alignment) | `L0-static` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CONTRACT-003` | 双版本彻底隔离静态与运行时扫描 (Strict herdr2/H2_*/HERDR2_* vs legacy herdr/HC_*/HERDR_* isolation) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
+
+### F20: 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副）
+
+1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless ACP (`a*`) with lazy spawn, warm reuse, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints, independent verify execution, incremental diff, and rollback.
+
+**Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手、懒启动派发、验证、增量 Diff 与一键回滚 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:11, mods:1 |
+| `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |

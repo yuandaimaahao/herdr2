@@ -35,6 +35,7 @@ import {
   buildCompletionItems,
   applyComposerCompletion,
   parseTaskSlashCommand,
+  parsePairSlashCommand,
   isQuestionTool,
   formatAskingTitle,
   normalizePendingQuestion,
@@ -1738,5 +1739,74 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       extraPrompt: "仅检查 src/cron",
       invalid: false,
     });
+  });
+
+  test("parses /pair slash commands for dialog, bind, status, reset, rollback, and unbind", () => {
+    expect(parsePairSlashCommand("hello world")).toBeNull();
+    expect(parsePairSlashCommand("/pair")).toEqual({ action: "dialog" });
+    expect(parsePairSlashCommand("/pair status")).toEqual({ action: "status" });
+    expect(parsePairSlashCommand("/pair unbind")).toEqual({ action: "unbind" });
+    expect(parsePairSlashCommand("/pair reset")).toEqual({ action: "reset" });
+    expect(parsePairSlashCommand("/pair rollback")).toEqual({ action: "rollback" });
+    expect(parsePairSlashCommand("/pair codex --model gpt-5.3-codex --effort high")).toEqual({
+      action: "bind",
+      agent: "codex",
+      model: "gpt-5.3-codex",
+      effort: "high",
+    });
+    expect(parsePairSlashCommand("/pair bind claude --model=sonnet -e medium")).toEqual({
+      action: "bind",
+      agent: "claude",
+      model: "sonnet",
+      effort: "medium",
+    });
+  });
+});
+
+describe("default UI JS modules strict ESM syntax", () => {
+  test("all shipped JS modules pass strict ECMA-262 ES module syntax check (QuickJS parity)", async () => {
+    const nodeBin = Bun.which("node");
+    if (!nodeBin) return;
+
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const defaultsDir = path.resolve(import.meta.dir, "../defaults");
+    const jsFiles: string[] = [];
+    const walk = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) jsFiles.push(full);
+      }
+    };
+    walk(path.join(defaultsDir, "mods"));
+    walk(path.join(defaultsDir, "frame"));
+    jsFiles.sort();
+
+    expect(jsFiles.length).toBeGreaterThan(0);
+
+    const failures: string[] = [];
+    await Promise.all(
+      jsFiles.map(async (filePath) => {
+        const proc = Bun.spawn([nodeBin, "--input-type=module", "--check"], {
+          stdin: Bun.file(filePath),
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        const [exitCode, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stderr).text(),
+        ]);
+        if (exitCode !== 0) {
+          const rel = path.relative(defaultsDir, filePath);
+          const firstLines = stderr.trim().split("\n").slice(0, 5).join("\n");
+          failures.push(`${rel}:\n${firstLines}`);
+        }
+      }),
+    );
+
+    expect(failures).toEqual([]);
   });
 });

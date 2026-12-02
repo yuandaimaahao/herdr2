@@ -19,6 +19,7 @@ mod file;
 mod im;
 mod machine;
 mod output;
+mod pair;
 mod run;
 mod server;
 mod session;
@@ -271,6 +272,8 @@ enum Cmd {
     Cron(cron::CronCli),
     /// Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `logs`).
     Im(im::ImCli),
+    /// 1-to-1 Master/Sub-Agent pairing (`bind`, `unbind`, `status`, `ls`, `dispatch`, `steer`, `diff`, `rollback`, `reset`, `config`, `config-set`).
+    Pair(pair::PairCli),
     /// Swap this h2 for another build and restart core.
     Update {
         /// A herdr2 binary to use (default: download the latest release).
@@ -788,6 +791,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Session(p) => session::execute(&paths, p)?,
         Cmd::Cron(p) => cron::execute(&paths, p)?,
         Cmd::Im(p) => im::run(&paths, p, json)?,
+        Cmd::Pair(p) => pair::execute(&paths, p)?,
         Cmd::Wait(mut p) => {
             if p.children.is_none() {
                 p.agent = Some(target(p.agent)?);
@@ -1519,6 +1523,17 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("cron status", "cron.status"),
     ("cron tick", "cron.tick"),
     ("cron optimize-schedule", "cron.optimize_schedule"),
+    ("pair config", "pair.config.get"),
+    ("pair config-set", "pair.config.set"),
+    ("pair bind", "pair.bind"),
+    ("pair unbind", "pair.unbind"),
+    ("pair status", "pair.get"),
+    ("pair ls", "pair.list"),
+    ("pair dispatch", "pair.dispatch"),
+    ("pair steer", "pair.steer"),
+    ("pair diff", "pair.diff"),
+    ("pair rollback", "pair.rollback"),
+    ("pair reset", "pair.reset"),
 ];
 /// Client/app methods not mapped 1:1 from a separate top-level CLI subcommand.
 pub const API_ONLY: &[&str] = &[

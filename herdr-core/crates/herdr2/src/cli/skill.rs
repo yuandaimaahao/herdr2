@@ -15,6 +15,7 @@ const SKILL_HERDR2: &str = include_str!("../../../../skills/herdr2/SKILL.md");
 const SKILL_DROVE: &str = include_str!("../../../../../skills/drove/SKILL.md");
 const SKILL_DROVE_ADD: &str = include_str!("../../../../../skills/drove-add/SKILL.md");
 const SKILL_DROVE_SETUP: &str = include_str!("../../../../../skills/drove-setup/SKILL.md");
+const SKILL_PAIR: &str = include_str!("../../../../../skills/pair/SKILL.md");
 
 #[derive(Clone, Copy)]
 pub(crate) struct BundledSkill {
@@ -48,6 +49,12 @@ pub(crate) const BUNDLED_SKILLS: &[BundledSkill] = &[
         content: SKILL_DROVE_SETUP,
         summary_en: "Configure Drove role candidates, fallback chains, and AI endpoints.",
         summary_zh: "配置 Drove 角色候选链、故障顺延与 AI 端点。",
+    },
+    BundledSkill {
+        id: "pair",
+        content: SKILL_PAIR,
+        summary_en: "1-to-1 Master/Sub-Agent pairing with checkpoints, diff review, and rollback.",
+        summary_zh: "主从 1 对 1 双 Agent 结对协同：自动快照、增量 Diff 审查与一键回滚。",
     },
 ];
 

@@ -53,13 +53,14 @@ mod skill_cli {
         std::fs::create_dir_all(s.root.join(".claude")).unwrap();
         let inst = s.json(&["skill", "install", "--all", "--detected-only"]);
         assert_eq!(inst["ok"], true);
-        assert_eq!(inst["installedCount"], 4);
+        assert_eq!(inst["installedCount"], 5);
         assert_eq!(inst["targets"].as_array().unwrap().len(), 1);
         assert_eq!(inst["targets"][0]["agent"], "claude");
         assert!(s.root.join(".claude/skills/herdr2/SKILL.md").exists());
         assert!(s.root.join(".claude/skills/drove/SKILL.md").exists());
         assert!(s.root.join(".claude/skills/drove-add/SKILL.md").exists());
         assert!(s.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+        assert!(s.root.join(".claude/skills/pair/SKILL.md").exists());
         assert!(!s.root.join(".gemini/skills").exists());
         assert_eq!(inst["status"]["summary"]["detectedAgents"], 1);
         assert_eq!(inst["status"]["summary"]["upToDateAgents"], 1);
@@ -107,11 +108,12 @@ mod skill_cli {
         std::fs::create_dir_all(rohan.root.join(".codex")).unwrap();
         let inst = s.json(&["skill", "install", "--on", "rohan", "--all", "--detected-only"]);
         assert_eq!(inst["ok"], true);
-        assert_eq!(inst["installedCount"], 4, "inst: {inst}");
+        assert_eq!(inst["installedCount"], 5, "inst: {inst}");
         assert!(rohan.root.join(".codex/skills/herdr2/SKILL.md").exists());
         assert!(rohan.root.join(".codex/skills/drove/SKILL.md").exists());
         assert!(rohan.root.join(".codex/skills/drove-add/SKILL.md").exists());
         assert!(rohan.root.join(".codex/skills/drove-setup/SKILL.md").exists());
+        assert!(rohan.root.join(".codex/skills/pair/SKILL.md").exists());
 
         let st1 = s.json(&["skill", "status", "--on", "rohan"]);
         assert_eq!(st1["summary"]["detectedAgents"], 1, "st1: {st1}");
@@ -269,9 +271,10 @@ mod skill_cli {
         assert_eq!(fallback["ok"], true, "fallback: {fallback}");
         assert_eq!(fallback["usedAi"], false);
         assert!(fallback["aiError"].as_str().unwrap_or("").contains("unstructured"));
-        assert_eq!(fallback["installedCount"], 4);
+        assert_eq!(fallback["installedCount"], 5);
         assert!(rohan.root.join(".claude/skills/drove-add/SKILL.md").exists());
         assert!(rohan.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+        assert!(rohan.root.join(".claude/skills/pair/SKILL.md").exists());
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 

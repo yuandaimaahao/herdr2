@@ -887,6 +887,183 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
     Ok(DroveSpawnResult { agent_id: id, address, pid, sandbox_mode, resumed_session })
 }
 
+pub(crate) struct PairSpawnSpec {
+    pub agent: String,
+    pub cwd: String,
+    pub parent: String,
+    pub title: String,
+    pub labels: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permissions: crate::permissions::PermissionMode,
+    pub sandbox: bool,
+    pub system_prompt: Option<String>,
+}
+
+pub(crate) struct PairSpawnResult {
+    pub agent_id: u32,
+    pub address: String,
+}
+
+/// Spawns a native `herdr2` headless ACP `a*` sub-agent bound 1-to-1 to a Pair Mode main session.
+pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Result<PairSpawnResult, RpcError> {
+    not_stopping(&core.lock())?;
+    if !std::path::Path::new(&req.cwd).is_dir() {
+        return Err(RpcError::new("spawn_failed", format!("missing working directory {}", req.cwd), ""));
+    }
+    let settings = crate::config::load(&core.paths.config)?;
+    let mut resolved = presets::resolve(Some(&req.agent), &[], None, &settings.agents)?;
+
+    let base_env = crate::platform::program_env().await;
+    let env = child_env(base_env, req.env);
+    core.adapters.ensure_for_launch(core, resolved.preset.as_deref(), &resolved.argv, &env).await;
+    if let Some((_, effective_argv)) =
+        presets::resolve_acp_command_in_env(resolved.preset.as_deref(), &resolved.argv, &env)
+    {
+        resolved.argv = effective_argv;
+    }
+
+    let (mut wrapped_argv, _sandbox_mode) = if req.sandbox {
+        crate::drove::sandbox::wrap_worker_argv(
+            &resolved.argv,
+            &core.drove.paths,
+            &req.cwd,
+            crate::drove::types::RoleAccessMode::Writable,
+            true,
+        )
+    } else {
+        (resolved.argv.clone(), "none")
+    };
+
+    let skip_permissions = req.permissions == crate::permissions::PermissionMode::ApproveAll;
+    if skip_permissions {
+        presets::ensure_agy_skip_permissions(&mut wrapped_argv);
+    }
+
+    let mut overrides = BTreeMap::new();
+    let is_agy = matches!(req.agent.as_str(), "agy" | "antigravity");
+    let is_cursor = matches!(req.agent.as_str(), "cursor" | "cursor-agent");
+    let cursor_has_effort = is_cursor && req.model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
+    if !is_agy
+        && !cursor_has_effort
+        && let Some(eff) = &req.effort
+        && !eff.trim().is_empty()
+    {
+        overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.clone()));
+    }
+
+    let is_claude = presets::is_claude_agent(resolved.preset.as_deref(), &wrapped_argv);
+    let mode = (is_claude && skip_permissions).then(|| "bypassPermissions".to_string());
+
+    let (id, address, env) = {
+        let mut st = core.lock();
+        not_stopping(&st)?;
+        let new = NewAgent {
+            template: None,
+            die_with_parent: true,
+            parent: Some(req.parent.clone()),
+            notify: false,
+            rm: false,
+            keep: false,
+            name: None,
+            labels: req.labels,
+            argv: wrapped_argv.clone(),
+            cwd: req.cwd.clone(),
+            agent: resolved.preset.clone(),
+            system_prompt: req.system_prompt.clone(),
+            model: req.model.clone(),
+            mode: mode.clone(),
+            inject_mcp: false,
+            permission_mode: req.permissions,
+            lineage: None,
+        };
+        let id = st.reg.create(new, now_ms())?;
+        st.recovering.insert(id);
+        let (env, scope) = agent_env(core, id, &req.cwd, env);
+        let a = st.reg.agents.get_mut(&id).expect("just created");
+        a.scope = Some(scope);
+        a.title = req.title.clone();
+        a.config_overrides = overrides.clone();
+        let addr = a.address.clone();
+        core.save(&st);
+        (id, addr, env)
+    };
+
+    let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
+    let spec = SpawnSpec {
+        address: address.clone(),
+        argv: wrapped_argv,
+        env,
+        cwd: req.cwd,
+        resume_session_id: None,
+        can_load_session: false,
+        system_prompt: req.system_prompt,
+        fallback_handoff_context: None,
+        model: req.model,
+        mode,
+        dangerously_skip_permissions: skip_permissions,
+        config_overrides: overrides,
+        inject_mcp: false,
+        mcp_profile: None,
+        mcp_exe,
+        socket: core.paths.socket.display().to_string(),
+        handshake_timeout: None,
+    };
+
+    let started = match acp::spawn_session(spec).await {
+        Ok(started) => started,
+        Err(err) => {
+            let mut st = core.lock();
+            st.recovering.remove(&id);
+            core.remove(&mut st, id);
+            return Err(err);
+        }
+    };
+
+    {
+        let mut st = core.lock();
+        st.recovering.remove(&id);
+        if st.stopping || st.killing.contains(&id) || !st.reg.agents.get(&id).is_some_and(Agent::is_live) {
+            started.transport.kill();
+            core.remove(&mut st, id);
+            return Err(RpcError::new("unavailable", "the core is stopping", "run it again once restarted"));
+        }
+        let agent_info = started.agent_info.clone();
+        let acp_sid = started.session_id.clone();
+        let can_load = started.can_load_session;
+        let prompt_caps = started.prompt_capabilities;
+        let config_options = started.config_options.clone();
+        let available_commands = started.available_commands.clone();
+        let handle = acp::spawn_actor(core.clone(), id, started);
+        let pid = handle.transport.pid();
+        st.sessions.insert(id, handle);
+        let a = st.reg.agents.get_mut(&id).expect("just created");
+        a.pid = pid;
+        a.acp_session_id = Some(acp_sid);
+        a.can_load_session = can_load;
+        a.prompt_capabilities = Some(prompt_caps);
+        a.config_options = config_options;
+        if !available_commands.is_empty() {
+            a.available_commands = available_commands;
+        }
+        acp::sync_config_to_agent(a);
+        if agent_info.is_some() {
+            a.agent_info = agent_info;
+        }
+        a.program_started_ms = Some(now_ms());
+        a.reported = true;
+        let _ = crate::status::apply(a, &StatusReport::root("idle"));
+        let created = a.clone();
+        let public = serde_json::to_value(Public(created)).unwrap_or_default();
+        core.emit(&mut st, "created", id, public);
+        core.save(&st);
+        core.changed.notify_waiters();
+    }
+    core.flush_saved().await?;
+    Ok(PairSpawnResult { agent_id: id, address })
+}
+
 /// Updates a live agent's `title` and `labels` and broadcasts `title` + `labels` events to subscribers.
 pub(crate) fn update_agent_display(
     core: &Core,

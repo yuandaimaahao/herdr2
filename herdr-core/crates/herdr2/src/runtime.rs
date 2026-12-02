@@ -79,6 +79,7 @@ pub struct Core {
     pub drove: Arc<crate::drove::DroveRuntime>,
     pub cron: Arc<crate::cron::CronRuntime>,
     pub im: Arc<crate::im::ImRuntime>,
+    pub pair: Arc<crate::pair::PairRuntime>,
     pub adapters: Arc<crate::acp::adapters::AdapterManager>,
     pub warm_pool: Arc<crate::acp::warm_pool::WarmPool>,
     registry_writer: RegistryWriter,
@@ -243,6 +244,7 @@ impl Core {
         let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
         let cron = crate::cron::CronRuntime::open(&paths.state, &paths.config)?;
         let im = crate::im::ImRuntime::start(&paths);
+        let pair = crate::pair::PairRuntime::open(&paths)?;
         let warm_pool = Arc::new(crate::acp::warm_pool::WarmPool::new(paths.state.clone()));
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
@@ -268,6 +270,7 @@ impl Core {
             drove,
             cron,
             im,
+            pair,
             adapters: Arc::new(crate::acp::adapters::AdapterManager::new()),
             warm_pool,
             self_ref: std::sync::OnceLock::new(),
@@ -276,6 +279,7 @@ impl Core {
         core.drove.attach_core(&core);
         crate::exec::sweep_leftovers(&core.paths.state);
         core.reconcile_startup();
+        core.pair.reconcile_startup(&core);
         core.attach_all()?;
         Ok(core)
     }
