@@ -1058,6 +1058,21 @@ impl EntityStore {
         true
     }
 
+    // HERDR: Set or clear inline ghost-text preview rendered inside a textarea.
+    pub fn set_textarea_ghost_text(
+        &mut self,
+        handle: EntityHandle,
+        cx: &mut App,
+        text: Option<String>,
+    ) -> bool {
+        let state = match self.record(handle) {
+            Some(Record::Textarea { state, .. }) => state.clone(),
+            _ => return false,
+        };
+        state.update(cx, |state, cx| state.set_ghost_text(text, cx));
+        true
+    }
+
     /// Subscribes to one slider event for as long as the handle lives.
     ///
     /// Kept apart from [`Self::subscribe_input`] rather than made generic over

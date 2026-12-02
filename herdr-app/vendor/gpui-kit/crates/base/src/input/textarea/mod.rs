@@ -9,6 +9,25 @@ use super::{InputBaseState, TextareaMode};
 /// this type — those methods live on [`super::EditorState`].
 pub type TextareaState = InputBaseState<TextareaMode>;
 
+impl InputBaseState<TextareaMode> {
+    /// HERDR: Set or clear inline ghost-text preview rendered after the cursor.
+    pub fn set_ghost_text(&mut self, text: Option<String>, cx: &mut gpui::Context<Self>) {
+        let next = text.filter(|s| !s.is_empty()).map(|insert_text| {
+            lsp_types::InlineCompletionItem {
+                insert_text,
+                filter_text: None,
+                range: None,
+                command: None,
+                insert_text_format: None,
+            }
+        });
+        if self.extras.ghost_text != next {
+            self.extras.ghost_text = next;
+            cx.notify();
+        }
+    }
+}
+
 /// An unstyled ordinary multi-line text input.
 #[derive(IntoElement)]
 pub struct Textarea {

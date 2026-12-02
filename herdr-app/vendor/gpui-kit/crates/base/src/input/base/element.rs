@@ -3020,9 +3020,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
         let disabled = state.disabled;
         let dim = |color: Hsla| if disabled { color.opacity(0.5) } else { color };
         let fg = dim(text_style.color);
+        let has_ghost = state.extras.inline_completion_item().is_some();
         let (display_text, text_color) = if is_empty {
             (
-                &Rope::from(placeholder.as_str()),
+                &Rope::from(if has_ghost { "" } else { placeholder.as_str() }),
                 dim(state.editor_style.muted_foreground),
             )
         } else if state.masked {
@@ -3788,15 +3789,17 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 for ghost_line in ghost_lines {
                     let ghost_p = point(ghost_x, origin.y + offset_y);
 
-                    // Paint semi-transparent background for ghost line
-                    let ghost_bounds = Bounds::new(
-                        ghost_p,
-                        size(
-                            bounds.size.width - prepaint.last_layout.line_number_width,
-                            line_height,
-                        ),
-                    );
-                    window.paint_quad(fill(ghost_bounds, editor_background));
+                    // Paint semi-transparent background for ghost line in code editors
+                    if M::CODE_EDITOR {
+                        let ghost_bounds = Bounds::new(
+                            ghost_p,
+                            size(
+                                bounds.size.width - prepaint.last_layout.line_number_width,
+                                line_height,
+                            ),
+                        );
+                        window.paint_quad(fill(ghost_bounds, editor_background));
+                    }
 
                     // Paint ghost line text
                     _ = ghost_line.paint(
@@ -4025,9 +4028,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
                     let p = point(first_line_x, cursor_row_y);
 
-                    // Paint background to cover any existing text
-                    let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
-                    window.paint_quad(fill(bg_bounds, editor_background));
+                    // Paint background to cover any existing text in code editors
+                    if M::CODE_EDITOR {
+                        let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
+                        window.paint_quad(fill(bg_bounds, editor_background));
+                    }
 
                     // Paint first line completion text
                     _ = first_line.paint(p, line_height, text_align, None, window, cx);

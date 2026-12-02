@@ -161,17 +161,12 @@ Rules:
 Output JSON: {"message":"type(scope): concise summary"}
 
 [OP: polish_prompt]
-Purpose: Rewrite a developer's rough draft prompt into a clearer, more structured, unambiguous prompt for a coding agent (ACP or CLI) while strictly preserving original intent, constraints, file paths, symbols, and commands.
-Input fields: `prompt`, `agent_kind` (`acp`|`cli`), `context` (optional metadata: agent/cli, task, progress, cwd), `recent_turns` (optional recent conversation excerpts), `recent_steps` (optional recent tool actions/errors/approvals), `screen_tail` (optional recent terminal screen lines).
-Rules:
-- ALWAYS rewrite `prompt` itself; NEVER answer questions about `screen_tail`, terminal metrics, or status bars, and NEVER reply conversationally outside JSON.
-- Match the language of `prompt` strictly (e.g., Chinese draft -> Chinese `polished`; use `lang` only if ambiguous). Never translate code identifiers, file paths, commands, or error strings.
-- Preserve any leading slash command (such as `/grill-me`, `/plan`, `/compact`, `/review`) verbatim at the beginning of `polished`.
-- Clarify vague phrasing, remove redundancy, and organize multi-step requirements into concise sentences or short bullets when helpful; keep simple single-step requests brief without bloating.
-- Use `context`, `recent_turns`, `recent_steps`, and `screen_tail` ONLY to resolve ambiguous references (such as "it", "that error", "the second option", "that file") and align file paths/terminology with the active session; ignore TUI footers/telemetry and never inject unrelated history or invent requirements the user did not ask for.
-- When `agent_kind` is `"cli"`, keep the layout compact and avoid unnecessary blank lines (`\n\n`) so the prompt remains concise and directly editable in a CLI input box.
-- Never invent new requirements or change user constraints.
-Output JSON: {"polished":"rewritten prompt ready to send","summary":"<=30 char brief note of improvements"}
+Rewrite developer `prompt` into a clearer coding-agent prompt (`agent_kind`: `acp`|`cli`) while strictly preserving intent, leading `/command`, constraints, paths/symbols, and original language (`lang` only if ambiguous). Use `context`/`recent_turns`/`recent_steps`/`screen_tail` ONLY to disambiguate references; ignore TUI footers/metrics; never reply conversationally or invent requirements; for `cli` avoid `\n\n`.
+JSON: {"polished":"...","summary":"<=30c"}
+
+[OP: predict_prompt]
+Predict up to `max_suggestions` (1-3) ready-to-send developer prompts for the coding agent (`acp`|`cli`) from `mode` (`next_turn`|`complete`), optional `draft`, `context`/`recent_turns`/`recent_steps`/`screen_tail`/`git_status`, `variety_hint`. Never reply as assistant. `next_turn`: distinct concrete next actions grounded in context; `complete`: extend `draft` (prefer exact prefix), preserve leading `/command` & language; for `cli` avoid `\n\n`; match `lang`.
+JSON: {"suggestions":[{"label":"<=12c","text":"...","kind":"next|verify|fix|complete|commit"}]}
 
 [OP: run_briefing]
 Purpose: Grounded situational briefing for a Drove Run from `tasks`, `pending_messages`, `failed_attempts`, `contracts`, `events`.
@@ -204,6 +199,7 @@ pub fn op_expects_json(op: &str) -> bool {
             | "catchup_briefing"
             | "commit_message"
             | "polish_prompt"
+            | "predict_prompt"
             | "roles_configure"
             | "run_briefing"
             | "cron_schedule"
@@ -275,6 +271,9 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         }
         "polish_prompt" => {
             "Pure text JSON prompt editor (no tools). Rewrite ONLY `prompt` for clarity and structure while strictly preserving its intent, leading slash commands (e.g. /grill-me), constraints, paths, and original language; use session context/screen_tail only to disambiguate references, ignore TUI status/metrics footers, and never reply conversationally. Reply JSON only: {\"polished\":\"...\",\"summary\":\"<=30 chars\"}."
+        }
+        "predict_prompt" => {
+            "Pure text JSON prompt predictor (no tools). Predict up to `max_suggestions` (default 3) concise, ready-to-send developer prompts for the coding agent based on session context, recent turns/steps, screen_tail, and optional git_status. For mode=\"next_turn\", propose distinct concrete next actions; for mode=\"complete\", extend `draft` naturally (preferring exact draft prefix) while preserving leading slash commands and language. Never answer as the assistant. Reply JSON only: {\"suggestions\":[{\"label\":\"<=12 chars\",\"text\":\"...\",\"kind\":\"next|verify|fix|complete|commit\"}]}."
         }
         "run_briefing" => {
             "Pure text JSON situational narrator (no tools). Summarize Drove Run state into {\"headline\":\"...\",\"runningSummary\":null,\"threads\":[],\"attention\":[],\"risks\":[]} citing ONLY real task/attempt/message/event/contract IDs from input in `refs`."
@@ -357,6 +356,7 @@ mod tests {
             "catchup_briefing",
             "commit_message",
             "polish_prompt",
+            "predict_prompt",
             "run_briefing",
             "cron_schedule",
         ] {

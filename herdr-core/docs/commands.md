@@ -185,6 +185,7 @@ Commands:
   summarize-agent    Generate or refresh a concise semantic title and progress micro-summary for an agent or terminal
   commit-message     Generate a concise Git commit message for uncommitted changes using Core AI
   polish-prompt      Polish a rough user prompt into a clearer, more structured prompt for an ACP or CLI agent
+  predict-prompt     Predict contextual follow-up prompts or inline draft completions for an ACP or CLI agent
   help               Print this message or the help of the given subcommand(s)
 
 Options:
@@ -273,6 +274,28 @@ Options:
       --kind <KIND>        Target agent kind (`acp` or `cli`)
       --context <CONTEXT>  Optional extra context hint (workspace or task summary)
       --lang <LANG>        Preferred language (`zh-CN` / `en`)
+      --on <ON>            Target remote machine (`h2 machine ls`)
+  -h, --help               Print help
+```
+
+## h2 ai predict-prompt
+
+```text
+Predict contextual follow-up prompts or inline draft completions for an ACP or CLI agent
+
+Usage: h2 ai predict-prompt [OPTIONS] [DRAFT]
+
+Arguments:
+  [DRAFT]  Optional partial draft prompt to complete (omit for next-turn prediction)
+
+Options:
+      --json               JSON output even in a terminal
+      --target <TARGET>    Optional target agent or terminal (`a1`, `t1`, name, or `machine/a1`)
+      --kind <KIND>        Target agent kind (`acp` or `cli`)
+      --context <CONTEXT>  Optional extra context hint (workspace or task summary)
+      --lang <LANG>        Preferred language (`zh-CN` / `en`)
+      --max <MAX>          Maximum number of suggestions (1..=3)
+      --fresh              Bypass local cache and generate fresh alternatives
       --on <ON>            Target remote machine (`h2 machine ls`)
   -h, --help               Print help
 ```

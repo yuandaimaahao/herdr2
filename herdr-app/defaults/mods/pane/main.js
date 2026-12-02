@@ -723,9 +723,40 @@ export default class Pane extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(isAgent && !isStructured && st !== "ended" && Boolean(p.terminal), el => {
         const isPolishing = shared("polish.active") === p.terminal;
+        const isPredicting = shared("predict.active") === p.terminal;
         const polishUndoMap = shared("polish.undo");
         const canUndoPolish = !isPolishing && Boolean(polishUndoMap && typeof polishUndoMap === "object" && polishUndoMap[p.terminal]);
         return el
+          .child(
+            h_flex()
+              .id(`ph-predict-${pane}`)
+              .flex_none()
+              .h(20)
+              .px(7)
+              .gap(4)
+              .items_center()
+              .rounded(6)
+              .bg(alpha("#0ea5e9", isPredicting ? "2e" : "18") ?? t.raised)
+              .border_1()
+              .border_color(alpha("#0ea5e9", isPredicting ? "99" : "55") ?? t.border)
+              .text_size(11)
+              .font_medium()
+              .text_color("#0ea5e9")
+              .cursor_pointer()
+              .hover((s) => s.bg(alpha("#0ea5e9", "2e") ?? t.hover))
+              .tooltip(withShortcut(tr("Predict next prompt or complete current CLI input with Core AI", "使用 Core AI 预测下一步提示词或补全当前 CLI 输入"), "prompt.predict"))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (!isPolishing) run("prompt.predict", { terminal: p.terminal, bypass_cache: isPredicting });
+              })
+              .child(
+                isPredicting
+                  ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().spin(900).text_color("#0ea5e9")
+                  : svg("mods/peek/zap.svg").size(11).flex_none().text_color("#0ea5e9"),
+              )
+              .child(isPredicting ? tr("Predicting…", "预测中…") : tr("Predict", "预测")),
+          )
           .child(
             h_flex()
               .id(`ph-polish-${pane}`)

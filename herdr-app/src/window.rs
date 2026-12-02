@@ -1391,6 +1391,34 @@ struct PolishUndo {
     enter_at_after: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PredictStage {
+    Predicting,
+    Ready,
+}
+
+#[derive(Clone)]
+struct PredictSuggestion {
+    label: String,
+    text: String,
+    kind: String,
+}
+
+#[derive(Clone)]
+struct PredictSession {
+    id: u64,
+    addr: String,
+    overlay_id: String,
+    title: String,
+    mode: String,
+    raw_draft: String,
+    typed_at_before: Option<Instant>,
+    started_at_ms: u64,
+    stage: PredictStage,
+    suggestions: Vec<PredictSuggestion>,
+    selected: usize,
+}
+
 /// The slot of a terminal shown in a pane in place of its own (`<pane>#swap`).
 const SWAP: &str = "#swap";
 
@@ -1731,6 +1759,9 @@ pub struct AppWindow {
     polish_seq: u64,
     polish_progress: Option<PolishProgress>,
     polish_undo: HashMap<String, PolishUndo>,
+    predict_inflight: HashSet<String>,
+    predict_seq: u64,
+    predict_session: Option<PredictSession>,
     /// Occupied `prompt.polish` chord already warned about when no fallback was available.
     polish_conflict_notified: Option<String>,
     /// Monotonic counter for `keys.reassigned` notifications sent to mods (e.g. Settings).
@@ -1899,6 +1930,9 @@ impl AppWindow {
             polish_seq: 0,
             polish_progress: None,
             polish_undo: HashMap::new(),
+            predict_inflight: HashSet::new(),
+            predict_seq: 0,
+            predict_session: None,
             polish_conflict_notified: None,
             keys_reassigned_seq: 0,
             pending_polish_conflict: None,
@@ -6773,6 +6807,362 @@ impl AppWindow {
                     "level": "info",
                 });
                 this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn publish_predict_state(session: Option<&PredictSession>) {
+        match session {
+            Some(s) => {
+                mods::set_shared("predict.active".into(), json!(s.addr));
+                let items: Vec<Value> = s
+                    .suggestions
+                    .iter()
+                    .map(|it| json!({ "label": it.label, "text": it.text, "kind": it.kind }))
+                    .collect();
+                mods::set_shared(
+                    "predict.state".into(),
+                    json!({
+                        "id": s.id,
+                        "addr": s.addr,
+                        "title": s.title,
+                        "mode": s.mode,
+                        "draft": s.raw_draft,
+                        "startedAtMs": s.started_at_ms,
+                        "stage": match s.stage {
+                            PredictStage::Predicting => "predicting",
+                            PredictStage::Ready => "ready",
+                        },
+                        "selected": s.selected,
+                        "suggestions": items,
+                    }),
+                );
+            }
+            None => {
+                mods::set_shared("predict.active".into(), Value::Null);
+                mods::set_shared("predict.state".into(), Value::Null);
+            }
+        }
+    }
+
+    fn cancel_predict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.predict_session.take() else {
+            return;
+        };
+        self.predict_inflight.remove(&prev.addr);
+        Self::publish_predict_state(None);
+        self.close_overlay(&prev.overlay_id, window, cx);
+        if let Some(view) = self.best_terminal_view(&prev.addr, cx) {
+            let handle = view.read(cx).focus_handle().clone();
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn select_cli_prediction(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(sess) = self.predict_session.as_mut() else {
+            return;
+        };
+        if sess.stage != PredictStage::Ready || sess.suggestions.is_empty() {
+            return;
+        }
+        let next = index.min(sess.suggestions.len() - 1);
+        if sess.selected != next {
+            sess.selected = next;
+            Self::publish_predict_state(Some(sess));
+            cx.notify();
+        }
+    }
+
+    fn step_cli_prediction(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(sess) = self.predict_session.as_mut() else {
+            return;
+        };
+        let len = sess.suggestions.len();
+        if sess.stage != PredictStage::Ready || len == 0 {
+            return;
+        }
+        let next = ((sess.selected as isize + delta).rem_euclid(len as isize)) as usize;
+        if sess.selected != next {
+            sess.selected = next;
+            Self::publish_predict_state(Some(sess));
+            cx.notify();
+        }
+    }
+
+    /// Predicts contextual follow-up prompts or inline completions for a live CLI PTY terminal
+    /// and presents them in a focused bottom popup (`mods/prompt-predict`) so keyboard navigation
+    /// never collides with native CLI shortcuts (such as Claude Code / Codex Tab completion).
+    fn predict_cli_terminal(&mut self, addr: String, bypass_cache: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let is_zh = self.person.language == settings::Language::ZhCn;
+        if self.polish_inflight.contains(&addr) {
+            return;
+        }
+        let Some(view) = self.best_terminal_view(&addr, cx) else {
+            return;
+        };
+        if let Some(prev) = self.predict_session.take() {
+            self.predict_inflight.remove(&prev.addr);
+            Self::publish_predict_state(None);
+            self.close_overlay(&prev.overlay_id, window, cx);
+        }
+
+        let (raw_draft, typed_at_before) = {
+            let v = view.read(cx);
+            (v.cli_input_draft().unwrap_or_default(), v.last_typed_at())
+        };
+        let mode = if raw_draft.trim().is_empty() { "next_turn" } else { "complete" }.to_owned();
+        let title = self
+            .live
+            .get(&addr)
+            .and_then(|r| {
+                r.get("semantic_title")
+                    .or_else(|| r.get("name"))
+                    .or_else(|| r.get("program").and_then(|p| p.get("name")))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| addr.clone());
+
+        self.predict_inflight.insert(addr.clone());
+        self.predict_seq = self.predict_seq.wrapping_add(1);
+        let req_id = self.predict_seq;
+        let now_ms = Self::now_epoch_ms();
+        let overlay_id = mods::new_overlay_id();
+        let session = PredictSession {
+            id: req_id,
+            addr: addr.clone(),
+            overlay_id: overlay_id.clone(),
+            title,
+            mode,
+            raw_draft: raw_draft.clone(),
+            typed_at_before,
+            started_at_ms: now_ms,
+            stage: PredictStage::Predicting,
+            suggestions: Vec::new(),
+            selected: 0,
+        };
+        Self::publish_predict_state(Some(&session));
+        self.predict_session = Some(session);
+        self.open_overlay(
+            overlay_id,
+            json!({
+                "kind": "popup",
+                "mod": "prompt-predict",
+                "at": "bottom",
+                "offset": 18,
+                "width": 540,
+                "frame": "none",
+            }),
+            window,
+            cx,
+        );
+        cx.notify();
+
+        let cwd = self
+            .live
+            .get(&addr)
+            .and_then(|r| r.get("cwd"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let machine = addr.split_once('/').map(|(m, _)| m.to_owned());
+        let mut params = json!({
+            "target": addr,
+            "agentKind": "cli",
+            "language": if is_zh { "zh-CN" } else { "en" },
+            "maxSuggestions": 3,
+        });
+        if !raw_draft.trim().is_empty() {
+            params["draft"] = json!(raw_draft);
+        }
+        if bypass_cache {
+            params["bypassCache"] = json!(true);
+        }
+        if !cwd.is_empty() {
+            params["context"] = json!(format!("cwd={cwd}"));
+        }
+        if let Some(m) = machine {
+            params["on"] = json!(m);
+        }
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { core.predict_prompt(params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.predict_session.as_ref().is_some_and(|s| s.id == req_id) {
+                    this.predict_inflight.remove(&addr);
+                    return;
+                }
+                let show_err = |this: &mut AppWindow, title: &str, body: String, window: &mut Window, cx: &mut Context<AppWindow>| {
+                    this.cancel_predict(window, cx);
+                    let note = json!({ "title": title, "body": body, "level": "error" });
+                    this.open_overlay(
+                        mods::new_overlay_id(),
+                        json!({ "kind": "toast", "width": 388, "notification": note }),
+                        window,
+                        cx,
+                    );
+                };
+                let val = match res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        show_err(
+                            this,
+                            if is_zh { "AI 预测失败" } else { "AI prediction failed" },
+                            e.to_string(),
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                this.predict_inflight.remove(&addr);
+                let used_ai = val.get("usedAi").and_then(Value::as_bool) == Some(true);
+                let parsed_items: Vec<PredictSuggestion> = val
+                    .get("suggestions")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let text = item.get("text").and_then(Value::as_str)?.trim();
+                                if text.is_empty() {
+                                    return None;
+                                }
+                                let label = item.get("label").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                                let kind = item.get("kind").and_then(Value::as_str).unwrap_or("next").trim().to_owned();
+                                Some(PredictSuggestion { label, text: text.to_owned(), kind })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if !used_ai || parsed_items.is_empty() {
+                    let reason = val.get("fallbackReason").and_then(Value::as_str).unwrap_or("");
+                    let body = match reason {
+                        "ai_not_configured" => if is_zh {
+                            "Core AI 尚未配置，请先在「设置 → AI 助手」中启用后再使用预测功能。".to_owned()
+                        } else {
+                            "Core AI is not configured. Enable it in Settings → AI Assistant first.".to_owned()
+                        },
+                        "ai_circuit_open" => if is_zh {
+                            "Core AI 暂时熔断冷却中，请稍后重试。".to_owned()
+                        } else {
+                            "Core AI is temporarily cooling down after recent failures.".to_owned()
+                        },
+                        _ => if is_zh {
+                            "AI 预测暂未返回可用建议，请重试。".to_owned()
+                        } else {
+                            "AI prediction returned no usable suggestions. Please retry.".to_owned()
+                        },
+                    };
+                    show_err(
+                        this,
+                        if is_zh { "AI 预测不可用" } else { "AI prediction unavailable" },
+                        body,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+
+                if let Some(sess) = this.predict_session.as_mut().filter(|s| s.id == req_id) {
+                    if let Some(m) = val.get("mode").and_then(Value::as_str) {
+                        sess.mode = m.to_owned();
+                    }
+                    sess.suggestions = parsed_items;
+                    sess.selected = 0;
+                    sess.stage = PredictStage::Ready;
+                    Self::publish_predict_state(Some(sess));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Inserts the selected predicted prompt into the target CLI terminal input box,
+    /// closes the prediction popup, restores focus, and records an undo snapshot (`Ctrl+Alt+U`).
+    fn apply_cli_prediction(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_zh = self.person.language == settings::Language::ZhCn;
+        let Some(mut sess) = self.predict_session.take() else {
+            return;
+        };
+        if sess.stage != PredictStage::Ready || sess.suggestions.is_empty() {
+            self.predict_session = Some(sess);
+            return;
+        }
+        let idx = index.unwrap_or(sess.selected).min(sess.suggestions.len() - 1);
+        let chosen = sess.suggestions[idx].clone();
+        let addr = sess.addr.clone();
+        self.predict_inflight.remove(&addr);
+        Self::publish_predict_state(None);
+        self.close_overlay(&sess.overlay_id, window, cx);
+
+        let Some(view) = self.best_terminal_view(&addr, cx) else {
+            return;
+        };
+        let handle = view.read(cx).focus_handle().clone();
+        window.focus(&handle, cx);
+
+        if view.read(cx).last_typed_at() != sess.typed_at_before {
+            let note = json!({
+                "title": if is_zh { "已跳过写入预测" } else { "Skipped inserting prediction" },
+                "body": if is_zh {
+                    "检测到你在预测期间修改了输入，已保留你当前手打的内容。".to_owned()
+                } else {
+                    "Input changed while predicting; kept your latest text.".to_owned()
+                },
+                "level": "info",
+            });
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "width": 388, "notification": note }), window, cx);
+            return;
+        }
+
+        let raw_draft = std::mem::take(&mut sess.raw_draft);
+        let selected_text = chosen.text;
+        let wait = if raw_draft.trim().is_empty() {
+            view.update(cx, |v, cx| v.insert_cli_input_inline(&selected_text, &selected_text, cx))
+        } else if let Some(suffix) = selected_text.strip_prefix(&raw_draft) {
+            if suffix.is_empty() {
+                Duration::from_millis(0)
+            } else {
+                view.update(cx, |v, cx| v.insert_cli_input_inline(suffix, &selected_text, cx))
+            }
+        } else {
+            view.update(cx, |v, cx| v.replace_cli_input_in_place(&raw_draft, &selected_text, cx))
+        };
+
+        self.polish_inflight.insert(addr.clone());
+        let label_opt = (!chosen.label.is_empty()).then_some(chosen.label);
+        cx.spawn_in(window, async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.polish_inflight.remove(&addr);
+                let enter_at_after = if let Some(view) = this.best_terminal_view(&addr, cx) {
+                    let v = view.read(cx);
+                    let enter_at = v.last_enter_at();
+                    let handle = v.focus_handle().clone();
+                    window.focus(&handle, cx);
+                    enter_at
+                } else {
+                    None
+                };
+                this.polish_undo.insert(
+                    addr.clone(),
+                    PolishUndo {
+                        original: raw_draft,
+                        polished: selected_text,
+                        summary: label_opt,
+                        created_at_ms: Self::now_epoch_ms(),
+                        enter_at_after,
+                    },
+                );
+                Self::publish_polish_undo(&this.polish_undo);
                 cx.notify();
             });
         })
@@ -12384,6 +12774,86 @@ impl AppWindow {
                 self.cancel_polish(window, cx);
                 return;
             }
+            "prompt.predict" => {
+                let explicit_addr = Self::owned(a, "terminal").filter(|s| !s.is_empty());
+                let bypass_cache = a.get("bypass_cache").and_then(Value::as_bool).unwrap_or(false);
+                if explicit_addr.is_none() {
+                    if let Some(sess) = self.predict_session.as_ref() {
+                        let addr = sess.addr.clone();
+                        self.predict_cli_terminal(addr, true, window, cx);
+                        return;
+                    }
+                    for o in self.overlays.iter().rev() {
+                        if overlay_claims_polish(o.kind, o.focus.contains_focused(window, cx))
+                            && let Some(copy) = self.copies.get(&o.slot)
+                            && copy.inst.name == "peek"
+                        {
+                            mods::send_command_to(
+                                copy.id,
+                                if bypass_cache { "predict_fresh" } else { "predict" },
+                            );
+                            return;
+                        }
+                    }
+                }
+                let active_addr = explicit_addr
+                    .or_else(|| {
+                        self.terms
+                            .values()
+                            .find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
+                            .map(|t| t.address.clone())
+                    })
+                    .or_else(|| {
+                        self.focused_pane
+                            .as_deref()
+                            .and_then(|p| self.model.any_address_of(p))
+                    })
+                    .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
+                    .or_else(|| self.focused_terminal(window, cx).map(|t| t.address.clone()));
+                if let Some(addr) = active_addr {
+                    if is_acp_addr(&addr) || self.is_structured_terminal(&addr) {
+                        let cmd = if bypass_cache { "predict_fresh" } else { "predict" };
+                        if let Some(copy) = self.copies.values().find(|c| {
+                            c.inst.name == "peek"
+                                && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
+                        }) {
+                            mods::send_command_to(copy.id, cmd);
+                            return;
+                        }
+                        if mods::send_command("peek", cmd) {
+                            return;
+                        }
+                    }
+                    if self.live.contains_key(&addr) {
+                        self.predict_cli_terminal(addr, bypass_cache, window, cx);
+                        return;
+                    }
+                }
+                let cmd = if bypass_cache { "predict_fresh" } else { "predict" };
+                if !mods::send_command("peek", cmd) {
+                    return self.fail("no active agent or terminal to predict prompt for");
+                }
+                return;
+            }
+            "prompt.predict_select" => {
+                if let Some(idx) = a.get("index").and_then(Value::as_u64) {
+                    self.select_cli_prediction(idx as usize, cx);
+                }
+                return;
+            }
+            "prompt.predict_apply" => {
+                let idx = a.get("index").and_then(Value::as_u64).map(|n| n as usize);
+                self.apply_cli_prediction(idx, window, cx);
+                return;
+            }
+            "prompt.predict_cancel" => {
+                if self.predict_session.is_some() {
+                    self.cancel_predict(window, cx);
+                } else {
+                    let _ = mods::send_command("peek", "predict_cancel");
+                }
+                return;
+            }
             "overlay.close" => {
                 let id = Self::owned(a, "id").or_else(|| self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()));
                 if let Some(id) = id {
@@ -13335,6 +13805,12 @@ impl AppWindow {
         if id == "settings" {
             mods::set_shared("settings.recording_shortcut".into(), Value::Bool(false));
         }
+        if self.predict_session.as_ref().is_some_and(|s| s.overlay_id == id)
+            && let Some(prev) = self.predict_session.take()
+        {
+            self.predict_inflight.remove(&prev.addr);
+            Self::publish_predict_state(None);
+        }
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
             let o = self.overlays.remove(i);
             if self.win_drag.as_ref().is_some_and(|d| d.id == o.id) {
@@ -14258,10 +14734,16 @@ impl AppWindow {
                         .into_any_element(),
                 ),
                 OverlayKind::Popup => {
-                    let at = match o.top {
-                        // Centered, hanging from `offset` px below the top (a drop-down from a bar).
-                        Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
-                        None => o.at,
+                    let positioned = if let Some(off) = o.bottom {
+                        let left_x = ((viewport.width - w) / 2.0).max(settings::z(16.0));
+                        div().absolute().left(left_x).bottom(settings::z(off)).child(body).into_any_element()
+                    } else {
+                        let at = match o.top {
+                            // Centered, hanging from `offset` px below the top (a drop-down from a bar).
+                            Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
+                            None => o.at,
+                        };
+                        position_popup(at, body).into_any_element()
                     };
                     out.push(
                         div()
@@ -14272,7 +14754,7 @@ impl AppWindow {
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
                             }))
-                            .child(position_popup(at, body))
+                            .child(positioned)
                             .into_any_element(),
                     );
                 }
@@ -15170,6 +15652,58 @@ impl Render for AppWindow {
                         cx.stop_propagation();
                         cx.notify();
                         return;
+                    }
+                }
+                if let Some(stage) = this.predict_session.as_ref().map(|s| s.stage) {
+                    let m = &ev.keystroke.modifiers;
+                    let key = ev.keystroke.key.as_str();
+                    let no_mods = !m.control && !m.alt && !m.platform && !m.shift;
+                    if key == "escape" && !m.control && !m.alt && !m.platform {
+                        this.cancel_predict(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if stage == PredictStage::Ready {
+                        if key == "up" && no_mods {
+                            this.step_cli_prediction(-1, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if key == "down" && no_mods {
+                            this.step_cli_prediction(1, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if key == "tab" && !m.control && !m.alt && !m.platform {
+                            if m.shift {
+                                this.step_cli_prediction(1, cx);
+                            } else {
+                                this.apply_cli_prediction(None, window, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if key == "enter" && no_mods {
+                            this.apply_cli_prediction(None, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if no_mods && matches!(key, "1" | "2" | "3") {
+                            let idx = (key.as_bytes()[0] - b'1') as usize;
+                            let in_range = this.predict_session.as_ref().is_some_and(|s| idx < s.suggestions.len());
+                            if in_range {
+                                this.apply_cli_prediction(Some(idx), window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                        if key == "r" && no_mods {
+                            if let Some(addr) = this.predict_session.as_ref().map(|s| s.addr.clone()) {
+                                this.predict_cli_terminal(addr, true, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
                     }
                 }
                 if ev.keystroke.key == "escape" {

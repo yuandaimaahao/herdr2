@@ -6387,6 +6387,8 @@ globalThis.__gpui = (() => {
     set_submit_on_enter: (submit) => __textarea_set_submit_on_enter(handle, Boolean(submit)),
     // HERDR: intercept completion-conflicting keys (Tab/Enter/Up/Down/Escape) before built-in editing.
     set_before_key: (handler) => __textarea_set_before_key(handle, handler ?? null),
+    // HERDR: render optional inline ghost-text preview after the cursor.
+    set_ghost_text: (text) => __textarea_set_ghost_text(handle, text == null ? null : String(text)),
     focus: () => __textarea_focus(handle),
     release: () => __textarea_release(handle),
   });

@@ -124,6 +124,7 @@ const NAMED = [
   ["terminal.view", { view: "toggle" }, "Terminal", "Toggle chat & terminal view", "peek chat terminal 对话视图 终端"],
   ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
   ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
+  ["prompt.predict", {}, "Agent", "AI Predict prompt", "predict suggest complete prompt ai 预测 补全 提示词"],
   ["prompt.polish", {}, "Agent", "AI Polish prompt", "polish refine prompt ai 润色 提示词"],
   ["prompt.polish_undo", {}, "Agent", "Undo AI Polish", "polish undo revert restore 反悔 恢复 还原 撤销 润色"],
   ["mod.open", { name: "flash-note" }, "Agent", "Quick Flash Note", "flash note idea 闪念 灵感"],

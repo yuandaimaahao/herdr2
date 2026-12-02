@@ -311,6 +311,9 @@ methods! { Ctx<'_>;
     "ai.polish_prompt" => ai_polish_prompt, crate::ai::PolishPromptParams => crate::ai::PolishPromptResult,
         "Rewrite a rough draft prompt into a clearer, well-structured prompt for an ACP or CLI coding agent using Core AI.",
         errors ["machine_unknown", "invalid_params", "unavailable"];
+    "ai.predict_prompt" => ai_predict_prompt, crate::ai::PredictPromptParams => crate::ai::PredictPromptResult,
+        "Predict contextual follow-up prompts or inline draft completions for an ACP or CLI coding agent using Core AI.",
+        errors ["machine_unknown", "invalid_params", "unavailable"];
     "checkpoint.list" => checkpoint_list, CheckpointListParams => CheckpointListResult,
         "List hidden Git ref checkpoints and workspace isolation status for an agent or terminal.",
         errors ["not_found", "machine_unknown", "invalid_params"];
@@ -2153,14 +2156,17 @@ async fn ai_commit_message(
         .map_err(RpcError::invalid_params)
 }
 
-async fn ai_polish_prompt(
+async fn resolve_prompt_session_context(
     core: Ctx<'_>,
-    p: crate::ai::PolishPromptParams,
-) -> Result<crate::ai::PolishPromptResult, RpcError> {
-    let mut inferred_kind = p.agent_kind.clone();
-    let caller_context = p.context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    target: Option<&str>,
+    agent_kind: Option<String>,
+    caller_context: Option<&str>,
+    draft_prompt: &str,
+) -> (Option<String>, crate::ai::PolishSessionContext, Option<String>) {
+    let mut inferred_kind = agent_kind;
+    let mut resolved_cwd: Option<String> = None;
 
-    let session_ctx = if let Some(tgt) = p.target.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    let session_ctx = if let Some(tgt) = target.map(str::trim).filter(|s| !s.is_empty())
         && let Ok(tk) = resolve_any(core, tgt)
     {
         match tk {
@@ -2187,6 +2193,9 @@ async fn ai_polish_prompt(
                     })
                 };
                 if let Some((program_tag, semantic_title, micro_summary, cwd, pending_permission, entries)) = snap {
+                    if !cwd.trim().is_empty() {
+                        resolved_cwd = Some(cwd.clone());
+                    }
                     crate::ai::build_polish_session_context(crate::ai::PolishContextInput {
                         caller_context,
                         program_tag,
@@ -2196,12 +2205,12 @@ async fn ai_polish_prompt(
                         pending_permission: pending_permission.as_ref(),
                         entries: &entries,
                         screen_text: None,
-                        draft_prompt: &p.prompt,
+                        draft_prompt,
                     })
                 } else {
                     crate::ai::build_polish_session_context(crate::ai::PolishContextInput {
                         caller_context,
-                        draft_prompt: &p.prompt,
+                        draft_prompt,
                         ..Default::default()
                     })
                 }
@@ -2234,6 +2243,9 @@ async fn ai_polish_prompt(
                     })
                 };
                 if let Some((program_tag, semantic_title, progress, cwd, screen_text, snap)) = term_info {
+                    if !cwd.trim().is_empty() {
+                        resolved_cwd = Some(cwd.clone());
+                    }
                     let entries = if let Some(s) = snap {
                         blocking(move || Ok(crate::pty_transcript::extract_transcript(&s)))
                             .await
@@ -2251,12 +2263,12 @@ async fn ai_polish_prompt(
                         pending_permission: None,
                         entries: &entries,
                         screen_text: screen_text.as_deref(),
-                        draft_prompt: &p.prompt,
+                        draft_prompt,
                     })
                 } else {
                     crate::ai::build_polish_session_context(crate::ai::PolishContextInput {
                         caller_context,
-                        draft_prompt: &p.prompt,
+                        draft_prompt,
                         ..Default::default()
                     })
                 }
@@ -2265,14 +2277,75 @@ async fn ai_polish_prompt(
     } else {
         crate::ai::build_polish_session_context(crate::ai::PolishContextInput {
             caller_context,
-            draft_prompt: &p.prompt,
+            draft_prompt,
             ..Default::default()
         })
     };
 
+    (inferred_kind, session_ctx, resolved_cwd)
+}
+
+async fn collect_git_dirty_summary(cwd: &str) -> Option<String> {
+    let dir = cwd.trim();
+    if dir.is_empty() || !std::path::Path::new(dir).is_dir() {
+        return None;
+    }
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["status", "--porcelain=v1", "--untracked-files=normal"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(std::time::Duration::from_millis(120), cmd.output()).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).take(8).collect();
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
+async fn ai_polish_prompt(
+    core: Ctx<'_>,
+    p: crate::ai::PolishPromptParams,
+) -> Result<crate::ai::PolishPromptResult, RpcError> {
+    let caller_context = p.context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (inferred_kind, session_ctx, _) =
+        resolve_prompt_session_context(core, p.target.as_deref(), p.agent_kind.clone(), caller_context, &p.prompt)
+            .await;
+
     crate::ai::polish_prompt(&core.ai, &p.prompt, inferred_kind.as_deref(), &session_ctx, p.language.as_deref())
         .await
         .map_err(RpcError::invalid_params)
+}
+
+async fn ai_predict_prompt(
+    core: Ctx<'_>,
+    p: crate::ai::PredictPromptParams,
+) -> Result<crate::ai::PredictPromptResult, RpcError> {
+    let caller_context = p.context.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let draft = p.draft.as_deref().unwrap_or("");
+    let (inferred_kind, session_ctx, resolved_cwd) =
+        resolve_prompt_session_context(core, p.target.as_deref(), p.agent_kind.clone(), caller_context, draft).await;
+    let git_status = match resolved_cwd.as_deref() {
+        Some(cwd) => collect_git_dirty_summary(cwd).await,
+        None => None,
+    };
+
+    crate::ai::predict_prompt(
+        &core.ai,
+        p.draft.as_deref(),
+        inferred_kind.as_deref(),
+        &session_ctx,
+        git_status.as_deref(),
+        p.language.as_deref(),
+        p.max_suggestions,
+        p.bypass_cache.unwrap_or(false),
+    )
+    .await
+    .map_err(RpcError::invalid_params)
 }
 
 async fn checkpoint_list(core: Ctx<'_>, p: CheckpointListParams) -> Result<CheckpointListResult, RpcError> {

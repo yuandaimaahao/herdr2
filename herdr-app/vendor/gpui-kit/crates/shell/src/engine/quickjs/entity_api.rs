@@ -478,6 +478,28 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    // HERDR: render optional inline ghost-text preview inside a textarea (used by AI prompt prediction).
+    let ghost_text_runtime = runtime.clone();
+    globals.set(
+        "__textarea_set_ghost_text",
+        Func::from(
+            move |ctx: Ctx<'_>, handle: EntityHandle, text: Option<String>| -> JsResult<bool> {
+                let store = alive(&ctx, &ghost_text_runtime)?;
+                let ok = scope::with_current_app(|cx| {
+                    store.entities().set_textarea_ghost_text(handle, cx, text)
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_ghost_text()"))?;
+                if !ok {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "this textarea state has been released",
+                    ));
+                }
+                Ok(true)
+            },
+        ),
+    )?;
+
     let discard_textarea = runtime.clone();
     globals.set(
         "__textarea_release",
@@ -1361,45 +1383,6 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
                 .entities().scroll(handle)
                 .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
             Ok(scroll.is_stick_to_bottom())
-        }),
-    )?;
-    let scroll_offset = runtime.clone();
-    globals.set(
-        "__scroll_offset",
-        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
-            let scroll = alive(&ctx, &scroll_offset)?
-                .entities().scroll(handle)
-                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
-            let off = scroll.handle.offset();
-            Ok(vec![f32::from(off.x) as f64, f32::from(off.y) as f64])
-        }),
-    )?;
-    let scroll_max_offset = runtime.clone();
-    globals.set(
-        "__scroll_max_offset",
-        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle| -> JsResult<Vec<f64>> {
-            let scroll = alive(&ctx, &scroll_max_offset)?
-                .entities().scroll(handle)
-                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
-            let max = scroll.handle.max_offset();
-            Ok(vec![f32::from(max.x) as f64, f32::from(max.y) as f64])
-        }),
-    )?;
-    let scroll_set_offset = runtime.clone();
-    globals.set(
-        "__scroll_set_offset",
-        Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, x: f64, y: f64| -> JsResult<()> {
-            let scroll = alive(&ctx, &scroll_set_offset)?
-                .entities().scroll(handle)
-                .ok_or_else(|| Exception::throw_type(&ctx, "this scroll handle has been released"))?;
-            if !x.is_finite() || !y.is_finite() {
-                return Err(Exception::throw_type(&ctx, "set_offset(x, y) expects finite numbers"));
-            }
-            scroll.set_offset(gpui::point(
-                gpui::px((x as f32).min(0.0)),
-                gpui::px((y as f32).min(0.0)),
-            ));
-            Ok(())
         }),
     )?;
     let scroll_offset = runtime.clone();

@@ -6377,6 +6377,39 @@
         ],
         "type": "object"
       },
+      "PredictPromptResult": {
+        "properties": {
+          "fallbackReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fromCache": {
+            "default": false,
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "Prediction mode used: `\"next_turn\"` or `\"complete\"`.",
+            "type": "string"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/PromptSuggestion"
+            },
+            "type": "array"
+          },
+          "usedAi": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "suggestions",
+          "usedAi"
+        ],
+        "type": "object"
+      },
       "ProbeSnapshot": {
         "properties": {
           "agents": {
@@ -6498,6 +6531,28 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "PromptSuggestion": {
+        "properties": {
+          "kind": {
+            "description": "Suggestion category: `next` | `verify` | `fix` | `complete` | `commit`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Short intent badge (<= 24 chars, e.g. \"Run tests\" or \"运行测试\").",
+            "type": "string"
+          },
+          "text": {
+            "description": "Ready-to-send prompt text to insert into the input box.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "text",
+          "kind"
+        ],
         "type": "object"
       },
       "PublicPermission": {
@@ -15409,6 +15464,141 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PolishPromptResult"
+        }
+      }
+    },
+    {
+      "description": "Predict contextual follow-up prompts or inline draft completions for an ACP or CLI coding agent using Core AI.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "ai.predict_prompt",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Target agent kind (`acp` or `cli`).",
+          "name": "agentKind",
+          "required": false,
+          "schema": {
+            "description": "Target agent kind (`acp` or `cli`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Bypass local prediction cache and request fresh alternatives.",
+          "name": "bypassCache",
+          "required": false,
+          "schema": {
+            "description": "Bypass local prediction cache and request fresh alternatives.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional extra workspace or task context hint.",
+          "name": "context",
+          "required": false,
+          "schema": {
+            "description": "Optional extra workspace or task context hint.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Current unsent user draft. Empty or omitted selects `next_turn` mode; non-empty selects `complete` mode.",
+          "name": "draft",
+          "required": false,
+          "schema": {
+            "description": "Current unsent user draft. Empty or omitted selects `next_turn` mode; non-empty selects `complete` mode.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Preferred UI language (`zh-CN` / `en`).",
+          "name": "language",
+          "required": false,
+          "schema": {
+            "description": "Preferred UI language (`zh-CN` / `en`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Maximum number of suggestions to return (1..=3, default 3).",
+          "name": "maxSuggestions",
+          "required": false,
+          "schema": {
+            "description": "Maximum number of suggestions to return (1..=3, default 3).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Target remote machine (`h2 machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional target agent or terminal address (`a1`, `t1`, or `machine/a1`) for conversation/screen context.",
+          "name": "target",
+          "required": false,
+          "schema": {
+            "description": "Optional target agent or terminal address (`a1`, `t1`, or `machine/a1`) for conversation/screen context.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PredictPromptResult"
         }
       }
     },

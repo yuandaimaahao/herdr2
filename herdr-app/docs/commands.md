@@ -498,6 +498,35 @@ Send a message to a live ACP agent or CLI terminal (default target: focused or a
 | `steer` | no |
 | `focus` | no |
 
+## `agent.approve`
+
+Approve a pending permission request on an ACP agent (default target: focused or active session).
+
+| Argument | Required |
+|---|---|
+| `agent` | no |
+| `terminal` | no |
+| `option` | no |
+
+## `agent.deny`
+
+Deny a pending permission request on an ACP agent (default target: focused or active session).
+
+| Argument | Required |
+|---|---|
+| `agent` | no |
+| `terminal` | no |
+| `option` | no |
+
+## `agent.interrupt`
+
+Interrupt the active turn or waiting prompt on an ACP agent or CLI terminal.
+
+| Argument | Required |
+|---|---|
+| `agent` | no |
+| `terminal` | no |
+
 ## `agent.send_review`
 
 Send structured line-level diff review comments to a live ACP agent or PTY terminal (default target: focused or active session).
@@ -523,6 +552,59 @@ No arguments.
 ## `agent.prev`
 
 Show the previous agent.
+
+No arguments.
+
+## `prompt.polish`
+
+Polish the active prompt with Core AI (inline in ACP/CLI chat, Flash Note, or directly in-place in a CLI terminal).
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `prompt.polish_undo`
+
+Undo the last AI prompt polish and restore the pre-polish input (inline in ACP/CLI chat, Flash Note, Prompt modal, or directly in-place in a CLI terminal).
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
+## `prompt.polish_cancel`
+
+Cancel an in-flight in-place CLI prompt polish.
+
+No arguments.
+
+## `prompt.predict`
+
+Predict contextual follow-up prompts or inline draft completions with Core AI (ACP chat or CLI terminal).
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+| `bypass_cache` | no |
+
+## `prompt.predict_select`
+
+Highlight a predicted prompt candidate in the CLI prediction popup.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+
+## `prompt.predict_apply`
+
+Insert the selected predicted prompt into the active CLI terminal input box.
+
+| Argument | Required |
+|---|---|
+| `index` | no |
+
+## `prompt.predict_cancel`
+
+Cancel or dismiss the active prompt prediction.
 
 No arguments.
 
@@ -651,6 +733,51 @@ Reveal a local file or folder in the operating system's file manager (Explorer /
 | `on` | no |
 | `cwd` | no |
 
+## `files.new_file`
+
+Create a new file in the Files panel (prompts inline if name is omitted).
+
+| Argument | Required |
+|---|---|
+| `parent` | no |
+| `name` | no |
+| `on` | no |
+| `cwd` | no |
+
+## `files.new_folder`
+
+Create a new folder in the Files panel (prompts inline if name is omitted).
+
+| Argument | Required |
+|---|---|
+| `parent` | no |
+| `name` | no |
+| `on` | no |
+| `cwd` | no |
+
+## `files.rename`
+
+Rename a file or folder in the Files panel (prompts inline if name is omitted).
+
+| Argument | Required |
+|---|---|
+| `path` | no |
+| `name` | no |
+| `on` | no |
+| `cwd` | no |
+
+## `files.delete`
+
+Delete a file or folder in the Files panel (asks for confirmation unless confirmed: true).
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `dir` | no |
+| `confirmed` | no |
+| `on` | no |
+| `cwd` | no |
+
 ## `overlay.close`
 
 Close an overlay (default: the top dialog or popup).
@@ -679,7 +806,7 @@ No arguments.
 
 ## `app.settings`
 
-Open the settings (section: look, machines, drove, alerts, privacy).
+Open the settings (section: look, keyboard, machines, ai, agents, drove, skills, alerts, updates).
 
 | Argument | Required |
 |---|---|
@@ -688,6 +815,42 @@ Open the settings (section: look, machines, drove, alerts, privacy).
 ## `app.reset`
 
 The escape hatch: set the shown layout and keys aside, back to the default screen.
+
+No arguments.
+
+## `app.reload_mods`
+
+Hot-reload all UI mods in a fresh script VM without restarting the window or terminals.
+
+No arguments.
+
+## `app.restart`
+
+Restart the Herdr2 window cleanly (terminals stay alive in h2 core).
+
+No arguments.
+
+## `app.check_updates`
+
+Check for Herdr2 app, UI bundle, and h2 core updates now.
+
+No arguments.
+
+## `app.apply_ui_update`
+
+Apply a staged UI bundle hot-update live without restarting.
+
+No arguments.
+
+## `app.update`
+
+Apply a staged Herdr2 app update and restart.
+
+No arguments.
+
+## `app.update_core`
+
+Update h2 core in the background without interrupting terminals.
 
 No arguments.
 
@@ -706,6 +869,14 @@ Set the interface language ("en" or "zh-CN").
 | Argument | Required |
 |---|---|
 | `language` | yes |
+
+## `app.shell`
+
+Set the default local terminal shell ("auto", "powershell", "pwsh", "git-bash", "cmd", or a custom executable path) used for both terminals and CLI agents.
+
+| Argument | Required |
+|---|---|
+| `shell` | yes |
 
 ## `app.zoom_in`
 

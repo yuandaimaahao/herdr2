@@ -1500,6 +1500,326 @@ pub async fn polish_prompt(
     })
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PredictPromptParams {
+    /// Optional target agent or terminal address (`a1`, `t1`, or `machine/a1`) for conversation/screen context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Current unsent user draft. Empty or omitted selects `next_turn` mode; non-empty selects `complete` mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    /// Target agent kind (`acp` or `cli`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+    /// Optional extra workspace or task context hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Preferred UI language (`zh-CN` / `en`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Maximum number of suggestions to return (1..=3, default 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_suggestions: Option<u8>,
+    /// Bypass local prediction cache and request fresh alternatives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_cache: Option<bool>,
+    /// Target remote machine (`h2 machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSuggestion {
+    /// Short intent badge (<= 24 chars, e.g. "Run tests" or "运行测试").
+    pub label: String,
+    /// Ready-to-send prompt text to insert into the input box.
+    pub text: String,
+    /// Suggestion category: `next` | `verify` | `fix` | `complete` | `commit`.
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PredictPromptResult {
+    /// Prediction mode used: `"next_turn"` or `"complete"`.
+    pub mode: String,
+    pub suggestions: Vec<PromptSuggestion>,
+    pub used_ai: bool,
+    #[serde(default)]
+    pub from_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
+fn normalize_suggestion_kind(raw: Option<&str>, mode: &str) -> String {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("next") => "next".to_string(),
+        Some("verify") | Some("test") => "verify".to_string(),
+        Some("fix") | Some("debug") => "fix".to_string(),
+        Some("complete") | Some("continue") => "complete".to_string(),
+        Some("commit") | Some("review") => "commit".to_string(),
+        _ if mode == "complete" => "complete".to_string(),
+        _ => "next".to_string(),
+    }
+}
+
+fn default_suggestion_label(kind: &str, is_zh: bool) -> String {
+    match (kind, is_zh) {
+        ("verify", true) => "验证测试".to_string(),
+        ("verify", false) => "Verify".to_string(),
+        ("fix", true) => "修复问题".to_string(),
+        ("fix", false) => "Fix issue".to_string(),
+        ("complete", true) => "补全指令".to_string(),
+        ("complete", false) => "Complete".to_string(),
+        ("commit", true) => "检查提交".to_string(),
+        ("commit", false) => "Review & commit".to_string(),
+        (_, true) => "下一步".to_string(),
+        (_, false) => "Next step".to_string(),
+    }
+}
+
+fn infer_prediction_is_zh(draft: &str, session_ctx: &PolishSessionContext, language: Option<&str>) -> bool {
+    if !draft.is_empty() {
+        if has_cjk(draft) {
+            return true;
+        }
+        if draft.chars().any(|c| c.is_ascii_alphabetic()) {
+            return false;
+        }
+    }
+    for turn in session_ctx.recent_turns.iter().rev() {
+        if let Some(user_text) = turn.strip_prefix("User:") {
+            if has_cjk(user_text) {
+                return true;
+            }
+            if user_text.chars().any(|c| c.is_ascii_alphabetic()) {
+                return false;
+            }
+        }
+    }
+    language.is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"))
+}
+
+fn parse_predicted_suggestions(
+    v: &serde_json::Value,
+    draft: &str,
+    mode: &str,
+    agent_kind: &str,
+    is_zh: bool,
+    max_suggestions: usize,
+) -> Vec<PromptSuggestion> {
+    let Some(arr) = v.get("suggestions").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let draft_norm: String = draft.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let leading_cmd = leading_slash_command(draft);
+    let mut out: Vec<PromptSuggestion> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+
+    for item in arr {
+        if out.len() >= max_suggestions {
+            break;
+        }
+        let raw_text = item.get("text").and_then(serde_json::Value::as_str).or_else(|| item.as_str());
+        let Some(mut text) = raw_text.and_then(|s| clean_multiline_prompt(s, 900)) else {
+            continue;
+        };
+        if agent_kind == "cli" {
+            while text.contains("\n\n") {
+                text = text.replace("\n\n", "\n");
+            }
+        }
+        let text_norm: String = text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+        if text_norm.is_empty() || (!draft_norm.is_empty() && text_norm == draft_norm) {
+            continue;
+        }
+        if seen.iter().any(|s| s == &text_norm) {
+            continue;
+        }
+        if let Some(cmd) = leading_cmd
+            && !contains_token(&text, cmd)
+        {
+            continue;
+        }
+        if !draft.is_empty() && has_cjk(draft) && !has_cjk(&text) {
+            continue;
+        }
+        let kind = normalize_suggestion_kind(item.get("kind").and_then(serde_json::Value::as_str), mode);
+        let label = item
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| clean_bounded(Some(s), 24))
+            .unwrap_or_else(|| default_suggestion_label(&kind, is_zh));
+        seen.push(text_norm);
+        out.push(PromptSuggestion { label, text, kind });
+    }
+    out
+}
+
+/// Predicts up to 3 contextual follow-up prompts (`next_turn`) or inline draft completions (`complete`)
+/// for an ACP or CLI coding agent using Core AI.
+pub async fn predict_prompt(
+    ai: &AiRuntime,
+    draft: Option<&str>,
+    agent_kind: Option<&str>,
+    session_ctx: &PolishSessionContext,
+    git_status: Option<&str>,
+    language: Option<&str>,
+    max_suggestions: Option<u8>,
+    bypass_cache: bool,
+) -> Result<PredictPromptResult, String> {
+    let trimmed_draft = draft.map(str::trim).unwrap_or("");
+    let mode = if trimmed_draft.is_empty() { "next_turn" } else { "complete" };
+    let limit = usize::from(max_suggestions.unwrap_or(3).clamp(1, 3));
+    let is_zh = infer_prediction_is_zh(trimmed_draft, session_ctx, language);
+    let lang = if is_zh { "zh" } else { "en" };
+
+    let cfg = ai.config_snapshot();
+    if !cfg.enabled || cfg.base_url.trim().is_empty() {
+        return Ok(PredictPromptResult {
+            mode: mode.to_string(),
+            suggestions: Vec::new(),
+            used_ai: false,
+            from_cache: false,
+            fallback_reason: Some("ai_not_configured".to_string()),
+        });
+    }
+    if ai.is_circuit_open() {
+        return Ok(PredictPromptResult {
+            mode: mode.to_string(),
+            suggestions: Vec::new(),
+            used_ai: false,
+            from_cache: false,
+            fallback_reason: Some("ai_circuit_open".to_string()),
+        });
+    }
+
+    let kind = match agent_kind.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("cli") | Some("pty") => "cli",
+        _ => "acp",
+    };
+    let bounded_draft: String = trimmed_draft.chars().take(1200).collect();
+    let ctx_clean = session_ctx.meta.as_deref().and_then(|c| clean_bounded(Some(c), 320));
+    let git_clean = git_status.and_then(|g| {
+        let trimmed = g.trim();
+        (!trimmed.is_empty()).then(|| trimmed.chars().take(280).collect::<String>())
+    });
+    let turns_fp = session_ctx.recent_turns.join("\n");
+    let steps_fp = session_ctx.recent_steps.join("\n");
+    let screen_fp = session_ctx.screen_tail.as_deref().unwrap_or("");
+    let git_fp = git_clean.as_deref().unwrap_or("");
+    let cache_key = if bypass_cache {
+        None
+    } else {
+        Some(format!(
+            "predict_prompt:{lang}:{kind}:{mode}:{limit}:{}",
+            fingerprint_hex(&[
+                &bounded_draft,
+                ctx_clean.as_deref().unwrap_or(""),
+                &turns_fp,
+                &steps_fp,
+                screen_fp,
+                git_fp,
+            ])
+        ))
+    };
+
+    let mut payload = json!({
+        "mode": mode,
+        "agent_kind": kind,
+        "max_suggestions": limit,
+        "context": ctx_clean,
+    });
+    if !bounded_draft.is_empty() {
+        payload["draft"] = json!(bounded_draft);
+    }
+    if !session_ctx.recent_turns.is_empty() {
+        payload["recent_turns"] = json!(session_ctx.recent_turns);
+    }
+    if !session_ctx.recent_steps.is_empty() {
+        payload["recent_steps"] = json!(session_ctx.recent_steps);
+    }
+    if let Some(ref tail) = session_ctx.screen_tail {
+        payload["screen_tail"] = json!(tail);
+    }
+    if let Some(ref gs) = git_clean {
+        payload["git_status"] = json!(gs);
+    }
+    if bypass_cache {
+        payload["variety_hint"] = json!(true);
+    }
+
+    let user_prompt = format_op_user_message("predict_prompt", lang, &payload);
+    let resp = match ai
+        .complete_fg(AiCompleteRequest {
+            op: "predict_prompt".into(),
+            tier: AiTaskTier::Fast,
+            mode: AiConversationMode::StatelessSharedPrefix,
+            user_prompt,
+            max_tokens: 448,
+            timeout: Duration::from_secs(12),
+            cache_key: cache_key.clone(),
+            cache_ttl: Some(Duration::from_secs(90)),
+            prompt_cache_bucket: Some("cp".into()),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            let lower = err.to_ascii_lowercase();
+            let reason = if lower.contains("timed out") || lower.contains("timeout") {
+                "ai_timeout"
+            } else if lower.contains("429") || lower.contains("rate limit") {
+                "ai_rate_limited"
+            } else if lower.contains("401") || lower.contains("403") {
+                "ai_auth_error"
+            } else if lower.contains("circuit breaker") {
+                "ai_circuit_open"
+            } else {
+                "ai_request_failed"
+            };
+            return Ok(PredictPromptResult {
+                mode: mode.to_string(),
+                suggestions: Vec::new(),
+                used_ai: false,
+                from_cache: false,
+                fallback_reason: Some(reason.to_string()),
+            });
+        }
+    };
+
+    if let Some(v) = extract_json_object(&resp.content) {
+        let suggestions = parse_predicted_suggestions(&v, trimmed_draft, mode, kind, is_zh, limit);
+        if !suggestions.is_empty() {
+            return Ok(PredictPromptResult {
+                mode: mode.to_string(),
+                suggestions,
+                used_ai: true,
+                from_cache: resp.from_local_cache,
+                fallback_reason: None,
+            });
+        }
+    }
+
+    if let Some(ref ck) = cache_key {
+        ai.invalidate_cached(ck);
+    }
+    if !resp.from_local_cache {
+        ai.record_parse_error("predict_prompt");
+    }
+    let reason = if resp.content.trim().is_empty() { "ai_empty_response" } else { "ai_invalid_response" };
+    Ok(PredictPromptResult {
+        mode: mode.to_string(),
+        suggestions: Vec::new(),
+        used_ai: false,
+        from_cache: false,
+        fallback_reason: Some(reason.to_string()),
+    })
+}
+
 fn weekday_name(dow: u8) -> &'static str {
     match dow {
         0 => "Sunday",
@@ -2342,6 +2662,132 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         assert!(r3.from_cache);
         assert_eq!(r3.schedule, "45 17 * * 5");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn predict_prompt_supports_next_turn_complete_dedup_and_bypass_cache() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = calls.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = vec![0u8; 32768];
+                let nread = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..nread]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET ") && first_line.contains("/models") {
+                    serde_json::json!({ "data": [{ "id": "test-model" }] }).to_string()
+                } else {
+                    let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                    let content = match n {
+                        0 => r#"{"suggestions":[{"label":"运行单测","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"重复项","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"检查改动","text":"检查当前 git diff 并确认无遗留调试代码","kind":"commit"}]}"#,
+                        1 => r#"{"suggestions":[{"label":"补充边界","text":"为异常输入补充单元测试用例","kind":"next"}]}"#,
+                        2 => r#"{"suggestions":[{"label":"丢命令漂移","text":"帮我梳理设计方案","kind":"complete"},{"label":"同草稿","text":"/grill-me 帮我","kind":"complete"},{"label":"有效补全","text":"/grill-me 帮我先对齐预测浮层的快捷键与交互方案","kind":"complete"}]}"#,
+                        _ => r#"{"suggestions":[]}"#,
+                    };
+                    serde_json::json!({
+                        "id": format!("chatcmpl-pred-{n}"),
+                        "model": "test-model",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 48}
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "herdr2-predict-prompt-{}-{}",
+            std::process::id(),
+            crate::platform::random_hex()
+        ));
+        let paths = crate::paths::Paths {
+            socket: root.join("s.sock"),
+            holder_socket: root.join("h.sock"),
+            state: root.join("state"),
+            config: root.join("config/config.toml"),
+        };
+        let rt = AiRuntime::open(&paths).unwrap();
+        let ctx = PolishSessionContext {
+            meta: Some("agent=claude · cwd=/repo".into()),
+            recent_turns: vec!["User: 帮我修改定价逻辑".into(), "Assistant: 已修改 src/pricing.rs".into()],
+            recent_steps: vec!["Edit src/pricing.rs".into()],
+            screen_tail: None,
+        };
+
+        // Unconfigured AI returns ai_not_configured without calling server.
+        let unconf = predict_prompt(&rt, None, Some("acp"), &ctx, None, Some("zh-CN"), Some(3), false)
+            .await
+            .unwrap();
+        assert!(!unconf.used_ai);
+        assert_eq!(unconf.fallback_reason.as_deref(), Some("ai_not_configured"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        rt.update_settings(crate::ai::AiSettingsSetParams {
+            enabled: Some(true),
+            base_url: Some(format!("http://{addr}/v1")),
+            api_key: Some("sk-test".into()),
+            model: Some("test-model".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        // 1. next_turn mode deduplicates repeated suggestions and caches.
+        let r1 = predict_prompt(&rt, None, Some("acp"), &ctx, Some(" M src/pricing.rs"), Some("zh-CN"), Some(3), false)
+            .await
+            .unwrap();
+        assert!(r1.used_ai);
+        assert!(!r1.from_cache);
+        assert_eq!(r1.mode, "next_turn");
+        assert_eq!(r1.suggestions.len(), 2);
+        assert_eq!(r1.suggestions[0].kind, "verify");
+        assert_eq!(r1.suggestions[1].kind, "commit");
+
+        // 2. Identical call hits local cache.
+        let r2 = predict_prompt(&rt, Some("   "), Some("acp"), &ctx, Some(" M src/pricing.rs"), Some("zh-CN"), Some(3), false)
+            .await
+            .unwrap();
+        assert!(r2.used_ai);
+        assert!(r2.from_cache);
+        assert_eq!(r2.suggestions, r1.suggestions);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. bypass_cache=true fetches fresh suggestions.
+        let r3 = predict_prompt(&rt, None, Some("acp"), &ctx, Some(" M src/pricing.rs"), Some("zh-CN"), Some(3), true)
+            .await
+            .unwrap();
+        assert!(r3.used_ai);
+        assert!(!r3.from_cache);
+        assert_eq!(r3.suggestions.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 4. complete mode drops slash-command drift and exact-draft duplicates.
+        let r4 = predict_prompt(&rt, Some("/grill-me 帮我"), Some("cli"), &ctx, None, Some("zh-CN"), Some(3), false)
+            .await
+            .unwrap();
+        assert!(r4.used_ai);
+        assert_eq!(r4.mode, "complete");
+        assert_eq!(r4.suggestions.len(), 1);
+        assert!(r4.suggestions[0].text.starts_with("/grill-me"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&root);

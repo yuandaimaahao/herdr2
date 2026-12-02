@@ -1872,6 +1872,49 @@ impl TerminalView {
         total_wait
     }
 
+    /// Types `new_text` inline at the current CLI cursor without clearing existing
+    /// input, pressing Enter, or triggering bracketed-paste collapse chips.
+    pub fn insert_cli_input_inline(
+        &mut self,
+        new_text: &str,
+        full_draft_after: &str,
+        cx: &mut Context<Self>,
+    ) -> Duration {
+        let (steps, total_wait) = {
+            let mut g = self.grid.borrow_mut();
+            let soft_nl = soft_newline_bytes(&mut g.vt);
+            let steps = build_cli_inline_steps(new_text, &soft_nl);
+            let steps_ms: u64 = steps.iter().map(|(_, delay)| *delay).sum();
+            (steps, Duration::from_millis(steps_ms + 25))
+        };
+        self.draft.borrow_mut().set_text(full_draft_after);
+        self.typed_at.set(Some(Instant::now()));
+        cx.spawn(async move |this, cx| {
+            for (chunk, delay_ms) in steps {
+                let keep_going = this
+                    .update(cx, |this, _| {
+                        let mut g = this.grid.borrow_mut();
+                        if let Some(ch) = g.channel
+                            && !chunk.is_empty()
+                        {
+                            g.vt.scroll_to_bottom();
+                            g.core.input(ch, &chunk);
+                        }
+                        this.typed_at.set(Some(Instant::now()));
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+                if delay_ms > 0 {
+                    cx.background_executor().timer(Duration::from_millis(delay_ms)).await;
+                }
+            }
+        })
+        .detach();
+        total_wait
+    }
+
     fn paste_paths(&self, paths: impl IntoIterator<Item = String>) {
         match drag_paths::quote_paths(paths, &self.address, cfg!(windows)) {
             Ok(text) => {

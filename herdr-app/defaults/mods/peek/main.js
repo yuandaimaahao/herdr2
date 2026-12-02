@@ -299,6 +299,13 @@ export default class Peek extends View {
     this.polishUndoText = null;
     this.polishSummary = null;
     this.polishApplied = false;
+    this.predictingPrompt = false;
+    this.predictSeq = 0;
+    this.predictMode = null;
+    this.predictItems = [];
+    this.predictIdx = 0;
+    this.predictBaseDraft = "";
+    this._applyingPrediction = false;
     this.historyIndex = -1;
     this.historyDraft = "";
     this.historySnapshot = null;
@@ -352,6 +359,9 @@ export default class Peek extends View {
     });
     this.input.on("change", (_e, cx) => {
       if (this.polishApplied) this.polishApplied = false;
+      if (!this._applyingPrediction && (this.predictItems.length > 0 || this.predictingPrompt)) {
+        this.clearPrediction(cx, false);
+      }
       if (!this._applyingHistory) this.resetPromptHistoryNav();
       this.writeSavedDraft(this.loadedTerminal || this.activeTerminal(), this.input?.value?.() ?? "");
       cx.notify();
@@ -396,6 +406,9 @@ export default class Peek extends View {
             const cmd = await nextCommand();
             if (cmd === "polish") await this.polishPrompt(cmdCx);
             else if (cmd === "polish_undo") this.revertPolishedPrompt(cmdCx);
+            else if (cmd === "predict") await this.predictPrompt(cmdCx, { bypassCache: this.predictItems.length > 0 });
+            else if (cmd === "predict_fresh") await this.predictPrompt(cmdCx, { bypassCache: true });
+            else if (cmd === "predict_cancel") this.clearPrediction(cmdCx);
           }
         });
       }
@@ -1205,6 +1218,7 @@ export default class Peek extends View {
   }
 
   async sendPrompt(steer) {
+    if (this.predictItems.length > 0 || this.predictingPrompt) this.clearPrediction(this.cx, false);
     const terminal = this.activeTerminal();
     const st = this.status();
     if (st === "ended" || this.term()?.state === "finished") return;
@@ -1470,6 +1484,182 @@ export default class Peek extends View {
     }
   }
 
+  syncPredictGhostText() {
+    if (!this.input || typeof this.input.set_ghost_text !== "function") return;
+    if (!Array.isArray(this.predictItems) || this.predictItems.length === 0) {
+      this.input.set_ghost_text(null);
+      return;
+    }
+    const cur = this.input?.value?.() ?? "";
+    if (cur !== this.predictBaseDraft) {
+      this.input.set_ghost_text(null);
+      return;
+    }
+    const item = this.predictItems[this.predictIdx] ?? this.predictItems[0];
+    const text = String(item?.text ?? "");
+    if (!text) {
+      this.input.set_ghost_text(null);
+      return;
+    }
+    if (cur.length === 0) {
+      this.input.set_ghost_text(text);
+    } else if (text.startsWith(cur) && text.length > cur.length) {
+      this.input.set_ghost_text(text.slice(cur.length));
+    } else {
+      this.input.set_ghost_text(null);
+    }
+  }
+
+  clearPrediction(cx, notify = true) {
+    this.predictSeq = (this.predictSeq || 0) + 1;
+    this.predictingPrompt = false;
+    this.predictMode = null;
+    this.predictItems = [];
+    this.predictIdx = 0;
+    this.predictBaseDraft = "";
+    try { this.input?.set_ghost_text?.(null); } catch {}
+    if (notify) {
+      try { (cx ?? this.cx)?.notify?.(); } catch {}
+    }
+  }
+
+  stepPrediction(delta, cx) {
+    const n = this.predictItems.length;
+    if (n <= 1) return false;
+    this.predictIdx = (this.predictIdx + delta + n) % n;
+    this.syncPredictGhostText();
+    (cx ?? this.cx)?.notify?.();
+    return true;
+  }
+
+  selectPredictionPreview(idx, cx) {
+    if (idx < 0 || idx >= this.predictItems.length) return;
+    if (this.predictIdx !== idx) {
+      this.predictIdx = idx;
+      this.syncPredictGhostText();
+      (cx ?? this.cx)?.notify?.();
+    }
+  }
+
+  acceptPrediction(idx = this.predictIdx, cx) {
+    const item = this.predictItems[idx] ?? this.predictItems[0];
+    if (!item?.text) return false;
+    const prevDraft = this.input?.value?.() ?? "";
+    const chosenText = String(item.text);
+    const chosenLabel = item.label ? String(item.label) : null;
+    this.clearPrediction(cx, false);
+    this.polishUndoText = prevDraft;
+    this.polishSummary = chosenLabel;
+    this.polishApplied = true;
+    this.resetPromptHistoryNav();
+    this._applyingPrediction = true;
+    try {
+      this.applyComposerText(chosenText, chosenText.length);
+      const terminal = this.loadedTerminal || this.activeTerminal();
+      if (terminal) this.writeSavedDraft(terminal, chosenText);
+    } finally {
+      this._applyingPrediction = false;
+    }
+    this.input?.focus?.();
+    (cx ?? this.cx)?.notify?.();
+    return true;
+  }
+
+  startPredictPrompt(cx, opts = {}) {
+    if (checking() || this.predictingPrompt || this.polishingPrompt || this.busyAction) return;
+    if (typeof cx?.spawn === "function") {
+      cx.spawn(async (taskCx) => {
+        await this.predictPrompt(taskCx, opts);
+      });
+    } else {
+      this.predictPrompt(cx, opts);
+    }
+  }
+
+  async predictPrompt(cx, { bypassCache = false } = {}) {
+    const terminal = this.activeTerminal();
+    const st = this.status();
+    if (st === "ended" || this.term()?.state === "finished") return;
+    if (checking() || this.predictingPrompt || this.polishingPrompt || this.busyAction) return;
+    const raw = this.input?.value?.() ?? "";
+    const trimmed = raw.trim();
+    const kind = this.isPtyMode() ? "cli" : "acp";
+    const machine = terminal && terminal.includes("/") ? terminal.split("/")[0] : null;
+    const seq = (this.predictSeq || 0) + 1;
+    this.predictSeq = seq;
+    this.predictingPrompt = true;
+    this.predictBaseDraft = raw;
+    this.predictItems = [];
+    this.predictIdx = 0;
+    this.error = null;
+    try { this.input?.set_ghost_text?.(null); } catch {}
+    try { (cx ?? this.cx)?.notify?.(); } catch {}
+    try {
+      const args = [
+        "ai",
+        "predict-prompt",
+        "--json",
+        "--kind",
+        kind,
+        "--lang",
+        isZh() ? "zh-CN" : "en",
+        "--max",
+        "3",
+      ];
+      if (bypassCache) args.push("--fresh");
+      if (terminal) args.push("--target", terminal);
+      if (machine) args.push("--on", machine);
+      if (trimmed) args.push("--", trimmed);
+      const res = await h2(args, { timeout: 15000 });
+      if (this.predictSeq !== seq || this.activeTerminal() !== terminal) return;
+      if ((this.input?.value?.() ?? "") !== raw) return;
+      if (res?.code === 0 && res.stdout) {
+        const parsed = JSON.parse(res.stdout);
+        const list = Array.isArray(parsed?.suggestions)
+          ? parsed.suggestions
+              .map((it) => ({
+                label: String(it?.label ?? "").trim(),
+                text: String(it?.text ?? "").trim(),
+                kind: String(it?.kind ?? "next").trim(),
+              }))
+              .filter((it) => Boolean(it.text))
+          : [];
+        if (parsed?.usedAi && list.length > 0) {
+          this.predictingPrompt = false;
+          this.predictMode = String(parsed?.mode ?? (trimmed ? "complete" : "next_turn"));
+          this.predictItems = list.slice(0, 3);
+          this.predictIdx = 0;
+          this.predictBaseDraft = raw;
+          this.input?.focus?.();
+          this.syncPredictGhostText();
+        } else {
+          const reason = String(parsed?.fallbackReason ?? "");
+          this.error = reason === "ai_not_configured"
+            ? tr("Core AI is not configured. Enable it in Settings → AI Assistant to predict prompts.", "Core AI 尚未配置，请先在「设置 → AI 助手」中启用后再使用提示词预测。")
+            : reason === "ai_circuit_open"
+              ? tr("Core AI is temporarily cooling down after recent failures. Please retry shortly.", "Core AI 因连续失败暂时熔断冷却中，请稍后重试。")
+              : tr("AI prompt prediction returned no usable suggestions. Please retry.", "AI 预测暂未返回可用建议，请重试。");
+        }
+      } else {
+        let msg = String(res?.stderr || res?.stdout || "").trim();
+        try {
+          const parsed = JSON.parse(res?.stderr || res?.stdout || "{}");
+          if (parsed?.error?.message) msg = parsed.error.message;
+        } catch {}
+        this.error = msg || tr("AI prompt prediction failed", "AI 提示词预测失败");
+      }
+    } catch (e) {
+      if (this.predictSeq === seq) {
+        this.error = tr(`AI prompt prediction failed: ${e?.message ?? e}`, `AI 提示词预测失败：${e?.message ?? e}`);
+      }
+    } finally {
+      if (this.predictSeq === seq) {
+        this.predictingPrompt = false;
+      }
+      try { (cx ?? this.cx)?.notify?.(); } catch {}
+    }
+  }
+
   rawInboxFor(k = this.term()) {
     if (this.isPtyMode()) return [];
     if (Array.isArray(this.optimisticInbox)) return this.optimisticInbox;
@@ -1607,6 +1797,7 @@ export default class Peek extends View {
   }
 
   restoreDraftFor(addr) {
+    if (this.predictItems.length > 0 || this.predictingPrompt) this.clearPrediction(this.cx, false);
     if (!this.input?.set_value) return;
     const saved = this.readSavedDraft(addr);
     if ((this.input.value?.() ?? "") !== saved) {
@@ -1932,30 +2123,55 @@ export default class Peek extends View {
     if (this.openConfigId || this.configFilterFocused || this.inboxEditFocused) return false;
     const key = e?.key;
     const noMods = !e?.modifiers?.shift && !e?.modifiers?.control && !e?.modifiers?.alt && !e?.modifiers?.platform;
-    if (!noMods) return false;
+    const shiftOnly = Boolean(e?.modifiers?.shift) && !e?.modifiers?.control && !e?.modifiers?.alt && !e?.modifiers?.platform;
 
     const comp = this.activeCompletionState(this.term(), cx);
-    if (!comp) return false;
-    if (key === "escape") {
-      this.completionDismissedKey = `${comp.triggerState.trigger}:${comp.triggerState.start}`;
-      (cx ?? this.cx)?.notify?.();
+    if (comp) {
+      if (this.predictItems.length > 0 || this.predictingPrompt) this.clearPrediction(cx, false);
+      if (!noMods) return false;
+      if (key === "escape") {
+        this.completionDismissedKey = `${comp.triggerState.trigger}:${comp.triggerState.start}`;
+        (cx ?? this.cx)?.notify?.();
+        return true;
+      }
+      if (comp.items.length > 0) {
+        if (key === "up") {
+          this.completionIdx = (this.completionIdx - 1 + comp.items.length) % comp.items.length;
+          (cx ?? this.cx)?.notify?.();
+          return true;
+        }
+        if (key === "down") {
+          this.completionIdx = (this.completionIdx + 1) % comp.items.length;
+          (cx ?? this.cx)?.notify?.();
+          return true;
+        }
+        if (key === "tab" || key === "enter") {
+          const item = comp.items[this.completionIdx] ?? comp.items[0];
+          if (item) this.acceptCompletion(comp.triggerState, item, cx);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (this.predictingPrompt && key === "escape" && noMods) {
+      this.clearPrediction(cx);
       return true;
     }
-    if (comp.items.length > 0) {
-      if (key === "up") {
-        this.completionIdx = (this.completionIdx - 1 + comp.items.length) % comp.items.length;
-        (cx ?? this.cx)?.notify?.();
+
+    if (this.predictItems.length > 0) {
+      if (key === "escape" && noMods) {
+        this.clearPrediction(cx);
         return true;
       }
-      if (key === "down") {
-        this.completionIdx = (this.completionIdx + 1) % comp.items.length;
-        (cx ?? this.cx)?.notify?.();
-        return true;
+      if (key === "tab" && noMods) {
+        return this.acceptPrediction(this.predictIdx, cx);
       }
-      if (key === "tab" || key === "enter") {
-        const item = comp.items[this.completionIdx] ?? comp.items[0];
-        if (item) this.acceptCompletion(comp.triggerState, item, cx);
-        return true;
+      if (key === "tab" && shiftOnly) {
+        return this.stepPrediction(1, cx);
+      }
+      if ((key === "up" || key === "down") && noMods && (this.input?.value?.() ?? "") === "") {
+        return this.stepPrediction(key === "up" ? -1 : 1, cx);
       }
     }
     return false;
@@ -6888,6 +7104,181 @@ export default class Peek extends View {
             ),
           )
           .when(Boolean(draftAttachmentsBar), (el) => el.child(draftAttachmentsBar))
+          .when(!ended && (this.predictingPrompt || this.predictItems.length > 0), (el) => {
+            const sky = "#0ea5e9";
+            const activeItem = this.predictItems[this.predictIdx] ?? this.predictItems[0] ?? null;
+            const curInput = this.input?.value?.() ?? "";
+            const ghostCovers = Boolean(
+              activeItem &&
+                curInput === this.predictBaseDraft &&
+                (curInput.length === 0 || activeItem.text.startsWith(curInput)),
+            );
+            return el.child(
+              v_flex()
+                .id("acp-predict-banner")
+                .w_full()
+                .px(12)
+                .py(7)
+                .gap(6)
+                .bg(withAlpha(sky, "10") ?? t.raised)
+                .border_b(1)
+                .border_color(withAlpha(sky, "36") ?? t.border)
+                .on_mouse_down("left", stopMouse)
+                .child(
+                  h_flex()
+                    .w_full()
+                    .gap(6)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .min_w(0)
+                        .flex_1()
+                        .child(
+                          this.predictingPrompt
+                            ? svg(ICONS.spinner).size(12).flex_none().spin(900).text_color(sky)
+                            : svg(ICONS.zap).size(12).flex_none().text_color(sky),
+                        )
+                        .when(this.predictingPrompt, (row) =>
+                          row.child(
+                            div()
+                              .text_size(11.5)
+                              .text_color(t.foreground)
+                              .child(tr("Predicting next prompt from context…", "正在结合上下文预测提示词…")),
+                          ),
+                        )
+                        .when(!this.predictingPrompt && this.predictItems.length > 0, (row) =>
+                          row
+                            .child(
+                              div()
+                                .flex_none()
+                                .px(5)
+                                .py(1)
+                                .rounded(4)
+                                .bg(withAlpha(sky, "20") ?? t.raised)
+                                .text_size(10)
+                                .font_medium()
+                                .text_color(sky)
+                                .child(
+                                  this.predictMode === "complete"
+                                    ? tr("Complete", "上下文补全")
+                                    : tr("Next prompt", "下一步预测"),
+                                ),
+                            )
+                            .children(
+                              this.predictItems.map((item, idx) => {
+                                const selected = idx === this.predictIdx;
+                                return h_flex()
+                                  .id(`acp-predict-opt-${idx}`)
+                                  .px(7)
+                                  .py(2)
+                                  .gap(4)
+                                  .items_center()
+                                  .rounded(6)
+                                  .border_1()
+                                  .border_color(selected ? withAlpha(sky, "88") ?? sky : t.border)
+                                  .bg(selected ? withAlpha(sky, "22") ?? t.hover : t.background)
+                                  .text_size(11)
+                                  .font_medium()
+                                  .text_color(selected ? t.foreground : t.muted)
+                                  .cursor_pointer()
+                                  .hover((s) => s.bg(withAlpha(sky, "26") ?? t.hover).text_color(t.foreground))
+                                  .tooltip(item.text)
+                                  .on_mouse_down("left", stopMouse)
+                                  .on_hover((hovered, _e, cx) => {
+                                    if (hovered) this.selectPredictionPreview(idx, cx);
+                                  })
+                                  .on_click((_e, cx) => {
+                                    this.acceptPrediction(idx, cx);
+                                  })
+                                  .child(
+                                    div()
+                                      .text_size(10)
+                                      .text_color(selected ? sky : t.dim)
+                                      .child(`${idx + 1}`),
+                                  )
+                                  .child(div().truncate().max_w(130).child(item.label || tr("Suggestion", "建议")));
+                              }),
+                            ),
+                        ),
+                    )
+                    .child(
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .flex_none()
+                        .when(!this.predictingPrompt && this.predictItems.length > 0, (r) =>
+                          r
+                            .child(
+                              div()
+                                .text_size(10)
+                                .text_color(t.dim)
+                                .child(
+                                  this.predictItems.length > 1
+                                    ? tr("Tab accept · Shift+Tab next · Esc", "Tab 采纳 · Shift+Tab 切换 · Esc")
+                                    : tr("Tab accept · Esc", "Tab 采纳 · Esc"),
+                                ),
+                            )
+                            .child(
+                              div()
+                                .id("acp-predict-refresh")
+                                .px(6)
+                                .py(2)
+                                .rounded(5)
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.background)
+                                .text_size(10.5)
+                                .text_color(t.muted)
+                                .cursor_pointer()
+                                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                .tooltip(withShortcut(tr("Generate fresh predictions", "换一批预测"), "prompt.predict"))
+                                .on_mouse_down("left", stopMouse)
+                                .on_click((_e, cx) => this.startPredictPrompt(cx, { bypassCache: true }))
+                                .child(tr("↻ Fresh", "↻ 换一批")),
+                            ),
+                        )
+                        .child(
+                          div()
+                            .id("acp-predict-dismiss")
+                            .px(5)
+                            .py(1)
+                            .rounded(4)
+                            .text_size(11)
+                            .text_color(t.dim)
+                            .cursor_pointer()
+                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                            .tooltip(tr("Dismiss prediction (Esc)", "关闭预测 (Esc)"))
+                            .on_mouse_down("left", stopMouse)
+                            .on_click((_e, cx) => this.clearPrediction(cx))
+                            .child("×"),
+                        ),
+                    ),
+                )
+                .when(!this.predictingPrompt && Boolean(activeItem?.text), (box) =>
+                  box.child(
+                    div()
+                      .id("acp-predict-preview")
+                      .w_full()
+                      .px(8)
+                      .py(5)
+                      .rounded(6)
+                      .bg(t.background)
+                      .border_1()
+                      .border_color(withAlpha(sky, "30") ?? t.border)
+                      .text_size(11.5)
+                      .text_color(ghostCovers ? t.muted : t.foreground)
+                      .cursor_pointer()
+                      .hover((s) => s.border_color(withAlpha(sky, "66") ?? t.border))
+                      .on_mouse_down("left", stopMouse)
+                      .on_click((_e, cx) => this.acceptPrediction(this.predictIdx, cx))
+                      .child(activeItem.text),
+                  ),
+                ),
+            );
+          })
           .child(
             v_flex()
               .id("acp-input-area")
@@ -6987,6 +7378,43 @@ export default class Peek extends View {
                         .child(svg(ICONS.paperclip).size(13)),
                     ),
                   )
+                  .when(!ended, (el) => {
+                    const canPredict = !this.predictingPrompt && !this.polishingPrompt && !this.busyAction;
+                    const sky = "#0ea5e9";
+                    const hasActivePred = this.predictItems.length > 0;
+                    return el.child(
+                      h_flex()
+                        .id("acp-predict")
+                        .h(28)
+                        .px(9)
+                        .gap(4)
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(8)
+                        .border_1()
+                        .border_color(canPredict || this.predictingPrompt ? withAlpha(sky, hasActivePred ? "99" : "66") : t.border)
+                        .bg(canPredict || this.predictingPrompt ? withAlpha(sky, hasActivePred ? "28" : "18") : t.raised)
+                        .text_size(11.5)
+                        .font_medium()
+                        .text_color(canPredict || this.predictingPrompt ? sky : t.dim)
+                        .when(canPredict, (b) => b.cursor_pointer().hover((s) => s.bg(withAlpha(sky, "2c"))))
+                        .tooltip(withShortcut(tr("Predict next prompt or complete draft with Core AI", "使用 Core AI 结合上下文预测下一步提示词或补全草稿"), "prompt.predict"))
+                        .on_mouse_down("left", stopMouse)
+                        .when(canPredict, (b) =>
+                          b.on_click((_e, cx) => {
+                            if (this.openConfigId) this.closeConfigPopover(cx);
+                            this.startPredictPrompt(cx, { bypassCache: hasActivePred });
+                          }),
+                        )
+                        .child(
+                          this.predictingPrompt
+                            ? svg(ICONS.spinner).size(12).spin(900).text_color(sky)
+                            : svg(ICONS.zap).size(12).text_color(canPredict ? sky : t.dim),
+                        )
+                        .child(this.predictingPrompt ? tr("Predicting…", "预测中…") : tr("Predict", "预测")),
+                    );
+                  })
                   .when(!ended, (el) => {
                     const canPolish = hasText && !this.polishingPrompt && !this.busyAction;
                     const purple = "#a855f7";

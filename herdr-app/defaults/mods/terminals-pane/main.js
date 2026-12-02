@@ -278,9 +278,40 @@ export default class TerminalsPane extends View {
       .child(div().flex_1().truncate().text_color("#8b8f95").child(dir))
       .when(showHandoffBtns, (el) => {
         const isPolishing = shared("polish.active") === p.terminal;
+        const isPredicting = shared("predict.active") === p.terminal;
         const polishUndoMap = shared("polish.undo");
         const canUndoPolish = !isPolishing && Boolean(polishUndoMap && typeof polishUndoMap === "object" && polishUndoMap[p.terminal]);
         return el
+          .child(
+            h_flex()
+              .id(`tm-predict-${pane}`)
+              .flex_none()
+              .h(20)
+              .px(6)
+              .gap(4)
+              .items_center()
+              .rounded(5)
+              .bg(alpha("#0ea5e9", isPredicting ? "38" : "20") ?? "#252628")
+              .border_1()
+              .border_color(alpha("#0ea5e9", isPredicting ? "99" : "66") ?? "#383b40")
+              .text_size(11)
+              .font_medium()
+              .text_color("#38bdf8")
+              .cursor_pointer()
+              .hover((s) => s.bg(alpha("#0ea5e9", "33") ?? "#303338"))
+              .tooltip(withShortcut(tr("Predict next prompt or complete current CLI input with Core AI", "使用 Core AI 预测下一步提示词或补全当前 CLI 输入"), "prompt.predict"))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (!isPolishing) run("prompt.predict", { terminal: p.terminal, bypass_cache: isPredicting });
+              })
+              .child(
+                isPredicting
+                  ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().spin(900).text_color("#38bdf8")
+                  : svg("mods/peek/zap.svg").size(11).flex_none().text_color("#38bdf8"),
+              )
+              .child(isPredicting ? tr("Predicting…", "预测中…") : tr("Predict", "预测")),
+          )
           .child(
             h_flex()
               .id(`tm-polish-${pane}`)

@@ -173,6 +173,32 @@ enum AiCmd {
         #[arg(long)]
         on: Option<String>,
     },
+    /// Predict contextual follow-up prompts or inline draft completions for an ACP or CLI agent.
+    PredictPrompt {
+        /// Optional partial draft prompt to complete (omit for next-turn prediction).
+        draft: Option<String>,
+        /// Optional target agent or terminal (`a1`, `t1`, name, or `machine/a1`).
+        #[arg(long)]
+        target: Option<String>,
+        /// Target agent kind (`acp` or `cli`).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Optional extra context hint (workspace or task summary).
+        #[arg(long)]
+        context: Option<String>,
+        /// Preferred language (`zh-CN` / `en`).
+        #[arg(long)]
+        lang: Option<String>,
+        /// Maximum number of suggestions (1..=3).
+        #[arg(long)]
+        max: Option<u8>,
+        /// Bypass local cache and generate fresh alternatives.
+        #[arg(long)]
+        fresh: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long)]
+        on: Option<String>,
+    },
 }
 
 #[derive(Parser)]
@@ -784,6 +810,53 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 }
                 let r = call("ai.polish_prompt", params)?;
                 let human = r["polished"].as_str().unwrap_or("").to_string();
+                Out { json: r, human }
+            }
+            AiCmd::PredictPrompt { draft, target: raw_target, kind, context, lang, max, fresh, on } => {
+                let mut params = json!({});
+                if let Some(d) = draft.filter(|s| !s.trim().is_empty()) {
+                    params["draft"] = json!(d);
+                }
+                if let Some(t) = raw_target {
+                    params["target"] = json!(target(Some(t))?);
+                }
+                if let Some(k) = kind {
+                    params["agentKind"] = json!(k);
+                }
+                if let Some(c) = context {
+                    params["context"] = json!(c);
+                }
+                if let Some(l) = lang {
+                    params["language"] = json!(l);
+                }
+                if let Some(m) = max {
+                    params["maxSuggestions"] = json!(m);
+                }
+                if fresh {
+                    params["bypassCache"] = json!(true);
+                }
+                if let Some(m) = on {
+                    params["on"] = json!(m);
+                }
+                let r = call("ai.predict_prompt", params)?;
+                let human = r["suggestions"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .enumerate()
+                            .filter_map(|(i, item)| {
+                                let text = item["text"].as_str()?;
+                                let label = item["label"].as_str().unwrap_or("");
+                                if label.is_empty() {
+                                    Some(format!("{}. {text}", i + 1))
+                                } else {
+                                    Some(format!("{}. [{label}] {text}", i + 1))
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
                 Out { json: r, human }
             }
         },
@@ -1498,6 +1571,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ai summarize-agent", "ai.summarize_agent"),
     ("ai commit-message", "ai.commit_message"),
     ("ai polish-prompt", "ai.polish_prompt"),
+    ("ai predict-prompt", "ai.predict_prompt"),
     ("checkpoint ls", "checkpoint.list"),
     ("checkpoint snap", "checkpoint.capture"),
     ("checkpoint diff", "checkpoint.diff"),

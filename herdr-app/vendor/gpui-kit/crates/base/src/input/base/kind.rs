@@ -345,11 +345,36 @@ impl InputModeKind for InputMode {
     /// them would cost more in dispatch than it saves.
     type Extras = ();
 }
+/// HERDR: Lightweight extra state for multi-line textareas (inline ghost text preview).
+#[derive(Default)]
+pub struct TextareaExtras {
+    pub(crate) ghost_text: Option<lsp_types::InlineCompletionItem>,
+}
+
+impl InputExtras for TextareaExtras {
+    fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
+        self.ghost_text.as_ref()
+    }
+}
+
 impl InputModeKind for TextareaMode {
     const MULTI_LINE: bool = true;
 
-    /// Ordinary multi-line text needs nothing beyond the shared engine.
-    type Extras = ();
+    /// Multi-line textareas carry only optional inline ghost text.
+    type Extras = TextareaExtras;
+
+    fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
+        state.extras.ghost_text.is_some()
+    }
+
+    fn clear_inline_completion(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        if state.extras.ghost_text.take().is_some() {
+            cx.notify();
+        }
+    }
 }
 // `EditorMode`'s implementation lives with the editor code, next to the
 // language features it dispatches to.

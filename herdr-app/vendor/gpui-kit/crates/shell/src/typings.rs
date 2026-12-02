@@ -3225,6 +3225,8 @@ const BASE: &str = r#"  /** A row. */
     set_submit_on_enter(submit: boolean): void;
     /** HERDR: Intercepts completion-conflicting keys (`tab`, `enter`, `up`, `down`, `escape`) before built-in editing. Return `true` to consume. */
     set_before_key(handler: ((event: { key: string; modifiers: { shift: boolean; control: boolean; alt: boolean; platform: boolean; secondary?: boolean } }, cx: Context) => boolean) | null): boolean;
+    /** HERDR: Sets or clears inline ghost-text preview rendered after the cursor. */
+    set_ghost_text(text: string | null): boolean;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
     release(): boolean;

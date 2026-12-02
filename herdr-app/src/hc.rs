@@ -586,6 +586,11 @@ impl Core {
         self.call_timeout("ai.polish_prompt", params, Duration::from_secs(25))
     }
 
+    /// Predicts contextual follow-up prompts or inline draft completions (`ai.predict_prompt`).
+    pub fn predict_prompt(&self, params: Value) -> Result<Value> {
+        self.call_timeout("ai.predict_prompt", params, Duration::from_secs(16))
+    }
+
     pub fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();

@@ -1040,6 +1040,7 @@ const ON_A_TARGET: &[&str] = &[
     "agent.review",
     "ai.summarize_agent",
     "ai.polish_prompt",
+    "ai.predict_prompt",
     "checkpoint.list",
     "checkpoint.capture",
     "checkpoint.diff",
@@ -1108,6 +1109,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "ai.briefing"
             | "ai.commit_message"
             | "ai.polish_prompt"
+            | "ai.predict_prompt"
             | "session.list"
             | "session.read"
             | "cron.list"
@@ -1140,7 +1142,10 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "im.account.allowlist"
             | "im.account.test"
             | "im.logs"
-    ) && !((method == "ai.polish_prompt" || method == "session.list" || method == "session.read")
+    ) && !((method == "ai.polish_prompt"
+        || method == "ai.predict_prompt"
+        || method == "session.list"
+        || method == "session.read")
         && params["on"].is_null())
     {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
@@ -1149,7 +1154,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             Some(To::Peer { name, .. }) => return Err(crate::machines::unknown(&st.machines, &name)),
             to => to,
         };
-        if matches!(method, "ai.polish_prompt" | "session.list" | "session.read")
+        if matches!(method, "ai.polish_prompt" | "ai.predict_prompt" | "session.list" | "session.read")
             && let Some(ref dest) = to
             && let Some((tgt_prefix, tgt_local)) =
                 params["target"].as_str().and_then(|a| a.split_once('/')).map(|(a, b)| (a.to_string(), b.to_string()))

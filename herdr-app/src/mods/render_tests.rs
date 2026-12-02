@@ -10512,6 +10512,189 @@ fn prompt_polish_renders_across_acp_cli_pane_prompt_and_flash_note(cx: &mut Test
 }
 
 #[gpui::test]
+fn prompt_predict_ui_supports_acp_ghost_text_and_cli_popup(cx: &mut TestAppContext) {
+    let staged = Staged::new();
+
+    // 1) ACP peek composer renders Predict button, prediction bar, cycles with Shift+Tab,
+    //    and accepts into Textarea with Tab (storing undo snapshot).
+    let mut peek_values = fixture(
+        true,
+        json!({ "terminal": "a1", "acp": true, "tab": true }),
+        updates("current", "current"),
+    );
+    peek_values.insert(
+        "terminals".into(),
+        json!([
+            {
+                "address": "a1",
+                "title": "Claude ACP",
+                "acp": true,
+                "agent": "claude",
+                "state": "live",
+                "status": "idle",
+                "cwd": "/fixture/project"
+            }
+        ]),
+    );
+    peek_values.insert(
+        "keys".into(),
+        json!([
+            { "section": "global", "keys": "ctrl-alt-g", "action": "prompt.predict" }
+        ]),
+    );
+    let peek_tree = describe_with_values(
+        cx,
+        &staged,
+        "mods/peek",
+        peek_values.clone(),
+        Some(
+            r#"
+            this.predictMode = 'next_turn';
+            this.predictBaseDraft = '';
+            this.predictItems = [
+                { label: 'Run tests', text: 'Run cargo test to verify the change', kind: 'verify' },
+                { label: 'Review diff', text: 'Review git diff before committing', kind: 'commit' }
+            ];
+            this.predictIdx = 0;
+            this.syncPredictGhostText();
+        "#,
+        ),
+    )
+    .unwrap();
+    assert!(
+        peek_tree.contains("acp-predict"),
+        "peek composer must render Predict button: {peek_tree}"
+    );
+    assert!(
+        peek_tree.contains("Ctrl+Alt+G"),
+        "peek Predict button tooltip must include shortcut hint: {peek_tree}"
+    );
+    assert!(
+        peek_tree.contains("acp-predict-banner"),
+        "peek composer must render prediction banner when suggestions are active: {peek_tree}"
+    );
+    assert!(
+        peek_tree.contains("acp-predict-opt-0") && peek_tree.contains("acp-predict-opt-1"),
+        "peek prediction banner must render candidate pills: {peek_tree}"
+    );
+
+    // Verify Shift+Tab switches candidate and Tab accepts into input with undo snapshot.
+    let _ = describe_with_values(
+        cx,
+        &staged,
+        "mods/peek",
+        peek_values,
+        Some(
+            r#"
+            this.predictMode = 'next_turn';
+            this.predictBaseDraft = '';
+            this.predictItems = [
+                { label: 'First', text: 'First prompt', kind: 'next' },
+                { label: 'Second', text: 'Second prompt', kind: 'verify' }
+            ];
+            this.predictIdx = 0;
+            this.syncPredictGhostText();
+            const switched = this.handleCompletionKeyDown({ key: 'tab', modifiers: { shift: true, control: false, alt: false, platform: false } }, { notify() {} });
+            if (!switched || this.predictIdx !== 1) throw new Error('expected Shift+Tab to cycle prediction');
+            const accepted = this.handleCompletionKeyDown({ key: 'tab', modifiers: { shift: false, control: false, alt: false, platform: false } }, { notify() {} });
+            if (!accepted || this.input.value() !== 'Second prompt') throw new Error('expected Tab to accept selected prediction');
+            if (this.predictItems.length !== 0) throw new Error('expected prediction cleared after accept');
+            if (this.polishUndoText !== '') throw new Error('expected undo snapshot recorded');
+        "#,
+        ),
+    )
+    .unwrap();
+
+    // 2) CLI pane header renders Predict button with shortcut tooltip.
+    let mut pane_values = fixture(true, json!({ "pane": "p1" }), updates("current", "current"));
+    pane_values.insert(
+        "terminals".into(),
+        json!([
+            {
+                "address": "t1",
+                "title": "Claude CLI",
+                "argv": ["claude"],
+                "state": "live",
+                "status": "idle",
+                "program": { "name": "Claude", "agent": true, "tint": true },
+                "cwd": "/fixture/project"
+            }
+        ]),
+    );
+    pane_values.insert(
+        "keys".into(),
+        json!([
+            { "section": "global", "keys": "ctrl-alt-g", "action": "prompt.predict" }
+        ]),
+    );
+    let pane_tree = describe_with_values(cx, &staged, "mods/pane", pane_values, None).unwrap();
+    assert!(
+        pane_tree.contains("ph-predict-p1"),
+        "CLI pane header must render Predict button: {pane_tree}"
+    );
+    assert!(
+        pane_tree.contains("Ctrl+Alt+G"),
+        "CLI pane Predict button tooltip must include shortcut hint: {pane_tree}"
+    );
+
+    // 3) CLI prompt-predict popup mod renders predicting and ready states cleanly.
+    let mut loading_vals = fixture(true, json!({}), updates("current", "current"));
+    loading_vals.insert(
+        "shared".into(),
+        json!({
+            "predict.state": {
+                "id": 11,
+                "addr": "t1",
+                "title": "Claude CLI",
+                "mode": "complete",
+                "draft": "fix the panic in",
+                "startedAtMs": 1_700_000_000_000u64,
+                "stage": "predicting",
+                "selected": 0,
+                "suggestions": []
+            }
+        }),
+    );
+    let loading_tree =
+        describe_with_values(cx, &staged, "mods/prompt-predict", loading_vals, None).unwrap();
+    assert!(
+        loading_tree.contains("prompt-predict-card") && loading_tree.contains("prompt-predict-cancel"),
+        "prompt-predict mod must render loading card + cancel button: {loading_tree}"
+    );
+
+    let mut ready_vals = fixture(true, json!({}), updates("current", "current"));
+    ready_vals.insert(
+        "shared".into(),
+        json!({
+            "predict.state": {
+                "id": 12,
+                "addr": "t1",
+                "title": "Claude CLI",
+                "mode": "next_turn",
+                "draft": "",
+                "startedAtMs": 1_700_000_000_000u64,
+                "stage": "ready",
+                "selected": 1,
+                "suggestions": [
+                    { "label": "Run tests", "text": "Run cargo test -p herdr2", "kind": "verify" },
+                    { "label": "Check diff", "text": "Inspect git diff for regressions", "kind": "commit" }
+                ]
+            }
+        }),
+    );
+    let ready_tree =
+        describe_with_values(cx, &staged, "mods/prompt-predict", ready_vals, None).unwrap();
+    assert!(
+        ready_tree.contains("prompt-predict-item-0") && ready_tree.contains("prompt-predict-item-1"),
+        "prompt-predict mod must render selectable suggestion items: {ready_tree}"
+    );
+    assert!(
+        ready_tree.contains("Inspect git diff for regressions"),
+        "prompt-predict mod must render suggestion text: {ready_tree}"
+    );
+}
+
+#[gpui::test]
 fn send_context_button_and_dialog_support_cli_and_acp_targets(cx: &mut TestAppContext) {
     let staged = Staged::new();
     let mut values = fixture(true, json!({ "pane": "p1" }), updates("current", "current"));
