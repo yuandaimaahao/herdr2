@@ -1,4 +1,21 @@
 qa/reports/
+
+# Rust / Cargo build artifacts (including vendored crates such as gpui-kit)
+**/target/
+
+# Release / packaging outputs
+/dist/
+
+# Node / TypeScript build artifacts
+**/node_modules/
+*.tsbuildinfo
+
+# Python bytecode
 **/__pycache__/
 *.pyc
-dist/
+*.pyo
+
+# Zig build artifacts
+**/zig-out/
+**/.zig-cache/
+**/zig-cache/
