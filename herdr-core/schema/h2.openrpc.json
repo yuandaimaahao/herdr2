@@ -20168,6 +20168,16 @@
           }
         },
         {
+          "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+          "name": "lazy",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Target main agent (`t*`, `a*`, or name). Defaults to caller.",
           "name": "main",
           "required": false,

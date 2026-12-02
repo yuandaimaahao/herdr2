@@ -259,6 +259,9 @@ pub struct PairBindParams {
     /// Optional workspace directory override (defaults to main session's cwd).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).
+    #[serde(default)]
+    pub lazy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }

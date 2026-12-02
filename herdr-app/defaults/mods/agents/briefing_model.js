@@ -130,6 +130,9 @@ export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false 
   const droveDisplay = rec?.labels?.["drove.display"];
   if (droveDisplay && String(droveDisplay).trim()) return String(droveDisplay).trim();
 
+  const pairDisplay = rec?.labels?.["pair.display"];
+  if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
+
   if (tab && !manyInTab && !isAutoTabName(tab, { address: addr, programName: prog, programKey: progKey })) {
     return String(tab.name).trim();
   }
@@ -187,6 +190,9 @@ export function resolveSubAgentLabel(rec, pane = null) {
 
   const droveDisplay = rec?.labels?.["drove.display"];
   if (droveDisplay && String(droveDisplay).trim()) return String(droveDisplay).trim();
+
+  const pairDisplay = rec?.labels?.["pair.display"];
+  if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
 
   const rawName = String(rec?.name ?? "").trim();
   const explicitName = rawName && !isAutoSubAgentName(rawName, { address: addr, programName: prog, programKey: progKey }) ? rawName : "";

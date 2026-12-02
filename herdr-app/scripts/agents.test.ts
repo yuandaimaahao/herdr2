@@ -1805,3 +1805,59 @@ test("catch-up briefing expands all agent sections (working and idle) by default
   expect(findById(collapsedTree, "br-item-agent:a1")).toBeNull();
   expect(findById(collapsedTree, "br-item-terminal:t2")).toBeNull();
 });
+
+test("paired ACP sub-agent nests under main agent with dedicated agent ID badge and opens live view on click", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const codex = { key: "codex", name: "Codex", agent: true };
+  const ran: Array<[string, any]> = [];
+  for (const mode of ["grouped", "priority"] as const) {
+    ran.length = 0;
+    const h = harness([], {
+      agents: () => [
+        { address: "ubuntu-wsl/t10", pane: "p1", tab: "tb1", space: "ubuntu-wsl/sp1", space_name: "herdr2", program: claude, title: "Main Architect", status: "idle", seq: 1 },
+        // Headless paired ACP sub-agent lives in `headless:ubuntu-wsl`, NOT `ubuntu-wsl/sp1` — must still nest under t10!
+        { address: "ubuntu-wsl/a15", pane: null, tab: null, space: "headless:ubuntu-wsl", space_name: "headless", acp: true, program: codex, title: "codex · gpt-5.3-codex", status: "working", seq: 2 },
+        { address: "ubuntu-wsl/t11", pane: "p2", tab: "tb2", space: "ubuntu-wsl/sp1", space_name: "herdr2", program: claude, title: "Other Agent", status: "idle", seq: 3 },
+      ],
+      terminals: () => [
+        { address: "ubuntu-wsl/t10", state: "live", status: "idle", program: claude, labels: { "pair.agent": "codex", "pair.sub": "a15", "pair.status": "dispatching" } },
+        { address: "ubuntu-wsl/a15", state: "live", status: "working", acp: true, parent: "ubuntu-wsl/t10", program: codex, labels: { "pair.role": "sub", "pair.main": "t10", "pair.display": "codex · gpt-5.3-codex" } },
+        { address: "ubuntu-wsl/t11", state: "live", status: "idle", program: claude, labels: {} },
+      ],
+      panes: () => [
+        { pane: "p1", tab: "tb1", terminal: "ubuntu-wsl/t10", program: claude },
+        { pane: "p2", tab: "tb2", terminal: "ubuntu-wsl/t11", program: claude },
+      ],
+      focused: () => ({ space: "ubuntu-wsl/sp1", tab: "tb1", pane: "p1", terminal: "ubuntu-wsl/t10" }),
+      spaces: () => [
+        { id: "ubuntu-wsl/sp1", name: "herdr2", machine: "ubuntu-wsl", folder: "/work/herdr2", locked: true, tabs: [{ id: "tb1", name: "1", named: false }, { id: "tb2", name: "2", named: false }] },
+      ],
+      machines: () => [{ name: "ubuntu-wsl", state: "connected" }],
+      settings: () => ({ language: "zh-CN" }),
+      layout: () => ({ id: "sidebar", size: { px: 268 } }),
+      shared: (k: string) => (k === "agents.sort" ? mode : null),
+      run: (cmd: string, args: any) => { ran.push([cmd, args]); },
+      theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6" }),
+      setAgentOrder() {},
+      div: element, v_flex: element, h_flex: element, svg: element, image: element,
+    });
+
+    const tree = h.agents.render({}).node;
+    // Paired sub-agent must NOT appear as a top-level row; only nested under ubuntu-wsl/t10.
+    expect(findById(tree, "ag-ubuntu-wsl/a15")).toBeNull();
+    const subRow = findById(tree, "sub-ubuntu-wsl/a15");
+    expect(subRow).toBeTruthy();
+    const idBadge = findById(subRow, "sub-id-ubuntu-wsl/a15");
+    expect(idBadge).toBeTruthy();
+    expect(textOf(idBadge).trim()).toBe("a15");
+    const kindBadge = findById(subRow, "sub-kind-ubuntu-wsl/a15");
+    expect(kindBadge).toBeTruthy();
+    expect(textOf(kindBadge).trim()).toBe("副手");
+    expect(textOf(subRow)).toContain("codex · gpt-5.3-codex");
+    expect(textOf(subRow)).toContain("ACP");
+
+    // Clicking the nested sub-agent opens it as a Tab so the user can view its live work process.
+    subRow.click({}, { notify() {}, stop_propagation() {} });
+    expect(ran).toContainEqual(["terminal.keep", { terminal: "ubuntu-wsl/a15", place: "tab" }]);
+  }
+});

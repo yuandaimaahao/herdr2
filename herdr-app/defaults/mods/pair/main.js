@@ -359,11 +359,12 @@ export default class PairDialog extends View {
           notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else {
-        await this.callPair(["bind", "--main", this.mainLocal, ...common]);
+        const res = await this.callPair(["bind", "--main", this.mainLocal, ...common], 60000);
+        const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         if (typeof notify === "function") {
           notify({
             title: tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${model ? ` (${model})` : ""}${fastTag}`,
+            body: `${this.mainFull} → ${this.agent}${model ? ` (${model})` : ""}${fastTag}${subTag}`,
             level: "info",
           });
         }

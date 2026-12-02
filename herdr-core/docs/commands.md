@@ -2724,7 +2724,7 @@ Usage: h2 pair [OPTIONS] <COMMAND>
 Commands:
   config      Read global and per-workspace default Pair Mode configuration
   config-set  Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind        Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch)
+  bind        Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`)
   unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
@@ -2743,7 +2743,7 @@ Options:
 ## h2 pair bind
 
 ```text
-Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch)
+Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`)
 
 Usage: h2 pair bind [OPTIONS]
 
@@ -2774,6 +2774,8 @@ Options:
           Optional system prompt appended to the sub-agent
       --cwd <CWD>
           Optional working directory override
+      --lazy
+          Defer spawning the ACP sub-agent until first dispatch instead of allocating its `a*` session immediately
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
   -h, --help

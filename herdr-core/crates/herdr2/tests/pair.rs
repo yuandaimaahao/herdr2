@@ -87,19 +87,22 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
         .to_owned();
     assert!(main_t.starts_with('t'), "{term}");
 
-    // 3. Bind using the configured default (lazy spawn: no sub-agent running yet).
+    // 3. Bind using the configured default (eager spawn: allocates a dedicated `a*` ID immediately).
     let bound = s.json(&["pair", "bind", "--main", &main_t]);
     assert_eq!(bound["mainAddr"], main_t, "{bound}");
     assert_eq!(bound["spec"]["agent"], "fake", "{bound}");
-    assert!(bound["subAddr"].is_null(), "sub-agent must be lazy-spawned: {bound}");
+    let bound_sub = bound["subAddr"].as_str().expect("bind should eagerly allocate subAddr").to_owned();
+    assert!(bound_sub.starts_with('a'), "{bound}");
+    assert_eq!(bound["subLive"], true, "{bound}");
     assert_eq!(bound["status"], "ready", "{bound}");
 
-    // Verify reactive labels mirrored onto the main terminal for desktop UI pills.
+    // Verify reactive labels mirrored onto the main terminal for desktop UI pills and sidebar tree.
     let term_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": main_t }));
     assert_eq!(term_info["labels"]["pair.agent"], "fake", "{term_info}");
+    assert_eq!(term_info["labels"]["pair.sub"], bound_sub, "{term_info}");
     assert_eq!(term_info["labels"]["pair.status"], "ready", "{term_info}");
 
-    // 4. First dispatch: modify hello.txt + run independent verify + check checkpoint diff.
+    // 4. First dispatch: reuses the bound sub-agent, modifies hello.txt + runs verify + checks checkpoint diff.
     let d1 = s.json(&[
         "pair",
         "dispatch",
@@ -117,7 +120,7 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     ]);
     assert_eq!(d1["status"], "done", "{d1}");
     let sub_a = d1["subAddr"].as_str().unwrap().to_owned();
-    assert!(sub_a.starts_with('a'), "{d1}");
+    assert_eq!(sub_a, bound_sub, "first dispatch must reuse eagerly bound sub-agent: {d1}");
     assert!(d1["subReply"].as_str().unwrap_or("").contains("ENV:H2_PAIR_ROLE=sub"), "{d1}");
     assert_eq!(d1["verify"]["ok"], true, "{d1}");
     assert!(

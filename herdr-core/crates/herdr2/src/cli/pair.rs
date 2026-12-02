@@ -62,7 +62,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (lazy-spawned on first dispatch).
+    /// Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`).
     Bind {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
         #[arg(long)]
@@ -100,6 +100,9 @@ pub enum PairSub {
         /// Optional working directory override.
         #[arg(long)]
         cwd: Option<String>,
+        /// Defer spawning the ACP sub-agent until first dispatch instead of allocating its `a*` session immediately.
+        #[arg(long)]
+        lazy: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -327,9 +330,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             timeout,
             system_prompt,
             cwd,
+            lazy,
             on,
         } => {
-            let mut params = json!({});
+            let mut params = json!({ "lazy": lazy });
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -376,7 +380,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let main_a = r["mainAddr"].as_str().unwrap_or("?");
             let sub_agent = r["spec"]["agent"].as_str().unwrap_or("?");
             let model_str = r["spec"]["model"].as_str().map(|m| format!(" ({m})")).unwrap_or_default();
-            let human = format!("Bound {main_a} -> ACP sub-agent {sub_agent}{model_str} (lazy-spawn on first dispatch)");
+            let sub_tag = match r["subAddr"].as_str() {
+                Some(sub) => format!(" [{sub}]"),
+                None => " (lazy)".into(),
+            };
+            let human = format!("Bound {main_a} -> ACP sub-agent {sub_agent}{model_str}{sub_tag}");
             Ok(Out { json: r, human })
         }
         PairSub::Unbind { main, keep_sub, on } => {

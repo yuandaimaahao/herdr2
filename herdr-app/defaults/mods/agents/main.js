@@ -39,6 +39,14 @@ function shortAgentId(addr) {
   return idx >= 0 ? s.slice(idx + 1) : s;
 }
 
+function qualifyPeerAddr(rawAddr, curAddr) {
+  const raw = String(rawAddr || "").trim();
+  if (!raw || raw.includes("/")) return raw;
+  const cur = String(curAddr || "").trim();
+  const slash = cur.lastIndexOf("/");
+  return slash > 0 ? `${cur.slice(0, slash + 1)}${raw}` : raw;
+}
+
 // Same space avatar palette as mods/spaces so workspace dots match across both sidebar lists.
 const SPACE_MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -1811,9 +1819,15 @@ export default class Agents extends View {
     const parentSpace = this.agentByAddr?.get(addr)?.space ?? null;
     const kids = all
       .filter((k) => {
-        if (k.parent !== addr || k.state !== "live" || k.labels?.["herdr.trashed"]) return false;
+        if (k.state !== "live" || k.labels?.["herdr.trashed"]) return false;
+        const isPairSub = k.labels?.["pair.role"] === "sub";
+        const isChildOfAddr =
+          k.parent === addr
+          || (isPairSub && qualifyPeerAddr(k.labels?.["pair.main"], k.address) === addr);
+        if (!isChildOfAddr) return false;
         const kidSpace = this.agentByAddr?.get(k.address)?.space ?? null;
-        if (parentSpace && kidSpace && kidSpace !== parentSpace) return false;
+        const kidIsHeadless = typeof kidSpace === "string" && kidSpace.startsWith("headless:");
+        if (!isPairSub && !kidIsHeadless && parentSpace && kidSpace && kidSpace !== parentSpace) return false;
         const lk = String(k.lineage?.kind || "").toLowerCase().replace("_", "-");
         return lk !== "handoff" && lk !== "fork";
       })
@@ -1823,11 +1837,34 @@ export default class Agents extends View {
         if (tx > 0 && ty > 0 && tx !== ty) return tx - ty;
         return 0;
       });
+    const hasLivePairSub = kids.some((k) => k.labels?.["pair.role"] === "sub");
+    if (!hasLivePairSub) {
+      const parentRec = all.find((x) => x.address === addr);
+      const pairAgent = String(parentRec?.labels?.["pair.agent"] || "").trim();
+      if (pairAgent) {
+        const rawModel = String(parentRec?.labels?.["pair.model"] || "").trim();
+        const shortModel = rawModel ? rawModel.split("/").pop() : "";
+        const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
+        kids.push({
+          address: `pair-pending:${addr}`,
+          parent: addr,
+          acp: true,
+          state: "live",
+          status: "idle",
+          labels: {
+            "pair.role": "sub",
+            "pair.pending": "1",
+            "pair.main": addr,
+            "pair.display": display,
+          },
+        });
+      }
+    }
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...(k.labels?.["pair.pending"] === "1" ? [] : this.tree(all, k.address, [...lead, last ? "" : "│"])),
       ];
     });
   }
@@ -1835,19 +1872,21 @@ export default class Agents extends View {
   subRow(t, s, focusedSet, compact, now = Date.now(), isFloating = false) {
     const k = s.t;
     const isAcp = Boolean(k.acp);
+    const isPairSub = k.labels?.["pair.role"] === "sub";
+    const isPairPending = k.labels?.["pair.pending"] === "1";
     const isSideChat = String(k.lineage?.kind || "").toLowerCase().replace("_", "-") === "side-chat";
-    const pane = this.paneByAddr?.get(k.address) ?? null;
-    const paneObj = this.paneObjByAddr?.get(k.address) ?? null;
-    const agObj = this.agentByAddr?.get(k.address) ?? null;
-    const canFocusPane = !isSideChat && (Boolean(pane) || (!isAcp && this.listed.has(k.address)));
-    const st = kidStatus(k, this.listed);
+    const pane = isPairPending ? null : (this.paneByAddr?.get(k.address) ?? null);
+    const paneObj = isPairPending ? null : (this.paneObjByAddr?.get(k.address) ?? null);
+    const agObj = isPairPending ? null : (this.agentByAddr?.get(k.address) ?? null);
+    const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && this.listed.has(k.address)));
+    const st = isPairPending ? "idle" : kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
-    const on = focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet;
+    const on = !isPairPending && (focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet);
     const lBadge = lineageBadgeInfo(k);
     const hasWt = Boolean(k.lineage?.worktree_path);
     const subLabel = resolveSubAgentLabel(k, paneObj);
-    const subShortId = shortAgentId(k.address);
-    const showSubId = Boolean(subShortId) && subLabel !== subShortId && subLabel !== k.address;
+    const subShortId = isPairPending ? "" : shortAgentId(k.address);
+    const showSubId = Boolean(subShortId) && (isPairSub || (subLabel !== subShortId && subLabel !== k.address));
     const mono = (typeof settings === "function" ? settings()?.font_family : null) ?? "JetBrains Mono";
     const subElapsed = this.agentElapsed(
       k.address,
@@ -1857,14 +1896,16 @@ export default class Agents extends View {
       agObj?.total_work_ms ?? paneObj?.total_work_ms ?? k.total_work_ms ?? 0,
       now,
     );
-    const subHoverTip = buildHoverTooltip({ ...k, status: st }, k, {
-      isZh: isZh(),
-      now,
-      since: this.since(k),
-      elapsedMs: subElapsed.ms,
-      displayLabel: subLabel,
-    });
-    const showSubHoverRemove = !isFloating && this.hoveredSub === k.address;
+    const subHoverTip = isPairPending
+      ? tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）")
+      : buildHoverTooltip({ ...k, status: st }, k, {
+        isZh: isZh(),
+        now,
+        since: this.since(k),
+        elapsedMs: subElapsed.ms,
+        displayLabel: subLabel,
+      });
+    const showSubHoverRemove = !isFloating && !isPairPending && this.hoveredSub === k.address;
     return h_flex()
       .id(isFloating ? `float-sub-${k.address}` : `sub-${k.address}`)
       .pl(39)
@@ -1882,7 +1923,7 @@ export default class Agents extends View {
       .on_hover((on, cx) => {
         if (on) {
           this.hoveredSub = k.address;
-          this.scheduleHoverDigest(k.address, k, cx);
+          if (!isPairPending) this.scheduleHoverDigest(k.address, k, cx);
         } else if (this.hoveredSub === k.address) {
           this.hoveredSub = null;
         }
@@ -1890,10 +1931,40 @@ export default class Agents extends View {
       })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
+        if (isPairPending) {
+          openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: k.labels?.["pair.main"] || "" } });
+          return;
+        }
         this.selectAgent(k.address);
         openOverlay({ mod: "menu", kind: "popup", width: k.acp ? 340 : 220, props: { tab: "agent", target: { terminal: k.address, pane } } });
       })
-      .on_click(() => {
+      .on_click((_e, cx) => {
+        if (isPairPending) {
+          const mainFull = String(k.labels?.["pair.main"] || "");
+          if (!mainFull || this._spawningPairMain === mainFull) return;
+          this._spawningPairMain = mainFull;
+          const slashIdx = mainFull.lastIndexOf("/");
+          const machine = slashIdx > 0 ? mainFull.slice(0, slashIdx) : null;
+          const localMain = slashIdx > 0 ? mainFull.slice(slashIdx + 1) : mainFull;
+          cx.spawn(async () => {
+            try {
+              const args = ["pair", "bind", "--main", localMain];
+              if (machine) args.push("--on", machine);
+              args.push("--json");
+              const res = await h2(args, { timeout: 60000 });
+              if (res?.code === 0 && res.stdout) {
+                const parsed = JSON.parse(res.stdout);
+                const subAddr = parsed?.subAddr ? qualifyPeerAddr(parsed.subAddr, mainFull) : "";
+                if (subAddr) {
+                  run("terminal.keep", { terminal: subAddr, place: "tab" });
+                }
+              }
+            } catch {} finally {
+              this._spawningPairMain = null;
+            }
+          });
+          return;
+        }
         this.selectAgent(k.address);
         if (isSideChat) this.peek(k.address);
         else if (canFocusPane) run("pane.focus", pane ? { pane } : { terminal: k.address });

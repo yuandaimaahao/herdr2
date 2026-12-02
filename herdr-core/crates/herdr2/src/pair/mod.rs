@@ -355,9 +355,53 @@ impl PairRuntime {
                 core.kill(&[old_id]).await;
             }
         }
-        sync_main_labels(core, &main_addr, Some(&binding));
+
+        // Eagerly spawn the paired headless ACP sub-agent on bind (unless `lazy: true`)
+        // so it immediately receives a dedicated `a*` agent ID and appears nested under its main agent.
+        let final_binding = if !p.lazy {
+            match self.ensure_sub_agent(core, &binding).await {
+                Ok((_, sub_addr, _)) => {
+                    let mut updated = binding.clone();
+                    updated.sub_addr = Some(sub_addr.clone());
+                    updated.status = PairStatus::Ready;
+                    updated.last_error = None;
+                    updated.updated_ms = now_ms();
+                    {
+                        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
+                            b.sub_addr = Some(sub_addr);
+                            b.status = PairStatus::Ready;
+                            b.last_error = None;
+                            b.updated_ms = updated.updated_ms;
+                            updated = b.clone();
+                            self.persist_state_locked(&inner.state);
+                        }
+                    }
+                    updated
+                }
+                Err(err) => {
+                    let msg = err.message.clone();
+                    let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
+                        b.status = PairStatus::Error;
+                        b.last_error = Some(msg);
+                        b.updated_ms = now_ms();
+                        let snap = b.clone();
+                        self.persist_state_locked(&inner.state);
+                        drop(inner);
+                        sync_main_labels(core, &main_addr, Some(&snap));
+                        self.notify_change(core);
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            binding
+        };
+
+        sync_main_labels(core, &main_addr, Some(&final_binding));
         self.notify_change(core);
-        Ok(enrich_binding(core, binding))
+        Ok(enrich_binding(core, final_binding))
     }
 
     pub async fn unbind(&self, core: &Arc<Core>, p: PairUnbindParams) -> Result<PairUnbindResult, RpcError> {
@@ -908,10 +952,17 @@ impl PairRuntime {
             return Ok((sub_id, sub_addr.clone(), false));
         }
 
+        let display_label = match binding.spec.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m) => {
+                let short_m = m.rsplit('/').next().unwrap_or(m);
+                format!("{} · {short_m}", binding.spec.agent)
+            }
+            None => binding.spec.agent.clone(),
+        };
         let mut labels = BTreeMap::new();
         labels.insert("pair.role".into(), "sub".into());
         labels.insert("pair.main".into(), binding.main_addr.clone());
-        labels.insert("pair.display".into(), format!("Pair · {}", binding.spec.agent));
+        labels.insert("pair.display".into(), display_label.clone());
 
         let mut env = BTreeMap::new();
         env.insert("H2_PAIR_ROLE".into(), "sub".into());
@@ -923,7 +974,7 @@ impl PairRuntime {
                 agent: binding.spec.agent.clone(),
                 cwd: binding.cwd.clone(),
                 parent: binding.main_addr.clone(),
-                title: format!("Pair · {}", binding.spec.agent),
+                title: display_label,
                 labels,
                 env,
                 model: binding.spec.model.clone(),
