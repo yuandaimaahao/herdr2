@@ -6212,6 +6212,13 @@
               "null"
             ]
           },
+          "fast": {
+            "description": "Optional fast-mode toggle for adapters/models supporting independent fast execution (e.g. Codex).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "model": {
             "description": "Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).",
             "type": [
@@ -20146,6 +20153,16 @@
           "schema": {
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "fast",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
               "null"
             ]
           }

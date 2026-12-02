@@ -855,6 +855,7 @@ fn pair_tool_definition() -> Value {
                 "agent": { "type": "string", "description": "For bind: ACP sub-agent preset (codex, claude, agy, qwen, ...). Omit to use configured default." },
                 "model": { "type": "string", "description": "For bind: optional model override" },
                 "effort": { "type": "string", "description": "For bind: optional reasoning effort override (low, medium, high, xhigh)" },
+                "fast": { "type": "boolean", "description": "For bind: optional fast execution mode toggle for adapters supporting it (e.g. Codex)" },
                 "permissions": { "type": "string", "enum": ["approve-all", "approve-reads", "ask", "deny-all"] },
                 "sandbox": { "type": "boolean" },
                 "task": { "type": "string", "description": "For dispatch: clear, actionable specification for the sub-agent" },

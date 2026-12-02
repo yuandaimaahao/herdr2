@@ -2758,6 +2758,8 @@ Options:
           Optional model override
       --effort <EFFORT>
           Optional reasoning effort (`low`, `medium`, `high`, `xhigh`)
+      --fast <FAST>
+          Enable or disable fast execution mode for adapters supporting it (e.g. Codex) [possible values: true, false]
       --permissions <PERMISSIONS>
           ACP permission policy (`approve-all` by default) [possible values: approve-all, approve-reads, deny-all, ask]
       --sandbox <SANDBOX>
@@ -2807,6 +2809,8 @@ Options:
           Default model override
       --effort <EFFORT>
           Default reasoning effort (`low`, `medium`, `high`, `xhigh`)
+      --fast <FAST>
+          Enable or disable fast execution mode for adapters supporting it (e.g. Codex) [possible values: true, false]
       --permissions <PERMISSIONS>
           Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`) [possible values: approve-all, approve-reads, deny-all, ask]
       --sandbox <SANDBOX>

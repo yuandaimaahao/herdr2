@@ -31,6 +31,7 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.agent",
     "pair.model",
     "pair.effort",
+    "pair.fast",
     "pair.sub",
     "pair.status",
     "pair.last_dispatch",
@@ -258,6 +259,9 @@ impl PairRuntime {
                     if p.effort.is_none() {
                         spec.effort = None;
                     }
+                    if p.fast.is_none() {
+                        spec.fast = None;
+                    }
                 }
                 spec
             } else if let Some(prev) = &existing {
@@ -278,6 +282,9 @@ impl PairRuntime {
             if let Some(e) = p.effort {
                 let t = e.trim().to_string();
                 spec.effort = (!t.is_empty()).then_some(t);
+            }
+            if let Some(f) = p.fast {
+                spec.fast = Some(f);
             }
             if let Some(perm) = p.permissions {
                 spec.permissions = perm;
@@ -307,6 +314,7 @@ impl PairRuntime {
                 let launch_changed = prev.spec.agent != spec.agent
                     || prev.spec.model != spec.model
                     || prev.spec.effort != spec.effort
+                    || prev.spec.fast != spec.fast
                     || prev.spec.permissions != spec.permissions
                     || prev.spec.sandbox != spec.sandbox
                     || prev.spec.system_prompt != spec.system_prompt
@@ -920,6 +928,7 @@ impl PairRuntime {
                 env,
                 model: binding.spec.model.clone(),
                 effort: binding.spec.effort.clone(),
+                fast: binding.spec.fast,
                 permissions: binding.spec.permissions,
                 sandbox: binding.spec.sandbox,
                 system_prompt: binding.spec.system_prompt.clone(),
@@ -1081,6 +1090,7 @@ fn sync_main_labels(core: &Core, main_addr: &str, binding: Option<&PairBinding>)
             updates.push(("pair.agent".into(), Some(b.spec.agent.clone())));
             updates.push(("pair.model".into(), b.spec.model.clone()));
             updates.push(("pair.effort".into(), b.spec.effort.clone()));
+            updates.push(("pair.fast".into(), b.spec.fast.filter(|&f| f).map(|_| "true".into())));
             updates.push(("pair.sub".into(), b.sub_addr.clone()));
             updates.push(("pair.status".into(), Some(b.status.as_str().to_string())));
             if let Some(last) = b.history.last() {

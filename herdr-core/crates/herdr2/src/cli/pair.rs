@@ -34,6 +34,9 @@ pub enum PairSub {
         /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
         #[arg(long)]
         effort: Option<String>,
+        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+        #[arg(long)]
+        fast: Option<bool>,
         /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
         #[arg(long, value_enum)]
         permissions: Option<PermissionMode>,
@@ -73,6 +76,9 @@ pub enum PairSub {
         /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
         #[arg(long)]
         effort: Option<String>,
+        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+        #[arg(long)]
+        fast: Option<bool>,
         /// ACP permission policy (`approve-all` by default).
         #[arg(long, value_enum)]
         permissions: Option<PermissionMode>,
@@ -239,6 +245,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             agent,
             model,
             effort,
+            fast,
             permissions,
             sandbox,
             auto_checkpoint,
@@ -258,6 +265,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let has_sub_fields = agent.is_some()
                 || model.is_some()
                 || effort.is_some()
+                || fast.is_some()
                 || permissions.is_some()
                 || sandbox.is_some()
                 || auto_checkpoint.is_some()
@@ -281,6 +289,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 }
                 if let Some(e) = effort {
                     spec.effort = (!e.trim().is_empty()).then_some(e);
+                }
+                if let Some(f) = fast {
+                    spec.fast = Some(f);
                 }
                 if let Some(p) = permissions {
                     spec.permissions = p;
@@ -308,6 +319,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             agent,
             model,
             effort,
+            fast,
             permissions,
             sandbox,
             auto_checkpoint,
@@ -332,6 +344,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(e) = effort {
                 params["effort"] = json!(e);
+            }
+            if let Some(f) = fast {
+                params["fast"] = json!(f);
             }
             if let Some(p) = permissions {
                 params["permissions"] = json!(p);

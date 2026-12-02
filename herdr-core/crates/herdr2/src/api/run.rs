@@ -896,6 +896,7 @@ pub(crate) struct PairSpawnSpec {
     pub env: BTreeMap<String, String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
     pub permissions: crate::permissions::PermissionMode,
     pub sandbox: bool,
     pub system_prompt: Option<String>,
@@ -943,14 +944,23 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
 
     let mut overrides = BTreeMap::new();
     let is_agy = matches!(req.agent.as_str(), "agy" | "antigravity");
-    let is_cursor = matches!(req.agent.as_str(), "cursor" | "cursor-agent");
-    let cursor_has_effort = is_cursor && req.model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
+    let has_embedded_effort = req.model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
     if !is_agy
-        && !cursor_has_effort
+        && !has_embedded_effort
         && let Some(eff) = &req.effort
         && !eff.trim().is_empty()
     {
         overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.clone()));
+    }
+    let has_embedded_fast = req
+        .model
+        .as_deref()
+        .is_some_and(|m| m.trim().to_ascii_lowercase().ends_with("-fast"));
+    if !has_embedded_fast
+        && let Some(fast) = req.fast
+        && (fast || req.agent == "codex")
+    {
+        overrides.insert("fast-mode".into(), serde_json::Value::Bool(fast));
     }
 
     let is_claude = presets::is_claude_agent(resolved.preset.as_deref(), &wrapped_argv);

@@ -1760,6 +1760,20 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       model: "sonnet",
       effort: "medium",
     });
+    expect(parsePairSlashCommand("/pair codex --fast")).toEqual({
+      action: "bind",
+      agent: "codex",
+      model: "",
+      effort: "",
+      fast: true,
+    });
+    expect(parsePairSlashCommand("/pair codex --no-fast")).toEqual({
+      action: "bind",
+      agent: "codex",
+      model: "",
+      effort: "",
+      fast: false,
+    });
   });
 });
 

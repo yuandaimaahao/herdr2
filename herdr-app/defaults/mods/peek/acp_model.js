@@ -3232,6 +3232,7 @@ export function parsePairSlashCommand(raw) {
   let agent = "";
   let model = "";
   let effort = "";
+  let fast = null;
   let i = first === "bind" ? 1 : 0;
   for (; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -3252,11 +3253,23 @@ export function parsePairSlashCommand(raw) {
       effort = tok.slice("--effort=".length);
       continue;
     }
+    if (lower === "--fast") {
+      fast = true;
+      continue;
+    }
+    if (lower === "--no-fast" || lower === "--fast=false") {
+      fast = false;
+      continue;
+    }
+    if (lower === "--fast=true") {
+      fast = true;
+      continue;
+    }
     if (!agent && !tok.startsWith("-")) {
       agent = tok;
     }
   }
-  return { action: "bind", agent, model, effort };
+  return { action: "bind", agent, model, effort, ...(fast !== null ? { fast } : {}) };
 }
 
 /**

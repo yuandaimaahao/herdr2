@@ -39,6 +39,9 @@ pub struct PairSubSpec {
     /// Optional reasoning effort override (`low`, `medium`, `high`, `xhigh`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Optional fast-mode toggle for adapters/models supporting independent fast execution (e.g. Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     /// ACP permission policy for the paired sub-agent (defaults to `approve-all`).
     #[serde(default = "default_sub_permissions")]
     pub permissions: PermissionMode,
@@ -65,6 +68,7 @@ impl PairSubSpec {
             agent: agent.into(),
             model: None,
             effort: None,
+            fast: None,
             permissions: default_sub_permissions(),
             sandbox: true,
             auto_checkpoint: true,
@@ -238,6 +242,8 @@ pub struct PairBindParams {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

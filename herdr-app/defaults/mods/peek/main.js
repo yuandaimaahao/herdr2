@@ -1246,6 +1246,7 @@ export default class Peek extends View {
         if (pairCmd.agent) args.push("--agent", pairCmd.agent);
         if (pairCmd.model) args.push("--model", pairCmd.model);
         if (pairCmd.effort) args.push("--effort", pairCmd.effort);
+        if (typeof pairCmd.fast === "boolean") args.push("--fast", String(pairCmd.fast));
       }
       if (machine) args.push("--on", machine);
       args.push("--json");

@@ -2,7 +2,7 @@
 // Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent is always headless ACP (a*).
 // Props: { overlay, main }.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify } from "herdr";
 
@@ -10,12 +10,28 @@ const isZh = () => typeof settings === "function" && String(settings()?.language
 const tr = (en, zh) => (isZh() ? zh : en);
 
 const ACP_PRESETS = ["codex", "claude", "agy", "cursor", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
-const EFFORTS = ["", "low", "medium", "high", "xhigh"];
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_SUFFIXES = ["-extra-high", "-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal", "-off"];
+const EFFORT_LABELS = () => ({
+  "": tr("Default", "默认"),
+  low: tr("Low", "低"),
+  medium: tr("Med", "中"),
+  high: tr("High", "高"),
+  xhigh: tr("XHigh", "超高"),
+  max: tr("Max", "最高"),
+});
 const PERMS = [
   { id: "approve-all", en: "Approve All (Sandbox)", zh: "全放行（配合沙盒）" },
   { id: "approve-reads", en: "Approve Reads", zh: "仅放行只读" },
   { id: "ask", en: "Ask Every Time", zh: "每次确认" },
 ];
+
+function withAlpha(hex, alphaHex) {
+  if (typeof hex !== "string") return null;
+  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
+  if (/^#[0-9a-fA-F]{8}$/.test(hex)) return `${hex.slice(0, 7)}${alphaHex}`;
+  return null;
+}
 
 function splitRemoteAddress(raw) {
   const s = String(raw ?? "").trim();
@@ -45,6 +61,125 @@ function statusMeta(status) {
   }
 }
 
+/** Matches Rust `acp::model_has_embedded_effort`. */
+export function modelHasEmbeddedEffort(model) {
+  const lower = String(model ?? "").trim().toLowerCase();
+  if (!lower || lower === "auto" || lower === "default" || lower === "default[]") return false;
+  let slug = lower;
+  const bracketIdx = lower.indexOf("[");
+  if (bracketIdx >= 0 && lower.endsWith("]")) {
+    const inner = lower.slice(bracketIdx + 1, -1);
+    for (const entry of inner.split(",")) {
+      const eq = entry.indexOf("=");
+      if (eq < 0) continue;
+      const k = entry.slice(0, eq).trim();
+      const v = entry.slice(eq + 1).trim();
+      if (
+        (k === "effort" || k === "reasoning_effort" || k === "reasoning" || k === "thought" || k === "thought_level" || k === "thinking")
+        && v && v !== "auto" && v !== "default"
+      ) {
+        return true;
+      }
+    }
+    slug = lower.slice(0, bracketIdx).trim();
+  }
+  if (slug.endsWith("-fast")) slug = slug.slice(0, -5);
+  if (slug.endsWith("-thinking")) return true;
+  return EFFORT_SUFFIXES.some((suf) => slug.endsWith(suf));
+}
+
+/** Detects whether a model ID itself already encodes fast behavior (e.g. `*-fast` or `[fast=true]`). */
+export function modelHasEmbeddedFast(model) {
+  const lower = String(model ?? "").trim().toLowerCase();
+  if (!lower || lower === "auto" || lower === "default") return false;
+  let slug = lower;
+  const bracketIdx = lower.indexOf("[");
+  if (bracketIdx >= 0 && lower.endsWith("]")) {
+    const inner = lower.slice(bracketIdx + 1, -1);
+    for (const entry of inner.split(",")) {
+      const eq = entry.indexOf("=");
+      if (eq < 0) continue;
+      const k = entry.slice(0, eq).trim();
+      const v = entry.slice(eq + 1).trim();
+      if (k === "fast" && v) return true;
+    }
+    slug = lower.slice(0, bracketIdx).trim();
+  }
+  return slug.endsWith("-fast");
+}
+
+function stripEffortAndFastSuffix(modelId) {
+  let s = String(modelId ?? "").trim();
+  const bracketIdx = s.indexOf("[");
+  if (bracketIdx >= 0 && s.endsWith("]")) s = s.slice(0, bracketIdx).trim();
+  if (s.toLowerCase().endsWith("-fast")) s = s.slice(0, -5);
+  for (const suf of EFFORT_SUFFIXES) {
+    if (s.toLowerCase().endsWith(suf)) {
+      s = s.slice(0, -suf.length);
+      break;
+    }
+  }
+  return s;
+}
+
+export function resolvePairModelCapabilities(agent, selectedModel, catalog) {
+  const key = String(agent ?? "").trim().toLowerCase();
+  const entry = catalog?.[key] ?? null;
+  const effectiveModel = String(selectedModel ?? "").trim() || String(entry?.defaultModel ?? "").trim();
+  const isAgy = key === "agy" || key === "antigravity";
+
+  // Effort capability
+  const effortEmbedded = isAgy || modelHasEmbeddedEffort(effectiveModel);
+  const modelEfforts = entry?.modelEfforts ?? {};
+  const baseKey = stripEffortAndFastSuffix(effectiveModel).toLowerCase();
+  let rawEfforts = [];
+  if (baseKey && Array.isArray(modelEfforts[baseKey]) && modelEfforts[baseKey].length > 0) {
+    rawEfforts = modelEfforts[baseKey];
+  } else if (Array.isArray(entry?.efforts) && entry.efforts.length > 0) {
+    rawEfforts = entry.efforts;
+  } else if (!entry) {
+    rawEfforts = ["low", "medium", "high", "xhigh"];
+  }
+  const normalizedEfforts = [];
+  for (const e of rawEfforts) {
+    const v = String(e ?? "").trim().toLowerCase();
+    if (v && v !== "default" && !normalizedEfforts.includes(v)) normalizedEfforts.push(v);
+  }
+  normalizedEfforts.sort((a, b) => {
+    const ia = EFFORT_ORDER.indexOf(a);
+    const ib = EFFORT_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const efforts = normalizedEfforts.length > 0 ? normalizedEfforts : ["low", "medium", "high", "xhigh"];
+  const disableEffort = effortEmbedded || (Boolean(entry) && normalizedEfforts.length === 0);
+  const disabledEffortTip = isAgy
+    ? tr("Antigravity models decide reasoning effort internally", "Antigravity 模型已自带思考强度，由模型本身决定，不可单独选择")
+    : effortEmbedded
+      ? tr("Selected model already encodes its reasoning effort", "当前模型已自带思考强度，由模型本身决定，不可单独选择")
+      : tr("This agent/model does not expose an independent reasoning effort option", "当前 Agent / 模型不支持独立调节思考强度");
+
+  // Fast capability
+  const fastEmbedded = modelHasEmbeddedFast(effectiveModel);
+  const agentSupportsFast = key === "codex";
+  const disableFast = fastEmbedded || !agentSupportsFast;
+  const disabledFastTip = fastEmbedded
+    ? tr("Selected model already encodes Fast mode internally", "当前模型已自带 Fast 属性，由模型本身决定，不可单独切换")
+    : tr("Fast mode is only independently configurable on supported agents (e.g. Codex)", "独立 Fast 加速模式仅支持具备该能力的 Agent / 模型（如 Codex）");
+
+  return {
+    effectiveModel,
+    defaultModel: String(entry?.defaultModel ?? "").trim(),
+    models: Array.isArray(entry?.models) ? entry.models : [],
+    efforts,
+    disableEffort,
+    disabledEffortTip,
+    effortEmbedded,
+    disableFast,
+    disabledFastTip,
+    fastEmbedded,
+  };
+}
+
 export default class PairDialog extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -63,23 +198,59 @@ export default class PairDialog extends View {
     this.catalog = {};
 
     this.agent = "codex";
+    this.model = "";
     this.effort = "";
+    this.fast = false;
     this.permissions = "approve-all";
     this.sandbox = true;
     this.autoCheckpoint = true;
     this.autoSyncContext = true;
+    this.modelPickerOpen = false;
 
-    this.modelInput = InputState.new({
+    this.customModelInput = InputState.new({
       value: "",
-      placeholder: tr("Optional model ID (leave blank for preset default)", "可选模型 ID（留空使用预设默认）"),
+      placeholder: tr("Custom model ID…", "输入自定义模型 ID…"),
     });
-    this.modelInput.on("change", (_e, cx) => cx.notify());
+    this.customModelInput.on("submit", (_e, cx) => {
+      const val = String(this.customModelInput?.value?.() ?? "").trim();
+      if (val) {
+        this.selectModel(val);
+        this.modelPickerOpen = false;
+        cx.notify();
+      }
+    });
+
     this.handle = cx.focus_handle();
     this.handle.focus();
 
     cx.spawn(async (cx) => {
       await this.refresh(cx);
     });
+  }
+
+  selectAgent(preset) {
+    if (this.agent === preset) return;
+    this.agent = preset;
+    this.model = "";
+    this.effort = "";
+    this.fast = false;
+    this.modelPickerOpen = false;
+    this.customModelInput?.set_value?.("");
+  }
+
+  selectModel(modelId) {
+    const clean = String(modelId ?? "").trim();
+    this.model = clean;
+    this.customModelInput?.set_value?.(clean);
+    const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
+    if (caps.disableEffort) {
+      this.effort = "";
+    } else if (this.effort && !caps.efforts.includes(this.effort)) {
+      this.effort = "";
+    }
+    if (caps.disableFast) {
+      this.fast = false;
+    }
   }
 
   async callPair(args, timeout = 30000) {
@@ -116,10 +287,19 @@ export default class PairDialog extends View {
           for (const a of list) {
             const id = String(a?.id ?? "").toLowerCase();
             if (!id) continue;
+            const rawModelEffs = a?.modelEfforts && typeof a.modelEfforts === "object" ? a.modelEfforts : {};
+            const modelEfforts = {};
+            for (const [k, v] of Object.entries(rawModelEffs)) {
+              if (Array.isArray(v)) {
+                modelEfforts[String(k).toLowerCase()] = v.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+              }
+            }
             map[id] = {
               installed: Boolean(a.installed),
               models: Array.isArray(a.models) ? a.models.map((m) => String(m).trim()).filter(Boolean) : [],
+              defaultModel: typeof a.defaultModel === "string" ? a.defaultModel.trim() : "",
               efforts: Array.isArray(a.efforts) ? a.efforts.map((e) => String(e).trim().toLowerCase()).filter(Boolean) : [],
+              modelEfforts,
             };
           }
           this.catalog = map;
@@ -131,13 +311,18 @@ export default class PairDialog extends View {
       const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
       if (spec) {
         this.agent = String(spec.agent || "codex");
+        this.model = String(spec.model || "");
         this.effort = String(spec.effort || "");
+        this.fast = Boolean(spec.fast);
         this.permissions = String(spec.permissions || "approve-all");
         this.sandbox = spec.sandbox !== false;
         this.autoCheckpoint = spec.autoCheckpoint !== false;
         this.autoSyncContext = spec.autoSyncContext !== false;
-        this.modelInput?.set_value?.(String(spec.model || ""));
+        this.customModelInput?.set_value?.(this.model);
       }
+      const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
+      if (caps.disableEffort) this.effort = "";
+      if (caps.disableFast) this.fast = false;
     } catch (e) {
       this.error = String(e?.message || e);
     } finally {
@@ -153,7 +338,8 @@ export default class PairDialog extends View {
     this.notice = null;
     cx.notify();
     try {
-      const model = String(this.modelInput?.value?.() ?? "").trim();
+      const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
+      const model = String(this.model ?? "").trim();
       const common = [
         "--agent", this.agent,
         "--permissions", this.permissions,
@@ -162,20 +348,22 @@ export default class PairDialog extends View {
         "--auto-sync-context", String(this.autoSyncContext),
       ];
       if (model) common.push("--model", model);
-      if (this.effort) common.push("--effort", this.effort);
+      if (!caps.disableEffort && this.effort) common.push("--effort", this.effort);
+      if (!caps.disableFast) common.push("--fast", String(Boolean(this.fast)));
 
+      const fastTag = !caps.disableFast && this.fast ? " ⚡Fast" : "";
       if (saveAsDefault) {
         await this.callPair(["config-set", ...common]);
         this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认副 Agent 配置。");
         if (typeof notify === "function") {
-          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}`, level: "info" });
+          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else {
         await this.callPair(["bind", "--main", this.mainLocal, ...common]);
         if (typeof notify === "function") {
           notify({
             title: tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${model ? ` (${model})` : ""}`,
+            body: `${this.mainFull} → ${this.agent}${model ? ` (${model})` : ""}${fastTag}`,
             level: "info",
           });
         }
@@ -279,14 +467,318 @@ export default class PairDialog extends View {
       );
   }
 
-  render(cx) {
+  renderModelDropdown(t, caps) {
+    const accent = t.accent ?? "#3b82f6";
+    const triggerLabel = this.model
+      ? this.model
+      : caps.defaultModel
+        ? `${tr("Default", "默认")} (${caps.defaultModel})`
+        : tr("Default (agent choice)", "默认（跟随 Agent 配置）");
+    const rowCount = 1 + caps.models.length;
+    const listH = Math.min(184, Math.max(30, rowCount * 27));
+
+    return v_flex()
+      .gap(5)
+      .child(div().text_size(12).text_color(t.muted).child(tr("Model", "选择模型")))
+      .child(
+        h_flex()
+          .id("pair-model-trigger")
+          .w_full()
+          .h(30)
+          .px(10)
+          .gap(8)
+          .items_center()
+          .justify_between()
+          .rounded(7)
+          .bg(t.raised)
+          .border_1()
+          .border_color(this.modelPickerOpen || this.model ? accent : t.border)
+          .text_size(12)
+          .text_color(this.model ? t.foreground : t.muted)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.modelPickerOpen = !this.modelPickerOpen;
+            cx.notify();
+          })
+          .child(div().flex_1().min_w(0).truncate().child(triggerLabel))
+          .child(
+            svg(this.modelPickerOpen ? "mods/workspace-chrome/chevron-down.svg" : "mods/workspace-chrome/chevron-right.svg")
+              .size(12)
+              .flex_none()
+              .text_color(t.muted),
+          ),
+      )
+      .when(this.modelPickerOpen, (dropEl) =>
+        dropEl.child(
+          v_flex()
+            .id("pair-model-dropdown")
+            .w_full()
+            .p(6)
+            .gap(6)
+            .rounded(8)
+            .bg(t.background ?? t.popover)
+            .border_1()
+            .border_color(t.border)
+            .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+            .child(
+              div()
+                .id("pair-model-list")
+                .w_full()
+                .h(listH)
+                .overflow_y_scrollbar()
+                .child(
+                  v_flex()
+                    .w_full()
+                    .min_w(0)
+                    .gap(2)
+                    .child(
+                      h_flex()
+                        .id("pair-model-opt-default")
+                        .w_full()
+                        .h(25)
+                        .flex_none()
+                        .px(8)
+                        .gap(6)
+                        .items_center()
+                        .justify_between()
+                        .rounded(5)
+                        .bg(!this.model ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
+                        .text_size(11.8)
+                        .text_color(!this.model ? t.foreground : t.muted)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                        .on_click((_e, cx) => {
+                          cx.stop_propagation();
+                          this.selectModel("");
+                          this.modelPickerOpen = false;
+                          cx.notify();
+                        })
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_w(0)
+                            .truncate()
+                            .child(caps.defaultModel ? `${tr("Default", "默认")} (${caps.defaultModel})` : tr("Default (agent choice)", "默认（跟随 Agent 配置）")),
+                        )
+                        .when(!this.model, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent))),
+                    )
+                    .children(
+                      caps.models.map((m, idx) => {
+                        const picked = this.model === m;
+                        return h_flex()
+                          .id(`pair-model-opt-${idx}`)
+                          .w_full()
+                          .h(25)
+                          .flex_none()
+                          .px(8)
+                          .gap(6)
+                          .items_center()
+                          .justify_between()
+                          .rounded(5)
+                          .bg(picked ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
+                          .text_size(11.8)
+                          .text_color(picked ? t.foreground : t.muted)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                          .on_click((_e, cx) => {
+                            cx.stop_propagation();
+                            this.selectModel(m);
+                            this.modelPickerOpen = false;
+                            cx.notify();
+                          })
+                          .child(div().flex_1().min_w(0).truncate().child(m))
+                          .when(picked, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)));
+                      }),
+                    ),
+                ),
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .min_w(0)
+                .pt(5)
+                .gap(6)
+                .items_center()
+                .border_t(1)
+                .border_color(t.border)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .child(
+                  Input.new(this.customModelInput)
+                    .id("pair-model-custom-input")
+                    .flex_1()
+                    .min_w(0)
+                    .h(24)
+                    .px(7)
+                    .rounded(5)
+                    .border_1()
+                    .border_color(t.input ?? t.border)
+                    .bg(t.raised)
+                    .text_size(11.5)
+                    .text_color(t.foreground),
+                )
+                .child(
+                  div()
+                    .id("pair-model-custom-ok")
+                    .h(24)
+                    .px(9)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .rounded(5)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(11)
+                    .text_color(t.foreground)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      const val = String(this.customModelInput?.value?.() ?? "").trim();
+                      if (val) {
+                        this.selectModel(val);
+                        this.modelPickerOpen = false;
+                        cx.notify();
+                      }
+                    })
+                    .child(tr("OK", "确定")),
+                ),
+            ),
+        ),
+      );
+  }
+
+  renderEffortAndFastRow(t, caps) {
+    const accent = t.accent ?? "#3b82f6";
+    const effortLabels = EFFORT_LABELS();
+    const effortChoices = ["", ...caps.efforts];
+    const fastActive = !caps.disableFast && Boolean(this.fast);
+
+    return h_flex()
+      .gap(10)
+      .items_end()
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(5)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().text_size(12).text_color(caps.disableEffort ? t.dim : t.muted).child(tr("Reasoning Effort", "思考强度")))
+              .when(caps.disableEffort, (el) =>
+                el.child(
+                  div()
+                    .text_size(10.5)
+                    .text_color(t.dim)
+                    .child(tr("(decided by model)", "（由模型本身决定）")),
+                ),
+              ),
+          )
+          .child(
+            h_flex()
+              .id("pair-effort-group")
+              .w_full()
+              .h(28)
+              .p(2)
+              .gap(2)
+              .items_center()
+              .rounded(7)
+              .border_1()
+              .border_color(t.border)
+              .bg(t.raised)
+              .when(caps.disableEffort, (el) =>
+                el.opacity(0.35).tooltip(caps.disabledEffortTip),
+              )
+              .children(
+                effortChoices.map((ef) => {
+                  const active = !caps.disableEffort && this.effort === ef;
+                  return div()
+                    .id(`pair-ef-${ef || "def"}`)
+                    .flex_1()
+                    .min_w(0)
+                    .h(22)
+                    .px(4)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(5)
+                    .bg(active ? accent : "#00000000")
+                    .text_size(11.2)
+                    .when(active, (s) => s.font_semibold())
+                    .text_color(caps.disableEffort ? t.dim : (active ? (t.solid_foreground ?? "#ffffff") : t.muted))
+                    .when(!caps.disableEffort, (el) =>
+                      el
+                        .cursor_pointer()
+                        .when(!active, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
+                        .on_click((_e, cx) => {
+                          this.effort = ef;
+                          cx.notify();
+                        }),
+                    )
+                    .child(effortLabels[ef] ?? ef);
+                }),
+              ),
+          ),
+      )
+      .child(
+        v_flex()
+          .w(104)
+          .flex_none()
+          .gap(5)
+          .child(
+            div()
+              .text_size(12)
+              .text_color(caps.disableFast ? t.dim : t.muted)
+              .child(tr("Fast Mode", "Fast 加速")),
+          )
+          .child(
+            h_flex()
+              .id("pair-fast-toggle")
+              .w_full()
+              .h(28)
+              .px(8)
+              .rounded(7)
+              .border_1()
+              .border_color(fastActive ? accent : t.border)
+              .bg(fastActive ? accent : t.raised)
+              .items_center()
+              .justify_center()
+              .text_size(11.5)
+              .when(fastActive, (s) => s.font_semibold())
+              .text_color(caps.disableFast ? t.dim : (fastActive ? (t.solid_foreground ?? "#ffffff") : t.muted))
+              .when(caps.disableFast, (el) =>
+                el.opacity(0.35).tooltip(caps.disabledFastTip),
+              )
+              .when(!caps.disableFast, (el) =>
+                el
+                  .cursor_pointer()
+                  .when(!fastActive, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
+                  .tooltip(tr("Enable Fast mode for faster execution (uses more quota)", "开启 Fast 加速模式（速度更快，消耗更多额度）"))
+                  .on_click((_e, cx) => {
+                    this.fast = !this.fast;
+                    cx.notify();
+                  }),
+              )
+              .child(caps.fastEmbedded ? tr("⚡ Built-in", "⚡ 模型自带") : "⚡ Fast"),
+          ),
+      );
+  }
+
+  render(_cx) {
     const t = theme();
     const curTerm = terminals().find((x) => x.address === this.mainFull);
     const mainTitle = curTerm?.labels?.["herdr.name"] || curTerm?.name || this.mainFull || tr("Current Agent", "当前 Agent");
     const subAddrFull = this.binding?.subAddr ? qualifyAddress(this.binding.subAddr, this.machine) : null;
     const subLive = Boolean(this.binding?.subLive && subAddrFull);
     const st = statusMeta(this.binding?.status);
-    const knownModels = this.catalog?.[this.agent]?.models ?? [];
+    const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
     const history = Array.isArray(this.binding?.history) ? [...this.binding.history].reverse().slice(0, 4) : [];
     const hasRollback = history.some((r) => Boolean(r?.preRef));
 
@@ -298,8 +790,21 @@ export default class PairDialog extends View {
       .gap(12)
       .bg(t.popover)
       .text_color(t.foreground)
-      .on_key_down((e) => {
-        if (e.key === "escape") closeOverlay(props()?.overlay);
+      .on_mouse_down("left", (_e, cx) => {
+        if (this.modelPickerOpen) {
+          this.modelPickerOpen = false;
+          cx.notify();
+        }
+      })
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          if (this.modelPickerOpen) {
+            this.modelPickerOpen = false;
+            cx.notify();
+          } else {
+            closeOverlay(props()?.overlay);
+          }
+        }
       })
       .child(
         h_flex()
@@ -368,85 +873,30 @@ export default class PairDialog extends View {
                   const inst = this.catalog?.[preset]?.installed;
                   const label = inst ? `${preset} ●` : preset;
                   return this.pill(`pair-ag-${preset}`, label, this.agent === preset, (_e, cx) => {
-                    this.agent = preset;
+                    this.selectAgent(preset);
                     cx.notify();
                   });
                 }),
               ),
           ),
       )
+      .child(this.renderModelDropdown(t, caps))
+      .child(this.renderEffortAndFastRow(t, caps))
       .child(
         v_flex()
           .gap(6)
-          .child(div().text_size(12).text_color(t.muted).child(tr("Model Override (optional)", "模型覆盖（可选）")))
+          .child(div().text_size(12).text_color(t.muted).child(tr("Permissions", "权限策略")))
           .child(
-            Input.new(this.modelInput)
-              .id("pair-model-input")
-              .w_full()
-              .h(28)
-              .px(8)
-              .rounded(6)
-              .border_1()
-              .border_color(t.input ?? t.border)
-              .bg(t.raised)
-              .text_size(12)
-              .text_color(t.foreground),
-          )
-          .when(knownModels.length > 0, (el) =>
-            el.child(
-              h_flex()
-                .flex_wrap()
-                .gap(5)
-                .children(
-                  knownModels.slice(0, 6).map((m, idx) =>
-                    this.pill(`pair-mdl-${idx}`, m, String(this.modelInput?.value?.() ?? "").trim() === m, (_e, cx) => {
-                      this.modelInput?.set_value?.(m);
-                      cx.notify();
-                    }),
-                  ),
+            h_flex()
+              .flex_wrap()
+              .gap(6)
+              .children(
+                PERMS.map((pm) =>
+                  this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
+                    this.permissions = pm.id;
+                    cx.notify();
+                  }),
                 ),
-            ),
-          ),
-      )
-      .child(
-        h_flex()
-          .gap(12)
-          .child(
-            v_flex()
-              .flex_1()
-              .gap(6)
-              .child(div().text_size(12).text_color(t.muted).child(tr("Reasoning Effort", "思考强度")))
-              .child(
-                h_flex()
-                  .flex_wrap()
-                  .gap(5)
-                  .children(
-                    EFFORTS.map((ef) =>
-                      this.pill(`pair-ef-${ef || "def"}`, ef || tr("Default", "默认"), this.effort === ef, (_e, cx) => {
-                        this.effort = ef;
-                        cx.notify();
-                      }),
-                    ),
-                  ),
-              ),
-          )
-          .child(
-            v_flex()
-              .flex_1()
-              .gap(6)
-              .child(div().text_size(12).text_color(t.muted).child(tr("Permissions", "权限策略")))
-              .child(
-                h_flex()
-                  .flex_wrap()
-                  .gap(5)
-                  .children(
-                    PERMS.map((pm) =>
-                      this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
-                        this.permissions = pm.id;
-                        cx.notify();
-                      }),
-                    ),
-                  ),
               ),
           ),
       )
