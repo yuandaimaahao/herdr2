@@ -14,6 +14,7 @@ use gpui::{
 use ropey::Rope;
 use smallvec::SmallVec;
 use std::{ops::Range, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Scrollbar,
@@ -464,6 +465,98 @@ struct MeasuredInlineComments {
 pub(super) struct TextElement<M: InputModeKind> {
     pub(crate) state: Entity<InputBaseState<M>>,
     placeholder: SharedString,
+}
+
+/// HERDR: Wrap a single logical inline-completion line (containing no `\n`)
+/// into visual segments that fit within the available width.
+///
+/// The first segment fits inside `first_available` (remaining width after the
+/// cursor). When `allow_empty_first` is true (cursor is past column 0) and not
+/// even the first grapheme fits in `first_available`, the first returned
+/// segment is `""` so the entire text starts cleanly on the next visual row.
+/// Subsequent segments wrap at `continuation_width`.
+fn wrap_ghost_line_segments<'a>(
+    text: &'a str,
+    first_available: Pixels,
+    continuation_width: Pixels,
+    allow_empty_first: bool,
+    mut measure: impl FnMut(&str) -> Pixels,
+) -> Vec<&'a str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let continuation_width = continuation_width.max(px(1.));
+    let ends: Vec<usize> = text
+        .grapheme_indices(true)
+        .map(|(ix, grapheme)| ix + grapheme.len())
+        .collect();
+    if ends.is_empty() {
+        return Vec::new();
+    }
+    let opportunities: Vec<usize> = unicode_linebreak::linebreaks(text)
+        .map(|(ix, _)| ix)
+        .filter(|ix| ends.binary_search(ix).is_ok())
+        .collect();
+
+    let mut segments = Vec::new();
+    let mut first = 0usize;
+    let mut start = 0usize;
+    let mut on_first_line = true;
+
+    while first < ends.len() {
+        let available = if on_first_line {
+            first_available
+        } else {
+            continuation_width
+        };
+
+        let remaining = ends.len() - first;
+        let mut low = 0usize;
+        let mut high = 1usize;
+        if available > px(0.) {
+            while measure(&text[start..ends[first + high - 1]]) <= available {
+                low = high;
+                if high == remaining {
+                    break;
+                }
+                high = (high * 2).min(remaining);
+            }
+            while low + 1 < high {
+                let mid = (low + high) / 2;
+                if measure(&text[start..ends[first + mid - 1]]) <= available {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+        }
+
+        if on_first_line && allow_empty_first && low == 0 {
+            segments.push("");
+            on_first_line = false;
+            continue;
+        }
+
+        let fitting_end = ends[first + low.max(1) - 1];
+        if fitting_end == text.len() {
+            segments.push(&text[start..fitting_end]);
+            break;
+        }
+
+        let candidate = opportunities.partition_point(|&ix| ix <= fitting_end);
+        let end = candidate
+            .checked_sub(1)
+            .map(|ix| opportunities[ix])
+            .filter(|&ix| ix > start)
+            .unwrap_or(fitting_end);
+
+        segments.push(&text[start..end]);
+        first = ends.partition_point(|&ix| ix <= end);
+        start = end;
+        on_first_line = false;
+    }
+
+    segments
 }
 
 impl<M: InputModeKind> TextElement<M> {
@@ -1267,32 +1360,59 @@ impl<M: InputModeKind> TextElement<M> {
 
     /// Compute inline completion ghost lines for rendering.
     ///
-    /// Returns (first_line, ghost_lines) where:
-    /// - first_line: Shaped text for the first line (goes after cursor on same line)
-    /// - ghost_lines: Shaped lines for subsequent lines (shift content down)
+    /// Returns `(first_line, ghost_lines, first_line_y_offset)` where:
+    /// - `first_line`: Shaped text for the first visual segment (goes after cursor on its visual row)
+    /// - `ghost_lines`: Shaped continuation and subsequent lines (shift following content down)
+    /// - `first_line_y_offset`: Vertical offset of the cursor's visual row within its buffer line
     fn layout_inline_completion(
         state: &InputBaseState<M>,
-        visible_range: &Range<usize>,
+        last_layout: &LastLayout,
         font_size: Pixels,
         window: &mut Window,
         _cx: &App,
-    ) -> (Option<ShapedLine>, Vec<ShapedLine>) {
+    ) -> (Option<ShapedLine>, Vec<ShapedLine>, Pixels) {
         // Must be focused to show inline completion
         if !state.focus_handle.is_focused(window) {
-            return (None, vec![]);
+            return (None, vec![], px(0.));
         }
 
         let Some(completion_item) = state.extras.inline_completion_item() else {
-            return (None, vec![]);
+            return (None, vec![], px(0.));
         };
 
-        // Get cursor row from cursor position
-        let cursor_row = state.cursor_position().line as usize;
+        let cursor = state.ime_marked_range.as_ref().map_or_else(
+            || state.active_selection().cursor_offset(),
+            |r| r.end,
+        );
+        let cursor_row = state.text.offset_to_point(cursor).row;
 
         // Only show if cursor row is visible
-        if cursor_row < visible_range.start || cursor_row >= visible_range.end {
-            return (None, vec![]);
+        if cursor_row < last_layout.visible_range.start
+            || cursor_row >= last_layout.visible_range.end
+        {
+            return (None, vec![], px(0.));
         }
+
+        let cursor_display = if state.masked {
+            masked_display_offset(&state.text, cursor)
+        } else {
+            cursor
+        };
+        let Some(vi) = last_layout
+            .visible_buffer_lines
+            .iter()
+            .position(|&bl| bl == cursor_row)
+        else {
+            return (None, vec![], px(0.));
+        };
+        let (cursor_x, first_line_y_offset) = {
+            let line = &last_layout.lines[vi];
+            let line_start = last_layout.visible_line_byte_offsets[vi];
+            let local = cursor_display.saturating_sub(line_start);
+            line.position_for_index(local, last_layout, state.cursor_line_end_affinity)
+                .map(|p| (p.x, p.y))
+                .unwrap_or((px(0.), px(0.)))
+        };
 
         let completion_text = &completion_item.insert_text;
         let completion_color = state.editor_style.muted_foreground.opacity(0.5);
@@ -1300,54 +1420,86 @@ impl<M: InputModeKind> TextElement<M> {
         let text_style = window.text_style();
         let font = text_style.font();
 
-        let lines: Vec<&str> = completion_text.split('\n').collect();
+        let lines: Vec<&str> = completion_text
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
         if lines.is_empty() {
-            return (None, vec![]);
+            return (None, vec![], first_line_y_offset);
         }
 
-        // Shape first line (goes after cursor)
-        let first_text: SharedString = lines[0].to_string().into();
-        let first_line = if !first_text.is_empty() {
-            let first_run = TextRun {
-                len: first_text.len(),
+        let shape_segment = |segment: &str, window: &mut Window| -> ShapedLine {
+            let text: SharedString = if segment.is_empty() {
+                " ".into()
+            } else {
+                segment.to_string().into()
+            };
+            let run = TextRun {
+                len: text.len(),
                 font: font.clone(),
                 color: completion_color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            Some(
-                window
-                    .text_system()
-                    .shape_line(first_text, font_size, &[first_run], None),
-            )
+            window
+                .text_system()
+                .shape_line(text, font_size, &[run], None)
+        };
+
+        // HERDR: Soft-wrap inline ghost text inside multi-line soft-wrapped inputs so
+        // long predicted completions never clip at the right edge.
+        let wrap_width = if state.is_multi_line() && state.soft_wrap {
+            last_layout.wrap_width.map(|w| w.max(px(1.)))
         } else {
             None
         };
 
-        // Shape ghost lines (lines 2+ that shift content down)
-        let ghost_lines: Vec<ShapedLine> = lines[1..]
-            .iter()
-            .map(|line_text| {
-                let text: SharedString = line_text.to_string().into();
-                let len = text.len().max(1); // Ensure at least 1 for empty lines
-                let run = TextRun {
-                    len,
-                    font: font.clone(),
-                    color: completion_color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                // Use space for empty lines so they take up height
-                let shaped_text = if text.is_empty() { " ".into() } else { text };
-                window
-                    .text_system()
-                    .shape_line(shaped_text, font_size, &[run], None)
-            })
-            .collect();
+        let mut ghost_lines: Vec<ShapedLine> = Vec::new();
+        let first_line = if lines[0].is_empty() {
+            None
+        } else if let Some(max_width) = wrap_width {
+            let first_available = (max_width - (cursor_x + CURSOR_WIDTH)).max(px(0.));
+            let segments = wrap_ghost_line_segments(
+                lines[0],
+                first_available,
+                max_width,
+                cursor_x > px(0.),
+                |slice| shape_segment(slice, window).width,
+            );
+            let mut iter = segments.into_iter();
+            let first = iter
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(|s| shape_segment(s, window));
+            for seg in iter {
+                ghost_lines.push(shape_segment(seg, window));
+            }
+            first
+        } else {
+            Some(shape_segment(lines[0], window))
+        };
 
-        (first_line, ghost_lines)
+        for &line_text in &lines[1..] {
+            if line_text.is_empty() {
+                ghost_lines.push(shape_segment("", window));
+            } else if let Some(max_width) = wrap_width {
+                let segments = wrap_ghost_line_segments(
+                    line_text,
+                    max_width,
+                    max_width,
+                    false,
+                    |slice| shape_segment(slice, window).width,
+                );
+                for seg in segments {
+                    ghost_lines.push(shape_segment(seg, window));
+                }
+            } else {
+                ghost_lines.push(shape_segment(line_text, window));
+            }
+        }
+
+        (first_line, ghost_lines, first_line_y_offset)
     }
 
     /// Return (line_number_width, line_number_len)
@@ -2788,8 +2940,10 @@ pub(super) struct PrepaintState {
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
-    /// First line of inline completion (painted after cursor on same line)
+    /// First line of inline completion (painted after cursor on same visual row)
     ghost_first_line: Option<ShapedLine>,
+    /// Vertical offset of the cursor's visual row within its buffer line.
+    ghost_first_line_y_offset: Pixels,
     ghost_lines_height: Pixels,
 }
 
@@ -3283,13 +3437,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
         }
         last_layout.lines = Rc::new(lines);
 
-        let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
-            state,
-            &last_layout.visible_range,
-            text_size,
-            window,
-            cx,
-        );
+        let (ghost_first_line, ghost_lines, ghost_first_line_y_offset) =
+            Self::layout_inline_completion(state, &last_layout, text_size, window, cx);
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
@@ -3538,6 +3687,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             annotation_gutter_layout,
             inline_comment_elements,
             ghost_first_line,
+            ghost_first_line_y_offset,
             ghost_lines,
             ghost_lines_height,
         }
@@ -3784,7 +3934,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
             // After the cursor row, paint ghost lines (which shifts subsequent content down)
             if has_ghost_lines && Some(row) == prepaint.current_row {
-                let ghost_x = origin.x + prepaint.last_layout.line_number_width;
+                let ghost_x = origin.x + prepaint.last_layout.line_number_width + scroll_offset;
 
                 for ghost_line in ghost_lines {
                     let ghost_p = point(ghost_x, origin.y + offset_y);
@@ -3988,6 +4138,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         let mut emit_scroll = false;
         self.state.update(cx, |state, cx| {
+            let prev_rows = state.mode.rows();
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds
                 || state.scroll_size != prepaint.scroll_size
@@ -3999,6 +4150,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
             state.set_input_bounds(input_bounds, cx);
+            // HERDR: Keep auto-grow textarea height in sync with wrapped/multi-line ghost rows.
+            let mut rows_changed = false;
+            if state.is_multi_line() && state.mode.is_auto_grow() {
+                state
+                    .mode
+                    .set_rows(state.display_map.wrap_row_count() + prepaint.ghost_lines.len());
+                rows_changed = state.mode.rows() != prev_rows;
+            }
             state.last_selected_range = Some(selected_range);
             state.scroll_size = prepaint.scroll_size;
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
@@ -4014,7 +4173,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
             // Layout consumers need changed geometry, not another notification
             // for every paint of an unchanged input.
-            if geometry_changed {
+            if geometry_changed || rows_changed {
                 cx.notify();
             }
         });
@@ -4043,7 +4202,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 if let (Some(cursor_info), Some(cursor_row_y)) = (active_cursor, cursor_row_y) {
                     let cursor_bounds = cursor_info.bounds;
                     let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
-                    let p = point(first_line_x, cursor_row_y);
+                    let p = point(first_line_x, cursor_row_y + prepaint.ghost_first_line_y_offset);
 
                     // Paint background to cover any existing text in code editors
                     if M::CODE_EDITOR {

@@ -1566,30 +1566,28 @@ export default class Peek extends View {
     }
   }
 
-  syncPredictGhostText() {
-    if (!this.input || typeof this.input.set_ghost_text !== "function") return;
-    if (!Array.isArray(this.predictItems) || this.predictItems.length === 0) {
-      this.input.set_ghost_text(null);
-      return;
+  predictGhostSuffix(item = this.predictItems[this.predictIdx] ?? this.predictItems[0]) {
+    if (!this.input || !Array.isArray(this.predictItems) || this.predictItems.length === 0) {
+      return null;
     }
     const cur = this.input?.value?.() ?? "";
-    if (cur !== this.predictBaseDraft) {
-      this.input.set_ghost_text(null);
-      return;
+    if (cur !== this.predictBaseDraft) return null;
+    const text = String(item?.text ?? "").replace(/\r\n?/g, "\n");
+    if (!text) return null;
+    if (cur.length === 0) return text;
+    if (!text.startsWith(cur) || text.length <= cur.length) return null;
+    if (typeof this.input.selected_range === "function") {
+      const sel = this.input.selected_range();
+      if (sel && (sel.start !== cur.length || sel.end !== cur.length)) {
+        return null;
+      }
     }
-    const item = this.predictItems[this.predictIdx] ?? this.predictItems[0];
-    const text = String(item?.text ?? "");
-    if (!text) {
-      this.input.set_ghost_text(null);
-      return;
-    }
-    if (cur.length === 0) {
-      this.input.set_ghost_text(text);
-    } else if (text.startsWith(cur) && text.length > cur.length) {
-      this.input.set_ghost_text(text.slice(cur.length));
-    } else {
-      this.input.set_ghost_text(null);
-    }
+    return text.slice(cur.length);
+  }
+
+  syncPredictGhostText() {
+    if (!this.input || typeof this.input.set_ghost_text !== "function") return;
+    this.input.set_ghost_text(this.predictGhostSuffix());
   }
 
   clearPrediction(cx, notify = true) {
@@ -1627,7 +1625,7 @@ export default class Peek extends View {
     const item = this.predictItems[idx] ?? this.predictItems[0];
     if (!item?.text) return false;
     const prevDraft = this.input?.value?.() ?? "";
-    const chosenText = String(item.text);
+    const chosenText = String(item.text).replace(/\r\n?/g, "\n");
     const chosenLabel = item.label ? String(item.label) : null;
     this.clearPrediction(cx, false);
     this.polishUndoText = prevDraft;
@@ -1701,7 +1699,7 @@ export default class Peek extends View {
           ? parsed.suggestions
               .map((it) => ({
                 label: String(it?.label ?? "").trim(),
-                text: String(it?.text ?? "").trim(),
+                text: String(it?.text ?? "").replace(/\r\n?/g, "\n").trim(),
                 kind: String(it?.kind ?? "next").trim(),
               }))
               .filter((it) => Boolean(it.text))
@@ -7204,12 +7202,7 @@ export default class Peek extends View {
           .when(!ended && (this.predictingPrompt || this.predictItems.length > 0), (el) => {
             const sky = "#0ea5e9";
             const activeItem = this.predictItems[this.predictIdx] ?? this.predictItems[0] ?? null;
-            const curInput = this.input?.value?.() ?? "";
-            const ghostCovers = Boolean(
-              activeItem &&
-                curInput === this.predictBaseDraft &&
-                (curInput.length === 0 || activeItem.text.startsWith(curInput)),
-            );
+            const ghostCovers = Boolean(this.predictGhostSuffix(activeItem));
             return el.child(
               v_flex()
                 .id("acp-predict-banner")
