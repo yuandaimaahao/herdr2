@@ -464,7 +464,7 @@ fn build_context_package(mode: ContextMode, input: &HandoffBuildInput<'_>) -> Ha
             ContextMode::Pair => {
                 header.push_str("\n## 会话模式：副手协同\n\n");
                 header.push_str(&format!(
-                    "你是主会话 `{}` 绑定的 ACP 副手。以下内容为主会话近期的背景与设计结论摘要，仅供理解上下文；**请直接执行下方 `[Pair Dispatch ...]` 中的具体任务**，不要仅回复确认后等待下一条指令。\n",
+                    "你是主会话 `{}` 绑定的副手。以下内容为主会话近期的背景与设计结论摘要，仅供理解上下文；**请直接执行下方 `[Pair Dispatch ...]` 中的具体任务**，不要仅回复确认后等待下一条指令。\n",
                     input.source_address
                 ));
             }
@@ -529,7 +529,7 @@ fn build_context_package(mode: ContextMode, input: &HandoffBuildInput<'_>) -> Ha
             ContextMode::Pair => {
                 header.push_str("\n## Session Mode: Paired Sub-Agent\n\n");
                 header.push_str(&format!(
-                    "You are the paired ACP sub-agent bound to main session `{}`. The context below is a bounded summary of recent main-session background and design decisions; **proceed directly to execute the `[Pair Dispatch ...]` task below** instead of pausing for confirmation.\n",
+                    "You are the paired sub-agent bound to main session `{}`. The context below is a bounded summary of recent main-session background and design decisions; **proceed directly to execute the `[Pair Dispatch ...]` task below** instead of pausing for confirmation.\n",
                     input.source_address
                 ));
             }

@@ -1371,7 +1371,13 @@ async fn run_actor(
                         _ => {}
                     }
                 }
-                if session_is_current(&core, id, token) {
+                let is_pair_sub = core
+                    .lock()
+                    .reg
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"));
+                if !is_pair_sub && session_is_current(&core, id, token) {
                     if acp_turn_may_mutate_files(&core, id, turn_num) {
                         let _ = crate::checkpoint::capture_target_checkpoint(
                             &core,
@@ -1502,10 +1508,15 @@ fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64
 }
 
 async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
-    let (addr, acp_sid, refresh_turn0, capture_pre_turn, handoff) = {
+    let (addr, acp_sid, is_pair_sub, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
-        let Some((addr, acp_sid)) = st.reg.agents.get(&id).map(|a| (a.address.clone(), a.acp_session_id.clone()))
-        else {
+        let Some((addr, acp_sid, is_pair_sub)) = st.reg.agents.get(&id).map(|a| {
+            (
+                a.address.clone(),
+                a.acp_session_id.clone(),
+                a.labels.get("pair.role").is_some_and(|v| v == "sub"),
+            )
+        }) else {
             return raw_prompt.to_string();
         };
         let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -1515,10 +1526,10 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
         tc.pending_rollback_turn = None;
         let handoff = tc.pending_handoff.take();
         let turn0_is_manual = tc.checkpoints.iter().any(|c| c.turn == 0 && c.is_manual_bookmark());
-        let refresh_turn0 = should_refresh_turn0(&tc, turn_num, crate::runtime::now_ms());
-        let capture_pre_turn = !refresh_turn0 && (turn_num > 1 || (turn_num == 1 && turn0_is_manual));
+        let refresh_turn0 = !is_pair_sub && should_refresh_turn0(&tc, turn_num, crate::runtime::now_ms());
+        let capture_pre_turn = !is_pair_sub && !refresh_turn0 && (turn_num > 1 || (turn_num == 1 && turn0_is_manual));
         core.save_target_checkpoints(&mut st, tc);
-        (addr, acp_sid, refresh_turn0, capture_pre_turn, handoff)
+        (addr, acp_sid, is_pair_sub, refresh_turn0, capture_pre_turn, handoff)
     };
 
     if refresh_turn0 {
@@ -1537,7 +1548,11 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
             crate::checkpoint::capture_pre_turn_baseline(core, crate::runtime::TargetKey::Agent(id), turn_num).await;
     }
 
-    let pair_ctx = core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt));
+    let pair_ctx = if is_pair_sub {
+        None
+    } else {
+        core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt))
+    };
     let mut parts: Vec<&str> = Vec::new();
     if let Some(ref h) = handoff
         && !h.is_empty()

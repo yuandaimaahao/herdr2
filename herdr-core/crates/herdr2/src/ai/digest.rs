@@ -97,7 +97,8 @@ pub fn strip_h2_envelope(raw: &str) -> String {
 }
 
 pub(crate) fn clean_bounded(raw: Option<&str>, max_chars: usize) -> Option<String> {
-    let s = raw?.trim();
+    let stripped = strip_pasted_content_tags(raw?);
+    let s = stripped.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("null") || s.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -122,9 +123,30 @@ pub(crate) fn clean_bounded(raw: Option<&str>, max_chars: usize) -> Option<Strin
     }
 }
 
+/// Strips Claude Code bracketed-paste placeholder tags such as `<pasted_content id="6f35">`
+/// so terminal semantic titles and micro-summaries never degrade into raw paste markers.
+fn strip_pasted_content_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<pasted_content") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(end) = after.find('>') {
+            rest = &after[end + 1..];
+        } else {
+            // Truncated paste placeholder (e.g. `<pasted_content id="6…`) — drop trailing fragment.
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn first_meaningful_line(raw: &str) -> Option<String> {
     for line in raw.lines() {
-        let trimmed = line.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim();
+        let stripped = strip_pasted_content_tags(line);
+        let trimmed = stripped.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -2850,5 +2872,19 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_pasted_content_tags_prevents_paste_placeholder_titles() {
+        assert_eq!(clean_bounded(Some("<pasted_content id=\"6f35\">"), 24), None);
+        assert_eq!(clean_bounded(Some("<pasted_content id=\"6…"), 24), None);
+        assert_eq!(
+            first_meaningful_line("<pasted_content id=\"6f35\">\nImplement RateLimiter\nDetails"),
+            Some("Implement RateLimiter".into())
+        );
+        assert_eq!(
+            clean_bounded(Some("<pasted_content id=\"a1\"> Fix steer race"), 24),
+            Some("Fix steer race".into())
+        );
     }
 }

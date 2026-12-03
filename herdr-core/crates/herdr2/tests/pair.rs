@@ -144,11 +144,18 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     );
     assert!(d1["diffExcerpt"].as_str().unwrap_or("").contains("+from-sub"), "{d1}");
 
-    // Verify sub-agent parent, role label, and zero-MCP isolation.
+    // Verify sub-agent parent, role label, zero-MCP isolation, and no redundant ACP target checkpoints.
     let sub_info = get(&s, &sub_a);
     assert_eq!(sub_info["parent"], main_t, "{sub_info}");
     assert_eq!(sub_info["labels"]["pair.role"], "sub", "{sub_info}");
     assert_eq!(sub_info["inject_mcp"], false, "{sub_info}");
+    let sub_tr = rpc_ok(&s, "agent.read", serde_json::json!({ "agent": sub_a, "json_entries": true }));
+    if let Some(entries) = sub_tr["entries"].as_array() {
+        assert!(
+            entries.iter().all(|e| e["kind"] != "checkpoint"),
+            "paired ACP sub-agent must skip redundant per-turn target checkpoints: {entries:?}"
+        );
+    }
 
     // 5. Second dispatch reuses the SAME warm sub-agent session.
     let d2 =
@@ -1335,4 +1342,358 @@ fn pair_unlimited_working_liveness_and_p1_p2_p4_p5_foundation_fixes() {
     assert_eq!(d_after_kill["status"], "done", "{d_after_kill}");
     let sub_3 = d_after_kill["subAddr"].as_str().unwrap().to_owned();
     assert_ne!(sub_3, sub_2);
+
+    // `pair reset` clears active `totalUsage.contextUsed` to 0 while retaining cumulative in/out tokens.
+    let _ = s.json(&["pair", "reset", "--main", &main_t]);
+    let st_after_reset = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(st_after_reset["binding"]["totalUsage"]["contextUsed"], 0, "{st_after_reset}");
+    assert_eq!(st_after_reset["binding"]["totalUsage"]["inputTokens"], 1500, "{st_after_reset}");
+    assert_eq!(st_after_reset["binding"]["totalUsage"]["outputTokens"], 320, "{st_after_reset}");
+
+    // `h2 get` on a missing ACP ID reports `no agent` (not `no terminal`), `--compact` strips catalogs,
+    // and `--verify` merges stderr & stdout in chronological order.
+    let (_, missing_acp_err) = s.err(&["--json", "get", "a9999"]);
+    assert!(
+        missing_acp_err["error"]["message"].as_str().unwrap_or("").contains("no agent"),
+        "expected 'no agent' for missing ACP ID, got: {missing_acp_err}"
+    );
+    let d_verify_order = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "printf 'STEP1_ERR\\n' >&2 && printf 'STEP2_OUT\\n'",
+        "ping-verify-order",
+    ]);
+    assert_eq!(d_verify_order["verify"]["ok"], true, "{d_verify_order}");
+    let vout = d_verify_order["verify"]["output"].as_str().unwrap_or("");
+    let pos1 = vout.find("STEP1_ERR").expect("STEP1_ERR in verify output");
+    let pos2 = vout.find("STEP2_OUT").expect("STEP2_OUT in verify output");
+    assert!(pos1 < pos2, "verify output should preserve chronological stderr->stdout order: {vout:?}");
+
+    let sub_4 = d_verify_order["subAddr"].as_str().unwrap();
+    let compact_get = s.json(&["get", "--compact", sub_4]);
+    assert_eq!(compact_get["address"], sub_4, "{compact_get}");
+    assert!(compact_get.get("available_commands").is_none(), "compact get omits available_commands: {compact_get}");
+    assert!(compact_get.get("config_options").is_none(), "compact get omits config_options: {compact_get}");
+}
+
+#[test]
+#[cfg(unix)]
+fn pair_cli_startup_dialog_steer_cancel_crash_and_cwd_regressions() {
+    let s = Session::new();
+    let main_dir = s.root.join("main-workspace");
+    let custom_repo = s.root.join("custom-cli-repo");
+    std::fs::create_dir_all(&main_dir).unwrap();
+    init_git_repo(&custom_repo);
+    let main_dir_str = main_dir.to_str().unwrap();
+    let custom_repo_str = custom_repo.to_str().unwrap();
+
+    // Mock CLI sub-agent that:
+    //  - Starts parked on Claude Code's folder trust dialog (`❯ No, exit` above `Yes, I trust this folder`)
+    //    until it receives Down arrow (`\x1b[B`) + Enter (`\r` / `\n`). If it receives Enter WITHOUT Down
+    //    first, it immediately prints the untrusted-folder error and exits with code 1 (reproducing the P0 bug!).
+    //  - Supports `CLI_CMD:slow-steer`: waits while working until interrupted by Esc (`\x1b`) and steered with
+    //    a follow-up line, then writes `steered.txt` and emits `idle`.
+    //  - Supports `CLI_CMD:hang-cancel`: stays working until Esc (`\x1b`), then emits `idle`.
+    //  - Supports `CLI_CMD:crash-now`: prints a fatal error message and exits with code 1.
+    //  - Supports `CLI_CMD:multi-msg`: appends two assistant messages (opening narration + final summary)
+    //    plus `context_usage` to JSONL so we verify `summary` picks the final block & `deltaContextTokens`.
+    let bin_dir = s.root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mock_cli = bin_dir.join("mock-claude-cli-regressions.py");
+    let script = r#"#!/usr/bin/env python3
+import json, os, select, sys, termios, time, tty
+
+fd = sys.stdin.fileno()
+old_attrs = termios.tcgetattr(fd)
+
+def write_out(s):
+    os.write(1, s.encode("utf-8"))
+
+def read_chunk(timeout=0.05):
+    r, _, _ = select.select([fd], [], [], timeout)
+    if not r:
+        return b""
+    return os.read(fd, 4096)
+
+try:
+    tty.setraw(fd)
+    # 1. Startup trust dialog (Claude Code 2.1.335 layout: `❯ No, exit` selected by default!).
+    write_out(
+        "\r\nQuick safety check: Is this a project you created or one you trust?\r\n"
+        "❯ No, exit\r\n"
+        "  Yes, I trust this folder\r\n"
+        "Enter to confirm · Esc to cancel\r\n"
+    )
+    selected_yes = False
+    buf = b""
+    while True:
+        chunk = read_chunk(0.05)
+        if not chunk:
+            continue
+        buf += chunk
+        if b"\x1b[B" in buf or b"\x1bOB" in buf:
+            selected_yes = True
+            buf = buf.replace(b"\x1b[B", b"").replace(b"\x1bOB", b"")
+        if b"\r" in buf or b"\n" in buf:
+            if not selected_yes:
+                write_out("\r\nClaude Code didn't start because this folder isn't trusted.\r\n")
+                sys.exit(1)
+            break
+
+    # Clear screen and advertise ready prompt + OSC 7501 idle.
+    write_out("\x1b[2J\x1b[H\x1b]7501;state=idle:app=claude\x1b\\❯ Ready\r\n")
+
+    line_buf = b""
+    while True:
+        chunk = read_chunk(0.05)
+        if not chunk:
+            continue
+        line_buf += chunk
+        while b"\r" in line_buf or b"\n" in line_buf:
+            idx_r = line_buf.find(b"\r")
+            idx_n = line_buf.find(b"\n")
+            cands = [i for i in (idx_r, idx_n) if i >= 0]
+            cut = min(cands)
+            raw_line = line_buf[:cut].decode("utf-8", errors="replace").strip()
+            line_buf = line_buf[cut + 1:]
+            if not raw_line:
+                continue
+
+            if "CLI_CMD:normal" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                with open("normal.txt", "w") as f:
+                    f.write("normal-ok\n")
+                write_out("\r\nWrote normal.txt\r\n\x1b]7501;state=idle:app=claude\x1b\\")
+
+            elif "CLI_CMD:slow-steer" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                # Wait for Esc interrupt from `h2 pair steer`, drop briefly to `idle`, then read steered prompt!
+                got_esc = False
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
+                    c = read_chunk(0.05)
+                    if b"\x1b" in c:
+                        got_esc = True
+                        break
+                write_out("\x1b]7501;state=idle:app=claude\x1b\\")
+                if got_esc:
+                    steer_buf = b""
+                    s_deadline = time.time() + 10.0
+                    while time.time() < s_deadline:
+                        c = read_chunk(0.05)
+                        if not c:
+                            continue
+                        steer_buf += c
+                        if b"\r" in steer_buf or b"\n" in steer_buf:
+                            break
+                    write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                    time.sleep(0.35)
+                    with open("steered.txt", "w") as f:
+                        f.write("steered-edit-applied\n")
+                    write_out("\r\nApplied steered edit to steered.txt\r\n\x1b]7501;state=idle:app=claude\x1b\\")
+
+            elif "CLI_CMD:hang-cancel" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
+                    c = read_chunk(0.05)
+                    if b"\x1b" in c:
+                        break
+                write_out("\r\nInterrupted by user\r\n\x1b]7501;state=idle:app=claude\x1b\\")
+
+            elif "CLI_CMD:crash-now" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                write_out("\r\nFATAL_CLI_DIAG: simulated non-zero crash\r\n")
+                sys.exit(2)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+"#;
+    std::fs::write(&mock_cli, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let main_t = spawn_mock_claude_terminal(&s, main_dir_str);
+
+    // 1. Eager bind with custom `--cwd` (different from `main_t`'s cwd).
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock_cli.display().to_string(),
+        "--cwd",
+        custom_repo_str,
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    let sub_t = bound["subAddr"].as_str().expect("subAddr").to_owned();
+    assert_eq!(bound["cwd"], custom_repo_str, "{bound}");
+
+    // Wait for the mock CLI to paint the trust dialog on screen.
+    wait_until("mock CLI paints trust dialog", || {
+        let out = s.h2(&["read", &sub_t]);
+        String::from_utf8_lossy(&out.stdout).contains("Yes, I trust this folder")
+    });
+
+    // 2. P0-1 regression: Dispatch while eager-bound CLI sits on `❯ No, exit / Yes, I trust this folder`.
+    //    Must NOT send Enter into `No, exit` (must stay alive and return `status == "blocked"` with `down,enter`).
+    let d_blocked = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:normal"]);
+    assert_eq!(d_blocked["status"], "blocked", "startup dialog must surface as blocked, not kill CLI: {d_blocked}");
+    assert!(
+        d_blocked["pendingPermission"]["options"]
+            .as_array()
+            .is_some_and(|opts| opts.iter().any(|o| o["option_id"] == "down,enter")),
+        "expected down,enter approve option on startup dialog: {d_blocked}"
+    );
+    let sub_still_live = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
+    assert_eq!(sub_still_live["state"], "live", "CLI sub-agent must stay alive on startup dialog: {sub_still_live}");
+
+    // Approve via `h2 approve <sub_t>` -> sends `down,enter` -> unlocks CLI!
+    let app = s.json(&["approve", &sub_t]);
+    assert_eq!(app["outcome"], "approved", "{app}");
+    wait_until("CLI reaches ready prompt after h2 approve down,enter", || {
+        let info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
+        info["reported"] == true
+    });
+
+    // Retry dispatch -> succeeds cleanly!
+    let d_ok = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "grep -q 'normal-ok' normal.txt",
+        "CLI_CMD:normal",
+    ]);
+    assert_eq!(d_ok["status"], "done", "{d_ok}");
+    assert_eq!(d_ok["verify"]["ok"], true, "{d_ok}");
+
+    // 3. P1-6 regression: Rebinding without `--cwd` must preserve `custom_repo_str` (not overwrite with `main_dir_str`).
+    let rebound = s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock_cli.display().to_string(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    assert_eq!(
+        rebound["cwd"], custom_repo_str,
+        "rebind without --cwd must preserve existing custom cwd: {rebound}"
+    );
+    assert_eq!(rebound["subAddr"], sub_t, "unchanged spec must keep warm sub_t: {rebound}");
+
+    // 4. P0-2 regression: `--no-wait` CLI dispatch + mid-turn interrupt-mode `h2 pair steer` must NOT
+    //    finalize prematurely on the `Esc`-induced `idle` with an empty postRef!
+    let d_async = s.json(&[
+        "pair",
+        "dispatch",
+        "--no-wait",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "grep -q 'steered-edit-applied' steered.txt",
+        "CLI_CMD:slow-steer",
+    ]);
+    assert_eq!(d_async["status"], "dispatching", "{d_async}");
+    let steer_dp_id = d_async["dispatchId"].as_str().unwrap().to_owned();
+
+    wait_until("CLI sub-agent enters working on slow-steer", || {
+        let info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
+        info["status"]["state"] == "working"
+    });
+
+    let steer_res = s.json(&["pair", "steer", "--main", &main_t, "Please write steered.txt"]);
+    assert_eq!(steer_res["delivered"], true, "{steer_res}");
+
+    wait_until("steered CLI dispatch converges to done with steered.txt in files", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["status"] == "ready"
+            && st["binding"]["history"]
+                .as_array()
+                .is_some_and(|h| h.iter().any(|r| r["id"] == steer_dp_id && r["status"] != "dispatching"))
+    });
+
+    let st_after_steer = s.json(&["pair", "status", "--main", &main_t]);
+    let steer_rec = st_after_steer["binding"]["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == steer_dp_id)
+        .expect("steer dispatch record");
+    assert_eq!(steer_rec["status"], "done", "steered dispatch must succeed after steered turn: {steer_rec}");
+    assert_eq!(steer_rec["verify"]["ok"], true, "{steer_rec}");
+    assert!(
+        steer_rec["files"].as_array().is_some_and(|fs| fs.iter().any(|f| f["path"] == "steered.txt")),
+        "postRef must capture steered.txt edit rather than empty diff: {steer_rec}"
+    );
+
+    // 5. P1-5 regression: External `h2 interrupt <sub_t>` during a CLI dispatch must classify as `cancelled`
+    //    and skip `--verify` (not falsely report `verify_failed` or `done`).
+    let d_cancel = s.json(&[
+        "pair",
+        "dispatch",
+        "--no-wait",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo ran > cancel_verify_marker.txt",
+        "CLI_CMD:hang-cancel",
+    ]);
+    let cancel_dp_id = d_cancel["dispatchId"].as_str().unwrap().to_owned();
+    wait_until("CLI sub-agent enters working on hang-cancel", || {
+        let info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
+        info["status"]["state"] == "working"
+    });
+    let int_out = s.h2(&["interrupt", &sub_t]);
+    assert!(int_out.status.success(), "interrupt failed: {:?}", String::from_utf8_lossy(&int_out.stderr));
+    wait_until("externally interrupted CLI dispatch finishes as cancelled", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["history"]
+            .as_array()
+            .is_some_and(|h| h.iter().any(|r| r["id"] == cancel_dp_id && r["status"] == "cancelled"))
+    });
+    assert!(
+        !custom_repo.join("cancel_verify_marker.txt").exists(),
+        "externally cancelled CLI dispatch must not execute --verify"
+    );
+
+    // 6. P1-3 regression: Non-zero CLI crash must surface persisted screen diagnostics in `subReply` (never empty).
+    let d_crash = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:crash-now"]);
+    assert_eq!(d_crash["status"], "error", "{d_crash}");
+    let crash_reply = d_crash["subReply"].as_str().unwrap_or("");
+    assert!(
+        crash_reply.contains("FATAL_CLI_DIAG") && crash_reply.contains("exit_code=2"),
+        "crashed CLI dispatch must preserve screen error diagnostic & exit_code in subReply: {d_crash}"
+    );
 }

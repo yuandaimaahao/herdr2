@@ -431,7 +431,9 @@ export default class PairDialog extends View {
           notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else {
-        const res = await this.callPair(["bind", "--main", this.mainLocal, ...common], 60000);
+        const bindArgs = ["bind", "--main", this.mainLocal, ...common];
+        if (this.mainCwd) bindArgs.push("--cwd", this.mainCwd);
+        const res = await this.callPair(bindArgs, 60000);
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         if (typeof notify === "function") {
           notify({
@@ -1169,9 +1171,10 @@ export default class PairDialog extends View {
         const cached = Number(u.cachedReadTokens || 0);
         const ctxUsed = Number(u.contextUsed || 0);
         const fails = Number(this.binding?.consecutiveFailures || 0);
-        const cachePct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}% cache)` : "";
-        const usageText = (inp > 0 || out > 0)
-          ? tr(`Sub-agent tokens: in ${formatCompactTokens(inp)}${cachePct} · out ${formatCompactTokens(out)}`, `副手累计 Token：输入 ${formatCompactTokens(inp)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
+        const totalIn = inp + cached;
+        const cachePct = totalIn > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / totalIn) * 100))}% cache)` : "";
+        const usageText = (totalIn > 0 || out > 0)
+          ? tr(`Sub-agent tokens: in ${formatCompactTokens(totalIn)}${cachePct} · out ${formatCompactTokens(out)}`, `副手累计 Token：输入 ${formatCompactTokens(totalIn)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
           : ctxUsed > 0
             ? tr(`Sub-agent context window: ${formatCompactTokens(ctxUsed)}`, `副手当前上下文占用：${formatCompactTokens(ctxUsed)}`)
             : "";

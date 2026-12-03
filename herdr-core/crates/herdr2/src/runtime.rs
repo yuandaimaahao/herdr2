@@ -113,6 +113,8 @@ pub struct State {
     pub pty_output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     pub last_output: HashMap<u32, Instant>,
     pub output_seq: HashMap<u32, u64>,
+    /// Epoch milliseconds of the latest `pty_interrupt` call per terminal id.
+    pub pty_interrupted_ms: HashMap<u32, u64>,
     pub stitching: HashSet<u32>,
     pub stitched: HashMap<u32, (u64, crate::stitch::Capture)>,
     pub holders: Vec<Link>,

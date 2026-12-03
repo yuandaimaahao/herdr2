@@ -591,6 +591,7 @@ impl Core {
                 (t.reported, t.pid.unwrap_or(0) as i32)
             };
             self.clear_manual_status_pty(&mut st, id);
+            st.pty_interrupted_ms.insert(id, crate::runtime::now_ms());
             (reported, pid)
         };
         let before = if reported { -1 } else { self.foreground(id).await };

@@ -1200,6 +1200,17 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
             "esc" => {
                 let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
             }
+            seq if seq.contains(',') => {
+                let keys: Vec<String> = seq
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !keys.is_empty() {
+                    let _ = core.keys(tid, &keys).await?;
+                }
+            }
             other => {
                 let _ = core.pty_send(tid, other, true, None).await?;
             }

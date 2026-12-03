@@ -661,3 +661,29 @@ pub struct PairResetResult {
     pub killed_sub: Option<String>,
     pub status: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_sub_spec_defaults_to_acp_and_zero_timeout() {
+        let spec: PairSubSpec = serde_json::from_str(r#"{"agent":"codex"}"#).unwrap();
+        assert_eq!(spec.kind, PairSubKind::Acp);
+        assert_eq!(spec.dispatch_timeout_sec, DEFAULT_DISPATCH_TIMEOUT_SEC);
+        assert!(spec.auto_checkpoint);
+        assert!(spec.sandbox);
+    }
+
+    #[test]
+    fn pair_sub_kind_cli_round_trip_and_usage_is_empty() {
+        let spec: PairSubSpec =
+            serde_json::from_str(r#"{"agent":"claude","kind":"cli","argv":["claude","--model","sonnet"]}"#).unwrap();
+        assert_eq!(spec.kind, PairSubKind::Cli);
+        assert_eq!(spec.argv.len(), 3);
+
+        assert!(PairTokenUsage::default().is_empty());
+        let usage = PairTokenUsage { context_used: 1024, ..PairTokenUsage::default() };
+        assert!(!usage.is_empty());
+    }
+}

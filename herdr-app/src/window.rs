@@ -1575,6 +1575,8 @@ struct BlockedHold {
     latched_action_at: Option<Instant>,
     /// Core turn watermark captured when entering `"blocked"`.
     latched_turn: u64,
+    /// Core raw/reported execution state captured when entering `"blocked"`.
+    latched_raw_state: Option<String>,
     /// Whether `pending_permission` was present when entering `"blocked"`.
     had_pending_permission: bool,
     /// Whether this address is a headless ACP agent.
@@ -1589,6 +1591,7 @@ fn should_release_blocked_hold(
     cur_has_pending_permission: bool,
     cur_raw_state: Option<&str>,
     cur_inbox_len: u64,
+    cur_is_reported: bool,
 ) -> bool {
     if has_manual_status {
         return true;
@@ -1604,6 +1607,24 @@ fn should_release_blocked_hold(
             return true;
         }
         if cur_raw_state == Some("working") && !cur_has_pending_permission {
+            return true;
+        }
+    } else if cur_is_reported {
+        // Protocol-reported PTY agents (OSC 7501 / hooks such as Claude Code, Codex, Antigravity):
+        // passive UI events (focus/resize/redraw/draft typing/bare Enter) never mutate Core's
+        // reported state or turn. Release automatically whenever Core reports the agent genuinely
+        // resumed working, advanced to a newer non-blocked turn (e.g. driven externally via
+        // `h2 pair` / `h2 send` / `h2 keys`), or cleared a protocol-reported/unreported startup
+        // `"blocked"` gate such as `"trust this folder"`.
+        if cur_raw_state == Some("working") && !cur_has_pending_permission {
+            return true;
+        }
+        if matches!(hold.latched_raw_state.as_deref(), Some("blocked") | None)
+            && matches!(cur_raw_state, Some("idle" | "done"))
+        {
+            return true;
+        }
+        if cur_turn > hold.latched_turn && !matches!(cur_raw_state, Some("blocked" | "error")) {
             return true;
         }
     }
@@ -5086,6 +5107,7 @@ impl AppWindow {
         if rec.get("state").and_then(Value::as_str) != Some("live")
             || is_trashed_record(rec)
             || is_side_chat_record(rec)
+            || is_pair_sub_record(rec)
             || rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1")
         {
             return false;
@@ -5902,12 +5924,19 @@ impl AppWindow {
         }
         let latched_action_at = self.latest_user_action_at(addr, cx);
         let latched_turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
+        let latched_raw_state = rec
+            .get("raw_state")
+            .and_then(Value::as_str)
+            .or_else(|| rec.pointer("/report/state").and_then(Value::as_str))
+            .or_else(|| rec.get("report").and_then(Value::as_str))
+            .map(str::to_owned);
         self.blocked_holds.insert(addr.to_owned(), BlockedHold {
             ai_kind,
             ai_summary,
             source: eff_source,
             latched_action_at,
             latched_turn,
+            latched_raw_state,
             had_pending_permission: has_pending_perm,
             is_acp,
         });
@@ -5916,6 +5945,38 @@ impl AppWindow {
     fn release_blocked_hold(&mut self, addr: &str) -> bool {
         if self.blocked_holds.remove(addr).is_some() {
             self.ai_terminal_states.remove(addr);
+            if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
+                let is_acp = is_acp_addr(addr) || obj.get("acp").and_then(Value::as_bool) == Some(true);
+                let has_perm = obj.get("pending_permission").is_some_and(Value::is_object)
+                    || obj.get("pending_question").is_some_and(Value::is_object);
+                if !has_perm {
+                    obj.insert("ai_status_summary".into(), Value::Null);
+                    obj.insert("ai_status_kind".into(), Value::Null);
+                    obj.insert("status_source".into(), Value::Null);
+                    if obj.get("status").and_then(Value::as_str) == Some("blocked") {
+                        let restored = if is_acp {
+                            let raw_state = obj.get("raw_state").and_then(Value::as_str);
+                            let inbox_len = obj.get("inbox_len").and_then(Value::as_u64).unwrap_or(0);
+                            match raw_state {
+                                Some("working") => json!("working"),
+                                Some("starting") if inbox_len > 0 => json!("working"),
+                                Some("starting") => json!("starting"),
+                                Some("blocked" | "error") => json!("blocked"),
+                                _ => json!("idle"),
+                            }
+                        } else {
+                            let rep = obj
+                                .get("report")
+                                .and_then(|r| r.get("state").and_then(Value::as_str).or_else(|| r.as_str()));
+                            match rep {
+                                Some("blocked" | "error") | None => Value::Null,
+                                Some(s) => json!(s),
+                            }
+                        };
+                        obj.insert("status".into(), restored);
+                    }
+                }
+            }
             true
         } else {
             false
@@ -5946,8 +6007,10 @@ impl AppWindow {
             let cur_raw_state = rec
                 .get("raw_state")
                 .and_then(Value::as_str)
-                .or_else(|| rec.pointer("/report/state").and_then(Value::as_str));
+                .or_else(|| rec.pointer("/report/state").and_then(Value::as_str))
+                .or_else(|| rec.get("report").and_then(Value::as_str));
             let cur_inbox_len = rec.get("inbox_len").and_then(Value::as_u64).unwrap_or(0);
+            let cur_is_reported = hold.is_acp || rec.get("reported").and_then(Value::as_bool) == Some(true);
             if should_release_blocked_hold(
                 hold,
                 has_manual,
@@ -5956,12 +6019,13 @@ impl AppWindow {
                 cur_has_perm,
                 cur_raw_state,
                 cur_inbox_len,
+                cur_is_reported,
             ) {
                 self.release_blocked_hold(&addr);
                 released.insert(addr);
             }
         }
-        let mut live_updated = false;
+        let mut live_updated = !released.is_empty();
         let still_held: Vec<(String, Option<String>, Option<String>, &'static str)> = self
             .blocked_holds
             .iter()
@@ -19194,6 +19258,15 @@ export default class SystemToast extends View {
                 "labels": { "herdr.space": "space", "pair.role": "sub", "pair.kind": "cli", "pair.main": "term-a" }
             });
             assert!(!super::adoptable(&pty_pair_sub, "space", None, None));
+            let acp_pair_sub = json!({
+                "address": "a10",
+                "acp": true,
+                "state": "live",
+                "parent": "term-a",
+                "labels": { "pair.role": "sub", "pair.kind": "acp", "pair.main": "term-a" }
+            });
+            assert!(!super::should_auto_mount_acp(&acp_pair_sub));
+            assert!(!this.is_cross_space_shell_launched_acp("a10", &acp_pair_sub));
 
             // Dead/exited agent key and shell-wrapped argv normalization.
             assert_eq!(super::AppWindow::normalize_agent_program_key("claude-code"), "claude");
@@ -19807,37 +19880,81 @@ export default class SystemToast extends View {
         let t1 = t0 + std::time::Duration::from_millis(50);
         let t_settled = t0 + std::time::Duration::from_millis(1200);
 
-        // 1. PTY agent latched as blocked: passive events, typing without submitting, bare Enter,
-        //    and automatic turn increments MUST NOT release.
+        // 1. Unreported PTY agent latched as blocked: passive events, typing without submitting,
+        //    bare Enter, and unverified state/turn values MUST NOT release.
         let pty_hold = super::BlockedHold {
             ai_kind: Some("question".into()),
             ai_summary: Some("Confirm deploy?".into()),
             source: "ai",
             latched_action_at: Some(t0),
             latched_turn: 3,
+            latched_raw_state: None,
             had_pending_permission: false,
             is_acp: false,
         };
-        assert!(!super::should_release_blocked_hold(&pty_hold, false, Some(t0), 3, false, None, 0));
-        assert!(!super::should_release_blocked_hold(&pty_hold, false, Some(t0), 4, false, Some("working"), 0));
-        assert!(!super::should_release_blocked_hold(&pty_hold, false, None, 3, false, None, 0));
+        assert!(!super::should_release_blocked_hold(&pty_hold, false, Some(t0), 3, false, None, 0, false));
+        assert!(!super::should_release_blocked_hold(&pty_hold, false, Some(t0), 4, false, Some("working"), 0, false));
+        assert!(!super::should_release_blocked_hold(&pty_hold, false, None, 3, false, None, 0, false));
         // Concrete user operation (prompt submit or TUI confirmation key) -> releases hold.
-        assert!(super::should_release_blocked_hold(&pty_hold, false, Some(t1), 3, false, None, 0));
+        assert!(super::should_release_blocked_hold(&pty_hold, false, Some(t1), 3, false, None, 0, false));
         // Manual status override -> releases hold.
-        assert!(super::should_release_blocked_hold(&pty_hold, true, Some(t0), 3, false, None, 0));
+        assert!(super::should_release_blocked_hold(&pty_hold, true, Some(t0), 3, false, None, 0, false));
 
-        // 2. PTY agent latched before any user action (`latched_action_at == None`): first concrete action releases.
+        // 1b. Reported PTY agent (e.g. Claude Code / Pair CLI sub-agent) latched on startup
+        //     protocol `"blocked"` dialog ("trust this folder"): stays locked while still blocked,
+        //     releases once Core reports the dialog cleared (`idle`/`done`), work resumed (`working`),
+        //     or a new non-blocked turn completed externally (`h2 keys` / `h2 send` / `h2 pair`).
+        let reported_trust_hold = super::BlockedHold {
+            ai_kind: Some("permission".into()),
+            ai_summary: Some("trust this folder".into()),
+            source: "protocol",
+            latched_action_at: None,
+            latched_turn: 0,
+            latched_raw_state: Some("blocked".into()),
+            had_pending_permission: false,
+            is_acp: false,
+        };
+        assert!(!super::should_release_blocked_hold(&reported_trust_hold, false, None, 0, false, Some("blocked"), 0, true));
+        // Session restore advancing turn while Core STILL reports `blocked` must NOT release.
+        assert!(!super::should_release_blocked_hold(&reported_trust_hold, false, None, 2, false, Some("blocked"), 0, true));
+        // External confirmation clearing the trust dialog -> releases immediately.
+        assert!(super::should_release_blocked_hold(&reported_trust_hold, false, None, 0, false, Some("idle"), 0, true));
+        assert!(super::should_release_blocked_hold(&reported_trust_hold, false, None, 0, false, Some("working"), 0, true));
+        assert!(super::should_release_blocked_hold(&reported_trust_hold, false, None, 3, false, Some("done"), 0, true));
+
+        // 1c. Reported PTY agent latched by AI after a finished turn (`latched_raw_state == Some("done")`):
+        //     passive polls on the same turn MUST stay locked; real resumed work or next turn releases.
+        let reported_ai_question_hold = super::BlockedHold {
+            ai_kind: Some("question".into()),
+            ai_summary: Some("选择认证方案".into()),
+            source: "ai",
+            latched_action_at: Some(t0),
+            latched_turn: 3,
+            latched_raw_state: Some("done".into()),
+            had_pending_permission: false,
+            is_acp: false,
+        };
+        assert!(!super::should_release_blocked_hold(&reported_ai_question_hold, false, Some(t0), 3, false, Some("done"), 0, true));
+        assert!(!super::should_release_blocked_hold(&reported_ai_question_hold, false, Some(t0), 3, false, Some("idle"), 0, true));
+        assert!(super::should_release_blocked_hold(&reported_ai_question_hold, false, Some(t0), 3, false, Some("working"), 0, true));
+        assert!(super::should_release_blocked_hold(&reported_ai_question_hold, false, Some(t0), 4, false, Some("done"), 0, true));
+
+        // 2. PTY agent latched before any user action (`latched_action_at == None`): first concrete action releases;
+        //    and if it later becomes a reported agent reporting `idle`/`working`, startup hold releases.
         let pty_fresh = super::BlockedHold {
             ai_kind: None,
             ai_summary: None,
             source: "inferred",
             latched_action_at: None,
             latched_turn: 0,
+            latched_raw_state: None,
             had_pending_permission: false,
             is_acp: false,
         };
-        assert!(!super::should_release_blocked_hold(&pty_fresh, false, None, 0, false, None, 0));
-        assert!(super::should_release_blocked_hold(&pty_fresh, false, Some(t0), 0, false, None, 0));
+        assert!(!super::should_release_blocked_hold(&pty_fresh, false, None, 0, false, None, 0, false));
+        assert!(super::should_release_blocked_hold(&pty_fresh, false, Some(t0), 0, false, None, 0, false));
+        assert!(!super::should_release_blocked_hold(&pty_fresh, false, None, 0, false, Some("blocked"), 0, true));
+        assert!(super::should_release_blocked_hold(&pty_fresh, false, None, 0, false, Some("idle"), 0, true));
 
         // 3. ACP agent latched on permission or question: passive polls stay locked; permission resolution,
         //    queued prompt, resumed working state, or new turn releases immediately.
@@ -19847,13 +19964,14 @@ export default class SystemToast extends View {
             source: "permission",
             latched_action_at: None,
             latched_turn: 2,
+            latched_raw_state: Some("blocked".into()),
             had_pending_permission: true,
             is_acp: true,
         };
-        assert!(!super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, true, Some("blocked"), 0));
-        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, false, Some("working"), 0));
-        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 3, false, Some("idle"), 0));
-        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, true, Some("blocked"), 1));
+        assert!(!super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, true, Some("blocked"), 0, true));
+        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, false, Some("working"), 0, true));
+        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 3, false, Some("idle"), 0, true));
+        assert!(super::should_release_blocked_hold(&acp_perm_hold, false, None, 2, true, Some("blocked"), 1, true));
 
         // 4. Manual status stays locked on passive polls, and releases on a new concrete user operation
         //    or a newly started reported turn after settling.
@@ -20734,6 +20852,115 @@ export default class SystemToast extends View {
             let agents_after = crate::mods::agents().as_array().cloned().unwrap_or_default();
             assert_eq!(agents_after.len(), 1, "only live t11w should be published: {agents_after:?}");
             assert_eq!(agents_after[0]["address"], json!("t11w"));
+        });
+    }
+
+    #[test]
+    fn reported_pty_trust_folder_blocked_hold_releases_when_core_resumes_work() {
+        in_own_process("reported_pty_trust_folder_blocked_hold_releases_on_working_or_idle");
+    }
+
+    #[gpui::test]
+    fn reported_pty_trust_folder_blocked_hold_releases_on_working_or_idle(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("reported_pty_trust_folder_blocked_hold_releases_on_working_or_idle") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.spaces.clear();
+            this.model.add_space(
+                "sp-e2e",
+                "pair-cli-e2e-repo",
+                "/tmp/pair-cli-e2e-repo",
+                super::Tab::new("tb-t124", "", "p-t124", "t124"),
+            );
+
+            // 1. Claude Code CLI sub-agent `t124` starts on its folder trust dialog and latches BlockedHold.
+            this.terminals_listed(json!({
+                "terminals": [{
+                    "address": "t124",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 0,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/pair-cli-e2e-repo",
+                    "status": { "app": "claude-code", "state": "blocked", "msg": "trust this folder" },
+                    "labels": {
+                        "herdr.space": "sp-e2e",
+                        "herdr.tab": "tb-t124",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t11p"
+                    }
+                }]
+            }), window, cx);
+            assert!(this.blocked_holds.contains_key("t124"), "t124 must latch BlockedHold on trust dialog");
+            assert_eq!(this.model.status("t124"), Some("blocked"));
+            assert_eq!(
+                this.status_presentation_meta("t124", Some("blocked")).2.as_deref(),
+                Some("trust this folder")
+            );
+
+            // 2. Dialog is confirmed externally (no local TerminalView keystroke) and Pair dispatches work:
+            //    Core reports `working` -> BlockedHold must release immediately and clear "trust this folder".
+            this.terminals_listed(json!({
+                "terminals": [{
+                    "address": "t124",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 1,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/pair-cli-e2e-repo",
+                    "status": { "app": "claude-code", "state": "working", "msg": "Writing src/registry.py" },
+                    "labels": {
+                        "herdr.space": "sp-e2e",
+                        "herdr.tab": "tb-t124",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t11p"
+                    }
+                }]
+            }), window, cx);
+            assert!(!this.blocked_holds.contains_key("t124"), "BlockedHold must release when reported PTY resumes working");
+            assert_eq!(this.model.status("t124"), Some("working"));
+            assert_ne!(
+                this.live["t124"].get("ai_status_summary").and_then(serde_json::Value::as_str),
+                Some("trust this folder")
+            );
+
+            // 3. Turn finishes (`done`) -> published agents() and live record show `done` with no stale trust reason.
+            this.terminals_listed(json!({
+                "terminals": [{
+                    "address": "t124",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 3,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/pair-cli-e2e-repo",
+                    "status": { "app": "claude-code", "state": "done" },
+                    "labels": {
+                        "herdr.space": "sp-e2e",
+                        "herdr.tab": "tb-t124",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t11p"
+                    }
+                }]
+            }), window, cx);
+            assert!(!this.blocked_holds.contains_key("t124"));
+            assert_eq!(this.model.status("t124"), Some("done"));
+            assert_eq!(this.status_presentation_meta("t124", Some("done")).2, None);
+            this.publish(cx);
+            let agents_now = crate::mods::agents().as_array().cloned().unwrap_or_default();
+            let t124 = agents_now.iter().find(|v| v["address"] == json!("t124")).expect("t124 in agents()");
+            assert_eq!(t124["status"], json!("done"));
+            assert!(t124["status_reason"].is_null());
+            assert!(t124["ai_status_summary"].is_null());
         });
     }
 }

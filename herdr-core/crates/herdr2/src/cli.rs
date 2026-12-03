@@ -217,8 +217,14 @@ enum Cmd {
     Run(RunParams),
     /// List live agents.
     Ls(ListParams),
-    /// Show one agent.
-    Get(AgentParams),
+    /// Show one agent or terminal.
+    Get {
+        #[command(flatten)]
+        params: AgentParams,
+        /// Omit large `available_commands` and `config_options` catalogs from JSON output.
+        #[arg(long)]
+        compact: bool,
+    },
     /// End an agent process (HUP, then escalate).
     Kill(AgentParams),
     /// Remove a finished agent.
@@ -1084,14 +1090,22 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
             Out { json, human }
         }
-        Cmd::Get(mut p) => {
+        Cmd::Get { params: mut p, compact } => {
             let name = pick(p.agent)?;
             p.agent = name.clone();
             p.caller = Some(caller());
-            let r = match call("agent.get", to(&p)) {
-                Err(e) if e.kind == "not_found" => call("terminal.get", json!({"terminal": name, "caller": p.caller}))?,
+            let local_addr = name.rsplit_once('/').map_or(name.as_str(), |(_, tail)| tail);
+            let is_acp_id = crate::agents::parse_id(local_addr).is_some();
+            let mut r = match call("agent.get", to(&p)) {
+                Err(e) if e.kind == "not_found" && !is_acp_id => {
+                    call("terminal.get", json!({"terminal": name, "caller": p.caller}))?
+                }
                 other => other?,
             };
+            if compact && let Some(obj) = r.as_object_mut() {
+                obj.remove("available_commands");
+                obj.remove("config_options");
+            }
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -1099,8 +1113,10 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let name = pick(p.agent)?;
             p.agent = name.clone();
             p.caller = Some(caller());
+            let local_addr = name.rsplit_once('/').map_or(name.as_str(), |(_, tail)| tail);
+            let is_acp_id = crate::agents::parse_id(local_addr).is_some();
             let r = match call("agent.kill", to(&p)) {
-                Err(e) if e.kind == "not_found" => {
+                Err(e) if e.kind == "not_found" && !is_acp_id => {
                     call("terminal.kill", json!({"terminal": name, "caller": p.caller}))?
                 }
                 other => other?,

@@ -3065,10 +3065,14 @@ fn pty_line_has_direct_ui_prompt(line: &str) -> bool {
         || l.contains("allow once")
         || l.contains("allow always")
         || l.contains("yes, allow")
+        || l.contains("yes, i trust this folder")
+        || l.contains("do you trust the files in this folder")
+        || l.contains("yes, i accept")
         || l.contains("needs your approval")
         || l.contains("waiting for approval")
         || l.contains("approve this")
         || l.contains("enter to select")
+        || l.contains("enter to confirm")
         || l.contains("↑/↓ to navigate")
         || l.contains("use arrow keys")
         || l.contains("space to select")
@@ -7326,6 +7330,30 @@ mod tests {
             super::QuietBlockConfidence::None
         );
         assert_eq!(super::infer_pty_agent_state("", false, true, &codex_done_with_diff_and_offer), "idle");
+
+        // 13. Claude Code folder trust startup dialog -> ExplicitPrompt (so pressing Enter/1/y in
+        //     TerminalView counts as a concrete user action), while ordinary prose mentioning
+        //     "trust this folder" above an idle footer stays None.
+        let claude_trust_dialog = vec![
+            "Quick safety check: Is this a project you created or one you trust?".to_owned(),
+            "  Yes, I trust this folder".to_owned(),
+            "  No, exit".to_owned(),
+            "Enter to confirm · Esc to cancel".to_owned(),
+        ];
+        assert_eq!(
+            super::classify_quiet_tail_confirmation(&claude_trust_dialog),
+            super::QuietBlockConfidence::ExplicitPrompt
+        );
+        let prose_mentioning_trust = vec![
+            "已修复 agent 清单一直显示 trust this folder 的问题。".to_owned(),
+            "────────────────────────────────────────".to_owned(),
+            "❯ ".to_owned(),
+            "  ? for shortcuts".to_owned(),
+        ];
+        assert_eq!(
+            super::classify_quiet_tail_confirmation(&prose_mentioning_trust),
+            super::QuietBlockConfidence::None
+        );
     }
 
     #[gpui::test]

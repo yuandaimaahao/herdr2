@@ -95,3 +95,88 @@ pub fn resolve_default_sub(cfg: &PairConfig, cwd: &str) -> Option<PairSubSpec> {
     }
     cfg.default_sub.clone()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pair::types::PairSubKind;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn normalize_workspace_key_handles_slashes_and_root() {
+        assert_eq!(normalize_workspace_key("/work/app/"), "/work/app");
+        assert_eq!(normalize_workspace_key("/work/app///"), "/work/app");
+        assert_eq!(normalize_workspace_key("  /work/app  "), "/work/app");
+        assert_eq!(normalize_workspace_key("C:\\work\\app\\"), "C:/work/app");
+        assert_eq!(normalize_workspace_key("/"), "/");
+        assert_eq!(normalize_workspace_key("///"), "/");
+        assert_eq!(normalize_workspace_key(""), "");
+        assert_eq!(normalize_workspace_key("   "), "");
+    }
+
+    #[test]
+    fn resolve_default_sub_prefers_longest_prefix_without_sibling_collision() {
+        let work = PairSubSpec::with_agent("agy");
+        let app = PairSubSpec::with_agent("codex");
+        let global = PairSubSpec::with_agent("qwen");
+        let cfg = PairConfig {
+            default_sub: Some(global.clone()),
+            workspaces: BTreeMap::from([("/work".to_string(), work.clone()), ("/work/app".to_string(), app.clone())]),
+            ..PairConfig::default()
+        };
+        // Exact and nested paths pick the longest matching workspace prefix.
+        assert_eq!(resolve_default_sub(&cfg, "/work/app"), Some(app.clone()));
+        assert_eq!(resolve_default_sub(&cfg, "/work/app/src"), Some(app.clone()));
+        assert_eq!(resolve_default_sub(&cfg, "/work"), Some(work.clone()));
+        // Sibling `/work/app2` must NOT match the `/work/app` prefix (remaining segment lacks leading `/`).
+        assert_eq!(resolve_default_sub(&cfg, "/work/app2/src"), Some(work.clone()));
+        // No workspace match falls back to `default_sub`.
+        assert_eq!(resolve_default_sub(&cfg, "/opt/other"), Some(global.clone()));
+    }
+
+    #[test]
+    fn load_config_and_state_migrate_legacy_300s_timeout_and_preserve_custom() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr2_pair_store_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("pair.json");
+        fs::write(
+            &config_path,
+            r#"{
+            "defaultSub": {"agent": "agy", "dispatchTimeoutSec": 300},
+            "workspaces": {"/work/app": {"agent": "codex", "dispatchTimeoutSec": 120}}
+        }"#,
+        )
+        .unwrap();
+        let state_path = dir.join("state.json");
+        fs::write(
+            &state_path,
+            r#"{
+            "bindings": {
+                "a1": {
+                    "mainAddr": "a1",
+                    "cwd": "/work/app",
+                    "spec": {"agent": "agy", "dispatchTimeoutSec": 300},
+                    "boundMs": 1,
+                    "updatedMs": 1
+                }
+            }
+        }"#,
+        )
+        .unwrap();
+
+        let cfg = load_config(&config_path);
+        let state = load_state(&state_path);
+
+        let default_sub = cfg.default_sub.expect("default_sub should be present");
+        assert_eq!(default_sub.dispatch_timeout_sec, 0, "legacy 300s default migrates to 0");
+        assert_eq!(default_sub.kind, PairSubKind::Acp, "kind defaults to Acp");
+        assert_eq!(cfg.workspaces["/work/app"].dispatch_timeout_sec, 120, "custom timeout preserved");
+        assert_eq!(state.bindings["a1"].spec.dispatch_timeout_sec, 0, "state binding migrates too");
+        assert_eq!(state.bindings["a1"].spec.kind, PairSubKind::Acp);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -137,7 +137,7 @@ pub enum PairSub {
         /// Optional working directory override.
         #[arg(long)]
         cwd: Option<String>,
-        /// Defer spawning the ACP sub-agent until first dispatch instead of allocating its `a*` session immediately.
+        /// Defer spawning the sub-agent until first dispatch instead of allocating its session immediately.
         #[arg(long)]
         lazy: bool,
         /// Target remote machine (`h2 machine ls`).
@@ -173,7 +173,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result.
+    /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result.
     Dispatch {
         /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
         task: Option<String>,
@@ -778,6 +778,9 @@ fn format_status(r: &Value) -> String {
     let sub = b["subAddr"].as_str().unwrap_or("lazy");
     let status = b["status"].as_str().unwrap_or("ready");
     let mut lines = vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
+    if let Some(err) = b["lastError"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Last error: {err}"));
+    }
     if let Some(u) = b.get("totalUsage").filter(|v| v.is_object()) {
         let inp = u["inputTokens"].as_u64().unwrap_or(0);
         let out = u["outputTokens"].as_u64().unwrap_or(0);
@@ -787,8 +790,15 @@ fn format_status(r: &Value) -> String {
         if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
             lines.push(format!("Sub-agent context: used={ctx_used} (+{delta_ctx})"));
         } else {
+            let total_in = inp.saturating_add(cached);
+            let cache_str = if cached > 0 && total_in > 0 {
+                let pct = ((cached as f64 / total_in as f64) * 100.0).round() as u64;
+                format!(" (+{cached} cached, {pct}% hit)")
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "Sub-agent usage: in={inp} (cached={cached}), out={out}, context_used={ctx_used}"
+                "Sub-agent usage: in={inp}{cache_str}, out={out}, context_used={ctx_used}"
             ));
         }
     }
@@ -852,7 +862,14 @@ fn format_dispatch(r: &Value) -> String {
         if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
             lines.push(format!("Context: used={ctx_used}, +context={delta_ctx}"));
         } else {
-            lines.push(format!("Tokens: in={inp} (cached={cached}), out={out}, +context={delta_ctx}"));
+            let total_in = inp.saturating_add(cached);
+            let cache_str = if cached > 0 && total_in > 0 {
+                let pct = ((cached as f64 / total_in as f64) * 100.0).round() as u64;
+                format!(" (+{cached} cached, {pct}% hit)")
+            } else {
+                String::new()
+            };
+            lines.push(format!("Tokens: in={inp}{cache_str}, out={out}, +context={delta_ctx}"));
         }
     }
     if let Some(unhinted) = r["unhintedFiles"].as_array()
@@ -894,4 +911,85 @@ fn format_dispatch(r: &Value) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_status_shows_last_error_and_cache_hit_percentage() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "claude", "model": "glm" },
+                "subAddr": "a1",
+                "status": "error",
+                "lastError": "spawn failed",
+                "totalUsage": {
+                    "inputTokens": 76398,
+                    "cachedReadTokens": 306496,
+                    "outputTokens": 4404,
+                    "contextUsed": 45825
+                }
+            }
+        });
+        let out = format_status(&v);
+        assert!(out.contains("Last error: spawn failed"), "out: {out}");
+        assert!(out.contains("(+306496 cached, 80% hit)"), "out: {out}");
+    }
+
+    #[test]
+    fn format_dispatch_shows_changed_files_and_hint_on_non_done_status() {
+        let v = json!({
+            "dispatchId": "dp_1",
+            "status": "timeout",
+            "subAddr": "a1",
+            "elapsedMs": 1200,
+            "files": [{ "path": "src/a.rs", "added": 3, "deleted": 1 }]
+        });
+        let out = format_dispatch(&v);
+        assert!(out.contains("Changed files:"), "out: {out}");
+        assert!(out.contains("src/a.rs (+3 / -1)"), "out: {out}");
+        assert!(
+            out.contains("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')"),
+            "out: {out}"
+        );
+    }
+
+    #[test]
+    fn format_status_and_dispatch_show_context_only_when_in_and_out_zero() {
+        let status_v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "claude" },
+                "status": "ready",
+                "totalUsage": {
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "contextUsed": 4096,
+                    "deltaContextTokens": 4096
+                }
+            }
+        });
+        let status_out = format_status(&status_v);
+        assert!(status_out.contains("Sub-agent context: used=4096 (+4096)"), "out: {status_out}");
+
+        let dispatch_v = json!({
+            "dispatchId": "dp_2",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "usage": {
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "contextUsed": 4096,
+                "deltaContextTokens": 4096
+            }
+        });
+        let dispatch_out = format_dispatch(&dispatch_v);
+        assert!(dispatch_out.contains("Context: used=4096, +context=4096"), "out: {dispatch_out}");
+    }
 }
