@@ -1,107 +1,88 @@
-# Herdr app
+# Herdr2 Desktop App (`herdr2`)
 
-The Herdr 2 desktop app (`herdr-app`): a native GPUI client of
-[herdr-core](https://github.com/herdrdev/herdr-core). Can (`ogulcancelik`)
-maintains it.
+The Herdr2 desktop app (`herdr2`): a native GPUI + `libghostty-vt` client of
+`herdr2-core` (`h2`) in the [yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2) monorepo.
 
-If AGENTS.local.md exists, read it too: the maintainer's local rules.
+If `AGENTS.local.md` exists, read it too: local maintainer rules.
 
 ## Compatibility
 
-Preserve compatibility with released versions and installed user data.
-Discuss breaking changes and removal of compatibility code with the maintainer
-before changing documented behavior.
+Preserve compatibility with released versions and installed user data under
+`~/.config/herdr2-app` (or `$HERDR2_APP_HOME`). Discuss breaking schema or
+config changes before altering documented behavior.
 
-## Before you grow the app's core: ask Can
+## Keeping the native host core lean
 
-The app's core (the model, machine layout documents, commands, and shared mod APIs)
-stays small; everything else is mods. Before adding anything to it, answer
-these three, then discuss with Can and wait for his go:
+The Rust host (`src/` — model, machine layout documents, commands, terminal rendering,
+and shared mod APIs) stays focused; panels, menus, dialogs, and workflows live in
+JavaScript mods (`defaults/mods/` and `defaults/frame/`). Before growing the Rust
+core instead of writing or extending a mod, ask three questions:
 
-1. Does the app itself act on it (it changes what the app does, not only
-   how something looks)?
-2. Can only the app see it (e.g. a change that happens while no mod is
-   watching)?
-3. Can mods not do it correctly, even with care?
+1. Does the native host itself act on it (changing window/terminal behavior, not only UI layout)?
+2. Can only the native host observe it (for example while no mod is mounted)?
+3. Can mods not implement it cleanly and performantly through `herdr` / `h2` APIs?
 
-If all three are no, it belongs in mods (their shared storage, their own
-code), even at the price of some repetition. Same for herdr-core: what the
-app asks of it goes through Can too.
+If all three are no, keep it in mods.
 
-`herdr-app --skill` prints the window manual in `src/SKILL.md`.
+`herdr2 --skill` prints the window manual in `src/SKILL.md`.
 Keep it current when changing agent-facing behavior.
 
 ## The guide users' agents read
 
-`defaults/AGENTS.md` is written into every user's `~/.config/herdr-app` on
-every start: it's how their agents learn what the app can do. A change to
-what users or agents can do (a command, a setting, a layout or mod
-feature, a file) updates it in the same commit. `cargo test` checks that it
-names every command and settings.json key; the rest is on you. Keep it a
-map with rules and short examples: the `.d.ts` files are generated and are
-the full API.
+`defaults/AGENTS.md` is written into every user's `~/.config/herdr2-app` on
+every start: it is how their agents learn what the app can do. Any change to
+what users or agents can do (a command, a `settings.json` key, a layout or mod
+capability, or a home file) must update `defaults/AGENTS.md` in the same change.
+`cargo test` checks that `defaults/AGENTS.md` names every command
+(`commands::tests::the_guide_names_every_command`) and every `settings.json` key
+(`settings::tests::the_guide_explains_every_setting`). Keep it concise and accurate;
+`gpui-kit.d.ts` and `herdr.d.ts` hold the full TypeScript surface.
 
 ## What ships in the box
 
-`defaults/` is built into the app: mods, `layouts/*.json`, `keys.json`
-(Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are
-replaced on start; edited versions are moved to personal copies. Layout
-clicks are kept separately. `keys.json` is installed when missing; files matching
-an earlier shipped original byte-for-byte are upgraded to the current defaults.
-Edited keys files are never replaced. Keep release originals in
-`src/keys/shipped/` when changing defaults.
+`defaults/` is embedded into the app (and packaged into hot-updatable UI bundles):
+29 shipped mods (`defaults/mods/*`), `frame/` (`welcome`, `settings`), `layouts/*.json`
+(`main`, `terminals`, `win98`), `programs.json`, `themes/*.json`, `keys.json`
+(Linux, Windows), and `keys.macos.json` (macOS). Shipped layouts and mods are
+refreshed on start; user-edited shipped files are preserved aside as `*-edited`
+copies. `keys.json` is installed when missing, and unedited release originals in
+`src/keys/shipped/` are upgraded automatically while custom edits are never overwritten.
 
 ## Platform differences
 
-Gate per OS only where the OS really behaves differently. A one-line
-`cfg!(windows)` next to the quirk is fine, with a comment saying why; anything
-bigger goes behind one small module per concern rather than `#[cfg]` spread
-through shared code. Give the quirk a test on its platform and keep the other
-platforms' behavior unchanged (and tested). Windows and macOS changes are
-checked on those systems, not only by cross-compiling.
+Gate per OS only where the OS genuinely behaves differently. A one-line
+`cfg!(windows)` next to a platform quirk with a short comment is fine; larger
+platform logic belongs in dedicated modules rather than `#[cfg]` scattered
+through shared code. Keep Windows, macOS, and Linux behavior covered by tests.
 
 ## Building and testing
 
-`just build`, `just test` (what CI runs, on Linux), `just check` (the tests).
-`just install` builds and installs the desktop app using the platform installer.
-On Windows it updates `%LOCALAPPDATA%\Programs\herdr-app` and the Start menu;
-quit and reopen Herdr to use the new build. Windows recipes use PowerShell by default;
-`just --shell pwsh --shell-arg -Command <recipe>` uses pwsh.
+- `just build`, `just test` (Bun mod tests + `cargo test --locked`), `just docs-check`.
+- `just install` builds a release binary and runs the platform installer (`~/.local/share/herdr2` + `~/.local/bin/herdr2` on Linux, `~/Applications/Herdr2.app` on macOS, `%LOCALAPPDATA%\Programs\herdr2` on Windows).
+- For fast zero-recompile UI/mod iteration during development, use `../scripts/dev.sh` (or `../scripts/dev.ps1` on Windows) which points `dev_defaults_dir` / `HERDR2_DEV_DEFAULTS` at `herdr-app/defaults/`.
 
-Never run a bare `target/*/herdr-app` (no arguments) on a machine where you
-also use the app without `HERDR_APP_HOME` pointing at a scratch home: it
-opens a second window on your real setup. Subcommands and `--help` only
-talk.
+Never run a bare `target/*/herdr2` (with no arguments) on a machine where you
+use Herdr2 without setting `HERDR2_APP_HOME` to a scratch directory and an
+isolated `H2_SESSION`: otherwise it opens a second window against your live setup.
+Read-only subcommands (`--help`, `commands`) are safe.
 
-On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do
-<command> [json]`, `status`, `shot` (screenshot), `move|click|drag`
-(pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc
-...`, `restart`, `down`. It has its own core, home and a headless display
-(Weston + Xwayland) under `/var/tmp/herdr-app-sandbox`, so nothing pops up
-on your screen. Never fake input on a real display. Run `scripts/sandbox
-down` when done.
+On Linux, test window/UI automation inside the isolated QA sandbox (`../scripts/qa/sandbox.sh`):
+it provisions a private `H2_SESSION`, isolated `HERDR2_APP_HOME`, and headless display
+under `/var/tmp/herdr2-qa-*` so nothing touches your real desktop or running `h2` daemon.
+Never synthesize pointer or keyboard input on a user's live display, and tear down
+the sandbox (`../scripts/qa/sandbox.sh down`) when finished.
 
-## Contributing
+## Contributing & releases
 
-Work on a branch and open a pull request to `master`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
+Work on a feature branch and open a pull request to `main` on
+[github.com/yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2).
+CI (`just test` and `just docs-check`) must pass before merging. Use lowercase
+conventional commits (`feat:`, `fix:`, `docs:`, `chore:`).
 
-CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
-(`### New` / `### Fixed`), written at release time from the commits since the
-last tag; Herdr shows it as the update notes. One line per change, in user
-words (what a person notices, not code), with the issue or PR number and
-`thanks @name` for contributors. Leave out internal changes and fixes for bugs
-that never shipped.
+Release notes are maintained in the monorepo root `../CHANGELOG.md` using
+bilingual `## vX.Y.Z (YYYY-MM-DD)` entries. End-to-end version bumps, tag builds,
+GitHub Releases installers (`.dmg`, `.exe`, `.deb`, `.tar.gz`), and rolling
+`ota-latest` hot-update channel verification follow `../skills/herdr2-release/SKILL.md`.
 
-Add `<!-- spotlight -->` below a version heading to open What's New once
-when users update to it (including skipped versions). Use `<!-- spotlight macos -->`
-or a space-separated list such as `<!-- spotlight macos linux -->` to open it
-only on those platforms: `macos`, `linux`, `windows`. Other platforms keep the
-normal corner update note and can still read the full notes manually. Without
-platforms, a spotlight applies everywhere. Keep the marker in CHANGELOG.md:
-the release uploads the file unchanged to `releases.herdr.dev/app/<v>/changelog.md`,
-and `scripts/notes-media.ts check <v>` checks images without rewriting notes.
-
-Never stop, signal, or restart someone else's app or core. Use an isolated
-app home and core session for testing.
+Never stop, signal, or restart a user's live `herdr2` app or `h2` core daemon.
+Always use an isolated `HERDR2_APP_HOME` and `H2_SESSION` for automated tests.

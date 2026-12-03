@@ -193,6 +193,7 @@ pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcErr
     }
     presets::check_claude_acp_readiness(&spec.argv, &spec.env, Some(&spec.cwd))?;
     presets::apply_claude_env_quirks(&spec.argv, &mut spec.env);
+    presets::apply_cursor_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_codex_env_quirks(&spec.argv, &mut spec.env);
     let t_spawn = std::time::Instant::now();
     let (transport, waiter, mut inbound_rx) = Transport::spawn(&spec.argv, &spec.env, &spec.cwd)?;
@@ -518,6 +519,11 @@ pub fn model_has_embedded_effort(model: &str) -> bool {
 
 fn find_model_choice(candidate: &str, model_opt: &AcpConfigOption) -> Option<String> {
     if let Some(found) = model_opt.options.iter().find(|c| c.value == candidate) {
+        return Some(found.value.clone());
+    }
+    if let Some(stripped) = candidate.strip_prefix("cursor-")
+        && let Some(found) = model_opt.options.iter().find(|c| c.value == stripped)
+    {
         return Some(found.value.clone());
     }
     None
@@ -1974,12 +1980,14 @@ fn finish_turn(
     }
     let mut turn_err = None;
     let mut turn_usage_detail = None;
+    let mut turn_was_cancelled = turn_cancelled;
     let mut ai_digest: Option<(Option<String>, Option<String>)> = None;
     match res {
         Ok(val) => {
             turn_usage_detail = proto::extract_prompt_result_usage(&val);
             let parsed: SessionPromptResult = serde_json::from_value(val).unwrap_or_default();
             let cancelled = turn_cancelled || parsed.stop_reason.eq_ignore_ascii_case("cancelled");
+            turn_was_cancelled = cancelled;
             let is_drove_worker = st.reg.agents.get(&id).is_some_and(|a| a.labels.contains_key("drove.worker"));
             let has_queued_inbox = st.inboxes.get(&id).is_some_and(|q| !q.is_empty());
             let (pending_q_tool, question_summary) = {
@@ -2099,14 +2107,14 @@ fn finish_turn(
             pair_sub_usage = Some((a.context_usage, turn_usage_detail));
         }
     }
+    if let Some((ctx_u, detail_u)) = pair_sub_usage {
+        core.pair.record_sub_turn_outcome(id, turn_num, ctx_u, detail_u, turn_was_cancelled);
+    }
     core.refresh_agent_digest_deterministic(&mut st, id, true);
     if let Some((sem_title, micro)) = ai_digest {
         core.apply_digest(&mut st, id, sem_title, micro, true);
     }
     drop(st);
-    if let Some((ctx_u, detail_u)) = pair_sub_usage {
-        core.pair.record_sub_turn_usage(id, turn_num, ctx_u, detail_u);
-    }
     core.spawn_agent_digest_ai(id, Duration::from_secs(3));
 }
 
@@ -2856,6 +2864,10 @@ mod tests {
         assert_eq!(
             split_model_variant_for_options("gpt-5.5-extra-high", &cursor_initial),
             SplitModelVariant { model: "gpt-5.5".into(), effort: Some("xhigh".into()), fast: None, context: None }
+        );
+        assert_eq!(
+            find_model_choice("cursor-grok-4.7", &cursor_initial[0]).as_deref(),
+            Some("grok-4.7")
         );
         assert_eq!(
             split_model_variant_for_options("claude-opus-5-5[context=300k,effort=medium,fast=false]", &cursor_initial),

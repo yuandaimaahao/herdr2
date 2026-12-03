@@ -1,6 +1,6 @@
 # Drove Architecture Inside `herdr2`
 
-Drove is the multi-agent DAG orchestrator built natively inside `herdr2` (`herdr-core/crates/herdr2/src/drove/`), combining single-daemon Rust execution with the Herdr2 Desktop UI (`herdr-app`) and the read-only macro observability workbench (`drove-web/`).
+Drove is the multi-agent DAG orchestrator built natively inside `herdr2` (`herdr-core/crates/herdr2/src/drove/`), combining single-daemon Rust execution with the Herdr2 Desktop UI (`herdr-app`) and the 7-tab observability workbench (`drove-web/`).
 
 ---
 
@@ -9,15 +9,16 @@ Drove is the multi-agent DAG orchestrator built natively inside `herdr2` (`herdr
 All orchestration runs inside the existing `herdr2` daemon (`DroveRuntime`):
 
 - **State & Secrets (`~/.local/state/herdr2/<session>/drove/`)**:
-  - `state.json`: atomic persisted state for Runs, Tasks, Workers, Attempts, Messages, and DaemonEvents (`store.rs`).
+  - `state.json`: atomic persisted state for Runs, Tasks, Workers, Attempts, Messages, `ContractPost` entries, `RunBriefing`, and DaemonEvents (`store.rs`).
   - `items/<worker_id>.jsonl`: append-only worker transcript items streamed over SSE.
   - `secrets/` (`0700`): `ai.key` (`0600`) and `coordinator.token` (`0600`), plus `artifacts/` (`verify-*` logs and `review-*.patch` diffs).
 - **Config (`~/.config/herdr2/drove.json`)**:
-  - Stores role bindings (`coder`, `tester`, `writer`, `reviewer`, `researcher`, custom roles), minimal AI Assistant settings (`enabled`, `baseUrl`, `model`, switches — raw API key never written here), and optional `magpie` quota toggle (default `enabled: false`).
+  - Stores role bindings (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plus custom roles), control-plane AI Assistant settings (`enabled`, `baseUrl`, `model`, and policy switches defaulting to `conflictPolicy: "auto_worktree"`, `questionMode: "draft"`, `loopDetect: "steer_once"` — raw API key never written here), and optional `magpie` quota toggle (default `enabled: false`).
 - **Worker Pool & Bottom-Left Agents Tree (`pool.rs`, `api/run.rs`, `mcp.rs`)**:
-  - Every Drove worker spawns directly via `Core` as a headless ACP `a*` sub-agent (`name: None`, `notify: false`, `mcp_profile: Some("drove-worker")`, `parent` = coordinator `t*` or `a*`), injecting a minimal 3-tool MCP surface (`drove_finish` with dynamic `outputSchema`, `drove_ask`, `drove_context`) while keeping `h2 drove worker` CLI fallback.
+  - Every Drove worker spawns directly via `Core` as a headless ACP `a*` sub-agent (`name: None`, `notify: false`, `mcp_profile: Some("drove-worker")`, `parent` = coordinator `t*` or `a*`), injecting a minimal **3-tool MCP surface** (`drove_finish` with dynamic `outputSchema` inlined into `inputSchema.properties.data`, `drove_ask`, `drove_context`) while keeping `h2 drove worker` CLI fallback.
   - `dangerously_skip_permissions` is enabled only for `writable` roles; `readonly` and `scoped_write` workers route permission requests through `decide_drove_worker_permission` (`acp/mod.rs`) to auto-approve reads/`drove_*` tools and pre-emptively deny out-of-scope edits in `<0.1ms` before disk mutation.
-  - Warm Context Fork (`forkFrom: coordinator | <task_key>`) reuses `api/handoff.rs` for same-provider native JSONL fork + `session/load` or cross-provider path-rewritten `<herdr2-handoff kind="fork">` packages. On 429/quota errors, `try_in_place_model_failover` switches healthy live sessions (`< 75%` context) to a same-adapter fallback model via `apply_warm_config` without discarding uncommitted worktree changes.
+  - **Warm Context Fork (`forkFrom: coordinator | <task_key>`)** reuses `api/handoff.rs` for same-provider native JSONL fork + `session/load` or cross-provider path-rewritten `<herdr2-handoff kind="fork">` packages.
+  - **In-Place 429 Model Failover (`h2 drove route --in-place`)**: On 429/quota errors (or explicit `h2 drove route <task> --model <m> --in-place`), `try_in_place_model_failover` switches healthy live sessions (`< 75%` context) to a same-adapter fallback model via `apply_warm_config` without discarding uncommitted worktree changes.
   - Live display text uses `a.title` + `labels["drove.display"]` (`"<role> · <task_key>"` while busy, `"<role> · idle"` when warm idle) so the bottom-left **Agents** tree in `herdr-app` displays worker teams natively without running into `Agent.name` uniqueness/charset rules.
   - Completed author, worktree, and reviewer workers stay `idle` (and Git worktrees are merged and reset clean) across task completion and `h2 drove complete` for warm reuse via `h2 drove add`. Workers are closed only when the Coordinator session exits/is trashed, the user deletes/trashes the Run in Drove Web, or explicitly stopped.
   - `Core` -> `DroveRuntime` lifecycle events flow lock-free over `mpsc::UnboundedSender<PoolSignal>`, preventing lock-order deadlocks and keeping external `h2 kill <a*>` and coordinator close/trash hooks synchronized with Drove worker/attempt lifecycle.
@@ -28,30 +29,30 @@ All orchestration runs inside the existing `herdr2` daemon (`DroveRuntime`):
 
 ---
 
-## 2. UI Split: Herdr2 App (`Settings -> Drove`) vs Read-Only `drove-web`
+## 2. UI Split: Herdr2 App (`Settings -> Drove`) vs `drove-web`
 
 - **`herdr-app` (`defaults/frame/settings/main.js` -> `Drove` tab)**:
   - Single control plane for configuring Drove across `This computer` and SSH-paired machines:
-    - **Roles ONLY** (`Agent`, `Model`, `Thinking Effort`, optional `Fallback`, `+ Add role`).
-    - **AI Assistant** (`enabled`, `Service URL`, masked `API Key`, `Save`, `Test Connection` — no vendor presets).
+    - **Roles** (`Agent`, `Model`, `Thinking Effort`, `Strengths`, routing `Note`, multi-candidate Fallback chain, `Refresh Agents`, `AI Auto-Configure`, `+ Add role`).
+    - **Control-Plane AI** (reuses global Core AI or overrides endpoint/model; raw secrets written to temporary local JSON files and deleted via `--file <tmp> --consume` so API keys never appear on CLI `argv`).
     - **Magpie Quota (Optional)** (`enabled` default OFF, optional gateway URL + `Test`).
-  - Secrets are written to temporary local JSON files and immediately deleted via `--file <tmp> --consume` so API keys never appear on CLI `argv`.
 - **`drove-web/` (`127.0.0.1:7799` / `H2_DROVE_PORT`)**:
-  - Served directly by `herdr2`'s localhost HTTP/1.1 + SSE server (`http.rs`, `routes.rs`) with injected `window.__DROVE_TOKEN__`.
-  - Shows DAG visualization, live worker item streams, review diff patches, verify logs, and read-only Role matrix + stats (`PUT /api/agents` & `PUT /api/ai/config` return `405 configured_in_app`).
+  - Served directly by `herdr2`'s localhost HTTP/1.1 + SSE server (`http.rs`, `routes.rs`) from built `drove-web/dist` assets with injected `window.__DROVE_TOKEN__` (also supports standalone `?mock=1` interactive demo mode).
+  - Provides 7 specialized tabs (**DAG Graph**, **Coordinator**, **Tasks**, **Workers**, **Reviews**, **Daemon Control Plane**, **Roles Matrix**) while keeping configuration writes strictly in `herdr-app` (`PUT /api/agents` & `PUT /api/ai/config` return `405 configured_in_app`).
 
 ---
 
 ## 3. Execution, Guardrails & SSH Federation
 
-- **DAG Scheduler & Router (`scheduler.rs`, `router.rs`, `protocol.rs`)**:
-  - Supports static `foreach`, dynamic `foreachFrom` JSON artifact expansion, `when` conditions, `triggerRule` (`all_success` / `any_success`), native `kind: exec` shell steps, warm same-role worker reuse, and silence stall watchdogs.
-  - Coordinator wakeups (`notify.rs`) deliver terse summaries to `t*` via `Core::pty_send` (when idle) or `a*` via `Core::send`.
+- **DAG Scheduler, Dynamic Editing & Router (`scheduler.rs`, `router.rs`, `protocol.rs`)**:
+  - Supports static `foreach`, dynamic `foreachFrom` JSON artifact expansion, `when` conditions, `triggerRule` (`all_success` / `any_success`), native `kind: exec` shell steps, warm same-role worker reuse, and silence stall watchdogs (`loopDetect: "steer_once"`).
+  - Live DAG surgery via CLI/RPC: `h2 drove edit <task>` mutates unstarted (`pending`/`ready`/`skipped`/`failed`) task specs, dependencies, worktree flags, or timeouts in place; `h2 drove cancel <task> --skip-ok` detaches a cancelled task from downstream pending tasks so downstream nodes are not cascade-skipped; `h2 drove route <task> [--in-place]` overrides pending routing or hot-switches a running worker's model.
+  - Coordinator wakeups (`notify.rs`) deliver terse summaries (with optional `questionMode: "draft"` draft replies) to `t*` via `Core::pty_send` (when idle) or `a*` via `Core::send`.
 - **Quality Gates & Grounded Narrator (`roles.rs`, `verify.rs`, `integrate.rs`, `review.rs`, `ai.rs`)**:
   - **Two-Layer Role Scope**: Intercepts out-of-scope writes pre-tool (`acp/mod.rs` + `h2 drove worker guard-hook`) and diffs touched workspace paths against an attempt baseline on completion (`422 role_scope_violation`).
   - **Pointer-First `#ref` & Shared Contract Board (`protocol.rs`, `store.rs`)**: Collapses upstream `dep.result.data > 512 B` into `@task:<key>#data` pointers with JSON shape summaries + `jsonPath` slicing, and maintains Run-scoped sequenced `ContractPost` entries (`#contract:<seq>`) filtered by `channels`.
   - **Verify Gates**: Executes task `spec.verify` and Run `verify` (`goal.autoRepair`), storing artifact logs and tracking stagnant output hashes.
-  - **Worktrees**: Creates isolated detached Git / AOSP `./bin/harness` worktrees (running `./bin/harness worktree preflight --json`, passing `--hint`, parsing `changed_files`/`base_diverged` on `merge`, reclaiming aborted/failed tasks via `worktree remove --force`, aggregating multi-repo patches/hashes via `./bin/harness diff --json` for review & role scope checks, and locking external `aosp` symlinks read-only in `bwrap`/Seatbelt) and serializes merge-back under a per-run async mutex.
+  - **Worktrees (`conflictPolicy: "auto_worktree"`)**: Automatically isolates concurrent overlapping write tasks into detached Git / AOSP `./bin/harness` worktrees (running `./bin/harness worktree preflight --json`, passing `--hint`, parsing `changed_files`/`base_diverged` on `merge`, reclaiming aborted/failed tasks via `worktree remove --force`, aggregating multi-repo patches/hashes via `./bin/harness diff --json`, and locking external `aosp` symlinks read-only in `bwrap`/Seatbelt) and serializes merge-back under a per-run async mutex.
   - **Adversarial Review (`static | breaker | hybrid`)**: Supports read-only diff review (`static`), throwaway Git worktree falsification where a `ScopedWrite` Breaker writes edge-case tests inside `testPaths` and the daemon independently reproduces `verifyCmd` failures (`breaker`), or `hybrid` (Breaker followed by Static review), all governed by the 3-stage `ReviewCircuit`.
   - **Grounded Run Narrator (`RunBriefing`)**: Event-driven debounced Core AI (`run_briefing`) synthesis verified deterministically against real `Store` IDs/keys (`sanitize_and_verify_run_briefing`), surfaced in `Drove Web` (`OverviewBar`) and `h2 drove show`.
 - **Multi-Machine SSH Federation (`http.rs`, `remote.rs`, `mod.rs`)**:

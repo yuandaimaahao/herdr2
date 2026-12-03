@@ -1641,7 +1641,7 @@ pub struct SessionListParams {
     /// Workspace folder path (overrides `target`'s cwd when given).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).
+    /// CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Target remote machine (`h2 machine ls`).
@@ -1656,7 +1656,7 @@ pub struct SessionListParams {
 pub struct SessionReadParams {
     /// Historical session ID to read.
     pub session_id: String,
-    /// CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).
+    /// CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Optional terminal (`t1` or `machine/t1`) used to infer CLI agent or workspace folder.

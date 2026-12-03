@@ -1004,3 +1004,335 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
         String::from_utf8_lossy(&refs_out.stdout).trim().is_empty()
     });
 }
+
+#[test]
+fn pair_cli_kind_pty_sub_agent_lifecycle_dispatch_diff_rollback_and_approve_bridge() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo-cli-sub");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // Write a mock interactive CLI sub-agent script that runs inside a background PTY (`t*`),
+    // reads multi-line `<pair-dispatch>` blocks, supports structured JSONL transcript hooks,
+    // uncommitted file edits, rollback notice ack, and `[y/n]` confirmation prompts.
+    let bin_dir = s.root.join("mock-cli-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mock_cli_sub = bin_dir.join("mock-cli-sub.sh");
+    let transcript_file = s.root.join("cli-sub-transcript.jsonl");
+    let script = format!(
+        r#"#!/bin/sh
+stty -echo 2>/dev/null || true
+H2_BIN={h2_bin:?}
+TR_FILE={tr_file:?}
+printf '\033]7501;state=idle:app=claude\033\\'
+while IFS= read -r raw_line; do
+  line=$(printf '%s' "$raw_line" | tr -d '\r')
+  case "$line" in
+    *"[Pair Dispatch"*)
+      printf '\033]7501;state=working:app=claude\033\\'
+      case "$line" in
+        *"CLI_CMD:ask-perm"*)
+          rm -f "$TR_FILE"
+          printf 'Allow bash write to perm_approved.txt? [y/n]\n'
+          printf '\033]7501;state=idle:app=claude\033\\'
+          if IFS= read -r raw_ans; then
+            ans=$(printf '%s' "$raw_ans" | tr -d '\r')
+            printf '\033]7501;state=working:app=claude\033\\'
+            if [ "$ans" = "y" ]; then
+              printf 'approved-ok\n' > perm_approved.txt
+              printf 'Approved and wrote perm_approved.txt\n'
+            fi
+            printf '\033]7501;state=idle:app=claude\033\\'
+          fi
+          ;;
+        *"CLI_CMD:append-2"*)
+          printf 'cli-sub-line-2\n' >> hello.txt
+          printf '{{"type":"user","message":{{"role":"user","content":"CLI_CMD:append-2"}}}}\n' >> "$TR_FILE"
+          case "$line" in
+            *"[Workspace Rollback Notice]"*)
+              printf '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Ack [Workspace Rollback Notice] and wrote cli-sub-line-2"}}]}}}}\n' >> "$TR_FILE"
+              ;;
+            *)
+              printf '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Wrote cli-sub-line-2"}}]}}}}\n' >> "$TR_FILE"
+              ;;
+          esac
+          "$H2_BIN" checkpoint hook --source claude --phase post <<EOF >/dev/null 2>&1 || true
+{{"session_id":"cli-sub-sid-1","transcript_path":"$TR_FILE"}}
+EOF
+          printf '\033]7501;state=idle:app=claude\033\\'
+          ;;
+        *"CLI_CMD:append-1"*)
+          printf 'cli-sub-line-1\n' >> hello.txt
+          printf '{{"type":"user","message":{{"role":"user","content":"CLI_CMD:append-1"}}}}\n' >> "$TR_FILE"
+          printf '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Structured JSONL reply: wrote cli-sub-line-1 (role=%s)"}}],"usage":{{"input_tokens":1400,"output_tokens":95}}}}}}\n' "$H2_PAIR_ROLE" >> "$TR_FILE"
+          "$H2_BIN" checkpoint hook --source claude --phase post <<EOF >/dev/null 2>&1 || true
+{{"session_id":"cli-sub-sid-1","transcript_path":"$TR_FILE"}}
+EOF
+          printf 'Terminal tail fallback line 1\n'
+          printf '\033]7501;state=idle:app=claude\033\\'
+          ;;
+      esac
+      ;;
+  esac
+done
+"#,
+        h2_bin = s.bin.display().to_string(),
+        tr_file = transcript_file.display().to_string(),
+    );
+    std::fs::write(&mock_cli_sub, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_cli_sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Dirty uncommitted edit on an unrelated file BEFORE binding/dispatching: must stay intact!
+    std::fs::write(repo_dir.join("dirty_local.txt"), "uncommitted-main-work\n").unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+
+    // 1. Bind a background CLI sub-agent (`--kind cli` + `--arg` custom launcher).
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock_cli_sub.display().to_string(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    assert_eq!(bound["spec"]["kind"], "cli", "{bound}");
+    let sub_t = bound["subAddr"].as_str().expect("CLI bind should eagerly allocate t*").to_owned();
+    assert!(sub_t.starts_with('t'), "CLI sub-agent must allocate a t* PTY address: {bound}");
+    assert_eq!(bound["subLive"], true, "{bound}");
+
+    // Verify anti-focus-steal & labels on both main and background CLI sub-agent PTY.
+    let main_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": main_t }));
+    assert_eq!(main_info["labels"]["pair.kind"], "cli", "{main_info}");
+    assert_eq!(main_info["labels"]["pair.sub"], sub_t, "{main_info}");
+
+    let sub_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
+    assert_eq!(sub_info["parent"], main_t, "{sub_info}");
+    assert_eq!(sub_info["labels"]["pair.role"], "sub", "{sub_info}");
+    assert_eq!(sub_info["labels"]["pair.kind"], "cli", "{sub_info}");
+    assert!(
+        sub_info["labels"].get("herdr.space").is_none(),
+        "background CLI sub-agent must never carry herdr.space (prevents UI auto-adoption): {sub_info}"
+    );
+
+    // Anti-recursion: CLI `t*` sub-agent cannot bind its own sub-agent or dispatch as caller.
+    let (_, err_bind_sub) = s.err(&["--json", "pair", "bind", "--main", &sub_t, "--agent", "claude", "--cli"]);
+    assert_eq!(err_bind_sub["error"]["kind"], "invalid_params", "{err_bind_sub}");
+    let rpc_err = rpc_raw(
+        &s,
+        "pair.dispatch",
+        serde_json::json!({
+            "caller": sub_t,
+            "main": main_t,
+            "task": "recursive-attempt",
+        }),
+    );
+    assert_eq!(rpc_err["error"]["data"]["kind"], "invalid_params", "{rpc_err}");
+
+    // 2. Dispatch #1: modifies `hello.txt`, extracts structured JSONL reply via `pty_transcript`,
+    //    verifies `H2_PAIR_ROLE=sub`, and leaves `dirty_local.txt` untouched.
+    let d1 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--verify",
+        "grep -q 'cli-sub-line-1' hello.txt",
+        "--sync-context",
+        "false",
+        "CLI_CMD:append-1",
+    ]);
+    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["subAddr"], sub_t, "must reuse warm CLI PTY sub-agent: {d1}");
+    assert_eq!(d1["verify"]["ok"], true, "{d1}");
+    assert!(
+        d1["subReply"].as_str().unwrap_or("").contains("Structured JSONL reply: wrote cli-sub-line-1 (role=sub)"),
+        "expected structured JSONL reply extraction with role=sub: {d1}"
+    );
+    assert!(d1["diffExcerpt"].as_str().unwrap_or("").contains("+cli-sub-line-1"), "{d1}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty_local.txt")).unwrap(), "uncommitted-main-work\n");
+
+    // 3. Surgical rollback reverts `hello.txt` while keeping `dirty_local.txt`, and Dispatch #2
+    //    on the same warm `t*` PTY receives `[Workspace Rollback Notice]`.
+    let rb = s.json(&["pair", "rollback", "--main", &main_t]);
+    assert_eq!(rb["surgical"], true, "{rb}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty_local.txt")).unwrap(), "uncommitted-main-work\n");
+
+    let d2 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:append-2"]);
+    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["subAddr"], sub_t, "{d2}");
+    assert!(
+        d2["subReply"].as_str().unwrap_or("").contains("Ack [Workspace Rollback Notice]"),
+        "warm CLI PTY sub-agent must receive rollback memory notice: {d2}"
+    );
+
+    // 4. Interactive `[y/n]` confirmation prompt in CLI PTY surfaces `status == "blocked"` + `pendingPermission`,
+    //    and `h2 approve <sub_t>` bridges `y` + Enter into the PTY!
+    let d_perm = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:ask-perm"]);
+    assert_eq!(d_perm["status"], "blocked", "{d_perm}");
+    assert!(d_perm["pendingPermission"].is_object(), "expected synthesized pendingPermission: {d_perm}");
+
+    let app_res = s.json(&["approve", &sub_t]);
+    assert_eq!(app_res["outcome"], "approved", "{app_res}");
+    wait_until("CLI sub-agent writes perm_approved.txt after h2 approve", || {
+        repo_dir.join("perm_approved.txt").is_file()
+    });
+
+    // 5. Closing main terminal cascades and kills the paired `t*` CLI sub-agent PTY.
+    rpc_ok(&s, "terminal.kill", serde_json::json!({ "terminal": main_t }));
+    wait_until("CLI PTY sub-agent killed when main terminal exits", || {
+        rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }))["state"] == "finished"
+    });
+    wait_until("pair binding removed when main exits", || {
+        s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty)
+    });
+}
+
+#[test]
+fn pair_unlimited_working_liveness_and_p1_p2_p4_p5_foundation_fixes() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-p1-p6");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // 1. Universal requirement: default `dispatchTimeoutSec` is `0` (unlimited while actively working),
+    //    and legacy `dispatchTimeoutSec: 300` in `pair.json` automatically migrates to `0` on load.
+    let cfg_dir = s.root.join("config/herdr2");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("pair.json"),
+        serde_json::json!({
+            "version": 1,
+            "defaultSub": {
+                "agent": "fake",
+                "sandbox": false,
+                "dispatchTimeoutSec": 300
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated_cfg = s.json(&["pair", "config"]);
+    assert_eq!(
+        migrated_cfg["defaultSub"]["dispatchTimeoutSec"], 0,
+        "legacy 300s hard cap must migrate to 0 (no execution cap while working): {migrated_cfg}"
+    );
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    assert_eq!(bound["spec"]["dispatchTimeoutSec"], 0, "{bound}");
+    let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
+
+    // 2. P5 fix: Turn 1 (`after_turn == 0` -> `turn == 1`) captures exact `inputTokens`/`outputTokens` race-free!
+    //    AND active streaming (`STREAM:6:220` = ~1.32s total) continues past `--timeout 0.5` without timing out!
+    let d_stream = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--timeout",
+        "0.5",
+        "--sync-context",
+        "false",
+        "TOKENS:1500:320\nSTREAM:6:220",
+    ]);
+    assert_eq!(
+        d_stream["status"], "done",
+        "actively streaming sub-agent must keep running past single stall window: {d_stream}"
+    );
+    assert_eq!(d_stream["usage"]["inputTokens"], 1500, "Turn 1 inputTokens must not be lost (P5): {d_stream}");
+    assert_eq!(d_stream["usage"]["outputTokens"], 320, "Turn 1 outputTokens must not be lost (P5): {d_stream}");
+
+    // 3. P4 fix: External `h2 interrupt <sub_addr>` settles dispatch as `"cancelled"` (NOT `"done"`)
+    //    and skips `--verify`!
+    let d_hold = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "--verify",
+        "printf 'ran' > verify_should_not_run.txt",
+        "HOLD",
+    ]);
+    assert_eq!(d_hold["status"], "dispatching", "{d_hold}");
+    let hold_id = d_hold["dispatchId"].as_str().unwrap().to_owned();
+    wait_until("sub_1 enters working state on HOLD", || get(&s, &sub_1)["status"]["state"] == "working");
+
+    s.json(&["interrupt", &sub_1]);
+    wait_until("interrupted dispatch settles to cancelled", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["history"]
+            .as_array()
+            .is_some_and(|h| h.iter().any(|r| r["id"] == hold_id && r["status"] == "cancelled"))
+    });
+    assert!(
+        !repo_dir.join("verify_should_not_run.txt").exists(),
+        "cancelled dispatch must never run --verify"
+    );
+
+    // 4. P2 & P1 fix: Unexpected sub-agent crash (`EXIT:1`) and timeout force-kill (`a94` bug)
+    //    MUST preserve `PairBinding` (`bound == true`), and the next dispatch auto-spawns a healthy sub-agent!
+    let d_crash = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "EXIT:1"]);
+    assert_eq!(d_crash["status"], "error", "{d_crash}");
+    wait_until("crashed sub_1 reaches finished/lost state", || {
+        let info = get(&s, &sub_1);
+        info["state"] == "finished" || info["program_lost"] == true
+    });
+    let st_after_crash = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(
+        st_after_crash["bound"], true,
+        "unexpected sub-agent process exit must NOT unbind main session (P2): {st_after_crash}"
+    );
+
+    // Next dispatch automatically recycles the dead/lost sub_1 and spawns a healthy `sub_2` (P1)!
+    let d_recover = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "recovered-turn"]);
+    assert_eq!(d_recover["status"], "done", "{d_recover}");
+    let sub_2 = d_recover["subAddr"].as_str().unwrap().to_owned();
+    assert_ne!(sub_2, sub_1, "crashed/lost sub-agent must be replaced cleanly");
+
+    // Simulate a completely hung sub-agent that ignores SIGINT on `--timeout 0.4` so `finalize_dispatch`
+    // escalates to `terminate_sub_targets` (`SIGKILL`), reproducing the exact `a94` bug path:
+    // `PairBinding` MUST remain `bound == true`!
+    let d_hung = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--timeout",
+        "0.4",
+        "--sync-context",
+        "false",
+        "SH:python3 -c 'import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(10)'",
+    ]);
+    assert_eq!(d_hung["status"], "timeout", "{d_hung}");
+    let st_after_kill = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(
+        st_after_kill["bound"], true,
+        "timeout force-kill of hung sub-agent must preserve PairBinding (a94 P2 fix): {st_after_kill}"
+    );
+
+    // Follow-up dispatch right after timeout force-kill spawns `sub_3` seamlessly without re-binding!
+    let d_after_kill = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "after-timeout-kill"]);
+    assert_eq!(d_after_kill["status"], "done", "{d_after_kill}");
+    let sub_3 = d_after_kill["subAddr"].as_str().unwrap().to_owned();
+    assert_ne!(sub_3, sub_2);
+}

@@ -3459,6 +3459,7 @@ fn canonical_im_preset(raw: &str) -> String {
         "agy" | "antigravity" | "agy-cli" => "agy".into(),
         "claude" | "claude-code" | "claude-agent-acp" | "claude-code-acp" => "claude".into(),
         "codex" | "codex-acp" | "codex-cli" => "codex".into(),
+        "cursor" | "cursor-agent" | "agent" => "cursor".into(),
         "grok" | "grok-build" => "grok".into(),
         "dsh" | "dsh-tui" => "dsh".into(),
         "hermes" | "hermes-acp" | "hermes-agent" => "hermes".into(),
@@ -3604,6 +3605,7 @@ mod tests {
         assert!(session_matches_preset("codex-acp", Some("codex")));
         assert!(session_matches_preset("antigravity", Some("agy")));
         assert!(session_matches_preset("agy.real", Some("antigravity")));
+        assert!(session_matches_preset("cursor-agent", Some("cursor")));
         assert!(session_matches_preset("grok-build", Some("grok")));
         assert!(session_matches_preset("/opt/bin/dsh-tui", Some("dsh")));
 

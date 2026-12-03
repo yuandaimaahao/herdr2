@@ -1257,6 +1257,24 @@ describe("resolveAcpAuthErrorAction", () => {
     expect(piAct?.titleZh).toBe("Pi 需要先配置登录或 API Key");
     expect(piAct?.argv).toEqual(["pi"]);
     expect(piAct?.tabName).toBe("Pi CLI");
+
+    const cursorAct = resolveAcpAuthErrorAction(
+      { agent: "cursor", cwd: "D:\\Users\\zhihao.zou" },
+      "ACP session/new failed: Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'. (code -32000)",
+      false,
+    );
+    expect(cursorAct?.titleZh).toBe("Cursor 需要先登录");
+    expect(cursorAct?.argv).toEqual(["cursor-agent", "login"]);
+    expect(cursorAct?.tabName).toBe("Cursor Login");
+
+    const grokAct = resolveAcpAuthErrorAction(
+      { agent: "grok", cwd: "D:\\Users\\zhihao.zou" },
+      "ACP session/new failed: Authentication required. Please run 'grok login' first. (code -32000)",
+      false,
+    );
+    expect(grokAct?.titleZh).toBe("Grok 需要先登录");
+    expect(grokAct?.argv).toEqual(["grok", "login"]);
+    expect(grokAct?.tabName).toBe("Grok Login");
   });
 });
 
@@ -1755,6 +1773,18 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       model: "gpt-5.3-codex",
       effort: "high",
     });
+    expect(parsePairSlashCommand("/pair cursor --model grok-4.7 --effort high")).toEqual({
+      action: "bind",
+      agent: "cursor",
+      model: "grok-4.7",
+      effort: "high",
+    });
+    expect(parsePairSlashCommand("/pair grok --model ergou-grok-4.6 --effort high")).toEqual({
+      action: "bind",
+      agent: "grok",
+      model: "ergou-grok-4.6",
+      effort: "high",
+    });
     expect(parsePairSlashCommand("/pair bind claude --model=sonnet -e medium")).toEqual({
       action: "bind",
       agent: "claude",
@@ -1784,6 +1814,27 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       permissions: "approve-reads",
       sandbox: false,
     });
+    expect(parsePairSlashCommand("/pair claude --cli --model sonnet")).toEqual({
+      action: "bind",
+      agent: "claude",
+      kind: "cli",
+      model: "sonnet",
+      effort: "",
+    });
+    expect(parsePairSlashCommand("/pair bind kiro --kind cli")).toEqual({
+      action: "bind",
+      agent: "kiro",
+      kind: "cli",
+      model: "",
+      effort: "",
+    });
+    expect(parsePairSlashCommand("/pair codex --kind=acp")).toEqual({
+      action: "bind",
+      agent: "codex",
+      kind: "acp",
+      model: "",
+      effort: "",
+    });
     expect(parsePairSlashCommand("/pair diff dp_42 --path src/lib.rs")).toEqual({
       action: "diff",
       dispatchId: "dp_42",
@@ -1804,6 +1855,7 @@ describe("peek composer task (#) completion and /task orchestration command", ()
     // Unknown subcommands or flags must return `action: "invalid"` instead of binding bogus presets!
     expect(parsePairSlashCommand("/pair statu")?.action).toBe("invalid");
     expect(parsePairSlashCommand("/pair codex --unknown-flag")?.action).toBe("invalid");
+    expect(parsePairSlashCommand("/pair codex --kind bogus")?.action).toBe("invalid");
     expect(parsePairSlashCommand("/pair help")).toEqual({ action: "invalid", help: true });
   });
 

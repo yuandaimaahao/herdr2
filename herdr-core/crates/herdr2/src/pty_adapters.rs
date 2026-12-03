@@ -2042,11 +2042,12 @@ pub async fn handle_checkpoint_hook(
     event: Option<&str>,
     payload: &Value,
 ) -> Value {
-    let (addr, cwd) = {
+    let (addr, cwd, is_pair_sub) = {
         let st = core.lock();
         let Some(t) = st.pty_reg.terminals.get(&id) else {
             return json!({});
         };
+        let is_sub = t.labels.get("pair.role").is_some_and(|v| v == "sub");
         let cwd = t
             .foreground
             .as_ref()
@@ -2055,8 +2056,47 @@ pub async fn handle_checkpoint_hook(
             .or(t.last_cwd.as_deref())
             .unwrap_or(&t.cwd)
             .to_string();
-        (t.address.clone(), cwd)
+        (t.address.clone(), cwd, is_sub)
     };
+
+    if is_pair_sub {
+        // Paired CLI sub-agents (`pair.role == "sub"`) never receive `<h2-pair>` main prompts
+        // and rely on `PairRuntime`'s `refs/herdr2/pair/...` checkpoints instead of per-turn target refs,
+        // while still pinning `cli_kind` / `cli_session_id` / `cli_transcript_path` for clean reply extraction.
+        let mut st = core.lock();
+        let fg_pid = terminal_cli_fg_pid(&st, id);
+        let mut tc = core.target_checkpoints(&mut st, &addr);
+        let norm_kind = match source {
+            "codex-notify" => "codex",
+            other => other,
+        };
+        tc.cli_kind = Some(norm_kind.into());
+        if let Some(pid) = fg_pid {
+            tc.cli_fg_pid = Some(pid);
+        }
+        let sid = payload
+            .get("session_id")
+            .or_else(|| payload.get("session-id"))
+            .or_else(|| payload.get("thread-id"))
+            .or_else(|| payload.get("conversationId"))
+            .or_else(|| payload.get("conversation-id"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(s) = sid {
+            tc.cli_session_id = Some(s);
+        }
+        if source != "zcode"
+            && let Some(tp) = payload
+                .get("transcript_path")
+                .or_else(|| payload.get("transcriptPath"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            tc.cli_transcript_path = Some(tp.to_string());
+        }
+        core.save_target_checkpoints(&mut st, tc);
+        return json!({});
+    }
 
     match source {
         // ZCode speaks Claude Code's hook protocol; where the two differ, `zcode` says.
@@ -2692,6 +2732,15 @@ pub async fn process_pty_checkpoint_job(
     turn_ended: bool,
     reported_turn: u64,
 ) {
+    if core
+        .lock()
+        .pty_reg
+        .terminals
+        .get(&id)
+        .is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub"))
+    {
+        return;
+    }
     // If this terminal is running a resumed CLI (`claude -c`, `claude --resume`, `codex resume`)
     // and hasn't re-attached its archived checkpoints yet, do so BEFORE capturing a blank T0 baseline!
     let should_reattach_first = {

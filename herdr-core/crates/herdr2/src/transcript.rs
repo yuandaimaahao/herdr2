@@ -164,6 +164,22 @@ pub enum Entry {
 }
 
 impl Entry {
+    pub fn ts_ms(&self) -> u64 {
+        match self {
+            Self::User { ts_ms, .. }
+            | Self::Thought { ts_ms, .. }
+            | Self::Assistant { ts_ms, .. }
+            | Self::ToolCall { ts_ms, .. }
+            | Self::Plan { ts_ms, .. }
+            | Self::Permission { ts_ms, .. }
+            | Self::Error { ts_ms, .. }
+            | Self::Stderr { ts_ms, .. }
+            | Self::Checkpoint { ts_ms, .. }
+            | Self::Rewind { ts_ms, .. }
+            | Self::Handoff { ts_ms, .. } => *ts_ms,
+        }
+    }
+
     pub fn turn(&self) -> Option<u64> {
         match self {
             Self::User { turn, .. }

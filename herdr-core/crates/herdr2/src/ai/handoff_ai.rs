@@ -22,7 +22,7 @@ const RECOMMEND_TIMEOUT: Duration = Duration::from_secs(12);
 const DISTILL_CACHE_TTL: Duration = Duration::from_secs(900);
 const RECOMMEND_CACHE_TTL: Duration = Duration::from_secs(60);
 
-const DEFAULT_PRESET_POOL: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "qwen", "kimi"];
+const DEFAULT_PRESET_POOL: &[&str] = &["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -469,9 +469,10 @@ fn normalize_preset(raw: &str) -> Option<String> {
     if low.contains("antigravity") || low == "agy" {
         return Some("agy".into());
     }
-    for key in
-        ["claude", "codex", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "trae", "pi"]
-    {
+    for key in [
+        "claude", "codex", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "trae",
+        "pi",
+    ] {
         if low.contains(key) {
             return Some(key.into());
         }
@@ -535,7 +536,7 @@ fn heuristic_recommend(
     }
 
     if sig.ui_hits > sig.systems_hits && sig.ui_hits > 0 {
-        let preset = pick_from_pool(pool, &["agy", "claude", "grok"], src_preset);
+        let preset = pick_from_pool(pool, &["agy", "claude", "cursor", "grok"], src_preset);
         return HandoffRecommendResult {
             recommended_kind: "handoff".into(),
             recommended_preset: preset,

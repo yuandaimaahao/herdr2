@@ -1301,6 +1301,7 @@ export default class Peek extends View {
         args.push("--main", localMain);
       }
       if (pairCmd.action === "bind") {
+        if (pairCmd.kind) args.push("--kind", pairCmd.kind);
         if (pairCmd.agent) args.push("--agent", pairCmd.agent);
         if (pairCmd.model) args.push("--model", pairCmd.model);
         if (pairCmd.effort) args.push("--effort", pairCmd.effort);
@@ -1335,8 +1336,11 @@ export default class Peek extends View {
         }
         let parsed = {};
         try { parsed = res.stdout ? JSON.parse(res.stdout) : {}; } catch {}
+        const boundKind = String(parsed?.spec?.kind || pairCmd.kind || "acp").toLowerCase() === "cli" ? "CLI" : "ACP";
+        const cfgKind = String(parsed?.defaultSub?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
+        const stKind = String(parsed?.binding?.spec?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
         const body = pairCmd.action === "bind"
-          ? tr(`Bound ACP sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ACP 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
+          ? tr(`Bound ${boundKind} sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ${boundKind} 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
           : pairCmd.action === "unbind"
             ? tr("Unbound paired sub-agent", "已解绑副 Agent")
             : pairCmd.action === "reset"
@@ -1348,9 +1352,9 @@ export default class Peek extends View {
                   : pairCmd.action === "ls"
                     ? tr(`${(parsed?.bindings || []).length} active pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃副手绑定`)
                     : pairCmd.action === "config"
-                      ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}`)
+                      ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}${cfgKind}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}${cfgKind}`)
                       : parsed?.bound
-                        ? tr(`Paired with ${parsed?.binding?.spec?.agent} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}（${parsed?.binding?.status}）`)
+                        ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${parsed?.binding?.status}）`)
                         : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });

@@ -2,11 +2,13 @@
 
 If AGENTS.local.md exists, read it too: the maintainer's local rules.
 
-`herdr2` (CLI command `h2`) is a headless ACP (Agent Client Protocol) multi-agent
-orchestration runtime: it spawns and drives coding agents over stdio NDJSON without
-PTYs or terminal emulation, tracks structured agent state, queues prompts, mediates
-tool permissions, injects an MCP coordination server, and relays events/files across
-local and SSH machines.
+`herdr2` (CLI command `h2`) is a persistent dual-plane background daemon and
+multi-agent orchestration runtime:
+- **Headless ACP plane (`a*`)**: spawns and drives coding agents over stdio NDJSON
+  without PTYs or terminal emulation, tracks structured state and transcripts, queues
+  prompts, mediates permissions and form elicitations, and injects an MCP coordination server.
+- **Workspace PTY plane (`t*`)**: hosts interactive shells and native CLI agents inside
+  persistent `holder` processes (`pty_reg`), bridged cleanly across local and SSH machines.
 
 Read the code. This file only holds what reading won't tell you: the rules,
 the traps, and the handful of decisions that look arbitrary until you know
@@ -17,11 +19,15 @@ installable skill is the short stub in `skills/herdr2/SKILL.md`: it says
 when to use h2 and points to `h2 --skill`, so it rarely changes.
 Keep the manual current when changing agent-facing behavior.
 
-## The rule
+## The dual-plane rule
 
-Core is a headless orchestration runtime, not a terminal multiplexer. Never
-reintroduce PTYs, terminal emulators, or screen scraping. Advertise `terminal: false`
-and `fs: { readTextFile: false, writeTextFile: false }` in ACP `initialize`.
+Keep the two execution planes strictly separated:
+- **ACP agents (`a*`)** are purely headless over stdio NDJSON. Never give `a*` sessions a PTY,
+  never pass terminal identity variables (`TERM`, `COLORTERM`, `TERM_PROGRAM`), and never scrape
+  ANSI screens for them. Advertise `terminal: false` and
+  `fs: { readTextFile: false, writeTextFile: false }` in ACP `initialize`.
+- **Workspace terminals (`t*`)** live exclusively in `holder` + `pty_reg` for human interactive
+  shells and native TUI/CLI coding agents.
 
 ## Rules that aren't in the code
 
@@ -54,14 +60,15 @@ and `fs: { readTextFile: false, writeTextFile: false }` in ACP `initialize`.
   `just lint` is fmt, clippy, and clippy for Windows from Linux. `just check`
   is lint plus the whole suite.
 
-## Contributing
+## Contributing & releases
 
-Work on a branch and open a pull request to `master`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
-CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
-(`### New` / `### Fixed`), written at release time from the commits since the
-last tag; `just release-prepare` refuses without it. One line per change, in
-user words (what a person notices, not code), with the issue or PR number and
-`thanks @name` for contributors. Leave out internal changes and fixes for bugs
-that never shipped.
+Work on a feature branch and open a pull request to `main` on
+[github.com/yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2).
+CI (`just check` + doc/schema checks) must pass before merging. Use clear
+lowercase conventional commit messages (`feat:`, `fix:`, `docs:`, `chore:`).
+
+Release notes live in the repository root `../CHANGELOG.md` using bilingual
+`## vX.Y.Z (YYYY-MM-DD)` sections covering user-facing changes across Core,
+Desktop App, Drove, and Skills. Follow the end-to-end release checklist in
+`../skills/herdr2-release/SKILL.md` when cutting a `vX.Y.Z` tag and publishing
+GitHub Releases + `ota-latest` manifests.

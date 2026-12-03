@@ -1,4 +1,4 @@
-//! Warm standby process pool for slow-booting ACP adapters (`agy`, or any
+//! Warm standby process pool for slow-booting ACP adapters (`agy`, `cursor-agent`, or any
 //! adapter whose observed cold handshake exceeds `SLOW_ADAPTER_THRESHOLD`).
 //!
 //! Pre-warms at most 1 idle standby session per `(argv, cwd, inject_mcp, dangerously_skip_permissions)`
@@ -113,7 +113,7 @@ fn env_disables_warm_pool() -> bool {
 
 /// Returns `true` for adapters known to have multi-second cold `session/new` handshakes.
 pub fn is_known_slow_adapter(preset: Option<&str>, argv: &[String]) -> bool {
-    presets::is_agy_agent(preset, argv)
+    presets::is_agy_agent(preset, argv) || presets::is_cursor_agent(preset, argv)
 }
 
 impl WarmPool {
@@ -419,6 +419,7 @@ mod tests {
     fn detects_known_and_dynamically_observed_slow_adapters() {
         let pool = WarmPool::new_for_test(std::env::temp_dir());
         assert!(pool.should_warm(Some("agy"), &["agy".into(), "acp".into()]));
+        assert!(pool.should_warm(Some("cursor"), &["cursor-agent".into(), "acp".into()]));
         assert!(!pool.should_warm(Some("grok"), &["grok".into(), "agent".into(), "stdio".into()]));
         assert!(!pool.should_warm(Some("claude"), &["claude-agent-acp".into()]));
 

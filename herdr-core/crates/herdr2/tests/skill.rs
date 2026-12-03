@@ -277,12 +277,14 @@ mod skill_cli {
         let mut s = Session::new();
         s.env.push(isolated_path_env());
 
-        // 1. Detected agent (.grok) with NO installed skills must remain untouched by `skill sync`.
+        // 1. Detected agents (.cursor & .grok) with NO installed skills must remain untouched by `skill sync`.
+        std::fs::create_dir_all(s.root.join(".cursor")).unwrap();
         std::fs::create_dir_all(s.root.join(".grok")).unwrap();
         let sync0 = s.json(&["skill", "sync"]);
         assert_eq!(sync0["ok"], true);
         assert_eq!(sync0["updatedCount"], 0);
         assert_eq!(sync0["upToDateCount"], 0);
+        assert!(!s.root.join(".cursor/skills").exists());
         assert!(!s.root.join(".grok/skills").exists());
 
         // 2. Install subset into known agent (.claude) and custom dir, plus manual stale skill in ~/.agents/skills.
@@ -314,6 +316,7 @@ mod skill_cli {
         // Uninstalled skills & agents remain untouched.
         assert!(!s.root.join(".claude/skills/drove-add/SKILL.md").exists());
         assert!(!custom_dir.join("herdr2/SKILL.md").exists());
+        assert!(!s.root.join(".cursor/skills").exists());
         assert!(!s.root.join(".grok/skills").exists());
 
         // 4. Second sync is an idempotent no-op.
@@ -329,6 +332,7 @@ mod skill_cli {
         wait_until("rohan connected", || hub.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
         std::fs::create_dir_all(rohan.root.join(".codex/skills/herdr2")).unwrap();
         std::fs::write(rohan.root.join(".codex/skills/herdr2/SKILL.md"), "stale remote herdr2").unwrap();
+        std::fs::create_dir_all(rohan.root.join(".cursor")).unwrap();
         std::fs::create_dir_all(rohan.root.join(".grok")).unwrap();
 
         let rsync = hub.json(&["skill", "sync", "--on", "rohan"]);
@@ -338,6 +342,7 @@ mod skill_cli {
             std::fs::read_to_string(rohan.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
         assert!(!rohan.root.join(".codex/skills/drove/SKILL.md").exists());
+        assert!(!rohan.root.join(".cursor/skills").exists());
         assert!(!rohan.root.join(".grok/skills").exists());
     }
 }

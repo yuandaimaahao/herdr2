@@ -180,6 +180,15 @@ pub struct Terminal {
     /// Active CLI agent session metadata used to resume after host reboot/restart (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_cli: Option<SavedCliResume>,
+    /// Synthesized interactive permission prompt detected on a PTY CLI session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_permission: Option<crate::permissions::PublicPermission>,
+    /// Synthesized interactive question prompt detected on a PTY CLI session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_question: Option<crate::permissions::PublicQuestion>,
+    /// Transient `(approve_key, deny_key)` tokens inferred for `pending_permission`.
+    #[serde(skip)]
+    pub pending_perm_keys: Option<(Option<String>, Option<String>)>,
 }
 
 impl Terminal {
@@ -363,6 +372,9 @@ impl Registry {
                 semantic_title: None,
                 micro_summary: None,
                 saved_cli: None,
+                pending_permission: None,
+                pending_question: None,
+                pending_perm_keys: None,
             },
         );
         Ok(id)

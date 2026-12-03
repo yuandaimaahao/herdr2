@@ -73,7 +73,7 @@ More
   schema                      print OpenRPC 1.3.2 JSON Schema
 
 <a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.
-Built-in `--agent` presets: agy, claude, codex, grok, dsh, opencode, copilot, kimi, qwen, pi, hermes, glm, zcode, trae.
+Built-in `--agent` presets: agy, claude, codex, cursor, grok, dsh, opencode, copilot, kimi, qwen, pi, hermes, glm, zcode, trae.
 Options: --json (default when piped except read/file read/exec), -V --version, --licenses.
 Per command: h2 <command> --help
 Settings: ~/.config/herdr2/config.toml (Windows: %APPDATA%\herdr2\config.toml) (default_permissions, inject_mcp, [agents]).
@@ -3189,7 +3189,7 @@ Arguments:
 Options:
       --cwd <CWD>      Workspace directory path (overrides `target`'s cwd when given)
       --json           JSON output even in a terminal
-      --agent <AGENT>  CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `hermes`, ...)
+      --agent <AGENT>  CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `hermes`, ...)
       --on <MACHINE>   Target remote machine (`h2 machine ls`)
       --limit <LIMIT>  Maximum number of sessions to return (default 60)
   -h, --help           Print help
@@ -3206,7 +3206,7 @@ Arguments:
   <SESSION_ID>  Session ID to inspect
 
 Options:
-      --agent <AGENT>    CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...)
+      --agent <AGENT>    CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, ...)
       --json             JSON output even in a terminal
       --target <TARGET>  Optional terminal (`t1` or `machine/t1`) to infer agent, workspace, or remote machine
       --cwd <CWD>        Workspace directory hint
@@ -3261,7 +3261,7 @@ Options:
       --all              Install into all detected agent skill directories
       --json             JSON output even in a terminal
       --detected-only    Only install into agents actually detected on disk/PATH (do not create fallback dirs)
-      --agent <AGENT>    Target a specific known agent ID (e.g. claude, codex, agy, grok, opencode, hermes, zcode, trae, qoder, ...)
+      --agent <AGENT>    Target a specific known agent ID (e.g. claude, codex, agy, cursor, grok, opencode, hermes, zcode, trae, qoder, ...)
       --target <DIR>     Target a custom skills root directory
       --skills <SKILLS>  Comma-separated subset of skills to install (default: all bundled skills)
       --on <MACHINE>     Target remote machine (`h2 machine ls`)

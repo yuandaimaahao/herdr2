@@ -1,11 +1,11 @@
 ---
 name: pair
-description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP sub-agent with automatic checkpoints, incremental diff review, and one-click rollback.
+description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP or background CLI sub-agent with automatic checkpoints, incremental diff review, and one-click rollback.
 ---
 
 # `/pair`: Master/Sub-Agent 1-to-1 Collaboration
 
-When a paired headless ACP sub-agent is bound to your session, you act as the **Main Agent** (architect, planner, reviewer, verifier) and delegate routine implementation work to your **Paired Sub-Agent** (`a*`) while keeping the human user's interaction strictly in this single conversation.
+When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*` via `--kind cli` / `--cli`) is bound to your session, you act as the **Main Agent** (architect, planner, reviewer, verifier) and delegate routine implementation work to your **Paired Sub-Agent** while keeping the human user's interaction strictly in this single conversation.
 
 ## 1. Division of Labor
 
@@ -17,22 +17,24 @@ When a paired headless ACP sub-agent is bound to your session, you act as the **
   - Feature implementation once the spec & touched files are clear.
   - Multi-file mechanical refactors and boilerplate generation.
   - Unit/integration test authoring and compile/test fix loops.
+- **No Hard Execution Time Limit**: Paired sub-agents have **no hard wall-clock execution timeout**—as long as the sub-agent is actively working (streaming tokens/thoughts, calling tools, printing output, or running child build/test processes), Herdr2 waits until completion.
 
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`).
-- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically):
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status                                   # Check current binding
-  h2 pair bind --agent codex                       # Bind (or omit --agent to use configured default)
+  h2 pair bind --agent codex                       # Bind headless ACP sub-agent (default)
+  h2 pair bind --agent claude --cli                # Or bind background CLI PTY sub-agent (t*)
   h2 pair dispatch --stdin \
-    --files src/rate_limit.rs,tests/rate_limit_test.rs \
-    --acceptance "All unit tests pass; no breaking signature changes" \
-    --verify "cargo test rate_limit" <<'EOF'
+    --files 'src/rate_limit.rs,tests/rate_limit_test.rs' \
+    --acceptance 'All unit tests pass; no breaking signature changes' \
+    --verify 'cargo test rate_limit' <<'EOF'
   Implement rate limiter middleware and unit tests.
   EOF
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
-  h2 pair steer "Use token bucket instead of fixed window"
+  h2 pair steer 'Use token bucket instead of fixed window'
   h2 pair rollback                                 # Restore workspace to pre-dispatch checkpoint
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
   ```

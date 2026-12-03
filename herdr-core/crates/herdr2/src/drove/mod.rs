@@ -414,6 +414,7 @@ impl DroveRuntime {
         let lower = agent_id.trim().to_ascii_lowercase();
         let canonical = match lower.as_str() {
             "antigravity" => "agy",
+            "cursor-agent" => "cursor",
             other => other,
         };
         if canonical.is_empty() {
@@ -1373,6 +1374,20 @@ mod tests {
             full_probe: true,
             agents: vec![
                 ProbedAgent {
+                    id: "cursor".into(),
+                    command: vec!["cursor-agent".into(), "acp".into()],
+                    installed: true,
+                    path: Some("/usr/local/bin/cursor-agent".into()),
+                    agent_info: None,
+                    models: vec!["auto".into()],
+                    default_model: Some("auto".into()),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    default_effort: Some("medium".into()),
+                    model_contexts: BTreeMap::new(),
+                    model_efforts: BTreeMap::new(),
+                    error: Some("ACP probe timed out after 45s".into()),
+                },
+                ProbedAgent {
                     id: "agy".into(),
                     command: vec!["agy".into(), "acp".into()],
                     installed: true,
@@ -1404,10 +1419,12 @@ mod tests {
         };
         rt.apply_and_persist_probe(snap, true);
 
-        // Alias `antigravity` maps to canonical `agy` and clears only its error.
+        // Alias `antigravity` maps to canonical `agy` and `cursor-agent` maps to `cursor`.
         rt.clear_probe_error_for_agent("antigravity");
+        rt.clear_probe_error_for_agent("cursor-agent");
         let cached = rt.cached_probe();
         assert!(cached.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
+        assert!(cached.agents.iter().find(|a| a.id == "cursor").unwrap().error.is_none());
         assert_eq!(cached.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(), Some("auth required"));
         drop(rt);
 
@@ -1416,6 +1433,7 @@ mod tests {
         let rt2 = DroveRuntime::open(&paths, ai2).unwrap();
         let reloaded = rt2.cached_probe();
         assert!(reloaded.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
+        assert!(reloaded.agents.iter().find(|a| a.id == "cursor").unwrap().error.is_none());
         assert_eq!(reloaded.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(), Some("auth required"));
 
         let _ = std::fs::remove_dir_all(tmp);

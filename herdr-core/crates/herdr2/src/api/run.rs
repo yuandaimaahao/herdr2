@@ -173,7 +173,8 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let mut config_overrides = BTreeMap::new();
     let is_agy = presets::is_agy_agent(resolved.preset.as_deref(), &resolved.argv);
-    let model_has_effort = is_agy && model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
+    let is_cursor = matches!(resolved.preset.as_deref(), Some("cursor" | "cursor-agent"));
+    let model_has_effort = (is_cursor || is_agy) && model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
     if !model_has_effort
         && let Some(eff) =
             p.effort.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
@@ -739,11 +740,21 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
 
     let mut overrides = BTreeMap::new();
     let is_agy = matches!(req.agent.as_str(), "agy" | "antigravity");
+    let is_cursor = matches!(req.agent.as_str(), "cursor" | "cursor-agent");
+    let cursor_has_effort = is_cursor && req.model.as_deref().is_some_and(crate::acp::model_has_embedded_effort);
     if !is_agy
+        && !cursor_has_effort
         && let Some(eff) = &req.effort
         && !eff.trim().is_empty()
     {
         overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.clone()));
+    }
+    if is_cursor
+        && let Some(ctx) = req.context.as_deref().map(str::trim)
+        && !ctx.is_empty()
+        && !ctx.eq_ignore_ascii_case("auto")
+    {
+        overrides.insert("context".into(), serde_json::Value::String(ctx.to_string()));
     }
     if let Some(fast) = req.fast
         && (fast || req.agent == "codex")
@@ -897,6 +908,7 @@ pub(crate) struct PairSpawnSpec {
 pub(crate) struct PairSpawnResult {
     pub agent_id: u32,
     pub address: String,
+    pub use_quiet: bool,
 }
 
 /// Spawns a native `herdr2` headless ACP `a*` sub-agent bound 1-to-1 to a Pair Mode main session.
@@ -1069,7 +1081,78 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         core.changed.notify_waiters();
     }
     core.flush_saved().await?;
-    Ok(PairSpawnResult { agent_id: id, address })
+    Ok(PairSpawnResult { agent_id: id, address, use_quiet: false })
+}
+
+pub(crate) struct PairCliSpawnSpec {
+    pub agent: String,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub parent: String,
+    pub title: String,
+    pub labels: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permissions: crate::permissions::PermissionMode,
+    pub sandbox: bool,
+}
+
+/// Spawns a background PTY CLI session (`t*`) bound 1-to-1 to a Pair Mode main session.
+pub(crate) async fn spawn_pair_cli_terminal(
+    core: &Arc<Core>,
+    req: PairCliSpawnSpec,
+) -> Result<PairSpawnResult, RpcError> {
+    not_stopping(&core.lock())?;
+    if !std::path::Path::new(&req.cwd).is_dir() {
+        return Err(RpcError::new("spawn_failed", format!("missing working directory {}", req.cwd), ""));
+    }
+    let clean_agent = req.agent.trim();
+    let mut template_opt = None;
+    let mut argv = if !req.argv.is_empty() {
+        req.argv.clone()
+    } else if !clean_agent.is_empty() {
+        if let Some(t) = crate::templates::load(&core.paths, clean_agent)? {
+            if t.command.trim().is_empty() {
+                return Err(RpcError::invalid_params(format!("template {clean_agent:?} has no terminal command")));
+            }
+            let cmd = vec!["sh".into(), "-c".into(), t.command.clone()];
+            template_opt = Some(t);
+            cmd
+        } else {
+            crate::cron::runner::resolve_cli_preset_argv_with_permissions(clean_agent, req.permissions)
+        }
+    } else {
+        Vec::new()
+    };
+    if argv.is_empty() {
+        return Err(RpcError::invalid_params("CLI sub-agent resolved to an empty command line"));
+    }
+    crate::cron::runner::append_cli_model_effort(&mut argv, req.model.as_deref(), req.effort.as_deref());
+    let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv);
+    let quiet_from_tpl = template_opt.as_ref().map(|t| t.ready_when_quiet);
+    let use_quiet = quiet_from_tpl.unwrap_or_else(|| {
+        !matches!(
+            cli_kind,
+            crate::pty_adapters::PtyCliKind::Claude
+                | crate::pty_adapters::PtyCliKind::Codex
+                | crate::pty_adapters::PtyCliKind::Agy
+        ) || !req.argv.is_empty()
+    });
+
+    let (id, address) = super::pty::spawn_pair_cli_pty(
+        core,
+        argv,
+        template_opt,
+        req.cwd,
+        req.parent,
+        req.title,
+        req.labels,
+        req.env,
+        req.sandbox,
+    )
+    .await?;
+    Ok(PairSpawnResult { agent_id: id, address, use_quiet })
 }
 
 /// Updates a live agent's `title` and `labels` and broadcasts `title` + `labels` events to subscribers.

@@ -1,8 +1,9 @@
-//! `h2 pair`: 1-to-1 Master (`t*` / `a*`) <-> Sub-Agent (headless ACP `a*`) collaboration CLI.
+//! `h2 pair`: 1-to-1 Master (`t*` / `a*`) <-> Sub-Agent (headless ACP `a*` by default, or
+//! background PTY CLI `t*` via `--kind cli`) collaboration CLI.
 
 use super::Out;
 use crate::client;
-use crate::pair::types::PairSubSpec;
+use crate::pair::types::{PairSubKind, PairSubSpec};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
@@ -28,6 +29,18 @@ pub enum PairSub {
         /// Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
         #[arg(long)]
         agent: Option<String>,
+        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        #[arg(long, value_enum)]
+        kind: Option<PairSubKind>,
+        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+        #[arg(long)]
+        cli: bool,
+        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+        #[arg(long = "arg")]
+        argv: Vec<String>,
+        /// Clear the configured custom CLI command/arguments.
+        #[arg(long)]
+        clear_args: bool,
         /// Default model override.
         #[arg(long)]
         model: Option<String>,
@@ -71,7 +84,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`).
+    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`).
     Bind {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
         #[arg(long)]
@@ -79,6 +92,18 @@ pub enum PairSub {
         /// ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
         #[arg(long)]
         agent: Option<String>,
+        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        #[arg(long, value_enum)]
+        kind: Option<PairSubKind>,
+        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+        #[arg(long)]
+        cli: bool,
+        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+        #[arg(long = "arg")]
+        argv: Vec<String>,
+        /// Clear the bound custom CLI command/arguments.
+        #[arg(long)]
+        clear_args: bool,
         /// Optional model override.
         #[arg(long)]
         model: Option<String>,
@@ -245,6 +270,33 @@ fn current_caller() -> Option<String> {
     client::agent_id().or_else(client::terminal_id)
 }
 
+/// Resolves `--cli` shorthand against `--kind`: the two conflict when `--cli` is combined with `--kind acp`.
+fn effective_sub_kind(cli: bool, kind: Option<PairSubKind>) -> Result<Option<PairSubKind>, RpcError> {
+    if cli && kind == Some(PairSubKind::Acp) {
+        return Err(RpcError::invalid_params(
+            "`--cli` conflicts with `--kind acp`; pass only one of `--cli` / `--kind <acp|cli>`",
+        ));
+    }
+    Ok(if cli { Some(PairSubKind::Cli) } else { kind })
+}
+
+/// Human-readable sub-spec: agent preset, or the CLI argv when `agent` is empty.
+fn spec_display(spec: &Value) -> String {
+    let agent = spec["agent"].as_str().filter(|s| !s.is_empty());
+    let argv: Vec<&str> =
+        spec["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    match (agent, argv.as_slice()) {
+        (Some(a), []) => (*a).to_string(),
+        (Some(a), args) => format!("{a} {}", args.join(" ")),
+        (None, args) if !args.is_empty() => args.join(" "),
+        (None, _) => "?".into(),
+    }
+}
+
+fn spec_kind(spec: &Value) -> &str {
+    spec["kind"].as_str().unwrap_or("acp")
+}
+
 fn rpc_call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     let stream = client::connect_or_start(paths)?;
     client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
@@ -264,6 +316,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
         }
         PairSub::ConfigSet {
             agent,
+            kind,
+            cli,
+            argv,
+            clear_args,
             model,
             effort,
             fast,
@@ -279,6 +335,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             clear_default,
             on,
         } => {
+            let effective_kind = effective_sub_kind(cli, kind)?;
             let mut params = json!({ "clearDefault": clear_default });
             if let Some(m) = on.clone() {
                 params["on"] = json!(m);
@@ -290,6 +347,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["clearWorkspace"] = json!(cw);
             }
             let has_sub_fields = agent.is_some()
+                || effective_kind.is_some()
+                || !argv.is_empty()
+                || clear_args
                 || model.is_some()
                 || effort.is_some()
                 || fast.is_some()
@@ -327,6 +387,15 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                             spec.fast = None;
                         }
                     }
+                }
+                if let Some(k) = effective_kind {
+                    spec.kind = k;
+                }
+                if clear_args {
+                    spec.argv.clear();
+                }
+                if !argv.is_empty() {
+                    spec.argv = argv;
                 }
                 if let Some(m) = model {
                     spec.model = (!m.trim().is_empty()).then_some(m);
@@ -370,6 +439,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
         PairSub::Bind {
             main,
             agent,
+            kind,
+            cli,
+            argv,
+            clear_args,
             model,
             effort,
             fast,
@@ -384,6 +457,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             lazy,
             on,
         } => {
+            let effective_kind = effective_sub_kind(cli, kind)?;
             let mut params = json!({ "lazy": lazy });
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -393,6 +467,14 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(a) = agent {
                 params["agent"] = json!(a);
+            }
+            if let Some(k) = effective_kind {
+                params["kind"] = json!(k);
+            }
+            if clear_args {
+                params["argv"] = json!([]);
+            } else if !argv.is_empty() {
+                params["argv"] = json!(argv);
             }
             if let Some(m) = model {
                 params["model"] = json!(m);
@@ -432,13 +514,17 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             let r = rpc_call(paths, "pair.bind", params)?;
             let main_a = r["mainAddr"].as_str().unwrap_or("?");
-            let sub_agent = r["spec"]["agent"].as_str().unwrap_or("?");
+            let sub_agent = spec_display(&r["spec"]);
+            let kind_upper = match r["spec"]["kind"].as_str() {
+                Some("cli") => "CLI",
+                _ => "ACP",
+            };
             let model_str = r["spec"]["model"].as_str().map(|m| format!(" ({m})")).unwrap_or_default();
             let sub_tag = match r["subAddr"].as_str() {
                 Some(sub) => format!(" [{sub}]"),
                 None => " (lazy)".into(),
             };
-            let human = format!("Bound {main_a} -> ACP sub-agent {sub_agent}{model_str}{sub_tag}");
+            let human = format!("Bound {main_a} -> {kind_upper} sub-agent {sub_agent}{model_str}{sub_tag}");
             Ok(Out { json: r, human })
         }
         PairSub::Unbind { main, keep_sub, on } => {
@@ -655,13 +741,13 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
 fn format_config(r: &Value) -> String {
     let mut lines = Vec::new();
     if let Some(sub) = r.get("defaultSub").filter(|v| !v.is_null()) {
-        let agent = sub["agent"].as_str().unwrap_or("?");
+        let kind = spec_kind(sub);
         let model = sub["model"].as_str().unwrap_or("default");
         let effort = sub["effort"].as_str().unwrap_or("default");
         let perm = sub["permissions"].as_str().unwrap_or("approve-all");
-        lines.push(format!("Default ACP sub-agent: {agent} (model={model}, effort={effort}, permissions={perm})"));
+        lines.push(format!("Default {kind} sub-agent: {} (model={model}, effort={effort}, permissions={perm})", spec_display(sub)));
     } else {
-        lines.push("Default ACP sub-agent: (not configured)".into());
+        lines.push("Default sub-agent: (not configured)".into());
     }
     let auto_bind = r["autoBindNewSessions"].as_bool().unwrap_or(false);
     lines.push(format!("Auto-bind new sessions: {auto_bind}"));
@@ -670,7 +756,7 @@ fn format_config(r: &Value) -> String {
     {
         lines.push(format!("Workspace overrides: {}", ws.len()));
         for (dir, spec) in ws {
-            lines.push(format!("  {dir} -> {}", spec["agent"].as_str().unwrap_or("?")));
+            lines.push(format!("  {dir} -> {} [{}]", spec_display(spec), spec_kind(spec)));
         }
     }
     lines.join("\n")
@@ -681,25 +767,30 @@ fn format_status(r: &Value) -> String {
     if r["bound"].as_bool() != Some(true) {
         let hint = r
             .get("suggestedDefault")
-            .and_then(|v| v["agent"].as_str())
-            .map(|a| format!(" (default configured: {a}; run `h2 pair bind`)"))
+            .filter(|v| !v.is_null())
+            .map(|v| format!(" (default configured: {}; run `h2 pair bind`)", spec_display(v)))
             .unwrap_or_else(|| " (run `h2 pair bind --agent <preset>`)".into());
         return format!("{main_a}: not bound{hint}");
     }
     let b = &r["binding"];
-    let agent = b["spec"]["agent"].as_str().unwrap_or("?");
+    let kind = spec_kind(&b["spec"]);
     let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
     let sub = b["subAddr"].as_str().unwrap_or("lazy");
     let status = b["status"].as_str().unwrap_or("ready");
-    let mut lines = vec![format!("{main_a} -> {agent}{model} [sub={sub}, status={status}]")];
+    let mut lines = vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
     if let Some(u) = b.get("totalUsage").filter(|v| v.is_object()) {
         let inp = u["inputTokens"].as_u64().unwrap_or(0);
         let out = u["outputTokens"].as_u64().unwrap_or(0);
         let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
         let ctx_used = u["contextUsed"].as_u64().unwrap_or(0);
-        lines.push(format!(
-            "Sub-agent usage: in={inp} (cached={cached}), out={out}, context_used={ctx_used}"
-        ));
+        let delta_ctx = u["deltaContextTokens"].as_u64().unwrap_or(0);
+        if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
+            lines.push(format!("Sub-agent context: used={ctx_used} (+{delta_ctx})"));
+        } else {
+            lines.push(format!(
+                "Sub-agent usage: in={inp} (cached={cached}), out={out}, context_used={ctx_used}"
+            ));
+        }
     }
     if let Some(hist) = b["history"].as_array()
         && let Some(last) = hist.last()
@@ -719,14 +810,17 @@ fn format_list(r: &Value) -> String {
     if bindings.is_empty() {
         return format!("No active pair bindings.\n{}", format_config(&r["config"]));
     }
-    let mut lines = vec![format!("{:<8} {:<16} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "SUB", "STATUS", "CWD")];
+    let mut lines = vec![format!("{:<8} {:<16} {:<5} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "KIND", "SUB", "STATUS", "CWD")];
     for b in bindings {
         let main_a = b["mainAddr"].as_str().unwrap_or("-");
-        let agent = b["spec"]["agent"].as_str().unwrap_or("-");
         let sub = b["subAddr"].as_str().unwrap_or("lazy");
         let status = b["status"].as_str().unwrap_or("-");
         let cwd = b["cwd"].as_str().unwrap_or("-");
-        lines.push(format!("{main_a:<8} {agent:<16} {sub:<10} {status:<12} {cwd}"));
+        lines.push(format!(
+            "{main_a:<8} {:<16} {:<5} {sub:<10} {status:<12} {cwd}",
+            spec_display(&b["spec"]),
+            spec_kind(&b["spec"]),
+        ));
     }
     lines.join("\n")
 }
@@ -753,8 +847,13 @@ fn format_dispatch(r: &Value) -> String {
         let inp = u["inputTokens"].as_u64().unwrap_or(0);
         let out = u["outputTokens"].as_u64().unwrap_or(0);
         let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
+        let ctx_used = u["contextUsed"].as_u64().unwrap_or(0);
         let delta_ctx = u["deltaContextTokens"].as_u64().unwrap_or(0);
-        lines.push(format!("Tokens: in={inp} (cached={cached}), out={out}, +context={delta_ctx}"));
+        if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
+            lines.push(format!("Context: used={ctx_used}, +context={delta_ctx}"));
+        } else {
+            lines.push(format!("Tokens: in={inp} (cached={cached}), out={out}, +context={delta_ctx}"));
+        }
     }
     if let Some(unhinted) = r["unhintedFiles"].as_array()
         && !unhinted.is_empty()
@@ -773,6 +872,9 @@ fn format_dispatch(r: &Value) -> String {
                 f["added"].as_u64().unwrap_or(0),
                 f["deleted"].as_u64().unwrap_or(0),
             ));
+        }
+        if !matches!(r["status"].as_str(), Some("done" | "dispatching")) {
+            lines.push("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')".into());
         }
     }
     if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {

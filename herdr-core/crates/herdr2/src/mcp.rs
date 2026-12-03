@@ -845,7 +845,7 @@ fn tool_definitions() -> Value {
 fn pair_tool_definition() -> Value {
     json!({
         "name": "h2_pair",
-        "description": "1-to-1 paired ACP sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt` & `verify`.",
+        "description": "1-to-1 paired sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Sub-agents are headless ACP agents by default or background PTY CLI sessions (kind='cli'). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt` & `verify`.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
@@ -856,6 +856,8 @@ fn pair_tool_definition() -> Value {
                 },
                 "main": { "type": "string" },
                 "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
+                "kind": { "type": "string", "enum": ["acp", "cli"], "description": "Sub-agent execution plane: acp (default, headless ACP a*) or cli (background PTY CLI t*)" },
+                "argv": { "type": "array", "items": { "type": "string" }, "description": "Optional custom CLI command/arguments when kind='cli'" },
                 "model": { "type": "string" },
                 "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
                 "fast": { "type": "boolean" },

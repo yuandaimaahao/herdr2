@@ -13,11 +13,26 @@ pub fn state_path_from_state_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("pair").join("state.json")
 }
 
+fn migrate_legacy_spec_timeout(spec: &mut PairSubSpec) {
+    // Legacy v2.0.37 persisted `dispatchTimeoutSec: 300` by default; Pair Mode now enforces
+    // zero execution wall-clock limit by default (monitoring active liveness instead).
+    if spec.dispatch_timeout_sec == 300 {
+        spec.dispatch_timeout_sec = 0;
+    }
+}
+
 pub fn load_config(path: &Path) -> PairConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return PairConfig::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let mut cfg: PairConfig = serde_json::from_str(&raw).unwrap_or_default();
+    if let Some(ref mut sub) = cfg.default_sub {
+        migrate_legacy_spec_timeout(sub);
+    }
+    for spec in cfg.workspaces.values_mut() {
+        migrate_legacy_spec_timeout(spec);
+    }
+    cfg
 }
 
 pub fn save_config(path: &Path, cfg: &PairConfig) -> io::Result<()> {
@@ -28,7 +43,11 @@ pub fn load_state(path: &Path) -> PairStateFile {
     let Ok(raw) = fs::read_to_string(path) else {
         return PairStateFile::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let mut state: PairStateFile = serde_json::from_str(&raw).unwrap_or_default();
+    for b in state.bindings.values_mut() {
+        migrate_legacy_spec_timeout(&mut b.spec);
+    }
+    state
 }
 
 pub fn save_state(path: &Path, state: &PairStateFile) -> io::Result<()> {

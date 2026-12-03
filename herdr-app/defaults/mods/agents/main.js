@@ -592,9 +592,11 @@ export default class Agents extends View {
       .items_center()
       .justify_center()
       .flex_none()
-      .when(active, (el) => el.bg(t.raised).border_1().border_color(isManual ? (t.accent ?? t.border) : t.border))
+      .border_1()
+      .border_color(active ? (isManual ? (t.accent ?? t.border) : t.border) : "#00000000")
+      .when(active, (el) => el.bg(t.raised))
       .cursor_pointer()
-      .hover((s) => s.bg(t.raised).border_1().border_color(t.border))
+      .hover((s) => s.bg(t.raised).border_color(t.border))
       .tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
@@ -728,7 +730,6 @@ export default class Agents extends View {
     const d = this.agentDrag;
     this.agentDrag = null;
     if (!d.moving) {
-      cx?.notify?.();
       return;
     }
     this.suppressClickUntil = Date.now() + 250;
@@ -1842,6 +1843,7 @@ export default class Agents extends View {
       const parentRec = all.find((x) => x.address === addr);
       const pairAgent = String(parentRec?.labels?.["pair.agent"] || "").trim();
       if (pairAgent) {
+        const pairKind = String(parentRec?.labels?.["pair.kind"] || "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
         const rawModel = String(parentRec?.labels?.["pair.model"] || "").trim();
         const shortModel = rawModel ? rawModel.split("/").pop() : "";
         const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
@@ -1856,13 +1858,14 @@ export default class Agents extends View {
         kids.push({
           address: `pair-pending:${addr}`,
           parent: addr,
-          acp: true,
+          acp: pairKind !== "cli",
           state: "live",
           status: parentPairStatus === "error" ? "error" : "idle",
           status_reason: parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null,
           program: matchedProg,
           labels: {
             "pair.role": "sub",
+            "pair.kind": pairKind,
             "pair.pending": "1",
             "pair.main": addr,
             "pair.display": display,
@@ -1888,7 +1891,7 @@ export default class Agents extends View {
     const pane = isPairPending ? null : (this.paneByAddr?.get(k.address) ?? null);
     const paneObj = isPairPending ? null : (this.paneObjByAddr?.get(k.address) ?? null);
     const agObj = isPairPending ? null : (this.agentByAddr?.get(k.address) ?? null);
-    const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && this.listed.has(k.address)));
+    const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && !isPairSub && this.listed.has(k.address)));
     const st = isPairPending ? (k.status === "error" ? "error" : "idle") : kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = !isPairPending && (focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet);
@@ -1907,7 +1910,9 @@ export default class Agents extends View {
       now,
     );
     const subHoverTip = isPairPending
-      ? tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）")
+      ? (k.labels?.["pair.kind"] === "cli"
+        ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
+        : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）"))
       : buildHoverTooltip({ ...k, status: st }, k, {
         isZh: isZh(),
         now,
@@ -1931,13 +1936,18 @@ export default class Agents extends View {
       .hover((s) => s.bg(t.hover))
       .tooltip(subHoverTip)
       .on_hover((on, cx) => {
+        const prevSub = this.hoveredSub;
+        const prevRow = this.hovered;
         if (on) {
           this.hoveredSub = k.address;
+          this.hovered = null;
           if (!isPairPending) this.scheduleHoverDigest(k.address, k, cx);
         } else if (this.hoveredSub === k.address) {
           this.hoveredSub = null;
         }
-        cx.notify();
+        if (this.hoveredSub !== prevSub || this.hovered !== prevRow) {
+          cx.notify();
+        }
       })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
@@ -1977,7 +1987,7 @@ export default class Agents extends View {
                 if (typeof notify === "function") {
                   notify({
                     title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
-                    body: errMsg || tr("Could not launch paired ACP sub-agent.", "无法启动绑定的无头 ACP 副手。"),
+                    body: errMsg || tr("Could not launch paired sub-agent.", "无法启动绑定的副手。"),
                     level: "error",
                   });
                 }
@@ -1999,7 +2009,7 @@ export default class Agents extends View {
         this.selectAgent(k.address);
         if (isSideChat) this.peek(k.address);
         else if (canFocusPane) run("pane.focus", pane ? { pane } : { terminal: k.address });
-        else if (isAcp) run("terminal.keep", { terminal: k.address, place: "tab" });
+        else if (isAcp || isPairSub) run("terminal.keep", { terminal: k.address, place: "tab" });
         else this.peek(k.address);
       })
       .children(s.lines.map((l, idx) => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
@@ -2445,13 +2455,18 @@ export default class Agents extends View {
             .tooltip(rowHoverTip)
             .on_hover((on, cx) => {
               if (this.agentDrag?.moving) return;
+              const prevRow = this.hovered;
+              const prevSub = this.hoveredSub;
               if (on) {
                 this.hovered = a.address;
+                this.hoveredSub = null;
                 this.scheduleHoverDigest(a.address, rowTerm ?? a, cx);
               } else if (this.hovered === a.address) {
                 this.hovered = null;
               }
-              cx.notify();
+              if (this.hovered !== prevRow || this.hoveredSub !== prevSub) {
+                cx.notify();
+              }
             })
             .on_mouse_down("right", (_e, cx) => {
               cx.stop_propagation();
@@ -2463,6 +2478,7 @@ export default class Agents extends View {
                 .on_mouse_down("left", (e, cx) => {
                   const rawY = e?.position?.y;
                   if (typeof rawY !== "number") return;
+                  const wasSettling = Boolean(this.agentSettling);
                   this.flushAgentSettle();
                   this.suppressClickUntil = 0;
                   const members = dragGroup.members;
@@ -2484,7 +2500,7 @@ export default class Agents extends View {
                     subs,
                     subCountOf,
                   };
-                  cx?.notify?.();
+                  if (wasSettling) cx?.notify?.();
                 })
                 .on_mouse_move((e, cx) => this.handleAgentDragMove(e, cx))
                 .on_mouse_up("left", (_e, cx) => this.finishAgentDrag(cx)),

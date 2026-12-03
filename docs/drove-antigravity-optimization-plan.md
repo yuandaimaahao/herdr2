@@ -1,5 +1,8 @@
 # Drove 借鉴 Antigravity 多智能体机制改进与优化计划
 
+> [!NOTE]
+> **历史架构设计归档（已落地于 `v2.0.17`–`v2.0.36`）**：本文档是 Drove 七大控制面与协同升级项的原始架构方案说明，所述能力（3 工具 `drove-worker` MCP、`forkFrom` 热上下文分叉、429 原地保会话切模型、双层事前权限守卫、`#ref` 指针与 `#contract` 契约槽、`static | breaker | hybrid` 审查及 `RunBriefing` 验真简报）均已在 `v2.0.x` 中落地（另注：`Gemini` CLI 预设已于 `v2.0.24` 移除）。最新实现架构与使用说明请参阅 [Drove 编排架构](./drove-architecture.md) 与 [用户手册第 05 篇](./user-guide/05-drove-orchestration.md)。
+
 ## 1. 背景与总体设计原则
 
 `drove` 作为内置于 `herdr2` 单守护进程的原生多智能体 DAG 编排引擎（见 `docs/drove-architecture.md`），在**跨厂商异构 ACP 混编**、**守护进程级确定性门禁与三段式 Review 硬熔断**、**无损临时索引 Git Worktree 自动合入**以及 **OS 级进程沙盒**四个硬核工程维度上具备明显优势。

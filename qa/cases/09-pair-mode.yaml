@@ -158,3 +158,36 @@ cases:
     oracles:
       - "Unknown `/pair` subcommands/flags return `{ action: \"invalid\" }` instead of binding bogus presets, and `/pair` appears in `/` completions on Pair-capable sessions."
       - "Sidebar `pair-pending` rows display sub-agent brand icons, reflect `error` status accurately, and emit error notifications on failed launches."
+
+  - id: TC-PAIR-006
+    feature: F20
+    title: 后台 CLI 副手（`kind=cli`、`t*` 静默终端）、活性无上限守护与 P1–P6 稳健性保证
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.bind
+        - pair.dispatch
+        - pair.rollback
+        - agent.approve
+      cli:
+        - "h2 pair bind --cli"
+        - "h2 pair dispatch"
+        - "h2 approve"
+        - "h2 interrupt"
+      app_commands: []
+      mods:
+        - pair
+        - agents
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon with Git workspace, mock ACP preset, and mock interactive CLI script."
+    steps:
+      - "Bind a background CLI sub-agent (`h2 pair bind --cli --arg <script>`), verify `subAddr` is `t*` without `herdr.space`, run multi-turn `dispatch` + surgical `rollback`, and verify `[y/n]` prompt synthesis + `h2 approve <sub_t>` keystroke bridge."
+      - "Verify `dispatchTimeoutSec` defaults/migrates to `0` (no hard wall-clock execution limit while working) and streaming output resets stall windows."
+      - "Verify `h2 interrupt` settles as `cancelled` without `--verify`, and sub-agent crashes or timeout kills preserve `PairBinding` (`bound: true`) and auto-recycle on next dispatch."
+    oracles:
+      - "Background CLI sub-agents (`t*`) never steal focus or auto-adopt into tabs until clicked, extract clean structured JSONL or distilled replies, and reject recursive `pair` calls."
+      - "Actively working sub-agents run without wall-clock execution caps; crashes and timeout kills never accidentally unbind the main session."

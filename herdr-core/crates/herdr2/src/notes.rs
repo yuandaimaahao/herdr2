@@ -583,7 +583,7 @@ impl Core {
                 }
                 Job::Orphaned(parent) => {
                     let address = parent.address();
-                    let (mut acp_kids, pty_kids): (Vec<u32>, Vec<u32>) = {
+                    let (mut acp_kids, mut pty_kids): (Vec<u32>, Vec<u32>) = {
                         let mut st = self.lock();
                         let acp_kids: Vec<u32> = st
                             .reg
@@ -608,9 +608,16 @@ impl Core {
                         (acp_kids, pty_kids)
                     };
                     let core = self.clone();
-                    for sub_id in core.pair.on_session_closed_collect(&core, &address) {
+                    let (pair_acp_subs, pair_pty_subs) =
+                        core.pair.on_session_closed_collect(&core, &address, false);
+                    for sub_id in pair_acp_subs {
                         if !acp_kids.contains(&sub_id) {
                             acp_kids.push(sub_id);
+                        }
+                    }
+                    for sub_tid in pair_pty_subs {
+                        if !pty_kids.contains(&sub_tid) {
+                            pty_kids.push(sub_tid);
                         }
                     }
                     tokio::spawn(async move {

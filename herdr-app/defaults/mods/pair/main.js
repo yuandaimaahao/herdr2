@@ -1,5 +1,5 @@
 // 1-to-1 Master / Sub-Agent (Pair Mode) binding and management dialog.
-// Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent is always headless ACP (a*).
+// Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent may be headless ACP (a*, default) or background CLI PTY (t*).
 // Props: { overlay, main }.
 
 import { View, div, svg } from "gpui-kit";
@@ -9,7 +9,8 @@ import { terminals, focused, run, h2, props, closeOverlay, theme, settings, noti
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const ACP_PRESETS = ["codex", "claude", "agy", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
+const ACP_PRESETS = ["codex", "claude", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
+const CLI_PRESETS = ["claude", "codex", "agy", "cursor", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "zcode", "dsh", "pi", "kiro", "qoder", "crush", "amp"];
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_SUFFIXES = ["-extra-high", "-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal", "-off"];
 const EFFORT_LABELS = () => ({
@@ -24,6 +25,10 @@ const PERMS = [
   { id: "approve-all", en: "Approve All (Sandbox)", zh: "全放行（配合沙盒）" },
   { id: "approve-reads", en: "Approve Reads", zh: "仅放行只读" },
   { id: "ask", en: "Ask Every Time", zh: "每次确认" },
+];
+const CLI_PERMS = [
+  { id: "approve-all", en: "Auto-Approve (YOLO + Sandbox)", zh: "自主放行（YOLO + 沙盒）" },
+  { id: "ask", en: "Interactive Confirm", zh: "交互确认" },
 ];
 
 function withAlpha(hex, alphaHex) {
@@ -224,6 +229,7 @@ export default class PairDialog extends View {
     this.rollbackConflictId = null;
     this.catalog = {};
 
+    this.kind = "acp";
     this.agent = "codex";
     this.model = "";
     this.effort = "";
@@ -233,6 +239,11 @@ export default class PairDialog extends View {
     this.autoCheckpoint = true;
     this.autoSyncContext = true;
     this.modelPickerOpen = false;
+
+    this.customArgsInput = InputState.new({
+      value: "",
+      placeholder: tr("Optional custom CLI launch args (e.g. my-cli --yolo)…", "可选自定义 CLI 启动命令或附加参数…"),
+    });
 
     this.customModelInput = InputState.new({
       value: "",
@@ -348,15 +359,20 @@ export default class PairDialog extends View {
 
       const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
       if (spec) {
+        this.kind = String(spec.kind || "acp").toLowerCase() === "cli" ? "cli" : "acp";
         this.agent = String(spec.agent || "codex");
         this.model = String(spec.model || "");
         this.effort = String(spec.effort || "");
         this.fast = Boolean(spec.fast);
         this.permissions = String(spec.permissions || "approve-all");
+        if (this.kind === "cli" && this.permissions === "approve-reads") {
+          this.permissions = "ask";
+        }
         this.sandbox = spec.sandbox !== false;
         this.autoCheckpoint = spec.autoCheckpoint !== false;
         this.autoSyncContext = spec.autoSyncContext !== false;
         this.customModelInput?.set_value?.(this.model);
+        this.customArgsInput?.set_value?.(Array.isArray(spec.argv) ? spec.argv.join(" ") : "");
       }
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       if (caps.disableEffort) this.effort = "";
@@ -378,7 +394,9 @@ export default class PairDialog extends View {
     try {
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       const model = String(this.model ?? "").trim();
+      const isCli = this.kind === "cli";
       const common = [
+        "--kind", isCli ? "cli" : "acp",
         "--agent", this.agent,
         "--permissions", this.permissions,
         "--sandbox", String(this.sandbox),
@@ -387,28 +405,38 @@ export default class PairDialog extends View {
       ];
       if (model) common.push("--model", model);
       if (!caps.disableEffort && this.effort) common.push("--effort", this.effort);
-      if (!caps.disableFast) common.push("--fast", String(Boolean(this.fast)));
+      if (!isCli && !caps.disableFast) common.push("--fast", String(Boolean(this.fast)));
+      if (isCli) {
+        const rawArgs = String(this.customArgsInput?.value?.() ?? "").trim();
+        const extraArgs = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [];
+        if (extraArgs.length > 0) {
+          for (const a of extraArgs) common.push("--arg", a);
+        } else {
+          common.push("--clear-args");
+        }
+      }
 
-      const fastTag = !caps.disableFast && this.fast ? " ⚡Fast" : "";
+      const kindBadge = isCli ? " [CLI]" : "";
+      const fastTag = !isCli && !caps.disableFast && this.fast ? " ⚡Fast" : "";
       if (saveMode === "save_default" || saveMode === true) {
         await this.callPair(["config-set", "--auto-bind", String(this.autoBindNew), ...common]);
         this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认副 Agent 配置。");
         if (typeof notify === "function") {
-          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
+          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else if (saveMode === "save_workspace" && this.mainCwd) {
         await this.callPair(["config-set", "--workspace", this.mainCwd, ...common]);
         this.notice = tr(`Saved default Pair sub-agent for ${this.mainCwd}.`, `已保存当前工作区 (${this.mainCwd}) 默认副手配置。`);
         if (typeof notify === "function") {
-          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
+          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else {
         const res = await this.callPair(["bind", "--main", this.mainLocal, ...common], 60000);
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         if (typeof notify === "function") {
           notify({
-            title: tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${model ? ` (${model})` : ""}${fastTag}${subTag}`,
+            title: isCli ? tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent") : tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
+            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${subTag}`,
             level: "info",
           });
         }
@@ -927,8 +955,26 @@ export default class PairDialog extends View {
           .child(
             v_flex()
               .gap(2)
-              .child(div().text_size(14.5).font_semibold().child(tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）")))
-              .child(div().text_size(11.8).text_color(t.muted).child(tr(`Main session: ${mainTitle} · Sub-agent is headless ACP only`, `主会话：${mainTitle} · 副 Agent 固定为无头 ACP 形态`))),
+              .child(
+                div()
+                  .text_size(14.5)
+                  .font_semibold()
+                  .child(
+                    this.kind === "cli"
+                      ? tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）")
+                      : tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）"),
+                  ),
+              )
+              .child(
+                div()
+                  .text_size(11.8)
+                  .text_color(t.muted)
+                  .child(
+                    this.kind === "cli"
+                      ? tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`)
+                      : tr(`Main session: ${mainTitle} · Sub-agent runs as headless ACP`, `主会话：${mainTitle} · 副 Agent 运行于无头 ACP 会话`),
+                  ),
+              ),
           )
           .when(this.bound, (el) =>
             el.child(
@@ -977,13 +1023,55 @@ export default class PairDialog extends View {
       .child(
         v_flex()
           .gap(6)
-          .child(div().text_size(12).text_color(t.muted).child(tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")))
+          .child(div().text_size(12).text_color(t.muted).child(tr("Sub-Agent Execution Mode", "副手运行形态")))
+          .child(
+            h_flex()
+              .gap(6)
+              .child(
+                this.pill(
+                  "pair-kind-acp",
+                  tr("Headless ACP (Recommended)", "无头 ACP（推荐）"),
+                  this.kind !== "cli",
+                  (_e, cx) => {
+                    this.kind = "acp";
+                    if (!ACP_PRESETS.includes(this.agent)) {
+                      this.selectAgent("codex");
+                    }
+                    cx.notify();
+                  },
+                ),
+              )
+              .child(
+                this.pill(
+                  "pair-kind-cli",
+                  tr("Background CLI (PTY)", "后台 CLI（PTY）"),
+                  this.kind === "cli",
+                  (_e, cx) => {
+                    this.kind = "cli";
+                    if (this.permissions === "approve-reads") {
+                      this.permissions = "ask";
+                    }
+                    cx.notify();
+                  },
+                ),
+              ),
+          ),
+      )
+      .child(
+        v_flex()
+          .gap(6)
+          .child(
+            div()
+              .text_size(12)
+              .text_color(t.muted)
+              .child(this.kind === "cli" ? tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设") : tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")),
+          )
           .child(
             h_flex()
               .flex_wrap()
               .gap(6)
               .children(
-                ACP_PRESETS.map((preset) => {
+                (this.kind === "cli" ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
                   const inst = this.catalog?.[preset]?.installed;
                   const label = inst ? `${preset} ●` : preset;
                   return this.pill(`pair-ag-${preset}`, label, this.agent === preset, (_e, cx) => {
@@ -996,6 +1084,26 @@ export default class PairDialog extends View {
       )
       .child(this.renderModelDropdown(t, caps))
       .child(this.renderEffortAndFastRow(t, caps))
+      .when(this.kind === "cli", (el) =>
+        el.child(
+          v_flex()
+            .gap(5)
+            .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
+            .child(
+              Input.new(this.customArgsInput)
+                .id("pair-cli-args-input")
+                .w_full()
+                .h(28)
+                .px(9)
+                .rounded(7)
+                .border_1()
+                .border_color(t.input ?? t.border)
+                .bg(t.raised)
+                .text_size(11.8)
+                .text_color(t.foreground),
+            ),
+        ),
+      )
       .child(
         v_flex()
           .gap(6)
@@ -1005,7 +1113,7 @@ export default class PairDialog extends View {
               .flex_wrap()
               .gap(6)
               .children(
-                PERMS.map((pm) =>
+                (this.kind === "cli" ? CLI_PERMS : PERMS).map((pm) =>
                   this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
                     this.permissions = pm.id;
                     cx.notify();

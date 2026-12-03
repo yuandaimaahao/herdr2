@@ -47,7 +47,8 @@ Rules:
 - Distinguish actual prompts at the bottom from code snippets or documentation quoted earlier in the screen.
 - Keep `summary` under 20 characters (Chinese) or 40 characters (English), stating what question/approval is awaited (`blocked`), what failed (`error`), current step (`working`), or completed outcome (`done`); set null when `idle`.
 - Optionally include `semantic_title` (<= 12 zh / <= 24 en chars) and `micro_summary` (<= 42 zh / <= 90 en chars) for an active or completed task; null when `idle` on a welcome screen or "Recent activity" list.
-Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null"}
+- When `state` is `"blocked"` and `kind` is `"permission"` on an unambiguous bottom prompt (`[y/n]`, `[Y/n]`, `1. Yes / 2. No`), set `approve_key` (`"y"`, `"1"`, `"enter"`) and `deny_key` (`"n"`, `"2"`, `"esc"`); otherwise set both to null.
+Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null","approve_key":"y|1|enter|null","deny_key":"n|2|esc|null"}
 
 [OP: notes_digest]
 Purpose: Distill a failed or non-zero-exited child agent's trailing transcript/log into a concise parent notification brief so the parent agent avoids loading huge raw logs unless needed.
@@ -175,7 +176,11 @@ Output JSON: {"headline":"...","runningSummary":null,"threads":[{"id":"t1","titl
 
 [OP: cron_schedule]
 Parse/polish `description` (+`current_local_time`) -> valid `schedule` (`manual`/5-field cron/`every <d>`/`in <d>`/ISO/`null`) & `optimized_description` (`lang`).
-JSON: {"schedule":"...|null","optimized_description":"...","summary":"<=30c"}"#;
+JSON: {"schedule":"...|null","optimized_description":"...","summary":"<=30c"}
+
+[OP: pair_cli_digest]
+Distill finished CLI sub-agent terminal `tail` (for `task`) into clean factual `reply` (2-4 sentences: what changed, files touched, caveats; strip all TUI borders/spinners/prompts) plus optional visible footer `tokens_used` (int|null) & `cost_usd` (number|null).
+JSON: {"reply":"...","tokens_used":null,"cost_usd":null}"#;
 
 /// Returns true when the built-in control-plane `op` contract expects a single JSON object response.
 pub fn op_expects_json(op: &str) -> bool {
@@ -203,6 +208,7 @@ pub fn op_expects_json(op: &str) -> bool {
             | "roles_configure"
             | "run_briefing"
             | "cron_schedule"
+            | "pair_cli_digest"
     )
 }
 
@@ -280,6 +286,9 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         }
         "cron_schedule" => {
             "Pure text JSON schedule parser/optimizer (no tools). Convert `description` into a valid Herdr2 `schedule` (`manual` for manual-only/on-demand tasks, 5-field cron like `0 9 * * 1-5`, `every 30m`, `in 15m`, or ISO-8601 resolved from `current_local_time`) plus concise `optimized_description` in `lang` and `summary` (<=30 chars). Set `schedule` to null if unparseable. Reply JSON only: {\"schedule\":\"...|null\",\"optimized_description\":\"...\",\"summary\":\"...\"}."
+        }
+        "pair_cli_digest" => {
+            "Pure text JSON distiller (no tools). Summarize finished CLI sub-agent terminal `tail` for `task` into clean factual `reply` (strip TUI borders/spinners/prompts) plus visible footer `tokens_used` (int|null) and `cost_usd` (number|null). Reply JSON only: {\"reply\":\"...\",\"tokens_used\":null,\"cost_usd\":null}."
         }
         _ => "You are a pure text assistant with NO tools or shell access. Never emit tool tags or shell commands.",
     }
@@ -359,6 +368,7 @@ mod tests {
             "predict_prompt",
             "run_briefing",
             "cron_schedule",
+            "pair_cli_digest",
         ] {
             assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains(&format!("[OP: {op}]")), "missing {op}");
         }

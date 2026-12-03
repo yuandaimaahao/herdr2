@@ -5,10 +5,11 @@
 export const AGENT_CATALOG_KEY = "handoff.agentCatalog";
 export const CRON_DRAFT_KEY = "cron.draft";
 
-export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "grok", "zcode", "hermes", "opencode", "kimi", "qwen"];
+export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "zcode", "hermes", "opencode", "kimi", "qwen"];
 
 export const AGENT_KEY_ALIAS = {
   "dsh-tui": "dsh",
+  "cursor-agent": "cursor",
   "grok-build": "grok",
   "kimi-code": "kimi",
   "qwen-code": "qwen",
@@ -56,6 +57,13 @@ export const CURATED_AGENT_CATALOG = {
   },
   codex: {
     rawModels: ["gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"],
+    defaultModel: "",
+    efforts: ["low", "medium", "high", "xhigh"],
+    defaultEffort: "",
+    modelEfforts: {},
+  },
+  cursor: {
+    rawModels: ["auto", "claude-4.6-sonnet-thinking", "gpt-5.4", "gemini-2.5-pro"],
     defaultModel: "",
     efforts: ["low", "medium", "high", "xhigh"],
     defaultEffort: "",

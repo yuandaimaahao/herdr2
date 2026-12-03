@@ -11,6 +11,8 @@ pub const BUILTIN_PRESETS: &[(&str, &[&str])] = &[
     ("codex", &["codex-acp"]),
     ("opencode", &["opencode", "acp"]),
     ("copilot", &["copilot", "--acp", "--stdio"]),
+    ("cursor", &["cursor-agent", "acp"]),
+    ("cursor-agent", &["cursor-agent", "acp"]),
     ("grok", &["grok", "agent", "stdio"]),
     ("dsh", &["dsh", "--profile", "acp"]),
     ("kimi", &["kimi", "acp"]),
@@ -49,6 +51,14 @@ fn is_agy_binary(program: &str) -> bool {
     matches!(base.as_str(), "agy" | "agy.real" | "agy.exe" | "agy.cmd" | "agy.bat" | "agy.ps1")
 }
 
+fn is_cursor_binary(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "cursor-agent" | "cursor-agent.exe" | "cursor-agent.cmd" | "cursor-agent.bat" | "cursor-agent.ps1"
+    )
+}
+
 fn is_grok_binary(program: &str) -> bool {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     matches!(base.as_str(), "grok" | "grok.exe" | "grok.cmd" | "grok.bat" | "grok.ps1")
@@ -69,6 +79,14 @@ pub fn is_agy_agent(preset: Option<&str>, argv: &[String]) -> bool {
         return true;
     }
     wrapped_cmd_index(argv).is_some_and(|idx| argv.get(idx).is_some_and(|cmd| is_agy_binary(cmd)))
+}
+
+/// Returns `true` when the preset or command argv invokes Cursor (`cursor-agent`).
+pub fn is_cursor_agent(preset: Option<&str>, argv: &[String]) -> bool {
+    if matches!(preset, Some("cursor" | "cursor-agent")) {
+        return true;
+    }
+    wrapped_cmd_index(argv).is_some_and(|idx| argv.get(idx).is_some_and(|cmd| is_cursor_binary(cmd)))
 }
 
 /// Returns `true` when the preset or command argv invokes Grok CLI (`grok`).
@@ -106,6 +124,19 @@ pub fn is_codex_agent(preset: Option<&str>, argv: &[String]) -> bool {
         return true;
     }
     argv.iter().any(|arg| arg.to_ascii_lowercase().contains("codex-acp"))
+}
+
+/// Prevents `cursor-agent`'s bundled `global-agent@3.0.0` (`forceGlobalAgent: true` by default)
+/// from hijacking `@connectrpc/connect-node` `https.request` calls during `session/new` when
+/// `HTTP_PROXY` / `HTTPS_PROXY` is set, while preserving Cursor's native HTTP/2 proxy session manager.
+pub fn apply_cursor_env_quirks(argv: &[String], env: &mut BTreeMap<String, String>) {
+    if !is_cursor_agent(None, argv) {
+        return;
+    }
+    let has_override = env.keys().any(|k| k.eq_ignore_ascii_case("GLOBAL_AGENT_FORCE_GLOBAL_AGENT"));
+    if !has_override {
+        env.insert("GLOBAL_AGENT_FORCE_GLOBAL_AGENT".into(), "false".into());
+    }
 }
 
 fn env_or_process_ignore_case(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
@@ -1247,6 +1278,37 @@ mod tests {
         let mut non_agy = vec!["claude-agent-acp".into()];
         ensure_agy_skip_permissions(&mut non_agy);
         assert_eq!(non_agy, ["claude-agent-acp"]);
+    }
+
+    #[test]
+    fn detects_cursor_agent_and_disables_force_global_agent_hijack() {
+        assert!(is_cursor_agent(Some("cursor"), &[]));
+        assert!(is_cursor_agent(Some("cursor-agent"), &[]));
+
+        let wrapped = vec![
+            "bwrap".into(),
+            "--ro-bind".into(),
+            "/".into(),
+            "/".into(),
+            "--".into(),
+            "cursor-agent".into(),
+            "acp".into(),
+        ];
+        assert!(is_cursor_agent(None, &wrapped));
+
+        let mut env = BTreeMap::new();
+        apply_cursor_env_quirks(&wrapped, &mut env);
+        assert_eq!(env.get("GLOBAL_AGENT_FORCE_GLOBAL_AGENT").map(String::as_str), Some("false"));
+
+        // Explicit caller setting wins.
+        let mut custom = BTreeMap::from([("GLOBAL_AGENT_FORCE_GLOBAL_AGENT".into(), "true".into())]);
+        apply_cursor_env_quirks(&wrapped, &mut custom);
+        assert_eq!(custom.get("GLOBAL_AGENT_FORCE_GLOBAL_AGENT").map(String::as_str), Some("true"));
+
+        // Non-cursor agents are untouched.
+        let mut other = BTreeMap::new();
+        apply_cursor_env_quirks(&["claude-agent-acp".into()], &mut other);
+        assert!(other.is_empty());
     }
 
     #[test]

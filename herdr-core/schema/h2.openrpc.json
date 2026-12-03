@@ -2120,11 +2120,25 @@
             "description": "Whether the verdict met confidence threshold and should override deterministic `\"idle\"`.",
             "type": "boolean"
           },
+          "approveKey": {
+            "description": "Safe keystroke token (`\"y\"`, `\"1\"`, `\"enter\"`) to approve an unambiguous PTY permission prompt.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "confidence": {
             "description": "Calibrated model confidence (0.0..=1.0).",
             "format": "double",
             "type": [
               "number",
+              "null"
+            ]
+          },
+          "denyKey": {
+            "description": "Safe keystroke token (`\"n\"`, `\"2\"`, `\"esc\"`) to deny an unambiguous PTY permission prompt.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -6292,12 +6306,34 @@
         ],
         "type": "object"
       },
+      "PairSubKind": {
+        "description": "Execution plane of a paired sub-agent: headless ACP (`a*`, default) or background PTY CLI (`t*`).",
+        "oneOf": [
+          {
+            "const": "acp",
+            "description": "Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.",
+            "type": "string"
+          },
+          {
+            "const": "cli",
+            "description": "Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line.",
+            "type": "string"
+          }
+        ]
+      },
       "PairSubSpec": {
-        "description": "Configuration for a paired headless ACP sub-agent.",
+        "description": "Configuration for a paired sub-agent (headless ACP by default, or a background PTY CLI session).",
         "properties": {
           "agent": {
-            "description": "ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.",
+            "description": "ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.\nMay be empty when `kind` is `cli` and `argv` carries the CLI command line.",
             "type": "string"
+          },
+          "argv": {
+            "description": "Custom CLI command/arguments used when `kind` is `cli` (empty for ACP sub-agents).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "autoCheckpoint": {
             "default": true,
@@ -6310,8 +6346,8 @@
             "type": "boolean"
           },
           "dispatchTimeoutSec": {
-            "default": 300,
-            "description": "Default wait timeout in seconds per dispatch (default 300).",
+            "default": 0,
+            "description": "Optional hard wall-clock timeout in seconds per dispatch (`0` = no hard time cap, waits as long as sub-agent is alive and working; default 0).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -6336,6 +6372,11 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PairSubKind",
+            "default": "acp",
+            "description": "Sub-agent execution plane (`acp` = headless ACP `a*` by default, `cli` = background PTY `t*`)."
           },
           "model": {
             "description": "Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).",
@@ -8168,6 +8209,28 @@
               "null"
             ]
           },
+          "pending_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicPermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Synthesized interactive permission prompt detected on a PTY CLI session."
+          },
+          "pending_question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Synthesized interactive question prompt detected on a PTY CLI session."
+          },
           "pid": {
             "format": "uint32",
             "minimum": 0,
@@ -8521,6 +8584,28 @@
               "integer",
               "null"
             ]
+          },
+          "pending_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicPermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Synthesized interactive permission prompt detected on a PTY CLI session."
+          },
+          "pending_question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Synthesized interactive question prompt detected on a PTY CLI session."
           },
           "pid": {
             "format": "uint32",
@@ -8880,7 +8965,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.36"
+    "version": "2.0.37"
   },
   "methods": [
     {
@@ -16258,11 +16343,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
+          "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
           "name": "agent",
           "required": false,
           "schema": {
-            "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
+            "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `omp`, `hermes`, ...).",
             "type": [
               "string",
               "null"
@@ -16356,11 +16441,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).",
+          "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, ...).",
           "name": "agent",
           "required": false,
           "schema": {
-            "description": "CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).",
+            "description": "CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, ...).",
             "type": [
               "string",
               "null"
@@ -20308,6 +20393,21 @@
           }
         },
         {
+          "description": "Custom CLI command/arguments when `kind` is `cli`.",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Custom CLI command/arguments when `kind` is `cli`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "autoCheckpoint",
           "required": false,
           "schema": {
@@ -20391,6 +20491,22 @@
               "integer",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).",
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)."
           }
         },
         {

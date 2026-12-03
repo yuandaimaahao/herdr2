@@ -1703,8 +1703,8 @@ export default class Welcome extends View {
                     .text_color(t.muted)
                     .child(
                       this.tr(
-                        "No coding agents detected yet. Install Claude Code, Codex, Antigravity, Grok, OpenCode, or Pi on PATH, then click Re-detect.",
-                        "暂未检测到已安装的编程 Agent。安装 Claude Code、Codex、Antigravity、Grok、OpenCode 或 Pi 后点击「重新检测」。",
+                        "No coding agents detected yet. Install Claude Code, Codex, Antigravity, Cursor, Grok, OpenCode, or Pi on PATH, then click Re-detect.",
+                        "暂未检测到已安装的编程 Agent。安装 Claude Code、Codex、Antigravity、Cursor、Grok、OpenCode 或 Pi 后点击「重新检测」。",
                       ),
                     ),
                 ),
@@ -2026,8 +2026,8 @@ export default class Welcome extends View {
               t,
               this.skillMessage?.text
                 || this.tr(
-                  "Install `herdr2` + `drove` skills into your detected coding agents (Antigravity, Claude Code, Codex, Grok…) so they can orchestrate `h2` automatically. You can also use AI-assisted install anytime in Settings → Skills.",
-                  "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Grok 等）安装 `herdr2` 与 `drove` 配套 Skill，解锁无头子 Agent 编排；也可随时在「设置 → Skills」用 AI 智能安装。",
+                  "Install `herdr2` + `drove` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can orchestrate `h2` automatically. You can also use AI-assisted install anytime in Settings → Skills.",
+                  "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `drove` 配套 Skill，解锁无头子 Agent 编排；也可随时在「设置 → Skills」用 AI 智能安装。",
                 ),
             ),
           ),

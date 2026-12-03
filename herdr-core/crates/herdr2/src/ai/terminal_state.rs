@@ -68,6 +68,20 @@ pub struct ClassifyTerminalStateResult {
     /// One-sentence real-time progress summary (<= 96 chars) for zero-click hover tooltip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub micro_summary: Option<String>,
+    /// Safe keystroke token (`"y"`, `"1"`, `"enter"`) to approve an unambiguous PTY permission prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_key: Option<String>,
+    /// Safe keystroke token (`"n"`, `"2"`, `"esc"`) to deny an unambiguous PTY permission prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DistillCliPairReplyResult {
+    pub reply: String,
+    pub tokens_used: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub used_ai: bool,
 }
 
 fn clean_bounded(raw: Option<&str>, max_chars: usize) -> Option<String> {
@@ -236,6 +250,98 @@ pub async fn classify_acp_turn_state(
     verdict
 }
 
+fn clean_safe_pty_key(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "y" | "yes" => Some("y".into()),
+        "n" | "no" => Some("n".into()),
+        "1" => Some("1".into()),
+        "2" => Some("2".into()),
+        "3" => Some("3".into()),
+        "enter" | "return" => Some("enter".into()),
+        "esc" | "escape" => Some("esc".into()),
+        _ => None,
+    }
+}
+
+/// Strips box-drawing TUI chrome and blank noise from raw terminal screen output as a 0ms fallback.
+pub fn strip_tui_chrome_fallback(raw: &str, max_lines: usize) -> String {
+    let cleaned: Vec<String> = raw
+        .lines()
+        .map(|l| {
+            l.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '│' | '┃' | '╭' | '╮' | '╯' | '╰' | '┌' | '┐' | '└' | '┘' | '─' | '━' | '═' | '║' | '╔' | '╗' | '╚' | '╝'
+                ) || c.is_whitespace()
+            })
+            .trim()
+            .to_string()
+        })
+        .filter(|l| !l.is_empty() && !l.chars().all(|c| matches!(c, '─' | '━' | '═' | '-' | '·' | '•')))
+        .collect();
+    let start = cleaned.len().saturating_sub(max_lines);
+    cleaned[start..].join("\n")
+}
+
+/// Distills a finished CLI sub-agent's raw terminal tail into a clean summary reply (+ visible footer usage)
+/// via `AiTaskTier::Nano`, degrading cleanly to deterministic TUI-chrome stripping when Core AI is disabled.
+pub async fn distill_cli_pair_reply(
+    ai: &AiRuntime,
+    program: Option<&str>,
+    task: &str,
+    raw_tail: &str,
+    language: Option<&str>,
+) -> DistillCliPairReplyResult {
+    let fallback_reply = strip_tui_chrome_fallback(raw_tail, 32);
+    if fallback_reply.is_empty() || !ai.is_configured() || ai.is_circuit_open() {
+        return DistillCliPairReplyResult { reply: fallback_reply, ..Default::default() };
+    }
+    let lang = if language.is_some_and(|l| l.to_ascii_lowercase().starts_with("zh")) { "zh" } else { "en" };
+    let prog = program.unwrap_or("").trim().to_ascii_lowercase();
+    let compact_tail = strip_and_dedup_lines(&fallback_reply, 40, 220, 3200);
+    let compact_task = strip_and_dedup_lines(task, 6, 180, 480);
+    let cache_key = format!(
+        "pair_cli_digest:{lang}:{prog}:{}",
+        fingerprint_hex(&[&normalize_for_fingerprint(&compact_task), &normalize_for_fingerprint(&compact_tail)])
+    );
+    let payload = json!({
+        "program": prog,
+        "task": compact_task,
+        "tail": compact_tail,
+    });
+    let user_prompt = format_op_user_message("pair_cli_digest", lang, &payload);
+    let Some(resp) = ai
+        .complete_bg(AiCompleteRequest {
+            op: "pair_cli_digest".into(),
+            tier: AiTaskTier::Nano,
+            mode: AiConversationMode::StatelessSharedPrefix,
+            user_prompt,
+            max_tokens: 256,
+            timeout: CLASSIFY_TIMEOUT,
+            cache_key: Some(cache_key),
+            cache_ttl: Some(LOCAL_CACHE_TTL),
+            prompt_cache_bucket: Some("pty".into()),
+            ..Default::default()
+        })
+        .await
+    else {
+        return DistillCliPairReplyResult { reply: fallback_reply, ..Default::default() };
+    };
+    let Some(v) = extract_json_object(&resp.content) else {
+        return DistillCliPairReplyResult { reply: fallback_reply, ..Default::default() };
+    };
+    let reply = v["reply"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(fallback_reply);
+    let tokens_used = v["tokens_used"].as_u64().filter(|&n| n > 0);
+    let cost_usd = v["cost_usd"].as_f64().filter(|c| c.is_finite() && *c > 0.0);
+    DistillCliPairReplyResult { reply, tokens_used, cost_usd, used_ai: true }
+}
+
 pub(crate) fn parse_verdict(raw: &str, from_cache: bool) -> ClassifyTerminalStateResult {
     let Some(v) = extract_json_object(raw) else {
         return ClassifyTerminalStateResult { used_ai: true, accepted: false, from_cache, ..Default::default() };
@@ -252,6 +358,8 @@ pub(crate) fn parse_verdict(raw: &str, from_cache: bool) -> ClassifyTerminalStat
     let summary = clean_summary(v["summary"].as_str());
     let semantic_title = clean_bounded(v["semantic_title"].as_str(), 28);
     let micro_summary = clean_bounded(v["micro_summary"].as_str(), 96);
+    let approve_key = clean_safe_pty_key(v["approve_key"].as_str());
+    let deny_key = clean_safe_pty_key(v["deny_key"].as_str());
     let accepted = state.is_some() && confidence >= MIN_CONFIDENCE_TO_OVERRIDE;
 
     ClassifyTerminalStateResult {
@@ -264,6 +372,8 @@ pub(crate) fn parse_verdict(raw: &str, from_cache: bool) -> ClassifyTerminalStat
         summary,
         semantic_title,
         micro_summary,
+        approve_key,
+        deny_key,
     }
 }
 

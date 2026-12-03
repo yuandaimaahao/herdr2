@@ -80,7 +80,7 @@ pub(crate) enum SkillAction {
         /// Only install into agents actually detected on disk/PATH (do not create fallback dirs).
         #[arg(long)]
         detected_only: bool,
-        /// Target a specific known agent ID (e.g. claude, codex, agy, grok, opencode, hermes, zcode, trae, qoder, ...).
+        /// Target a specific known agent ID (e.g. claude, codex, agy, cursor, grok, opencode, hermes, zcode, trae, qoder, ...).
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
         /// Target a custom skills root directory.
@@ -153,6 +153,15 @@ const KNOWN_AGENTS: &[KnownAgentSpec] = &[
         markers: &[&[".gemini", "antigravity"], &[".gemini", "antigravity-cli"]],
         skills_rel: &[".gemini", "skills"],
         shared_skills_dir: true,
+    },
+    KnownAgentSpec {
+        id: "cursor",
+        aliases: &[],
+        name: "Cursor",
+        bins: &["cursor-agent", "cursor"],
+        markers: &[&[".cursor"]],
+        skills_rel: &[".cursor", "skills"],
+        shared_skills_dir: false,
     },
     KnownAgentSpec {
         id: "opencode",
@@ -769,6 +778,7 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
                     ".gemini"
                         | ".claude"
                         | ".codex"
+                        | ".cursor"
                         | ".codeium"
                         | ".kiro"
                         | ".hermes"
@@ -805,6 +815,7 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
                     "opencode"
                         | "claude"
                         | "codex"
+                        | "cursor"
                         | "windsurf"
                         | "kiro"
                         | "hermes"
@@ -1510,7 +1521,7 @@ mod tests {
     #[test]
     fn bundled_skills_contain_herdr2_and_drove_suite() {
         let ids: Vec<_> = BUNDLED_SKILLS.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec!["herdr2", "drove", "drove-add", "drove-setup"]);
+        assert_eq!(ids, vec!["herdr2", "drove", "drove-add", "drove-setup", "pair"]);
         for sk in BUNDLED_SKILLS {
             assert!(sk.content.contains(&format!("name: {}", sk.id)));
         }
@@ -1534,19 +1545,19 @@ mod tests {
         let skills_dir = dir.join(".claude/skills");
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "not_installed");
-        assert!(inst.is_empty() && out.is_empty() && miss.len() == 4);
+        assert!(inst.is_empty() && out.is_empty() && miss.len() == 5);
 
         let all: Vec<_> = BUNDLED_SKILLS.iter().collect();
         write_skills_to_dir(&skills_dir, &all).unwrap();
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "up_to_date");
-        assert_eq!(inst.len(), 4);
+        assert_eq!(inst.len(), 5);
         assert!(out.is_empty() && miss.is_empty());
 
         std::fs::write(skills_dir.join("herdr2/SKILL.md"), "stale content").unwrap();
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "outdated");
-        assert_eq!(inst.len(), 3);
+        assert_eq!(inst.len(), 4);
         assert_eq!(out, vec!["herdr2"]);
         assert!(miss.is_empty());
 
@@ -1632,7 +1643,7 @@ mod tests {
         assert_eq!(st, "partial");
         assert_eq!(inst, vec!["herdr2", "drove"]);
         assert!(out.is_empty());
-        assert_eq!(miss, vec!["drove-add", "drove-setup"]);
+        assert_eq!(miss, vec!["drove-add", "drove-setup", "pair"]);
 
         // Unknown skill filter fails cleanly.
         assert!(select_skills(&["nonexistent".into()]).is_err());
@@ -1643,8 +1654,8 @@ mod tests {
     #[test]
     fn known_agents_align_with_supported_agents_and_preserve_antigravity_alias() {
         for id in [
-            "claude", "codex", "agy", "opencode", "pi", "kimi", "copilot", "qwen", "hermes", "zcode", "trae", "glm",
-            "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
+            "claude", "codex", "agy", "cursor", "opencode", "pi", "kimi", "copilot", "qwen", "hermes", "zcode", "trae",
+            "glm", "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
         ] {
             assert!(lookup_known_agent(id).is_some(), "missing known agent {id}");
         }

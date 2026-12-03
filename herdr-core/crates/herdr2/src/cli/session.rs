@@ -21,7 +21,7 @@ pub enum SessionSub {
         /// Workspace directory path (overrides `target`'s cwd when given).
         #[arg(long)]
         cwd: Option<String>,
-        /// CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `hermes`, ...).
+        /// CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, `qwen`, `gemini`, `pi`, `hermes`, ...).
         #[arg(long)]
         agent: Option<String>,
         /// Target remote machine (`h2 machine ls`).
@@ -35,7 +35,7 @@ pub enum SessionSub {
     Read {
         /// Session ID to inspect.
         session_id: String,
-        /// CLI agent kind (`claude`, `codex`, `agy`, `grok`, `zcode`, `opencode`, ...).
+        /// CLI agent kind (`claude`, `codex`, `agy`, `cursor`, `grok`, `zcode`, `opencode`, ...).
         #[arg(long)]
         agent: Option<String>,
         /// Optional terminal (`t1` or `machine/t1`) to infer agent, workspace, or remote machine.

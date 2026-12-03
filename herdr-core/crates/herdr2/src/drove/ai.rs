@@ -1019,7 +1019,7 @@ pub async fn configure_roles_with_ai(
              1. ONLY choose `agent` values from `availableAgents[].id`, and avoid agents with a non-empty `error` field whenever healthy agents without `error` are available.\n\
              2. For each candidate's `model`, ONLY choose an exact string from that agent's `models` array, or `null` to use the agent's default.\n\
              3. `effort` must be supported by that model (`low`, `medium`, `high`, or `xhigh` ONLY for models supporting extra-high reasoning).\n\
-             4. `fast` may be `true` ONLY for `codex` (otherwise `false`). `context` should be `null`.\n\
+             4. `fast` may be `true` ONLY for `codex` (otherwise `false`). `context` may be set ONLY for `cursor`/`cursor-agent` (otherwise `null`).\n\
              5. Prefer a different primary agent for `reviewer` than `coder` when multiple agents are available.\n\
              6. If `quotas` shows a provider at 0% remaining with no balance, avoid putting it as candidate #1.\n\
              7. Strictly honor `userPreference` if non-empty.\n\
@@ -1094,7 +1094,7 @@ pub async fn configure_roles_with_ai(
              1. ONLY choose `agent` values from `availableAgents[].id`, and avoid agents with a non-empty `error` field whenever healthy agents without `error` are available.\n\
              2. For each candidate's `model`, ONLY choose an exact string from that agent's `models` array, or `null` to use the agent's default.\n\
              3. `effort` must be supported by that model (`low`, `medium`, `high`, or `xhigh` ONLY for models supporting extra-high reasoning).\n\
-             4. `fast` may be `true` ONLY for `codex` (otherwise `false`). `context` should be `null`.\n\
+             4. `fast` may be `true` ONLY for `codex` (otherwise `false`). `context` may be set ONLY for `cursor`/`cursor-agent` (otherwise `null`).\n\
              5. Within roles that benefit from specialization, when multiple agents/models are installed, assign 2-3 complementary candidates with distinct `strengths` (2-4 tags each).\n\
              6. Prefer a different primary agent for `reviewer` than `coder` when multiple agents are available.\n\
              7. If `quotas` shows a provider at 0% remaining with no balance, avoid putting it as candidate #1.\n\
@@ -1492,7 +1492,17 @@ pub(crate) fn parse_and_sanitize_ai_roles_with_note(
                 let raw_effort = parse_effort(item.get("effort").and_then(Value::as_str), existing.primary.effort);
                 let effort = clamp_effort_for_model(&agent_id, model.as_deref(), raw_effort, matched_agent);
                 let fast = agent_id == "codex" && item.get("fast").and_then(Value::as_bool).unwrap_or(false);
-                let context: Option<String> = None;
+                let context = if matches!(agent_id.as_str(), "cursor" | "cursor-agent") {
+                    item.get("context")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| {
+                            !s.is_empty() && !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("default")
+                        })
+                        .map(String::from)
+                } else {
+                    None
+                };
                 let matched_existing = existing_chain
                     .iter()
                     .find(|c| {

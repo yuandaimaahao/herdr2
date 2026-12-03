@@ -256,6 +256,7 @@ export function canonicalAgentId(raw) {
   const id = String(raw ?? "").trim().toLowerCase();
   if (!id) return "";
   if (id === "antigravity") return "agy";
+  if (id === "cursor-agent") return "cursor";
   if (id === "grok-build") return "grok";
   if (id === "dsh-tui") return "dsh";
   return id;
@@ -319,6 +320,7 @@ const AGENT_DISPLAY_NAMES = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Antigravity",
+  cursor: "Cursor",
   opencode: "OpenCode",
   pi: "Pi",
   kimi: "Kimi",
@@ -336,7 +338,7 @@ const AGENT_DISPLAY_NAMES = {
 };
 
 const AGENT_PREF_ORDER = [
-  "claude", "codex", "agy", "grok", "opencode", "pi",
+  "claude", "codex", "agy", "cursor", "grok", "opencode", "pi",
   "kimi", "copilot", "hermes", "zcode", "trae", "qwen", "glm", "dsh", "qoder", "kiro", "amp",
 ];
 

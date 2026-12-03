@@ -263,6 +263,9 @@ pub fn default_pty_argv(preset: &str) -> Vec<String> {
         "qwen" | "qwen-code" => vec!["qwen".into()],
         "pi" | "omp" | "oh-my-pi" => vec!["pi".into()],
         "opencode" => vec!["opencode".into(), "--auto".into()],
+        "cursor" | "cursor-agent" => {
+            vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()]
+        }
         "grok" => vec!["grok".into(), "--always-approve".into()],
         "zcode" | "zcode-cli" => vec!["zcode".into(), "--mode".into(), "yolo".into()],
         "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
@@ -870,6 +873,9 @@ mod tests {
         assert_eq!(default_pty_argv("codex")[0], "codex");
         assert_eq!(default_pty_argv("zcode"), vec!["zcode", "--mode", "yolo"]);
         assert_eq!(default_pty_argv("zcode-cli"), vec!["zcode", "--mode", "yolo"]);
+        assert_eq!(default_pty_argv("cursor"), vec!["cursor-agent", "--yolo", "--trust"]);
+        assert_eq!(default_pty_argv("cursor-agent"), vec!["cursor-agent", "--yolo", "--trust"]);
+        assert_eq!(default_pty_argv("grok"), vec!["grok", "--always-approve"]);
         let wrapped = wrap_handoff_envelope(LineageKind::Fork, "t2", "# Body\nhi");
         assert_eq!(strip_h2_envelope(&format!("{wrapped}\n\nnext prompt")), "next prompt");
     }

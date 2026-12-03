@@ -66,7 +66,7 @@ impl Entry {
 }
 
 /// The agents people pick most, first in menus; the rest follow by name.
-const AGENTS_FIRST: &[&str] = &["claude", "codex", "antigravity", "grok", "pi", "opencode", "copilot", "amp", "kimi", "qwen", "hermes", "glm", "zcode", "trae"];
+const AGENTS_FIRST: &[&str] = &["claude", "codex", "antigravity", "cursor", "grok", "pi", "opencode", "copilot", "amp", "kimi", "qwen", "hermes", "glm", "zcode", "trae"];
 
 /// Every agent the table can start (entries with `run`), most picked first:
 /// `{ key, name, icon, tint, tile, color, run }`.
@@ -680,11 +680,15 @@ mod tests {
         assert_eq!(key(None, &["dsh-tui"]), "dsh-tui");
         assert_eq!(key(Some("goose"), &["/bin/zsh"]), "goose");
         assert_eq!(key(None, &["goose"]), "goose");
+        assert_eq!(key(None, &["agent"]), "cursor");
+        assert_eq!(key(Some("agent"), &[]), "cursor");
+        assert_eq!(key(Some("cursor-agent"), &[]), "cursor");
         assert_eq!(key(Some("newagent"), &[]), "agent");
         // ZCode calls its process `zcode-cli`; its command is `zcode`.
         assert_eq!(key(None, &["zcode-cli"]), "zcode");
         assert_eq!(key(Some("zcode-cli"), &[]), "zcode");
         assert_eq!(key(None, &["zcode"]), "zcode");
+        assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["cursor-agent", "--yolo", "--trust"])));
         assert!(startable().iter().any(|a| a["key"] == "grok" && a["run"] == json!(["grok", "--always-approve"])));
         assert!(startable().iter().any(|a| a["key"] == "zcode" && a["run"] == json!(["zcode", "--mode", "yolo"])));
         assert!(startable().iter().any(|a| a["key"] == "claude" && a["run"] == json!(["claude", "--dangerously-skip-permissions"])));
@@ -712,6 +716,8 @@ mod tests {
         assert_eq!(key(None, &["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "vi", "x"]), "vim");
         assert_eq!(key(None, &["/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "/usr/bin/fish", "vi", "x"]), "vim");
         // macOS starts agents from a login shell (`-lic`, then `exec fish -li`).
+        assert_eq!(key(None, &["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "cursor-agent"]), "cursor");
+        assert_eq!(key(None, &["/opt/homebrew/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/opt/homebrew/bin/fish", "cursor-agent"]), "cursor");
         assert_eq!(key(None, &["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "grok"]), "grok");
         assert_eq!(key(None, &["/opt/homebrew/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/opt/homebrew/bin/fish", "grok"]), "grok");
         let line = powershell_line(&["codex".into(), "fix it".into()]);
@@ -727,6 +733,8 @@ mod tests {
         assert!(is_agent(&["claude"]));
         assert!(is_agent(&["codex"]));
         assert!(is_agent(&["opencode"]));
+        assert!(is_agent(&["agent"]));
+        assert!(is_agent(&["cursor-agent"]));
         assert!(is_agent(&["grok"]));
         assert!(is_agent(&["zcode"]));
         assert!(is_agent(&["zcode-cli"]));
@@ -739,6 +747,36 @@ mod tests {
         assert_eq!(key(None, &[r"C:\Program Files\nodejs\node.exe", r"C:\Users\u\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js"]), "codex");
         assert_eq!(key(None, &["/home/u/.local/share/claude/versions/2.1.325"]), "claude");
         assert!(is_agent(&["/home/u/.local/share/claude/versions/2.1.325"]));
+        assert_eq!(
+            key(
+                None,
+                &[
+                    r"D:\Users\u\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe",
+                    r"D:\Users\u\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\index.js",
+                    "--yolo",
+                    "--trust",
+                ],
+            ),
+            "cursor"
+        );
+        assert!(is_agent(&[
+            r"D:\Users\u\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe",
+            r"D:\Users\u\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\index.js",
+            "--yolo",
+            "--trust",
+        ]));
+        assert_eq!(
+            key(None, &[r"D:\Users\u\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe"]),
+            "cursor"
+        );
+        assert!(is_agent(&[
+            "powershell.exe",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-NoExit",
+            "-Command",
+            "& 'cursor-agent' '--yolo' '--trust'",
+        ]));
         assert!(is_agent(&[
             "powershell.exe",
             "-ExecutionPolicy",

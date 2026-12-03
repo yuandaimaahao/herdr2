@@ -301,6 +301,7 @@ fn provider_aliases_for_agent(agent: &str) -> &'static [&'static str] {
         "claude" => &["claude"],
         "codex" => &["codex"],
         "agy" | "antigravity" => &["agy-cli", "antigravity"],
+        "cursor" | "cursor-agent" => &["cursor"],
         "grok" => &["grok", "xai"],
         "zcode" | "glm" => &["zcode"],
         "dsh" => &["deepseek"],
@@ -377,7 +378,13 @@ fn evaluate_card(card: &QuotaCard, agent: &str, model: Option<&str>, now_ms: u64
         return if balance_amt.is_some_and(|v| v > 0.0) { CardStatus::Available } else { CardStatus::Unknown };
     }
 
+    // Cursor differentiates native Cursor Models from "Other Models"; don't block Cursor when Cursor Models > 0.
     let agent_lower = agent.trim().to_ascii_lowercase();
+    if (agent_lower == "cursor" || agent_lower == "cursor-agent")
+        && windows.iter().any(|w| w.name.eq_ignore_ascii_case("Cursor Models") && w.remaining > 0.0)
+    {
+        windows.retain(|w| !w.name.eq_ignore_ascii_case("Other Models"));
+    }
 
     // Antigravity splits pools between Gemini and Claude/GPT.
     if (agent_lower == "agy" || agent_lower == "antigravity")

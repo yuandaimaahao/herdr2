@@ -1218,7 +1218,23 @@ mod tests {
             assert_eq!(dec.fast, *expected_agent == "codex", "fast flag mismatch at failures={fail_count}");
         }
 
-        // Grok target propagates configured context window size.
+        // Cursor target propagates configured context window size.
+        cfg.roles.get_mut("coder").unwrap().primary = RoleTarget {
+            agent: "cursor".into(),
+            model: Some("grok-4.7".into()),
+            effort: Effort::High,
+            fast: false,
+            context: Some("500k".into()),
+            strengths: Vec::new(),
+            note: None,
+        };
+        let mut cursor_task = sample_task("coder");
+        cursor_task.assign = None;
+        let dec = route_task_with_quotas(&cfg, &cursor_task, "/tmp", &[], &ProbeSnapshot::default(), None);
+        assert_eq!(dec.agent, "cursor");
+        assert_eq!(dec.context.as_deref(), Some("500k"));
+
+        // Grok target propagates configured context window size as well.
         cfg.roles.get_mut("coder").unwrap().primary = RoleTarget {
             agent: "grok".into(),
             model: Some("grok-4.7".into()),

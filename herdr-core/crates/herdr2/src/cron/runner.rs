@@ -93,7 +93,42 @@ pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
     }
 }
 
-fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str>, effort: Option<&str>) {
+/// Resolve interactive CLI argv respecting the requested permission policy:
+/// - `ApproveAll`: includes preset auto-approve/yolo flags (for sandboxed automation).
+/// - Other policies: launches interactive confirmation mode without auto-approve flags.
+pub(crate) fn resolve_cli_preset_argv_with_permissions(
+    preset: &str,
+    permissions: crate::permissions::PermissionMode,
+) -> Vec<String> {
+    if permissions == crate::permissions::PermissionMode::ApproveAll {
+        return resolve_cli_preset_argv(preset);
+    }
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => vec!["claude".into()],
+        "codex" => vec!["codex".into(), "--no-daemon".into()],
+        "agy" | "antigravity" | "antigravity-cli" => vec!["agy".into()],
+        "hermes" | "hermes-agent" => vec!["hermes".into(), "--accept-hooks".into()],
+        "kimi" | "kimi-code" | "kimicodecli" => vec!["kimi".into()],
+        "copilot" | "github-copilot" => vec!["copilot".into()],
+        "amp" => vec!["amp".into()],
+        "kiro" | "kiro-cli" => vec!["kiro-cli".into(), "chat".into()],
+        "crush" => vec!["crush".into()],
+        "qoder" | "qodercli" => vec!["qodercli".into()],
+        "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
+        "opencode" => vec!["opencode".into()],
+        "cursor" | "cursor-agent" => vec!["cursor-agent".into()],
+        "grok" => vec!["grok".into()],
+        "zcode" | "zcode-cli" => vec!["zcode".into()],
+        "qwen" | "qwen-code" => vec!["qwen".into()],
+        "pi" | "omp" | "oh-my-pi" => vec!["pi".into()],
+        "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
+        "goose" => vec!["goose".into()],
+        other if !other.is_empty() => vec![other.to_string()],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str>, effort: Option<&str>) {
     let cli_kind = PtyCliKind::detect(argv);
     if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
         let has_model = argv.iter().any(|a| a == "--model" || a.starts_with("--model=") || a == "-m");

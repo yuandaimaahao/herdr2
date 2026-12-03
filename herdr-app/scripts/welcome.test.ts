@@ -400,6 +400,7 @@ test("Welcome Agents & ACP step summarizes detected agents, installs adapters, a
       fullProbe: true,
       agents: [
         { id: "claude", installed: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"] },
+        { id: "cursor", installed: true, models: [], error: "ACP initialize failed\nstderr:\nPlease login" },
         { id: "grok", installed: true, models: [], error: "ACP initialize failed\nstderr:\nPlease login" },
       ],
     }),
@@ -412,7 +413,9 @@ test("Welcome Agents & ACP step summarizes detected agents, installs adapters, a
   const summary = summarizeDetectedAgents(known, probe, adapterStatus);
   expect(summary.cliCount).toBe(3);
   expect(summary.acpReadyCount).toBe(1);
-  expect(summary.acpErrorCount).toBe(1);
+  expect(summary.acpErrorCount).toBe(2);
+  expect(summary.rows.find((r: any) => r.id === "cursor")?.name).toBe("Cursor");
+  expect(summary.rows.find((r: any) => r.id === "grok")?.name).toBe("Grok");
   expect(summary.missingAdapters.map((a: any) => a.preset_id)).toEqual(["codex"]);
   expect(summary.rows.find((r: any) => r.id === "agy")?.name).toBe("Antigravity");
   expect(formatShortProbeError("ACP initialize failed\nstderr:\nPlease login")).toBe("ACP initialize failed · Please login");

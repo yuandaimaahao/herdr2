@@ -8,7 +8,7 @@ const tr = (en, zh) => (isZh() ? zh : en);
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 const MODE_KEY = "new-menu.agent-mode";
-const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "dsh-tui", "dsh"]);
+const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "cursor", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "dsh-tui", "dsh"]);
 const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh" };
 const WIN_SHELLS = () => [
   { id: "powershell", label: "PowerShell" },
@@ -73,7 +73,10 @@ export default class NewMenu extends View {
       run("tab.new", args);
       return;
     }
-    run("tab.new", { name: a.name, space: space?.id, argv: a.run });
+    const runArgv = a.key === "cursor" && Array.isArray(a.run) && a.run[0] === "agent"
+      ? ["cursor-agent", ...a.run.slice(1)]
+      : a.run;
+    run("tab.new", { name: a.name, space: space?.id, argv: runArgv });
   }
   render() {
     const t = theme();

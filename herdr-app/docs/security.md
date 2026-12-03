@@ -2,7 +2,7 @@
 
 ## Mods have your access
 
-A mod is trusted JavaScript running inside Herdr. It can run programs with your environment, fetch URLs and read files.
+A mod is trusted JavaScript running inside Herdr2. It can run programs with your environment, fetch URLs and read files.
 The built-in file API limits writes to the app home, but a mod can run a program to write elsewhere. That is not a security boundary.
 Mods can also run programs on connected machines.
 
@@ -15,12 +15,12 @@ The default app home is `~/.config/herdr2-app`, including on macOS and Windows (
 `XDG_CONFIG_HOME` changes the config root. `HERDR2_APP_HOME` selects an app home directly and takes precedence.
 
 This folder holds your settings, keys, layouts, mods, generated agent guide and API types.
-It also holds mod data, shared state, window positions, this screen's focus and zoom, update notes and cached media, and telemetry while enabled.
-Mods may store sensitive data here. Herdr does not encrypt this folder.
+It also holds mod data, shared state, window positions, this screen's focus and zoom, and cached update notes.
+Mods may store sensitive data here. Herdr2 does not encrypt this folder.
 The [installed guide's file map](../defaults/AGENTS.md#the-files) explains the files.
 
 Spaces, tabs and splits are stored in each machine's core document, not in the app home.
-Terminals and their output belong to [herdr-core](https://github.com/herdrdev/herdr-core).
+Terminals, ACP sessions, and their transcripts belong to [`herdr2-core` (`h2`)](https://github.com/yuandaimaahao/herdr2/tree/main/herdr-core).
 Removing the app home does not stop the core or erase its data.
 
 The app exposes a local control socket in its home so agents can inspect and drive the window.
@@ -29,9 +29,12 @@ Remote connections use SSH through the core.
 
 ## Updates and signing
 
-Installed releases check the Herdr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
-The app switches to the downloaded version on quit. Source builds do not update themselves.
-Core updates are handled separately by the core's updater.
+Installed releases check GitHub Releases `ota-latest` manifests (`app-latest.json`, `ui-latest.json`, `core-latest.json` — or a custom `releases_url` / `HERDR2_RELEASES_URL`), download available updates, and verify SHA-256 checksums against the release manifest before unpacking or applying them:
+
+- **Live UI bundle hot updates (`ui-latest.json`):** verify SHA-256 and host API compatibility, then hot-reload shipped layouts, mods, and frame screens in ~200ms without restarting the window or interrupting terminals (`ui_hot_update`: `"prompt"`, `"auto"`, or `"off"`).
+- **Desktop app updates (`app-latest.json`):** stage beside the installed app and swap atomically on restart or quit while terminals continue running in `h2`.
+- **Core updates (`core-latest.json`):** upgrade `h2` (`herdr2-core`) in the background via `h2 update` while preserving live terminals and `--keep` ACP sessions.
+- Unconfigured source builds without `HERDR2_DEFAULT_RELEASES_URL`, `releases_url`, or `HERDR2_RELEASES_URL` do not check for updates automatically.
 
 A checksum from the same service detects a damaged download; it is not an independent signature on the manifest.
 The app does not verify a separate cryptographic signature on update manifests.
@@ -47,4 +50,4 @@ Do not assume every download is notarized or signed.
 Upstream Herdr telemetry reporting, beta feedback submission, and release-notes media fetching have been removed in Herdr2. The app does not send usage telemetry or feedback to any external Herdr servers.
 Feedback is drafted for you to review and send, not sent silently.
 
-[Back to Herdr](../README.md)
+[Back to Herdr2](../README.md)

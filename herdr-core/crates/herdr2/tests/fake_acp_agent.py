@@ -188,6 +188,7 @@ def handle_prompt(rpc_id, params: dict) -> None:
     inner = strip_wrapper(raw)
 
     outputs: list[str] = []
+    turn_usage: dict | None = None
     lines = [l.strip() for l in inner.splitlines() if l.strip()]
     if not lines and blocks:
         summary = [
@@ -276,6 +277,22 @@ def handle_prompt(rpc_id, params: dict) -> None:
                     return
                 time.sleep(0.02)
             outputs.append(f"slept:{ms}")
+        elif line.startswith("STREAM:"):
+            _, count_s, ms_s = line.split(":")
+            count = int(count_s)
+            step_s = int(ms_s) / 1000.0
+            for idx in range(count):
+                if cancel_event.is_set():
+                    emit_text("cancelled\n")
+                    reply_ok(rpc_id, {"stopReason": "cancelled"})
+                    return
+                time.sleep(step_s)
+                emit_text(f"stream-{idx} ")
+            outputs.append(f"streamed:{count}")
+        elif line.startswith("TOKENS:"):
+            _, in_s, out_s = line.split(":")
+            turn_usage = {"inputTokens": int(in_s), "outputTokens": int(out_s)}
+            outputs.append(f"tokens:{in_s}:{out_s}")
         elif line == "READ_TOOL":
             out = request_permission("tc-read", "Read README.md", "read")
             outputs.append(f"read_tool={out.get('outcome')}:{out.get('optionId', '')}")
@@ -442,7 +459,10 @@ def handle_prompt(rpc_id, params: dict) -> None:
         return
 
     emit_text("\n".join(outputs) + "\n")
-    reply_ok(rpc_id, {"stopReason": "end_turn"})
+    res_obj: dict = {"stopReason": "end_turn"}
+    if turn_usage is not None:
+        res_obj["usage"] = turn_usage
+    reply_ok(rpc_id, res_obj)
 
 
 def current_config_options() -> list[dict]:

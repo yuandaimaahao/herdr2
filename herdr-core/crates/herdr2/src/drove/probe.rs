@@ -8,7 +8,7 @@ pub use crate::ai::client::{
     models_endpoints, test_ai_connection,
 };
 use crate::runtime::Core;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -109,9 +109,9 @@ fn collect_probe_targets(core: &Core) -> Vec<(String, Vec<String>)> {
     let mut seen_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut targets: Vec<(String, Vec<String>)> = Vec::new();
 
-    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`).
+    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`, `cursor` vs `cursor-agent`).
     for (name, cmd) in BUILTIN_PRESETS {
-        if *name == "antigravity" {
+        if *name == "antigravity" || *name == "cursor-agent" {
             continue;
         }
         let argv: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
@@ -481,6 +481,58 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             let mut model_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut default_model_contexts = Vec::new();
 
+            if matches!(id.as_str(), "cursor" | "cursor-agent")
+                && let Ok(extra) =
+                    started.transport.request("cursor/list_available_models", &json!({}), Duration::from_secs(4)).await
+                && let Some(models) = extra.get("models").and_then(Value::as_array)
+            {
+                for item in models {
+                    let Some(m_id) = item["value"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if !m_id.eq_ignore_ascii_case("default") {
+                        push_unique(&mut acp_models, m_id);
+                    }
+                    if let Some(opts) = item.get("configOptions").and_then(Value::as_array) {
+                        if let Some(ctx_opt) = opts.iter().find(|o| o["id"].as_str() == Some("context"))
+                            && let Some(choices) = ctx_opt.get("options").and_then(Value::as_array)
+                        {
+                            let mut vals = Vec::new();
+                            for ch in choices {
+                                if let Some(v) = ch["value"].as_str() {
+                                    push_unique(&mut vals, v);
+                                }
+                            }
+                            if !vals.is_empty() {
+                                model_contexts.insert(m_id.to_string(), vals);
+                            }
+                        }
+                        if let Some(eff_opt) = opts.iter().find(|o| {
+                            let oid = o["id"].as_str().unwrap_or("").to_ascii_lowercase();
+                            let ocat = o["category"].as_str().unwrap_or("").to_ascii_lowercase();
+                            oid.contains("effort")
+                                || oid == "reasoning"
+                                || oid == "thinking"
+                                || oid == "thought"
+                                || oid == "thought_level"
+                                || ocat == "thought_level"
+                                || ocat == "effort"
+                        }) && let Some(choices) = eff_opt.get("options").and_then(Value::as_array)
+                        {
+                            let mut vals = Vec::new();
+                            for ch in choices {
+                                if let Some(v) = ch["value"].as_str() {
+                                    push_unique(&mut vals, v);
+                                }
+                            }
+                            if !vals.is_empty() {
+                                model_efforts.insert(m_id.to_string(), vals);
+                            }
+                        }
+                    }
+                }
+            }
+
             for opt in &started.config_options {
                 let lower_id = opt.id.to_ascii_lowercase();
                 let lower_cat = opt.category.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -768,6 +820,7 @@ fn default_efforts() -> Vec<String> {
 async fn probe_cli_models(agent_id: &str, env: &BTreeMap<String, String>, cwd: &str) -> CliModelsProbe {
     let cli_argv: Vec<String> = match agent_id {
         "agy" | "antigravity" => vec!["agy".into(), "models".into()],
+        "cursor" | "cursor-agent" => vec!["cursor-agent".into(), "--list-models".into()],
         "grok" => vec!["grok".into(), "models".into()],
         "opencode" => vec!["opencode".into(), "models".into()],
         _ => return CliModelsProbe::default(),
@@ -874,6 +927,10 @@ pub(crate) fn parse_cli_models(agent_id: &str, text: &str) -> Vec<String> {
                 } else {
                     cand
                 }
+            }
+            "cursor" | "cursor-agent" => {
+                // `<id> - <display name>`
+                line.split(" - ").next().unwrap_or(line).split_whitespace().next().unwrap_or("")
             }
             "grok" => {
                 // `grok models` lists entries like `  * ergou-grok-4.6 (default)` or `  - grok-4.7`.
@@ -1266,6 +1323,23 @@ pub(crate) fn discover_local_models_in_homes(
                 "claude-sonnet-5-5-low",
                 "gpt-oss-120b-medium",
             ] {
+                push_unique(&mut models, curated);
+            }
+        }
+        "cursor" | "cursor-agent" => {
+            for home in homes {
+                if let Ok(text) = std::fs::read_to_string(home.join(".cursor/cli-config.json"))
+                    && let Ok(val) = serde_json::from_str::<Value>(&text)
+                {
+                    let m =
+                        val["model"]["modelId"].as_str().or_else(|| val["model"].as_str()).filter(|s| !s.is_empty());
+                    if let Some(m) = m {
+                        default_model.get_or_insert_with(|| m.to_string());
+                        push_unique(&mut models, m);
+                    }
+                }
+            }
+            for curated in ["auto", "claude-4.6-sonnet-thinking", "gpt-5.4", "gemini-2.5-pro"] {
                 push_unique(&mut models, curated);
             }
         }
@@ -1989,6 +2063,37 @@ Error handling request {
         assert_eq!(dm2.as_deref(), Some("deepseek/deepseek-chat"));
         assert_eq!(models2[0], "deepseek/deepseek-chat");
         assert!(models2.contains(&"ollama/qwen2.5-coder:7b".to_string()));
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn parses_cli_models_and_discovers_local_models_for_both_cursor_and_grok() {
+        let cursor_parsed = parse_cli_models(
+            "cursor",
+            "auto - Auto\ngrok-4.7-high - Grok 4.7 High\nclaude-4.6-sonnet-thinking - Claude 4.6 Sonnet\n",
+        );
+        assert_eq!(cursor_parsed, vec!["auto", "grok-4.7-high", "claude-4.6-sonnet-thinking"]);
+
+        let grok_parsed = parse_cli_models("grok", "Available models:\n  * ergou-grok-4.6 (default)\n  - grok-4.7\n");
+        assert_eq!(grok_parsed, vec!["ergou-grok-4.6", "grok-4.7"]);
+
+        let tmp = crate::test_tmp().join(format!("drove-probe-cursor-grok-{}", crate::platform::random_hex()));
+        let home = tmp.join("home");
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::create_dir_all(home.join(".grok")).unwrap();
+        std::fs::write(home.join(".cursor/cli-config.json"), r#"{"model":{"modelId":"grok-4.7"}}"#).unwrap();
+        std::fs::write(home.join(".grok/config.toml"), "[models]\ndefault = \"ergou-grok-4.6\"\n").unwrap();
+
+        let env = BTreeMap::from([("HOME".into(), home.display().to_string())]);
+        let (c_models, c_def) = discover_local_models("cursor", true, &env);
+        assert_eq!(c_def.as_deref(), Some("grok-4.7"));
+        assert!(c_models.contains(&"grok-4.7".to_string()));
+        assert!(c_models.contains(&"auto".to_string()));
+
+        let (g_models, g_def) = discover_local_models("grok", true, &env);
+        assert_eq!(g_def.as_deref(), Some("ergou-grok-4.6"));
+        assert!(g_models.contains(&"ergou-grok-4.6".to_string()));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

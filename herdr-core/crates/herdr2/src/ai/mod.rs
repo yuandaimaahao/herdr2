@@ -39,7 +39,8 @@ pub use handoff_ai::{
     HandoffRecommendParams, HandoffRecommendResult, distill_merge_back, distill_omitted_turns, recommend_handoff,
 };
 pub use terminal_state::{
-    ClassifyTerminalStateParams, ClassifyTerminalStateResult, classify_acp_turn_state, classify_terminal_state,
+    ClassifyTerminalStateParams, ClassifyTerminalStateResult, DistillCliPairReplyResult, classify_acp_turn_state,
+    classify_terminal_state, distill_cli_pair_reply, strip_tui_chrome_fallback,
 };
 
 use crate::paths::Paths;

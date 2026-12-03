@@ -13,11 +13,11 @@ use serde_json::Value;
 use crate::checkpoint::TargetCheckpoints;
 use crate::drove::crypto::sha256_hex;
 use crate::pty_transcript::{
-    agy_cid_from_path, claude_root, claude_slug, clean_grok_user_text, codex_root, created_ms, cwd_matches,
-    detect_agent_hint, grok_project_slug, grok_sid_from_path, is_claude_user_noise, is_valid_agy_cid, mtime_ms,
-    normalize_cwd, parse_agy_jsonl, parse_claude_jsonl, parse_codex_jsonl, parse_gemini_json, parse_grok_jsonl,
-    parse_pi_jsonl, parse_ts_ms, pick_agy_log_file, sorted_subdirs_desc, strip_system_reminders,
-    strip_user_request_wrapper, terminal_known_session_id, user_home_dir,
+    agy_cid_from_path, claude_root, claude_slug, clean_cursor_user_text, clean_grok_user_text, codex_root, created_ms,
+    cursor_project_slug, cwd_matches, detect_agent_hint, grok_project_slug, grok_sid_from_path, is_claude_user_noise,
+    is_valid_agy_cid, mtime_ms, normalize_cwd, parse_agy_jsonl, parse_claude_jsonl, parse_codex_jsonl,
+    parse_cursor_jsonl, parse_gemini_json, parse_grok_jsonl, parse_pi_jsonl, parse_ts_ms, pick_agy_log_file,
+    sorted_subdirs_desc, strip_system_reminders, strip_user_request_wrapper, terminal_known_session_id, user_home_dir,
 };
 use crate::terminals::Terminal;
 use crate::transcript::{Entry, cap_tool_detail, strip_h2_envelope};
@@ -92,6 +92,7 @@ pub fn canonical_cli_agent(raw: &str) -> Option<&'static str> {
         "claude" | "claude-code" | "claude code" => Some("claude"),
         "codex" => Some("codex"),
         "agy" | "antigravity" | "antigravity-cli" => Some("agy"),
+        "cursor" | "cursor-agent" | "cursor agent" => Some("cursor"),
         "grok" | "grok-cli" | "grok-build" => Some("grok"),
         "zcode" | "zcode-cli" if !trimmed.replace('\\', "/").to_ascii_lowercase().contains("/opt/zcode/") => {
             Some("zcode")
@@ -119,6 +120,7 @@ pub fn cli_agent_display_name(agent: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "agy" => "Antigravity",
+        "cursor" => "Cursor",
         "grok" => "Grok",
         "zcode" => "ZCode",
         "opencode" => "OpenCode",
@@ -218,6 +220,7 @@ pub fn build_full_access_resume_command(agent: &str, session_id: &str) -> String
         "claude" => format!("claude --dangerously-skip-permissions --resume {sid}"),
         "codex" => format!("codex resume --dangerously-bypass-approvals-and-sandbox {sid}"),
         "agy" => format!("agy --dangerously-skip-permissions --conversation {sid}"),
+        "cursor" => format!("cursor-agent --yolo --trust --resume {sid}"),
         "grok" => format!("grok --always-approve --resume {sid}"),
         "zcode" => format!("zcode --mode yolo --resume {sid}"),
         "opencode" => format!("opencode --auto --session {sid}"),
@@ -303,7 +306,7 @@ fn matches_any_workspace(candidate_cwd: &str, targets: &[String]) -> bool {
 }
 
 const ALL_DISCOVERY_AGENTS: &[&str] =
-    &["claude", "codex", "agy", "grok", "zcode", "opencode", "qwen", "gemini", "pi", "omp", "hermes"];
+    &["claude", "codex", "agy", "cursor", "grok", "zcode", "opencode", "qwen", "gemini", "pi", "omp", "hermes"];
 
 fn discover_single_agent_sessions(
     home: &Path,
@@ -316,6 +319,7 @@ fn discover_single_agent_sessions(
         "claude" => discover_claude_sessions(home, targets, active_sid),
         "codex" => discover_codex_sessions(home, targets, active_sid),
         "agy" => discover_agy_sessions(home, state_dir, targets, active_sid),
+        "cursor" => discover_cursor_sessions(home, targets, active_sid),
         "grok" => discover_grok_sessions(home, targets, active_sid),
         "zcode" => discover_zcode_sessions(home, state_dir, targets, active_sid),
         "opencode" => discover_opencode_sessions(home, targets, active_sid),
@@ -499,6 +503,13 @@ pub fn read_cli_session_in(
             let db_title = lookup_agy_db_title(home, sid);
             let (entries, meta) = parse_agy_jsonl(&path);
             (entries, db_title, meta.model, mt, sid.to_string())
+        }
+        "cursor" => {
+            let path = locate_cursor_file(home, norm_cwd.as_deref(), sid)
+                .ok_or_else(|| format!("Cursor session `{sid}` not found"))?;
+            let mt = mtime_ms(&path);
+            let (entries, meta) = parse_cursor_jsonl(&path);
+            (entries, None, meta.model, mt, sid.to_string())
         }
         "grok" => {
             let path = locate_grok_file(home, norm_cwd.as_deref(), sid)
@@ -1371,6 +1382,164 @@ fn discover_agy_sessions(
     }
 
     out
+}
+
+// ---------------------------------------------------------------------------
+// Cursor (`cursor-agent`)
+// ---------------------------------------------------------------------------
+
+fn summarize_cursor_file(path: &Path, active_sid: Option<&str>) -> Option<CliSessionSummary> {
+    let sid = path.file_stem()?.to_str()?.trim().to_string();
+    if sid.is_empty() {
+        return None;
+    }
+    let mt = mtime_ms(path);
+    let ct = created_ms(path);
+    let (head, tail, full_scan) = read_head_and_tail_lines(path);
+    let mut first_prompt = None;
+    let mut turns = 0u64;
+    for line in head.iter().chain(tail.iter()) {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if v.get("role").and_then(Value::as_str) == Some("user")
+            && let Some(content) = v.pointer("/message/content")
+        {
+            let text = match content {
+                Value::String(s) => clean_cursor_user_text(s),
+                Value::Array(arr) => arr
+                    .iter()
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .map(clean_cursor_user_text)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let cleaned = strip_h2_envelope(&text);
+            if !cleaned.is_empty() {
+                if first_prompt.is_none() {
+                    first_prompt = Some(clean_single_line_title(&cleaned, 120));
+                }
+                if full_scan {
+                    turns += 1;
+                }
+            }
+        }
+    }
+    let is_active = active_sid == Some(sid.as_str());
+    if first_prompt.is_none() && !is_active {
+        return None;
+    }
+    let title = first_prompt.unwrap_or_else(|| sid.clone());
+    Some(CliSessionSummary {
+        resume_command: build_full_access_resume_command("cursor", &sid),
+        session_id: sid,
+        agent: "cursor".into(),
+        title,
+        preview: None,
+        turns,
+        created_ms: if ct > 0 { ct } else { mt },
+        updated_ms: mt.max(ct),
+        model: None,
+        git_branch: None,
+        current: is_active,
+    })
+}
+
+fn discover_cursor_sessions(home: &Path, targets: &[String], active_sid: Option<&str>) -> Vec<CliSessionSummary> {
+    let projects_dir = home.join(".cursor").join("projects");
+    if !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut slug_dirs = Vec::new();
+    for t in targets {
+        let slug = cursor_project_slug(t);
+        if slug.is_empty() {
+            continue;
+        }
+        let direct = projects_dir.join(&slug);
+        if direct.is_dir() {
+            if !slug_dirs.contains(&direct) {
+                slug_dirs.push(direct);
+            }
+        } else if let Ok(entries) = fs::read_dir(&projects_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir()
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(&slug))
+                    && !slug_dirs.contains(&p)
+                {
+                    slug_dirs.push(p);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for slug_dir in slug_dirs {
+        let transcripts_dir = slug_dir.join("agent-transcripts");
+        let Ok(entries) = fs::read_dir(&transcripts_dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let jsonl = if p.is_dir() {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+                let nested = p.join(format!("{name}.jsonl"));
+                if nested.is_file() {
+                    nested
+                } else {
+                    let Some(found) = fs::read_dir(&p)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|f| f.is_file() && f.extension().and_then(|s| s.to_str()) == Some("jsonl"))
+                    else {
+                        continue;
+                    };
+                    found
+                }
+            } else if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                p
+            } else {
+                continue;
+            };
+            if let Some(s) = summarize_cursor_file(&jsonl, active_sid) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+fn locate_cursor_file(home: &Path, cwd: Option<&str>, session_id: &str) -> Option<PathBuf> {
+    let projects_dir = home.join(".cursor").join("projects");
+    let mut search_dirs = Vec::new();
+    if let Some(c) = cwd {
+        for t in workspace_candidates(c) {
+            let slug = cursor_project_slug(&t);
+            if !slug.is_empty() {
+                search_dirs.push(projects_dir.join(slug).join("agent-transcripts"));
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&projects_dir) {
+        for e in entries.flatten() {
+            let td = e.path().join("agent-transcripts");
+            if td.is_dir() && !search_dirs.contains(&td) {
+                search_dirs.push(td);
+            }
+        }
+    }
+    for td in search_dirs {
+        let nested = td.join(session_id).join(format!("{session_id}.jsonl"));
+        if nested.is_file() {
+            return Some(nested);
+        }
+        let flat = td.join(format!("{session_id}.jsonl"));
+        if flat.is_file() {
+            return Some(flat);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -2332,6 +2501,10 @@ mod tests {
             build_full_access_resume_command("antigravity", "72a963a2-5709-4cfe-b7a8-4b6fa74396ed"),
             "agy --dangerously-skip-permissions --conversation 72a963a2-5709-4cfe-b7a8-4b6fa74396ed"
         );
+        assert_eq!(
+            build_full_access_resume_command("cursor-agent", "chat-123"),
+            "cursor-agent --yolo --trust --resume chat-123"
+        );
         assert_eq!(build_full_access_resume_command("grok", "chat-123"), "grok --always-approve --resume chat-123");
         assert_eq!(build_full_access_resume_command("zcode", "sess_abc123"), "zcode --mode yolo --resume sess_abc123");
         assert_eq!(build_full_access_resume_command("opencode", "ses_xyz"), "opencode --auto --session ses_xyz");
@@ -2458,7 +2631,27 @@ mod tests {
         let read_codex = read_cli_session_in(&home, &state, Some(&cwd_a), "codex", "codex-sid-a", None).unwrap();
         assert_eq!(read_codex.entries.len(), 2);
 
-        // 3. Grok sessions.
+        // 3. Cursor sessions.
+        let cursor_dir =
+            home.join(".cursor/projects").join(cursor_project_slug(&cwd_a)).join("agent-transcripts/cur-sid-9");
+        fs::create_dir_all(&cursor_dir).unwrap();
+        fs::write(
+            cursor_dir.join("cur-sid-9.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"role":"user","message":{"content":"<user_query>Add dark mode toggle</user_query>"}}),
+                json!({"role":"assistant","message":{"content":[{"type":"text","text":"Added theme toggle."}]}}),
+            ),
+        )
+        .unwrap();
+        let listed_cursor = list_cli_sessions_in(&home, &state, &cwd_a, "cursor", None, None, None);
+        assert_eq!(listed_cursor.sessions.len(), 1);
+        assert_eq!(listed_cursor.sessions[0].title, "Add dark mode toggle");
+        assert_eq!(listed_cursor.sessions[0].resume_command, "cursor-agent --yolo --trust --resume cur-sid-9");
+        let read_cursor = read_cli_session_in(&home, &state, Some(&cwd_a), "cursor", "cur-sid-9", None).unwrap();
+        assert_eq!(read_cursor.entries.len(), 2);
+
+        // 4. Grok sessions.
         let grok_dir = home.join(".grok/sessions").join(grok_project_slug(&cwd_a)).join("grok-sid-9");
         fs::create_dir_all(&grok_dir).unwrap();
         fs::write(
@@ -2475,15 +2668,15 @@ mod tests {
         assert_eq!(listed_grok.sessions[0].title, "Add dark mode toggle");
         assert_eq!(listed_grok.sessions[0].resume_command, "grok --always-approve --resume grok-sid-9");
 
-        // 4. Unified `all` listing aggregates every CLI agent's sessions for `cwd_a` only.
+        // 5. Unified `all` listing aggregates every CLI agent's sessions for `cwd_a` only.
         let listed_all = list_cli_sessions_in(&home, &state, &cwd_a, "all", Some("claude"), Some("sid-alpha-1"), None);
         assert_eq!(listed_all.agent, "all");
-        assert_eq!(listed_all.sessions.len(), 4);
+        assert_eq!(listed_all.sessions.len(), 5);
         assert!(listed_all.sessions[0].current);
         assert_eq!(listed_all.sessions[0].agent, "claude");
         assert_eq!(listed_all.sessions[0].session_id, "sid-alpha-1");
         let agents_seen: HashSet<String> = listed_all.sessions.iter().map(|s| s.agent.clone()).collect();
-        assert_eq!(agents_seen, HashSet::from(["claude".into(), "codex".into(), "grok".into()]));
+        assert_eq!(agents_seen, HashSet::from(["claude".into(), "codex".into(), "cursor".into(), "grok".into()]));
 
         let _ = fs::remove_dir_all(&root);
     }

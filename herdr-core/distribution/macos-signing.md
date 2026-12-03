@@ -34,6 +34,9 @@ its executable. `scripts/mac-sign` signs the executable and then the bundle.
 and validates its ticket. The macOS archive contains the complete
 bundle plus a root executable for released updaters. The root and bundled
 executables are independently signed and notarized.
+Desktop `.dmg` installers and macOS OTA desktop app bundles (`herdr-app`) also embed and
+Developer ID sign the `h2` helper binary at `Herdr2.app/Contents/Helpers/h2` before
+outer bundle signing and notarization.
 
 The installer and `h2 update` stage and verify the complete bundle, check
 that it runs, then atomically exchange it with the installed bundle. They do

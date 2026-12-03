@@ -1,145 +1,101 @@
-# Herdr
+# Herdr2 Desktop App (`herdr2`)
 
-Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+Herdr2 (`herdr2`) is the native GPU-accelerated desktop workbench for AI-assisted software engineering, built with GPUI and `libghostty-vt` on top of the persistent [`herdr2-core` (`h2`)](../herdr-core/README.md) daemon.
+
+Website: [https://herdr2.work](https://herdr2.work) · GitHub: [https://github.com/yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2) · Releases: [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest)
+
+Closing the window, hot-reloading UI mods, or applying a ~200ms live UI OTA update never interrupts your running terminals or coding agents — everything stays alive in `h2` core across local workspaces and SSH machines.
 
 ## Install
 
 ### Linux and macOS
 
 ```sh
-curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.sh | sh
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
+- **macOS (Apple Silicon):** installs `~/Applications/Herdr2.app` (embedding a signed `Contents/Helpers/h2` runtime) and links `herdr2` into `~/.local/bin`. You can also download the `.dmg` installer directly from [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest). Intel Mac users can [build from source](#build-from-source).
+- **Linux (x86-64 and ARM64):** requires a desktop session and a working Vulkan driver. Installs the app bundle into `~/.local/share/herdr2`, adds `herdr2` (and `herdr2-core` / `h2` if missing) to `~/.local/bin`, and registers desktop launcher icons. Debian/Ubuntu `.deb` packages are also available on [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest).
 
-The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
-Add that folder to your PATH if the installer asks.
-On macOS the app lives in `~/Applications/Herdr.app`.
-For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications.
+### Windows (x64)
 
-On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
-
-```sh
-brew install --cask herdr-app
-```
-
-### Windows
-
-Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
+Run in PowerShell on Windows 10 1803 or newer (with `curl.exe` and `tar.exe` available), or run `Herdr2-Setup-<ver>-windows-x86_64.exe` from [GitHub Releases](https://github.com/yuandaimaahao/herdr2/releases/latest):
 
 ```powershell
-irm https://releases.herdr.dev/app/install.ps1 | iex
+irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 | iex
 ```
 
-Herdr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
+Herdr2 adds a Start menu shortcut, installs the desktop executable into `%LOCALAPPDATA%\Programs\herdr2` (`herdr2.exe`), and installs the `h2` core daemon/CLI into `%LOCALAPPDATA%\Programs\h2` (`h2.exe` + `herdr2-core.exe`) on your user `PATH` without requiring administrator rights.
 
-The shell and PowerShell installers download and run code. Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) first if you prefer.
-They also install [herdr-core](https://github.com/herdrdev/herdr-core) if it is missing.
-The app can help install or update a core it cannot use.
+Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) if you want to inspect what runs.
 
-## Find your work
+## Highlights
 
-A **space** holds work on one machine, usually in one repo. Each space has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.
+### Dual-plane terminals & structured ACP sessions
 
-An unnamed space follows its first terminal's folder. Name a space or tab when you want a label that stays.
-New tabs start in the focused terminal's folder.
+- **Native Ghostty GPU terminals (`t1`, `t2`, ...):** full TUI fidelity, Kitty keyboard/graphics support, and automatic status tracking (`Working`, `Blocked`, `Done`, `Idle`) for native CLI coding agents (`claude`, `codex`, `agy`, `grok`, `opencode`, `kimi`, `qwen`, `pi`, `hermes`, `zcode`, `trae`, ...). Switch any CLI terminal pane between its raw terminal grid and structured conversation `peek` view (`terminal.view`).
+- **Headless ACP sessions (`a1`, `a2`, ...):** pure stdio NDJSON sessions with zero PTY overhead, serial prompt inboxes, `--steer` turn preemption, four permission policies (`approve-reads`, `ask`, `approve-all`, `deny-all`), interactive form elicitations, live model/effort switching, and child sub-agent peeks.
+- **Spaces, tabs, and splits:** organize local and remote SSH repositories into **spaces**, **tabs**, and draggable **panes**. Ctrl-click (Cmd-click on macOS) a live `t7` or `vps/a3` address to peek at it immediately.
 
-The agents sidebar brings agents from your spaces into one list, including workers started by another agent.
-Agents that report status show as:
+### Core AI, Prompt Polish, Prediction & Pair Mode
 
-- **Working:** still busy.
-- **Blocked:** waiting for you.
-- **Done:** finished while you were looking elsewhere.
-- **Idle:** not working, or a finished agent you have looked at.
+- **Core AI Prompt Polish (`Ctrl+Alt+P` / `Cmd+Alt+P`):** turns rough notes into structured engineering instructions using workspace and recent turn context — both in ACP chat / Flash Notes and **directly in-place inside live CLI terminal input boxes** (undo instantly with `Ctrl+Alt+U` / `Cmd+Alt+U`).
+- **Contextual Prompt Prediction (`Ctrl+Alt+G` / `Cmd+Alt+G`):** suggests next-step follow-up prompts or inline draft completions from recent conversation state (`prompt.predict`).
+- **1-to-1 Pair Mode (`+ Pair`):** bind a dedicated headless ACP sub-agent to any main CLI or ACP session right from the pane header, with automatic hidden Git Ref checkpoints, independent `--verify` checks, diff review, and one-click rollback.
+- **Context Handoff, Fork, Side-chat & Merge Back:** transfer or fork context across providers (optionally inside an isolated Git worktree), open a non-intrusive `side-chat`, or forward context to another live session (`agent.handoff`).
 
-Click an agent to see it. A worker without a pane opens in **peek**, over your tab. Keep it as a tab if you want it beside your other work.
-Ctrl-click a live terminal address in terminal text to peek at it; use Cmd-click on macOS.
-An address such as `t7` means a terminal on the same machine as the terminal showing it. `vps/t7` names one on another machine.
+### Workspace panels, layouts, mods & settings
 
-The window arranges terminals. The core runs them.
-Closing the window leaves them running; closing a pane or tab ends its terminals.
-After a reboot or core crash, kept panes get fresh shells in their last folders, not their old programs.
+- **Right-side workspace stack:** toggle per-space **Files** (tree, syntax-highlighted viewer/editor, external file jump), **Changes** (live working-tree Git diffs, commit history graph, line-level review comments via `agent.send_review`, AI commit messages), **Checkpoints** (zero-pollution `refs/herdr2/...` snapshots & dual rollback), **Sessions** (historical workspace CLI sessions & one-click resume), and **Tasks** (`h2 cron` scheduled and manual jobs), plus **Side-chat**.
+- **3 shipped layouts & 29 hot-reloadable JS Mods:** switch between **Herdr2** (`main`), **Terminals** (`terminals`), and **Herdr 98** (`win98`) with `Ctrl+Shift+L`. Every panel, menu, dialog, and toolbar is powered by 29 built-in JavaScript mods in `~/.config/herdr2-app` (`HERDR2_APP_HOME` overrides) that hot-reload on save without restarting terminals (`Ctrl+Alt+Shift+Esc` resets broken layout/key edits).
+- **10 Settings tabs:** **Look**, **Shortcuts**, **Machines**, **AI**, **Agents & ACP**, **Drove**, **IM Bots**, **Skills**, and **Alerts**, plus **Updates**.
 
-## Work on another machine
-
-Add an SSH machine from Settings → Machines or the sidebar's Add machine action.
-Pick a host from your SSH config or type how SSH reaches it.
-Spaces on that machine run their terminals there, not on your computer.
-
-Each machine keeps its spaces, tabs and splits in its core. Connected screens share that structure and the live terminals, but keep their own focus and zoom.
-Remote work keeps running when your local window closes or your laptop sleeps, as long as the remote machine and core stay up.
-
-## Make it yours
-
-Open the command palette to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
-Settings > Look also adjusts terminal line height, cell width and scroll speed. All default to 100%; layouts can override them with `terminal_line_height` (0.8–2), `terminal_cell_width` (0.8–2) and `terminal_scroll_speed` (0.1–5).
-The built-in layouts include Herdr, Terminals and Herdr 98.
-A **layout** arranges the window. **Mods** are small JavaScript programs that draw its panels, menus and dialogs.
-
-Duplicate a shipped layout or mod before changing its structure or code. Your copies stay yours; Herdr updates the shipped ones on start.
-Save a personal layout, mod or key file and the window reloads it.
-A broken edit keeps the last good version and reports the error.
-
-Ctrl+Shift+P shows every command and its key (Cmd+Shift+P on macOS). Change any key in `keys.json`; see [the keys section](defaults/AGENTS.md#keys-keysjson) of the mod guide for the format, including JSON objects for named, typed command arguments.
-
-On macOS, Cmd+A selects the terminal's whole screen and scrollback, ready for Cmd+C.
-In vim and other alternate-screen apps, it selects only that screen.
-Linux and Windows keep Ctrl+A for the shell; bind `terminal.select_all` in `keys.json` if desired.
-
-[Layouts and mods](docs/mods.md) · [Commands](docs/commands.md)
+[Layouts and mods](docs/mods.md) · [Shared labels](docs/labels.md) · [Commands](docs/commands.md)
 
 ## Updates and privacy
 
-Installed releases check for updates in the background and download a new app beside the running one. It takes over when you quit and reopen, or choose the update action. Your terminals keep running in the core.
-Settings → Updates shows what is available. What's New opens after an update; you can open it again from the command palette.
-Builds from source do not update themselves.
+- **Live UI OTA hot updates (~200ms) & background app/core updates:** installed releases check GitHub Releases `ota-latest` manifests (or your custom `releases_url` / `HERDR2_RELEASES_URL`), verify SHA-256 checksums, hot-apply pure UI/mod updates in ~200ms without restarting the window (`ui_hot_update`: `"prompt"`, `"auto"`, or `"off"`), and stage full app/core binary updates while keeping every terminal running in `h2`. Source builds do not auto-update unless configured.
+- **Zero telemetry:** upstream usage telemetry, `Settings → Privacy`, and background telemetry/feedback endpoints have been completely removed in Herdr2. No usage data is sent to external servers.
+- Mods are trusted local JavaScript, not sandboxed browser extensions. Read [security and privacy](docs/security.md) before installing third-party mods.
 
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
-Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
-
-## For agents
+## Drive the window from agents & CLI
 
 ```sh
 herdr2 --skill
 ```
 
-This prints the agent guide for driving the window. The herdr2 (`h2`) skill points agents here.
-Use `h2` for running and coordinating ACP agents; use `herdr2` to change what you see.
+Use `h2` (`h2 --skill`) to spawn, message, and wait on headless ACP agents and background tasks; use `herdr2` to inspect or drive the open desktop window:
 
 ```sh
 herdr2 ls
 herdr2 status
 herdr2 commands
+herdr2 do space.new --name api --folder /path/to/api --argv '["claude"]'
+herdr2 do pane.split --direction right
+herdr2 check ~/.config/herdr2-app/mods/my-panel
+herdr2 shot /tmp/window.png
 ```
 
-The first two inspect the open window. The command list also works without one.
-See the [command reference](docs/commands.md) for arguments.
+`herdr2 ls` and `herdr2 status` inspect the running window; `herdr2 commands` works even without an open window. See the [command reference](docs/commands.md) for every action and argument.
 
 ## Build from source
 
-Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0.
+Clone the monorepo and build with Rust (workspace edition 2024), Zig 0.16.0, [just](https://github.com/casey/just), and [Bun](https://bun.sh):
 
 ```sh
-git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
-cd herdr-app
+git clone https://github.com/yuandaimaahao/herdr2.git
+cd herdr2/herdr-app
 just build
 just test
 just install
 ```
 
-Install [just](https://github.com/casey/just) to use these recipes.
-The platform installer builds a release and adds the app to your desktop.
-On Linux it links to this checkout, so keep the checkout in place.
-Quit and reopen Herdr to use the new build.
+Documentation checks use Bun: `just docs-check` validates generated command docs and CLI examples; `just docs-generate` refreshes `docs/commands.md`.
 
-Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
-
-To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
+To compare rendering workloads across builds:
 
 ```sh
 python scripts/bench.py --bin <app executable> --set spinners --seconds 20
 ```
 
-The runner requires `hc` on PATH and uses the Python executable running the script. It prints a unique artifact folder with the run settings, counters and results, then stops its private app, terminals and core. Every set uses Python fixture programs; the default set’s TUI workload replaces historical `btop` measurements. `--only spinners` measures just the quiet native spinner scenario. `--set titles` runs eight agents whose titles spin after a prefix (`π ⠹ task`) on the main layout. Keep the window visible and the display awake, and compare the same window activity and display settings; inactive windows may draw at a lower rate. Windows records visibility, foreground activity and display Hz at each measurement boundary; other platforms mark these observations unavailable. Visibility does not establish occlusion. Draws are window render calls. Render-to-paint elapsed time stops before scene finalization, backend drawing, uploads and presentation; it is separate from OS process CPU time. Neither measures physical presentation or the FPS HUD’s derived MAX FPS.
-
-Benchmark checks: `python -m unittest discover -s scripts -p test_bench.py`.
+The benchmark runner uses an isolated core session (`h2` / `herdr2-core`) and prints an artifact directory with frame and CPU metrics before cleaning up its private window and session. Benchmark unit tests: `python -m unittest discover -s scripts -p test_bench.py`.

@@ -1,7 +1,8 @@
 //! Data models and RPC schemas for Pair Mode (1-to-1 Master/Sub-Agent collaboration).
 //!
 //! Main agents can be either interactive PTY CLI terminals (`t*`) or headless ACP
-//! agents (`a*`). Paired sub-agents are exclusively headless ACP agents (`a*`).
+//! agents (`a*`). Paired sub-agents are headless ACP agents (`a*`) by default, or
+//! background PTY CLI sessions (`t*`) when configured with `kind: "cli"`.
 
 use crate::checkpoint::CheckpointFileStat;
 use crate::permissions::{PermissionMode, PublicPermission, PublicQuestion};
@@ -9,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 300;
+pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 0;
 pub const DEFAULT_IDLE_TTL_SEC: u64 = 1800;
 pub const MAX_DISPATCH_HISTORY: usize = 20;
 pub const MAX_DIFF_EXCERPT_BYTES: usize = 16 * 1024;
@@ -93,12 +94,39 @@ impl PairTokenUsage {
     }
 }
 
-/// Configuration for a paired headless ACP sub-agent.
+/// Execution plane of a paired sub-agent: headless ACP (`a*`, default) or background PTY CLI (`t*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PairSubKind {
+    /// Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.
+    #[default]
+    Acp,
+    /// Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line.
+    Cli,
+}
+
+impl PairSubKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acp => "acp",
+            Self::Cli => "cli",
+        }
+    }
+}
+
+/// Configuration for a paired sub-agent (headless ACP by default, or a background PTY CLI session).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairSubSpec {
     /// ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.
+    /// May be empty when `kind` is `cli` and `argv` carries the CLI command line.
     pub agent: String,
+    /// Sub-agent execution plane (`acp` = headless ACP `a*` by default, `cli` = background PTY `t*`).
+    #[serde(default)]
+    pub kind: PairSubKind,
+    /// Custom CLI command/arguments used when `kind` is `cli` (empty for ACP sub-agents).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
     /// Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -120,7 +148,7 @@ pub struct PairSubSpec {
     /// Automatically distill recent main-session context into the sub-agent on first dispatch (default true).
     #[serde(default = "default_true")]
     pub auto_sync_context: bool,
-    /// Default wait timeout in seconds per dispatch (default 300).
+    /// Optional hard wall-clock timeout in seconds per dispatch (`0` = no hard time cap, waits as long as sub-agent is alive and working; default 0).
     #[serde(default = "default_timeout_sec")]
     pub dispatch_timeout_sec: u64,
     /// Idle TTL in seconds after which an unused paired sub-agent process hibernates (`0` disables hibernation; default 1800).
@@ -135,6 +163,8 @@ impl PairSubSpec {
     pub fn with_agent(agent: impl Into<String>) -> Self {
         Self {
             agent: agent.into(),
+            kind: PairSubKind::Acp,
+            argv: Vec::new(),
             model: None,
             effort: None,
             fast: None,
@@ -229,7 +259,8 @@ pub struct PairDispatchRecord {
     pub elapsed_ms: u64,
 }
 
-/// Persisted 1-to-1 binding between a main agent (`t*` or `a*`) and its ACP sub-agent (`a*`).
+/// Persisted 1-to-1 binding between a main agent (`t*` or `a*`) and its paired sub-agent
+/// (headless ACP `a*` by default, or background PTY CLI `t*`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBinding {
@@ -353,6 +384,12 @@ pub struct PairBindParams {
     /// ACP sub-agent preset or command spec. Omit to use configured default for this workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PairSubKind>,
+    /// Custom CLI command/arguments when `kind` is `cli`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

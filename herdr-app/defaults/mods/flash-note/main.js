@@ -966,7 +966,11 @@ export default class FlashNote extends View {
         if (folder) args.folder = folder;
         run("tab.new", args);
       } else {
-        const args = { name: preset.name, argv: preset.run, task: text };
+        const runArgv =
+          preset.key === "cursor" && Array.isArray(preset.run) && preset.run[0] === "agent"
+            ? ["cursor-agent", ...preset.run.slice(1)]
+            : preset.run;
+        const args = { name: preset.name, argv: runArgv, task: text };
         if (effectiveModel) args.model = effectiveModel;
         if (effectiveEffort) args.effort = effectiveEffort;
         if (space?.id) args.space = space.id;

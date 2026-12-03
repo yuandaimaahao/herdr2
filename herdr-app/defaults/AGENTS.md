@@ -1,11 +1,11 @@
-# Herdr app
+# Herdr2 app
 
-<!-- Written by the Herdr app on every start. Edits here are overwritten. -->
+<!-- Written by the Herdr2 app on every start. Edits here are overwritten. -->
 
-This folder is **the Herdr app's whole interface, as files**. The Herdr app
+This folder is **the Herdr2 app's whole interface, as files**. Herdr2
 is a desktop app for terminals and coding agents, and it redraws itself from
 these files while it runs: change a layout, a key or a panel here and the
-window follows within a second. Shipped layouts and mods are Herdr's:
+window follows within a second. Shipped layouts and mods are Herdr2's:
 change settings for look, or clone before editing structure/code (see Layouts).
 When someone asks for something ("a sidebar
 of my PRs", "give ctrl+1 back to the shell", "make it warmer", "move the
@@ -16,13 +16,13 @@ from the same parts you have.
 
 ## Two programs
 
-- **`herdr-app`**, the window: spaces, tabs, layouts, panels.
-- **herdr-core (`hc`)**, which runs every terminal and agent. They keep
-  running when the window closes or updates. You can use `hc` yourself:
-  start a terminal, read its screen, send it text, wait for an agent
-  (`hc --help`). The Herdr app is one client of it.
+- **`herdr2`**, the window: spaces, tabs, layouts, panels.
+- **`herdr2-core` (`h2`)**, which runs every workspace terminal (`t*`) and headless ACP agent (`a*`). They keep
+  running when the window closes or updates. You can use `h2` yourself:
+  spawn an ACP agent, read transcripts or terminal history, send prompts, wait on children
+  (`h2 --help`). The Herdr2 app is one client of it.
 
-`herdr-app` controls this app; `hc` controls herdr-core.
+`herdr2` controls this app; `h2` controls `herdr2-core`.
 
 ## What you can and can't do
 
@@ -51,7 +51,7 @@ commands. They're rewritten on every start to match this version.
 - Edits apply at once. If a file is invalid, the app keeps the last good
   version and writes why to `<name>.error` (`layout.error`, `keys.error`,
   `settings.error`, `programs.error`). Check after every edit.
-- `herdr-app check <mod folder>` loads a mod once and checks its initial
+- `herdr2 check <mod folder>` loads a mod once and checks its initial
   description and eager native elements, including virtual lists and motion.
   It does not lay out the mod or run deferred rows, nested renders, or later
   async states. Never call a mod done without a passing check; also try it
@@ -62,14 +62,14 @@ commands. They're rewritten on every start to match this version.
 
 ## Seeing the window
 
-`herdr-app shot [file.png]` saves the current window frame as a PNG
+`herdr2 shot [file.png]` saves the current window frame as a PNG
 and prints its absolute path (default: `herdr-shot.png` in your current
 folder). Use it when debugging mod UIs: inspect spacing, colors, terminal
 images, overlays, popups and floats. It captures the app, not the desktop,
 at the window’s physical pixel size, even when covered or minimized. No
-screen-recording permission is needed. Herdr must be running; before its
+screen-recording permission is needed. Herdr2 must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
-`HERDR_APP_HOME` selects which running window to ask, as with `status`.
+`HERDR2_APP_HOME` selects which running window to ask, as with `status`.
 
 ## The files
 
@@ -77,24 +77,24 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 |---|---|---|
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
-| `settings.json` | the person: zoom, sounds, fonts for every layout, worktree directory | live |
+| `settings.json` | the person: zoom, sounds, shell, fonts for every layout, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
-| `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
-| `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
-| `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
-| `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr |
+| `icons/` | the shipped program icons | written by Herdr2 (put your own elsewhere) |
+| `frame/` | the app's own screens (`welcome`, `settings`) | rewritten by Herdr2 on every start: don't edit, it won't stick |
+| `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr2 |
+| `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr2 |
 
 Shared state is saved atomically in the background, with the latest change winning.
-If `shared.json` is invalid, Herdr logs a warning and keeps it as
+If `shared.json` is invalid, Herdr2 logs a warning and keeps it as
 `shared.json.corrupt-<time>` before starting empty.
-`herdr-app check` uses empty shared state in memory and leaves this file untouched.
+`herdr2 check` uses empty shared state in memory and leaves this file untouched.
 
 ## The model: spaces, tabs, terminals
 
 Every layout shows the same world; a layout may show less, never a
 different one. Each machine keeps its spaces, tabs and splits in its core's
-`herdr-app` document. Connected screens share that layout and live terminals,
+`herdr2-app` document. Connected screens share that layout and live terminals,
 not their focus, zoom or attention. Use commands to change structure; there
 is no `spaces.json`. On simultaneous edits the newest accepted document wins
 (no merging); structural commands fail while that machine's layout is unavailable.
@@ -104,9 +104,9 @@ In the expanded Spaces sidebar, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
 
 - A **space** is a place to work, on one machine: this one, or another
-  from `hc machine ls` (`spaces()[i].machine`). Herdr leaves out machines
+  from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines
   added with `--temp` (an agent's short-lived sandbox): no spaces, not in
-  `machines()`, and mods listing machines skip `temporary`. Names work as in Herdr:
+  `machines()`, and mods listing machines skip `temporary`. Names work as in Herdr2:
   a space nobody named is called after where its first terminal is now
   (its repo, else its folder, `~` at home) and follows it; once named
   (`space.rename`), the name stays; renaming to "" goes back.
@@ -136,31 +136,31 @@ the highlighted line shows where it will land.
   with the same address; its original command is never run again. Splits
   and mod panes stay. An exited or killed terminal is closed, not restarted.
   Focus, zoom, recent spaces, settled tabs and seen attention stay on this screen.
-- Every terminal is a core terminal. Herdr labels the ones it starts with
-  `herdr.space=<id>` and `herdr.tab=<id>`. **A terminal with those
+- Every terminal or ACP session is managed by `h2` core. Herdr2 labels the ones it owns in the window with
+  `herdr.space=<id>` and `herdr.tab=<id>`. **A session with those
   labels shows up there**, even one you start yourself:
-  `hc run --keep --label herdr.space=<id> --label herdr.tab=<id> -- claude`.
+  `h2 run --bg --keep --label herdr.space=<id> --label herdr.tab=<id> --agent claude --prompt "Review repo"`.
   Labels use ids local to that machine; remote ids shown by the app have a
   `<machine>/` prefix (strip it when writing labels on that machine). Adoption
   also enables core keep; `terminal.park` removes the pane and disables keep.
   When a core change is needed, `terminal.keep` / `terminal.park` acknowledge
   with `pending: true`, then apply after the machine replies; failures show a toast.
   Normal quit waits for pending terminal changes and layout writes; remote waits are bounded.
-  An id Herdr doesn't know becomes a new space or tab (unnamed: Herdr's names).
-  Terminals without the labels (another app's) stay out of Herdr's
-  screens, and so do other machines' terminals, unless Herdr started them
+  An id Herdr2 doesn't know becomes a new space or tab (unnamed: Herdr2's names).
+  Terminals and ACP workers without the labels stay out of Herdr2's
+  panes, and so do other machines' terminals, unless Herdr2 started them
   for a space on that machine.
-- **Agents** are terminals whose program reports a status (OSC 7501):
+- **Agents** are ACP sessions (`a*`) or terminals (`t*`) whose program reports a status (OSC 7501 or Core AI state arbitration):
   `working`, `blocked`, `idle`, or `done` = finished while the user wasn't
   looking (it becomes `idle` once they look). A space's and a tab's
   status is the most urgent of its agents: blocked > done > working > idle.
-- **Sub-agents** are terminals an agent started with `hc run`: the core
+- **Sub-agents** are headless ACP agents (`a*`) started with `h2 run`: the core
   records the starter as `parent` (see `terminals()`). Parent addresses use
   the app's machine names, or a bare ID for this computer, when they can be
   mapped; otherwise they stay as the core reported them. They belong to their
   parent's tab without a pane; the `agents` mod shows them,
   `terminal.peek` opens one, `terminal.keep` gives one a pane.
-  Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
+  Ctrl-click (Cmd-click on macOS) a live terminal or agent address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
 - **Agent navigation order** belongs to the mods. A mod displaying agents calls
@@ -171,31 +171,30 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. Herdr ships `main` ("Herdr": spaces by machine and the
-agents list on the left, `workspace-chrome`; tabs as pills with a + menu
-that starts a terminal or any installed agent, `new-menu`; panes as cards
-with a header; Files, Changes, Checkpoints, and CLI Agent Sessions panels on the right,
-`files`, `changes`, `checkpoints`, and `sessions`, opened from the tab bar and remembered
-per space (which ones: shared `"workspace.panels"`, set by the welcome); a
-status bar,
+shown one's name. Herdr2 ships `main` ("Herdr2": `workspace-chrome`, spaces by machine
+`spaces`, the agents list `agents`, and Flash Notes `flash-note` on the left; tabs as pills with a + menu
+that starts a terminal or any installed CLI/ACP agent `new-menu`; panes as cards
+with `pane` headers and `+ Pair` controls; right-side stack panels `files` [Files], `changes` [Changes],
+`checkpoints` [Checkpoints], `sessions` [CLI Agent Sessions], `cron` [Tasks], and `side-chat`, opened from
+the tab bar and remembered per space in shared `"workspace.panels"`; and a bottom status bar,
 `workspace-status`), and as examples `terminals` ("Terminals": tabs in
-the title bar, panes as cards, a space picker) and `win98`
+the title bar `terminals-bar`, panes as cards `terminals-pane`, a space `picker`) and `win98`
 ("Herdr 98": a whole desktop in one mod, `win98`). Add a layout by
 writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
 only when expanded.
 
-**Herdr's own layouts and mods are read-only.** They are replaced whole
+**Herdr2's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
-sounds), where the layout leaves them unset. Herdr (main) has no look of
+sounds), where the layout leaves them unset. Herdr2 (`main`) has no look of
 its own, so your settings decide it; Herdr 98 and Terminals bring their own
 look. The theme picker overrides any layout. To change a shipped layout's
 look beyond that, or its structure/code, clone it and edit the clone:
 
 ```sh
-herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
-herdr-app do mod.clone '{"name":"files","as":"my-files"}'
+herdr2 do layout.clone '{"name":"main","as":"my-layout"}'
+herdr2 do mod.clone '{"name":"files","as":"my-files"}'
 ```
 
 The default clone name is `<name>-copy`; an existing name is refused.
@@ -453,21 +452,18 @@ the tabs also leave room for the window buttons when the sidebar is narrower.
 
 ### Layouts and mods other people made
 
-People share layouts at herdr.dev/layouts and mods at herdr.dev/mods. Each
-is a folder laid out like this home: a layout has `layouts/<name>.json` and
+People share layouts and mods as GitHub folders laid out like this home: a layout has `layouts/<name>.json` and
 the `mods/<name>/` it needs; a mod is a piece for the person's own window,
 so it has only `mods/<name>/` and maybe a `keys.json` with the keys it
 expects. Both have a `RECIPE.md` (the brief to build it from scratch) and a
-`preview.png`. The files are one build of the recipe. Asked to add one
-(`herdr.dev/layouts/<owner>/<name>`, `herdr.dev/mods/<owner>/<name>`, or a
-folder on GitHub):
+`preview.png`. The files are one build of the recipe. Asked to add one from a GitHub repo or folder:
 
 1. Read the recipe and every file before writing anything. Before adding,
    tell the person if a mod reaches the network, runs programs (`exec`,
-   `hc`) or reads files outside its own folder.
+   `h2` / `hc`) or reads files outside its own folder.
 2. Copy the layout file to `layouts/` and each mod folder to `mods/`. Leave
    the recipe and preview out. Never overwrite: if a name is taken (yours
-   or Herdr's), rename the new one: its file or folder, the `mod` names in
+   or Herdr2's), rename the new one: its file or folder, the `mod` names in
    the layout, and the mod's own `mods/<name>/` paths.
 3. Fit it to this setup only where its assumptions don't hold (a missing
    program, a name clash) or the person asks. If the files don't work on
@@ -475,15 +471,14 @@ folder on GitHub):
    recipe instead.
 4. A mod's `keys.json`: merge it into the person's. Add its sections and
    keys, and ask before replacing a key they already use.
-5. `herdr-app check` each mod; for a layout, then `layout.switch {name}`.
+5. `herdr2 check` each mod; for a layout, then `layout.switch {name}`.
    The person's own layout stays as it was; `ctrl-shift-l` switches back,
    and deleting the files removes it.
 
 To share one: put that folder in a public GitHub repo (one folder each if
 there are several), write its `RECIPE.md`, save a screenshot of it as
 `preview.png` and add the repo topic `herdr-layout` for a layout or
-`herdr-mod` for a mod. It shows up at herdr.dev/layouts or herdr.dev/mods
-within the hour.
+`herdr-mod` for a mod.
 
 A `RECIPE.md` is a brief: another agent with an empty folder builds the
 layout or mod from it. Write it from the real files, in this order:
@@ -561,24 +556,24 @@ shortcuts must then be added by hand.
 ## Commands
 
 The one way to change anything; keys, mods (`run(name, args)`), menus and
-you use the same list. `herdr-app commands` prints every one with its arguments
+you use the same list. `herdr2 commands` prints every one with its arguments
 (which are required) and what it does. Unknown argument names are errors and list
 valid names; they never fall back to the current target. For example, closing a
-space uses `herdr-app do space.close --id <id> --confirmed true`, not `--space`.
+space uses `herdr2 do space.close --id <id> --confirmed true`, not `--space`.
 Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
-- Spaces: `space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, focus?}`
-  (machine: another machine from `hc machine ls`; omitted: the focused space's
+- Spaces: `space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, shell?, focus?}`
+  (machine: another machine from `h2 machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its
   terminals start in that machine's home unless folder, and its tabs and
   splits stay there; `spaces()` gives each space's `machine`, null here),
-  `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr's name again),
+  `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr2's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
-  With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?}` (argv: an
+  With no `argv`, the target core chooses that machine's default shell (or `shell`, PowerShell 7 when available on Windows).
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, model?, effort?, shell?, focus?}` (argv: an
   agent to run, task: its first message, model/effort: optional model and reasoning effort). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
@@ -595,7 +590,7 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
-- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
+- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?, shell?}` (a new
   terminal, or a mod pane; `argv` starts in your interactive shell, for its PATH, and the
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or
   fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?}`,
@@ -617,7 +612,7 @@ The main ones:
   `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
-- Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
+- Terminals: `terminal.open {argv?, folder?, place?, name?, shell?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`; `argv` starts in
   your interactive shell wherever it goes: a tab's shell stays after it, a split ends with it;
   only with sh, bash, zsh, dash, ksh or fish: other shells (nushell) and Windows don't give
@@ -667,17 +662,18 @@ The main ones:
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.focus {terminal}`, `agent.rename {terminal?, name?}`, `agent.trash {terminal?}`, `agent.restore {terminal}`, `agent.purge {terminal}`, `agent.empty_trash`, `agent.status {status, terminal?}`, `agent.briefing {away_minutes?}`, `agent.handoff {source?, preset?, into?, kind?, mode?, prompt?, recent_turns?, max_bytes?, model?, effort?, open?}`, `agent.send_review {target?, comments, source?, checkpoint_turn?, repo_root?, note?, steer?, focus?, request_id?}`, `agent.send {agent?, text, steer?}`, `agent.interrupt {agent?}`, `agent.approve {agent?, option?}`, `agent.deny {agent?}`.
+- Prompts (Core AI): `prompt.polish` (`{terminal?}`: polish the active draft in ACP/CLI chat, Flash Note, or directly in-place inside a CLI terminal), `prompt.polish_undo` (`{terminal?}`: restore pre-polish input), `prompt.polish_cancel` (cancel an in-flight CLI polish), `prompt.predict` (`{terminal?, bypass_cache?}`: predict contextual follow-up prompts or inline draft completions), `prompt.predict_select` (`{index}`: highlight a predicted candidate in the CLI popup), `prompt.predict_apply` (`{index?}`: insert the selected predicted prompt), `prompt.predict_cancel` (cancel or dismiss prompt prediction).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `files.open {path, line?, end_line?, on?, cwd?}` (open a workspace or external file in the Files panel and jump to line), `files.new_file {parent?, name?, on?, cwd?}` (create a new file in the Files panel, prompting inline when `name` is omitted), `files.new_folder {parent?, name?, on?, cwd?}` (create a new folder in the Files panel, prompting inline when `name` is omitted), `files.rename {path?, name?, on?, cwd?}` (rename a file or folder in the Files panel, prompting inline when `name` is omitted), `files.delete {path, dir?, confirmed?, on?, cwd?}` (delete a file or folder in the Files panel, confirming first unless `confirmed: true`), `files.open_external {path, on?, cwd?}` (open a local file or folder with the OS default app), `files.reveal {path, on?, cwd?}` (reveal a local file or folder in the OS file manager), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: `look`, `keyboard`, `machines`, `ai`, `drove`, `alerts`, `updates`; Machines lists, renames and removes ssh machines; AI configures the shared Core AI assistant & KV-cache metrics; Drove configures roles, AI policies, and optional Magpie quota; Updates configures self-hosted `releases_url` & UI hot-update policy; settings edit the same files you do),
-  `app.welcome`, `app.reset`,
-  `app.theme {name}`, `app.language {language}` (`"en"` or `"zh-CN"`), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`.
+  (sections: look, keyboard, machines, ai, agents, drove, im, skills, alerts, updates; Machines lists, renames and removes SSH machines; AI configures the shared Core AI assistant & KV-cache metrics; Agents & ACP configures managed ACP adapters, permissions, and Pair Mode defaults; Drove configures roles, AI policies, and optional Magpie quota; IM Bots configures native Feishu/WeChat/QQ/Telegram bots; Skills installs or syncs companion skills; Updates configures `releases_url` & UI hot-update policy; settings edit the same files you do),
+  `app.welcome`, `app.reset`, `app.reload_mods` (hot-reload all UI mods in a fresh script VM without restarting the window or terminals), `app.restart` (restart the Herdr2 window cleanly while terminals stay alive in `h2` core), `app.check_updates` (check for app, UI bundle, and `h2` core updates now), `app.apply_ui_update` (apply a staged UI bundle hot-update live in ~200ms without restarting), `app.update` (apply a staged app update and restart), `app.update_core` (update `h2` core in the background without interrupting terminals),
+  `app.theme {name}`, `app.language {language}` (`"en"` or `"zh-CN"`), `app.shell` (`{shell}`: set the default local terminal shell — `"auto"`, `"powershell"`, `"pwsh"`, `"git-bash"`, `"cmd"`, or a custom executable path), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`.
   Add machine lists all named ssh-config hosts in a scrollable list. Machines
-  that need a password, a new host key or herdr-core installed show what to run
+  that need a password, a new host key or `herdr2-core` (`h2`) installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
   added quietly. If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
@@ -685,7 +681,7 @@ The main ones:
   Settings > Machines and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
   Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
+  `h2 machine login <name>` with Copy in Settings > Machines, its sidebar group,
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
@@ -693,21 +689,21 @@ The main ones:
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
-When the user runs a command without a required name (a key, a click), Herdr
+When the user runs a command without a required name (a key, a click), Herdr2
 asks them. **You never get a dialog**: pass every required argument, or the
 command says what's missing.
 
 From a shell:
 
 ```sh
-herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
-herdr-app do pane.split:right
-herdr-app ls          # spaces, their tabs and terminals (sub-agents under their parent)
-herdr-app status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
-herdr-app commands    # every command and its arguments
+herdr2 do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
+herdr2 do pane.split --direction right
+herdr2 ls          # spaces, their tabs and terminals (sub-agents under their parent)
+herdr2 status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
+herdr2 commands    # every command and its arguments
 ```
 
-`herdr-app do` prints what the command made (`{ "space", "tab",
+`herdr2 do` prints what the command made (`{ "space", "tab",
 "terminal" }`, `{ "pane", "terminal" }`) or `{ "error": "..." }` and exits 1.
 
 ## The person: `settings.json`
@@ -719,16 +715,17 @@ What's about the user, never a look:
 ```
 
 - `default_agent`: preset name (e.g. `"claude"`, `"codex"`, `"agy"`) or binary used when starting a session without explicit `argv`.
+- `shell`: preferred local terminal shell (`"auto"`, `"powershell"`, `"pwsh"`, `"git-bash"`, `"cmd"`, or a custom executable path) used for both workspace terminals and CLI agents.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
   When an agent needs the person, or finishes while they aren't looking at
-  it, Herdr plays a sound and (unless they're looking) posts a toast that
+  it, Herdr2 plays a sound and (unless they're looking) posts a toast that
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
-  (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
+  (path absolute or relative to `~/.config/herdr2-app`). Changes apply live,
   including the Play buttons in Settings > Alerts.
-- `core`: the herdr-core binary to use, when it isn't where Herdr looks
-  (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
+- `core`: the `herdr2-core` (`h2`) binary to use, when it isn't where Herdr2 looks
+  (PATH, the login shell's PATH, `Contents/Helpers/h2`, `~/.local/bin`, `%LOCALAPPDATA%\Programs\h2`, Homebrew, mise, Nix,
   cargo). Read at start.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
@@ -755,20 +752,18 @@ What's about the user, never a look:
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
 - `language`: `"en"` (default) or `"zh-CN"` (Simplified Chinese) for the app interface.
-- Updates: an installed app downloads them by itself and offers Restart and
-  What changed. If the app crashes or is killed with a verified newer update
+- Updates: an installed app checks the release channel (GitHub Releases `ota-latest` by default via the baked-in `HERDR2_DEFAULT_RELEASES_URL`, or your custom `releases_url` / `HERDR2_RELEASES_URL`), applies verified UI bundle hot-updates live in ~200ms without restarting, and stages app binary updates to apply on Restart or quit. If the app crashes or is killed with a verified newer update
   waiting, the next launch installs it before opening a window. The first
-  start after an app update also updates herdr-core
+  start after an app update also updates `herdr2-core` (`h2`)
   to the latest release of the same generation, keeping terminals running.
   Package-managed cores stay with their package manager; Settings shows available releases.
   A core update error can be dismissed with its × or `overlay.close {id:"core-update-error"}`
   until the error changes or the update recovers.
-  Settings → Updates keeps app, UI hot-update, and core actions together
-  (only active when you configure a self-hosted `releases_url` or `HERDR2_RELEASES_URL`).
+  Settings → Updates keeps app, UI hot-update, and core actions together.
   macOS releases require Apple Silicon; Intel Macs must build from source.
   Keep signed macOS bundles unchanged: don't edit their Info.plist or
   re-sign them. On launch, an installed macOS bundle creates or repairs its
-  own `~/.local/bin/herdr-app` symlink, leaving personal files and other
+  own `~/.local/bin/herdr2` (and `~/.local/bin/herdr2-app`) symlink, leaving personal files and other
   apps' links alone. Disk-image and translocated launches don't create it.
   Finder launches load the login shell's PATH, with the usual install
   folders as a fallback.
@@ -804,9 +799,9 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
-- `releases_url`: optional base URL of your own static release server for App,
-  UI bundle, and Core updates (`HERDR2_RELEASES_URL` overrides it). When unset,
-  no update checks are performed.
+- `dev_defaults_dir`: optional path to a local `defaults/` directory for zero-recompile UI/mod development hot-reload (`HERDR2_DEV_DEFAULTS` overrides it).
+- `releases_url`: optional base URL of a custom release server for App,
+  UI bundle, and Core updates, overriding the baked-in `HERDR2_DEFAULT_RELEASES_URL` (`HERDR2_RELEASES_URL` overrides both; unconfigured source builds without any of the three skip update checks).
 - `ui_hot_update`: UI bundle hot-update mode (`"prompt"`, `"auto"`, or `"off"`).
 
 ## Programs: `programs.json`
@@ -817,7 +812,7 @@ from one table, so every mod shows the same, and the app's own toasts
 else the program the terminal runs (an interpreter shows what it runs:
 `node .../vite` is Vite, `npx vitest` is Vitest); shells are `shell`,
 anything unlisted is `program` with a color of its own. The built-in table
-has 126 programs (agents, editors, runtimes, tools, databases, infra);
+has 125 programs (agents, editors, runtimes, tools, databases, infra);
 `programs.json` here adds to it or changes entries field by field:
 
 ```json
@@ -831,7 +826,7 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
 - `icon`: a path in the home folder. `tint: true` for a one-color glyph
   (drawn in `color` on a tile, or the text color), false for a picture.
 - `match`: other process names (or agents' `app` names) for the entry.
-- `run`: how to start it (`["agent"]` for Cursor), for agents people start
+- `run`: how to start it (`["claude"]` for Claude Code), for agents people start
   from a menu: `knownAgents()` lists the entries with one, and whether this
   machine (or another) has them installed. For example, override
   `"claude": { "run": ["my-claude"] }` or add
@@ -843,7 +838,7 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
   sessions use the first terminal's identity and stop with it.
   An explicit key still wins over another entry's `match`, so a personal
   `"python3": { "name": "…" }` keeps its name; only the generic `agent`
-  fallback yields to a `match` (Cursor's process is `agent`).
+  fallback yields to a `match`.
   On remote Unix machines, both the installed-agent check and launcher load
   that user's login/interactive shell for sh, bash, zsh, dash, ksh and fish, so
   its PATH includes shell-configured tools. Other shells keep the sh launcher.
@@ -857,7 +852,7 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
 ## Mods: `mods/<name>/`
 
 ```
-~/.config/herdr-app/mods/<name>/
+~/.config/herdr2-app/mods/<name>/
   main.js       the mod (required)
   mod.json    where it first appears: { "place": "right" | "left" | "top" | "bottom" | "none", "size": 320 }
   *.js, *.svg   more modules ("./ui.js"), its own icons
@@ -869,13 +864,13 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
 
-- The first time Herdr sees a folder, it docks one copy per `mod.json` into
+- The first time Herdr2 sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).
   After that, the layouts decide. Saving any file reloads every copy in place
   (not files the app writes: `jsconfig.json`, `.d.ts`, hidden ones,
   `node_modules`). The old build's tasks and timers stop: a loop ends at its
   next `cx` use. A broken save keeps the old version running and shows in
-  `herdr-app status`; its top-level code has already run, so keep side effects
+  `herdr2 status`; its top-level code has already run, so keep side effects
   on `globalThis` out of the module's top level.
 - A copy starts the first time it shows, then stays alive while its block is in
   the layout, shown or not (a hidden column, the other child of a stack, a pane
@@ -883,14 +878,18 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
   timers keep running while hidden, so poll gently. Another layout starts its
   mods fresh (pane mods belong to their tab and stay); a block removed or given
   another mod or props starts over. `<mod>.<command>` reaches shown copies only.
-- Images and SVGs are referenced from `~/.config/herdr-app`:
+- Images and SVGs are referenced from `~/.config/herdr2-app`:
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
-- The defaults are mods too, read them as examples: `spaces`, `agents`,
-  `tabs` (the tab bar), `menu`, `prompt`, `confirm`, `help`, `toast`,
-  Terminals' `picker`, `peek`, and `pane` (an
-  example pane header, not used by the default layouts), and `worktree`
+- All 29 shipped defaults are mods too — read them as examples:
+  `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
+  `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
+  `pair` (1-to-1 Pair Mode overlay & controls), `pane` (pane header),
+  `peek` (structured ACP & CLI conversation view + side-chat), `picker`,
+  `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
+  `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,
+  `win98`, `workspace-chrome`, `workspace-status`, and `worktree`
   (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
@@ -901,12 +900,12 @@ has 126 programs (agents, editors, runtimes, tools, databases, infra);
   `~/.herdr/worktrees`; see settings.json above); the
   `spaces` sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
-  are Herdr's; duplicate with `mod.clone` before editing.
+  are Herdr2's; duplicate with `mod.clone` before editing.
 
 ### Check before you finish
 
 ```sh
-herdr-app check ~/.config/herdr-app/mods/<name>
+herdr2 check ~/.config/herdr2-app/mods/<name>
 ```
 
 Loads the mod, renders it once, exits nonzero with the exact error. Run it
@@ -915,7 +914,7 @@ after every change. Never call a mod done without a passing check.
 `init()` runs for real during a check. Import `checking` from `"herdr"` and
 use `if (checking()) return;` before starting helpers or writing files.
 `checking()` is true throughout a check and false in a live window.
-`exec`, `hc` and `writeTextFile` still run during checks and warn when called.
+`exec`, `h2` (`hc`) and `writeTextFile` still run during checks and warn when called.
 
 ### A mod
 
@@ -975,7 +974,7 @@ Rules:
   call when its pane, tab, layout-owned slot or overlay goes, and on app quit.
   It is not called for a hidden copy or an inactive tab. Start cleanup inside
   `close()`; don't await work started earlier. Await cleanup directly,
-  for example `async close(cx) { await exec("hc", ["kill", this.browser]); }`.
+  for example `async close(cx) { await exec("h2", ["kill", this.browser]); }`.
   Closing stays responsive: cleanup has at most 250 ms (shared across copies
   on quit), then unfinished tasks are cancelled. On quit, use `exec(...)` and
   `run("terminal.kill", { terminal: address })`: those go out before the event
@@ -1087,7 +1086,7 @@ All of it is in `herdr.d.ts`. In short:
   not `process.run`; `on: space.machine` runs there, omitted means local).
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
   locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
-  `hc(args)` (`hc read <t>` gives a terminal's text),
+  `h2(args)` (and compatibility alias `hc(args)`; e.g. `h2(["read", addr])` gives an agent's or terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's
   `run`), most picked first, each `installed` or not there (asked of the
@@ -1113,7 +1112,7 @@ All of it is in `herdr.d.ts`. In short:
   Files also refreshes on its 10-second timer:
   `cx.spawn(async (cx) => { for (;;) { await watchFolder(dir); this.reload(); cx.notify(); } })`.
 - Window title: `setWindowTitle(title)` sets the OS window's title, which window switchers,
-  taskbars and time trackers read. The last call wins; `null` restores `Herdr`. Call it when the
+  taskbars and time trackers read. The last call wins; `null` restores `Herdr2`. Call it when the
   title changes, not on every render.
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
@@ -1125,19 +1124,19 @@ All of it is in `herdr.d.ts`. In short:
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (per mod copy), `console.log`, `fetch`,
-`import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
+`import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr2-app`).
 
-## herdr-core (`hc`)
+## `herdr2-core` (`h2`)
 
-`herdr-app --skill` prints the manual for driving this window;
-`hc --skill` prints the manual for running and coordinating programs and agents,
-including a small herdr-core skill you can install with the user's permission.
-`herdr-app commands` lists app commands and arguments without needing an open window.
+`herdr2 --skill` prints the manual for driving this window;
+`h2 --skill` prints the manual for running and coordinating headless ACP agents and workspace terminals,
+and `h2 skill install --all` installs the bundled companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`, `pair`).
+`herdr2 commands` lists app commands and arguments without needing an open window.
 
-- `hc ls --json`, `hc read t3 --lines 50`, `hc run --json --cwd <dir> --label k=v -- <cmd>`,
-  `hc label t3 k=v`, `hc send t3 "text"`, `hc wait t3`. `hc --help` for all.
-- Other machines: `hc machine ls`; `hc run --on <machine> ...` starts a
-  terminal there (`vps/t7`), `hc exec --on <machine> git status` runs one
+- `h2 ls --json`, `h2 read a1 --last`, `h2 read t3 --lines 50`, `h2 run --bg --cwd <dir> --agent claude --prompt "Check tests"`,
+  `h2 label t3 k=v`, `h2 send a1 "text"`, `h2 wait a1`. `h2 --help` for all.
+- Other machines: `h2 machine ls`; `h2 run --bg --on <machine> ...` starts an ACP
+  agent there (`vps/a7`), `h2 exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
 ## Keep in mind

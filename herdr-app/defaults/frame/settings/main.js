@@ -43,7 +43,7 @@ const DROVE_DEFAULT_ROLE_SUMMARIES_EN = {
   "只读异构代码审查、并发安全与架构审计": "Read-only cross-model code review, concurrency safety, and architecture audits",
   "跨仓源码检索、架构摸底与日志分析": "Cross-repo code search, architecture discovery, and log analysis",
 };
-const DROVE_FALLBACK_AGENTS = ["claude", "codex", "agy", "grok", "opencode", "qoder", "kimi", "dsh"];
+const DROVE_FALLBACK_AGENTS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qoder", "kimi", "dsh"];
 const DROVE_EFFORTS = ["low", "medium", "high", "xhigh"];
 const DROVE_ROLE_STRENGTH_PRESETS = {
   coder: [
@@ -108,6 +108,8 @@ const DROVE_AGENT_ICONS = {
   claude: { path: "icons/claude.svg", tint: false },
   codex: { path: "icons/codex.svg", tint: false },
   opencode: { path: "icons/opencode.svg", tint: true },
+  cursor: { path: "icons/cursor.svg", tint: true },
+  "cursor-agent": { path: "icons/cursor.svg", tint: true },
   kimi: { path: "icons/kimi.svg", tint: false },
   qoder: { path: "icons/qoder.svg", tint: true },
   dsh: { path: "icons/dsh-tui.svg", tint: true },
@@ -160,6 +162,18 @@ const SUPPORTED_AGENTS_CATALOG = [
     cli: "agy",
     acpMode: "builtin",
     acpCommand: "agy acp",
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    cli: "cursor-agent",
+    acpMode: "builtin",
+    acpCommand: "cursor-agent acp",
+    install: {
+      argv: ["sh", "-c", "curl https://cursor.com/install -fsS | bash"],
+      winArgv: ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm 'https://cursor.com/install?win32=true' | iex"],
+      display: "curl https://cursor.com/install -fsS | bash",
+    },
   },
   {
     id: "grok",
@@ -4174,7 +4188,7 @@ export default class Settings extends View {
         "   - 区分哪些是“工作区 CLI 正常但守护进程无头 ACP 探测环境缺失”导致的假阳性，哪些是需要登录、修配置、设代理镜像或安装适配器的真实问题。",
         "   - 逐项向我清楚解读每个异常 Agent 的报错含义与根本原因。",
         "2. **制定修复方案并等待确认**：",
-        "   - 针对每个问题给出具体、可执行的修复方案（说明拟执行的命令、会改动的配置或文件、是否需要我手动交互登录如 `claude` / `grok login` 或重启服务，以及潜在影响）。",
+        "   - 针对每个问题给出具体、可执行的修复方案（说明拟执行的命令、会改动的配置或文件、是否需要我手动交互登录如 `claude` / `cursor-agent login` / `grok login` 或重启服务，以及潜在影响）。",
         "   - 输出错误原因解读与修复方案后立即停下，等待我明确确认（或指定只修复其中部分问题），切勿直接开始修复。",
         "3. **用户确认后再开始修复与验证**：",
         "   - 收到我的确认后，再按确认的方案逐步执行修复；需要我手动交互的步骤给出清晰指引。",
@@ -4194,7 +4208,7 @@ export default class Settings extends View {
       "   - Distinguish workspace-CLI vs headless-ACP false positives from genuine missing-adapter, network/mirror, config, or login issues.",
       "   - Clearly explain what each error means and its root cause.",
       "2. **Propose a fix plan & wait for confirmation**:",
-      "   - Draft a concrete, actionable fix plan for each issue (commands to run, files/configs to change, any manual interactive login steps such as `claude` / `grok login` or daemon restarts, and potential impact).",
+      "   - Draft a concrete, actionable fix plan for each issue (commands to run, files/configs to change, any manual interactive login steps such as `claude` / `cursor-agent login` / `grok login` or daemon restarts, and potential impact).",
       "   - Stop after presenting the root-cause explanation and fix plan, and wait for my explicit confirmation before making any changes.",
       "3. **Start fixing only after confirmation & verify**:",
       "   - Once I confirm (all or selected items), execute the approved plan step by step and guide me through any interactive steps.",
@@ -4245,6 +4259,13 @@ export default class Settings extends View {
           display: "claude",
           hintEn: "Run `claude` in a terminal to complete setup & sign in",
           hintZh: "在终端运行 `claude` 选择主题并完成登录（或执行 `/login`）",
+        };
+      case "cursor":
+        return {
+          argv: ["cursor-agent", "login"],
+          display: "cursor-agent login",
+          hintEn: "Run `cursor-agent login` in a terminal to sign in",
+          hintZh: "在终端运行 `cursor-agent login` 完成登录",
         };
       case "grok":
         return {
@@ -4499,6 +4520,11 @@ export default class Settings extends View {
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort)
           : null;
+        if (pickedId === "cursor") {
+          const resolvedCursor = this.resolveCursorCliModelForLaunch(cleanModel, cleanEffort, this.probedAgents());
+          cleanModel = resolvedCursor.model;
+          cleanEffort = resolvedCursor.effort;
+        }
         const prompt = this.buildAgentInstallPrompt(row);
         const tabName = needSeparateAcp
           ? this.tr(`Install ${row.name} ACP`, `AI 安装 ${row.name} ACP`)
@@ -4663,6 +4689,7 @@ export default class Settings extends View {
     const id = String(raw ?? "").trim().toLowerCase();
     if (!id) return "";
     if (id === "antigravity") return "agy";
+    if (id === "cursor-agent") return "cursor";
     if (id === "grok-build") return "grok";
     if (id === "dsh-tui") return "dsh";
     return id;
@@ -4674,6 +4701,7 @@ export default class Settings extends View {
       claude: ["claude", "--dangerously-skip-permissions"],
       agy: ["agy", "--dangerously-skip-permissions"],
       codex: ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"],
+      cursor: ["cursor-agent", "--yolo", "--trust"],
       grok: ["grok", "--always-approve"],
       opencode: ["opencode", "--auto"],
       kimi: ["kimi", "--auto"],
@@ -4686,8 +4714,12 @@ export default class Settings extends View {
     return cliFallback[id] ? [...cliFallback[id]] : null;
   }
 
-  normalizeFixAgentArgv(_agentId, argv) {
+  normalizeFixAgentArgv(agentId, argv) {
     if (!Array.isArray(argv) || argv.length === 0) return null;
+    const id = this.canonicalFixAgentId(agentId);
+    if (id === "cursor" && argv[0] === "agent") {
+      return ["cursor-agent", ...argv.slice(1)];
+    }
     return [...argv];
   }
 
@@ -4696,6 +4728,7 @@ export default class Settings extends View {
       "claude",
       "agy",
       "codex",
+      "cursor",
       "grok",
       "opencode",
       "hermes",
@@ -4807,10 +4840,16 @@ export default class Settings extends View {
         "ZCode 不支持通过启动参数指定模型或思考强度，需进入后在 TUI 内切换",
       );
     }
-    if (id === "agy" && cleanModel && this.modelHasEmbeddedEffort(cleanModel)) {
+    if ((id === "agy" || id === "cursor") && cleanModel && this.modelHasEmbeddedEffort(cleanModel)) {
       return this.tr(
         "Selected model already includes reasoning effort",
         "当前所选模型已自带思考强度，不可单独选择",
+      );
+    }
+    if (id === "cursor" && !cleanModel) {
+      return this.tr(
+        "Select a Cursor model first to apply custom reasoning effort",
+        "Cursor 需先选择具体模型才能指定自定义思考强度",
       );
     }
     return null;
@@ -4938,7 +4977,7 @@ export default class Settings extends View {
   }
 
   async resolveFixAgentLaunch(targetMachine, readyAgents, preferredAgentId = null) {
-    const prefOrder = ["claude", "agy", "codex", "grok", "opencode", "hermes", "zcode", "kimi", "copilot", "qoder", "dsh"];
+    const prefOrder = ["claude", "agy", "codex", "cursor", "grok", "opencode", "hermes", "zcode", "kimi", "copilot", "qoder", "dsh"];
     const want = this.canonicalFixAgentId(preferredAgentId);
     const machineKey = targetMachine ?? "__local__";
     let knownList = null;
@@ -5092,6 +5131,11 @@ export default class Settings extends View {
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort)
           : null;
+        if (pickedId === "cursor") {
+          const resolvedCursor = this.resolveCursorCliModelForLaunch(cleanModel, cleanEffort, this.probedAgents());
+          cleanModel = resolvedCursor.model;
+          cleanEffort = resolvedCursor.effort;
+        }
         const prompt = this.buildDroveProbeFixPrompt(effectiveIssues);
         const tabName = this.tr("Fix Agent / ACP Issues", "AI 排查智能体异常");
         const targetSpace = this.targetHomeSpaceForMachine(targetMachine);
@@ -5412,6 +5456,8 @@ export default class Settings extends View {
       lower.includes("authentication required") ||
       lower.includes("auth_required") ||
       lower.includes("configure an api key") ||
+      lower.includes("cursor_login") ||
+      lower.includes("cursor-agent login") ||
       lower.includes("grok login") ||
       lower.includes("agent login") ||
       lower.includes("onboarding is incomplete") ||
@@ -5934,7 +5980,7 @@ export default class Settings extends View {
     // 3. Probed agent-level efforts fallback.
     const agentNorm = this.normalizeEffortValues(probed?.efforts ?? []);
     if (agentNorm.length > 0) return agentNorm;
-    return ["claude", "codex", "grok", "hermes", "agy", "antigravity"].includes(String(agentId ?? "").toLowerCase())
+    return ["claude", "codex", "cursor", "cursor-agent", "grok", "hermes", "agy", "antigravity"].includes(String(agentId ?? "").toLowerCase())
       ? four
       : three;
   }
@@ -6767,7 +6813,7 @@ export default class Settings extends View {
                       model: null,
                       effort: this.clampEffortFor(agent, null, c.effort),
                       ...(agent === "codex" ? {} : { fast: false }),
-                      context: null,
+                      ...(agent === "cursor" || agent === "cursor-agent" ? {} : { context: null }),
                     }
                   : c,
               );
@@ -6806,13 +6852,14 @@ export default class Settings extends View {
         .child(
           (() => {
             const isAgy = target.agent === "agy" || target.agent === "antigravity";
-            const disableEffort = isAgy;
+            const isCursor = target.agent === "cursor" || target.agent === "cursor-agent";
+            const cursorHasEffort = isCursor && this.modelHasEmbeddedEffort(target.model);
+            const disableEffort = isAgy || cursorHasEffort;
             const efforts = this.supportedEffortsFor(target.agent, target.model);
             const curEff = this.clampEffortFor(target.agent, target.model, target.effort ?? "high");
-            const disabledEffortTip = this.tr(
-              "Antigravity model names already include effort",
-              "Antigravity 模型名已自带思考强度，不可单独选择",
-            );
+            const disabledEffortTip = isAgy
+              ? this.tr("Antigravity model names already include effort", "Antigravity 模型名已自带思考强度，不可单独选择")
+              : this.tr("Selected Cursor model already includes reasoning effort", "当前选中的 Cursor 模型已自带思考强度，不可单独选择");
             return h_flex()
               .id(`st-dr-eff-group-${roleId}-${idx}`)
               .w(128)
@@ -6865,6 +6912,39 @@ export default class Settings extends View {
         )
         .child(
           (() => {
+            const isCursor = target.agent === "cursor" || target.agent === "cursor-agent";
+            if (isCursor) {
+              const rawCtxs = this.cursorContextChoicesFor(target.model);
+              const curCtx = target.context ? String(target.context).trim() : null;
+              const ctxItems = [
+                { value: null, label: this.formatContextLabel(null, false), meta: "auto", active: !curCtx },
+                { value: "max", label: this.formatContextLabel("max", false), meta: this.tr("largest", "最大"), active: curCtx?.toLowerCase() === "max" },
+                ...rawCtxs.map((v) => ({
+                  value: v,
+                  label: this.formatContextLabel(v, false),
+                  meta: v,
+                  active: curCtx?.toLowerCase() === v.toLowerCase(),
+                })),
+              ];
+              if (curCtx && curCtx.toLowerCase() !== "max" && !rawCtxs.some((v) => v.toLowerCase() === curCtx.toLowerCase())) {
+                ctxItems.splice(2, 0, { value: curCtx, label: this.formatContextLabel(curCtx, false), meta: this.tr("custom", "自定义"), active: true });
+              }
+              return this.drovePicker(
+                t,
+                `${roleId}-c${idx}-ctx`,
+                this.formatContextLabel(curCtx, true),
+                ctxItems,
+                (context, cx) => {
+                  const cleanCtx = context && String(context).trim() && String(context).trim().toLowerCase() !== "auto"
+                    ? String(context).trim()
+                    : null;
+                  const next = chain.map((c, i) => (i === idx ? { ...c, context: cleanCtx } : c));
+                  commitChain(next, cx);
+                },
+                { width: 86, popupWidth: 230, anchor: "bottom_right", allowCustom: true },
+                cx,
+              );
+            }
             const canFast = target.agent === "codex";
             const fastActive = canFast && Boolean(target.fast);
             return h_flex()
@@ -8227,7 +8307,12 @@ export default class Settings extends View {
               "Note: ZCode ignores startup --model/--effort flags; select model inside its TUI.",
               "提示：ZCode 不支持启动参数传入模型与思考强度，进入后需在 TUI 内切换。",
             )
-          : curOpt?.probeError
+          : curAgent === "cursor" && !curModel
+            ? this.tr(
+                "Tip: Select a specific Cursor model to apply custom reasoning effort.",
+                "提示：Cursor 需先指定具体模型才能生效自定义思考强度。",
+              )
+            : curOpt?.probeError
               ? this.tr(
                   "ACP probe errored for this agent, but its interactive CLI can still run in your terminal.",
                   "该 Agent 的 ACP 探测有异常，但在交互式终端中仍可直接启动排查。",
@@ -8490,7 +8575,12 @@ export default class Settings extends View {
           "Note: ZCode ignores startup --model/--effort flags; select model inside its TUI.",
           "提示：ZCode 不支持启动参数传入模型与思考强度，进入后需在 TUI 内切换。",
         )
-      : curOpt && !curOpt.installed
+      : curAgent === "cursor" && !curModel
+        ? this.tr(
+            "Tip: Select a specific Cursor model to apply custom reasoning effort.",
+            "提示：Cursor 需先指定具体模型才能生效自定义思考强度。",
+          )
+        : curOpt && !curOpt.installed
           ? this.tr(
               "This agent was not detected on the selected machine. Pick an installed agent above or install a CLI agent first.",
               "目标主机未检测到该 Agent，请在上方选择已安装的 Agent，或先使用「一键安装」安装至少一个 CLI Agent。",
@@ -11827,6 +11917,11 @@ export default class Settings extends View {
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort, this.localProbedAgents())
           : null;
+        if (pickedId === "cursor") {
+          const resolvedCursor = this.resolveCursorCliModelForLaunch(cleanModel, cleanEffort, this.localProbedAgents());
+          cleanModel = resolvedCursor.model;
+          cleanEffort = resolvedCursor.effort;
+        }
         const prompt = this.buildAiUpdatePrompt(u, effectiveError);
         const tabName = this.tr("AI Update Herdr2", "AI 更新 Herdr2");
         const localSpace = this.targetHomeSpaceForMachine(null);
@@ -12349,8 +12444,13 @@ export default class Settings extends View {
             "Note: ZCode ignores startup --model/--effort flags; select model inside its TUI.",
             "提示：ZCode 不支持启动参数传入模型与思考强度，进入后需在 TUI 内切换。",
           )
-        : this.tr(
-            "Runs in a persistent local PTY tab (survives GUI / h2 server restart); updates files & remotes first and only asks to restart Herdr2 at the end.",
+        : curAgent === "cursor" && !curModel
+          ? this.tr(
+              "Tip: Select a specific Cursor model to apply custom reasoning effort.",
+              "提示：Cursor 需先指定具体模型才能生效自定义思考强度。",
+            )
+          : this.tr(
+              "Runs in a persistent local PTY tab (survives GUI / h2 server restart); updates files & remotes first and only asks to restart Herdr2 at the end.",
               "在本机持久化 PTY 标签页中运行（不因桌面端或 h2 server restart 中断）；完成全部更新与校验后才提示重启窗口。",
             );
 

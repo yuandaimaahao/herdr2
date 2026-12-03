@@ -26,7 +26,7 @@ Supported targets:
 
 Without `--name`, the first host label becomes the name (IPs stay whole), shortened to 32 characters; names matching an agent id (`a14`) get a `-2` suffix.
 
-The remote machine needs `herdr2` installed (`h2 machine add --install` copies it automatically when missing or outdated).
+The remote machine needs `herdr2` installed (`h2 machine add --install` copies it automatically when missing or outdated and syncs already-installed companion skills).
 To reach a named remote session:
 
 ```sh
@@ -71,5 +71,6 @@ h2 put box/rev ./report.txt
 
 - Run `h2 machine ls` to inspect line states (`connected`, `needs_login`, `needs_update`, `unreachable`).
 - After SSH credentials expire, run `h2 machine login box`.
-- Copy your local `h2` binary to an outdated remote with `h2 machine update box`.
+- Copy your local `h2` binary to an outdated remote with `h2 machine update box` (which also runs `h2 skill sync --on box` to refresh installed companion skills).
+- Running `h2 update` locally upgrades configured SSH remote hosts in parallel and refreshes already-installed companion skills locally and remotely.
 - Remove a machine entry locally without stopping remote agents via `h2 machine rm box`.

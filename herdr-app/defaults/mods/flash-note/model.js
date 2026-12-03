@@ -13,6 +13,7 @@ export const ACP_PRESETS = new Set([
   "agy",
   "opencode",
   "copilot",
+  "cursor",
   "grok",
   "kimi",
   "qwen",
@@ -23,7 +24,7 @@ export const ACP_PRESETS = new Set([
   "dsh-tui",
   "dsh",
 ]);
-export const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh" };
+export const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh", "cursor-agent": "cursor" };
 
 const CURATED_AGENT_CATALOG = {
   claude: {
@@ -82,6 +83,13 @@ const CURATED_AGENT_CATALOG = {
       "claude-opus-5-5": ["low", "medium", "high"],
       "claude-sonnet-5-5": ["low", "medium", "high"],
     },
+  },
+  cursor: {
+    rawModels: ["auto", "claude-4.6-sonnet-thinking", "gpt-5.4", "gemini-2.5-pro"],
+    defaultModel: "",
+    efforts: ["low", "medium", "high", "xhigh"],
+    defaultEffort: "",
+    modelEfforts: {},
   },
   grok: {
     rawModels: ["grok-4.6", "grok-4.7"],

@@ -145,10 +145,12 @@ pub(super) async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Ter
 
 pub(super) async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<TerminalPublic, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
+    let addr = crate::terminals::address(id);
     if core.lock().pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
         core.lock().pty_killing.insert(id);
         core.pty_kill(&[id]).await;
     }
+    core.pair.on_session_closed(&core.core, &addr);
     core.pty_saw(p.caller.as_deref(), id);
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -714,4 +716,140 @@ pub(crate) fn pty_child_env(
         env.remove("TERM_PROGRAM_VERSION");
     }
     env
+}
+
+/// Spawns a headless background PTY terminal (`t*`) bound 1-to-1 to a Pair Mode main session.
+pub(crate) async fn spawn_pair_cli_pty(
+    core: &Arc<Core>,
+    mut argv: Vec<String>,
+    template: Option<crate::templates::Template>,
+    cwd: String,
+    parent: String,
+    title: String,
+    mut labels_map: BTreeMap<String, String>,
+    extra_env: BTreeMap<String, String>,
+    sandbox: bool,
+) -> Result<(u32, String), RpcError> {
+    not_stopping(&core.lock())?;
+    core.ensure_holder().await.map_err(|e| {
+        RpcError::new(
+            "unavailable",
+            format!("no holder: {e}"),
+            "run h2 server restart on this machine, then retry; see holder.log and core.log in the state directory",
+        )
+    })?;
+    let settings = crate::config::load(&core.paths.config)?;
+    let (cols, rows) = settings.headless()?;
+    let mut env = pty_child_env(crate::platform::program_env().await, extra_env.clone());
+    // Strip workspace adoption markers so `herdr-app` keeps the CLI sub-agent collapsed under `parent`.
+    env.remove("HERDR_SPACE");
+    env.remove("HERDR_TAB");
+    labels_map.remove("herdr.space");
+    labels_map.remove("herdr.tab");
+
+    let identity = format!(
+        "{} {}",
+        env.get("TERM_PROGRAM").map_or("", String::as_str),
+        env.get("TERM_PROGRAM_VERSION").map_or("", String::as_str)
+    )
+    .trim()
+    .to_string();
+
+    let (id, rx) = {
+        let mut st = core.lock();
+        not_stopping(&st)?;
+        let instance = st
+            .current()
+            .ok_or_else(|| {
+                RpcError::new(
+                    "unavailable",
+                    "no holder: the holder disconnected before the terminal could start",
+                    "retry; if it keeps failing, run h2 server restart on this machine and check holder.log",
+                )
+            })?
+            .instance
+            .clone();
+        let new = NewTerminal {
+            template,
+            die_with_parent: true,
+            parent: Some(parent),
+            notify: false,
+            rm: false,
+            keep: false,
+            name: None,
+            labels: labels_map,
+            argv: argv.clone(),
+            cwd: cwd.clone(),
+            cols,
+            rows,
+            identity: identity.clone(),
+            lineage: None,
+        };
+        let id = st.pty_reg.create(new, now_ms())?;
+        let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
+        screen.set_xtversion(&identity);
+        st.screens.insert(id, screen);
+        let (mut env, scope) = terminal_env(core, id, &cwd, env);
+        if cfg!(windows) {
+            inject_windows_cmd_prompt_osc(&argv, &mut env);
+        }
+        let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
+        let initial_saved_cli =
+            crate::pty_adapters::extract_saved_cli_from_argv(&argv, None, prep.session_id.clone(), None);
+        let addr = st.pty_reg.terminals[&id].address.clone();
+        let mut tc = core.target_checkpoints(&mut st, &addr);
+        tc.cli_kind = Some(prep.kind.as_str().into());
+        if let Some(sid) = prep.session_id {
+            tc.cli_session_id = Some(sid);
+        }
+        core.save_target_checkpoints(&mut st, tc);
+
+        let spawn_argv = if sandbox {
+            crate::drove::sandbox::wrap_worker_argv(
+                &argv,
+                &core.drove.paths,
+                &cwd,
+                crate::drove::types::RoleAccessMode::Writable,
+                true,
+            )
+            .0
+        } else {
+            argv.clone()
+        };
+        {
+            let term = st.pty_reg.terminals.get_mut(&id).expect("just created");
+            term.scope = Some(scope);
+            term.argv = argv;
+            term.title = title;
+            term.restart_env = extra_env;
+            term.holder = Some(instance);
+            term.saved_cli = initial_saved_cli;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        st.pending.insert(id, tx);
+        let spawn = proto::Spawn { argv: spawn_argv, env, cwd, cols, rows };
+        core.save_pty(&st);
+        st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));
+        (id, rx)
+    };
+
+    let spawn_ms = std::env::var("H2_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+    let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
+    match spawned {
+        Ok(Ok(Ok(started))) => {
+            core.flush_saved().await?;
+            Ok((id, started.address))
+        }
+        other => {
+            let mut st = core.lock();
+            st.pending.remove(&id);
+            st.screens.remove(&id);
+            core.pty_remove(&mut st, id);
+            let error = match other {
+                Ok(Ok(Err(e))) => e,
+                _ => "the holder did not answer".into(),
+            };
+            Err(RpcError::new("spawn_failed", error, "check the CLI program name and cwd"))
+        }
+    }
 }

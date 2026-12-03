@@ -777,6 +777,9 @@ fn strip_model_effort_and_bracket(raw: &str) -> String {
         s.truncate(i);
     }
     s = s.trim().to_string();
+    if let Some(rest) = s.strip_prefix("cursor-") {
+        s = rest.to_string();
+    }
     if let Some(rest) = s.strip_suffix("-fast") {
         s = rest.to_string();
     }
@@ -888,7 +891,7 @@ pub fn supported_efforts_for_model(
     }
 
     match agent.trim().to_ascii_lowercase().as_str() {
-        "claude" | "codex" | "grok" | "hermes" | "agy" | "antigravity" => four,
+        "claude" | "codex" | "cursor" | "cursor-agent" | "grok" | "hermes" | "agy" | "antigravity" => four,
         _ => three,
     }
 }

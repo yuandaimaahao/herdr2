@@ -441,6 +441,8 @@ fn is_auto_program_label(lower: &str) -> bool {
             | "agy"
             | "agy.real"
             | "opencode"
+            | "cursor"
+            | "cursor-agent"
             | "pi"
             | "omp"
             | "oh-my-pi"
@@ -532,7 +534,7 @@ fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) -> Option<S
 }
 
 /// Fallback deterministic digest from raw terminal screen text when a CLI agent has no structured
-/// transcript file yet (e.g., opencode, copilot, or pre-flush sessions).
+/// transcript file yet (e.g., opencode, cursor-agent, copilot, or pre-flush sessions).
 pub fn build_deterministic_screen_digest(screen_text: &str, existing_title: Option<&str>) -> DeterministicDigest {
     build_deterministic_screen_digest_with_title(screen_text, existing_title, None, None)
 }

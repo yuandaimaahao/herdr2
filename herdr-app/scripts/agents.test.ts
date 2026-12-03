@@ -1913,3 +1913,132 @@ test("sidebar close button works for both live paired sub-agents and pair-pendin
   rmPending.click({}, { notify() {}, stop_propagation() {} });
   expect(ran).toContainEqual(["agent.trash", { terminal: "pair-pending:t11" }]);
 });
+
+test("background CLI paired sub-agents (t*) nest under main and mount into a tab on click instead of failing pane.focus", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const ran: Array<[string, any]> = [];
+  let mounted = false;
+  const h = harness([], {
+    agents: () => [
+      { address: "t10", pane: "p1", tab: "tb1", space: "sp1", space_name: "herdr2", program: claude, title: "Main Architect", status: "idle", seq: 1 },
+      { address: "t25", pane: mounted ? "p3" : null, tab: mounted ? "tb3" : null, space: mounted ? "sp1" : "headless:local", space_name: mounted ? "herdr2" : "headless", acp: false, program: claude, title: "claude · sonnet", status: "working", seq: 2 },
+      { address: "t11", pane: "p2", tab: "tb2", space: "sp1", space_name: "herdr2", program: claude, title: "Lazy CLI Main", status: "idle", seq: 3 },
+    ],
+    terminals: () => [
+      { address: "t10", state: "live", status: "idle", program: claude, labels: { "pair.kind": "cli", "pair.agent": "claude", "pair.sub": "t25", "pair.status": "dispatching" } },
+      { address: "t25", state: "live", status: "working", acp: false, parent: "t10", program: claude, labels: { "pair.role": "sub", "pair.kind": "cli", "pair.main": "t10", "pair.display": "claude · sonnet" } },
+      { address: "t11", state: "live", status: "idle", program: claude, labels: { "pair.kind": "cli", "pair.agent": "claude", "pair.model": "sonnet", "pair.status": "ready" } },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "t10", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t11", program: claude },
+      ...(mounted ? [{ pane: "p3", tab: "tb3", terminal: "t25", program: claude }] : []),
+    ],
+    focused: () => ({ space: "sp1", tab: "tb1", pane: "p1", terminal: "t10" }),
+    spaces: () => [
+      { id: "sp1", name: "herdr2", folder: "/work/herdr2", locked: true, tabs: [{ id: "tb1", name: "1", named: false }, { id: "tb2", name: "2", named: false }] },
+    ],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: () => "grouped",
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); },
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6" }),
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  const tree1 = h.agents.render({}).node;
+  expect(findById(tree1, "ag-t25")).toBeNull();
+  const cliSubRow = findById(tree1, "sub-t25");
+  expect(cliSubRow).toBeTruthy();
+  expect(textOf(cliSubRow)).not.toContain("ACP");
+  cliSubRow.click({}, { notify() {}, stop_propagation() {} });
+  expect(ran).toContainEqual(["terminal.keep", { terminal: "t25", place: "tab" }]);
+
+  const cliPending = findById(tree1, "sub-pair-pending:t11");
+  expect(cliPending).toBeTruthy();
+  expect(textOf(cliPending)).not.toContain("ACP");
+
+  // Once mounted in pane p3, clicking focuses p3 directly.
+  ran.length = 0;
+  mounted = true;
+  const tree2 = h.agents.render({}).node;
+  findById(tree2, "sub-t25").click({}, { notify() {}, stop_propagation() {} });
+  expect(ran).toContainEqual(["pane.focus", { pane: "p3" }]);
+});
+
+test("hover and plain-click handlers avoid redundant cx.notify() churn and mutually clear row/sub hover", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const codex = { key: "codex", name: "Codex", agent: true };
+  const h = harness([], {
+    agents: () => [
+      { address: "t10", pane: "p1", tab: "tb1", space: "sp1", space_name: "herdr2", program: claude, title: "Main Live", status: "idle", seq: 1 },
+      { address: "t11", pane: "p2", tab: "tb2", space: "sp1", space_name: "herdr2", program: claude, title: "Second", status: "idle", seq: 2 },
+    ],
+    terminals: () => [
+      { address: "t10", state: "live", status: "idle", program: claude, labels: { "pair.agent": "codex", "pair.sub": "a15", "pair.status": "ready" } },
+      { address: "a15", state: "live", status: "idle", acp: true, parent: "t10", program: codex, labels: { "pair.role": "sub", "pair.main": "t10", "pair.display": "codex · gpt-5.3-codex" } },
+      { address: "t11", state: "live", status: "idle", program: claude, labels: {} },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "t10", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t11", program: claude },
+    ],
+    focused: () => ({ space: "sp1", tab: "tb1", pane: "p1", terminal: "t10" }),
+    spaces: () => [
+      { id: "sp1", name: "herdr2", folder: "/work/herdr2", locked: true, tabs: [{ id: "tb1", name: "1", named: false }, { id: "tb2", name: "2", named: false }] },
+    ],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: () => "grouped",
+    run: () => {},
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6" }),
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  const tree = h.agents.render({}).node;
+  const mainRow = findById(tree, "ag-t10");
+  const subRow = findById(tree, "sub-a15");
+  expect(mainRow).toBeTruthy();
+  expect(subRow).toBeTruthy();
+
+  let notifies = 0;
+  const cx = { notify() { notifies += 1; }, stop_propagation() {} };
+
+  // Repeated hover(false) when nothing is hovered must not notify.
+  mainRow.hover(false, cx);
+  subRow.hover(false, cx);
+  expect(notifies).toBe(0);
+
+  // Entering main row notifies once; repeated hover(true) on same row does not notify again.
+  mainRow.hover(true, cx);
+  expect(h.agents.hovered).toBe("t10");
+  expect(h.agents.hoveredSub).toBeNull();
+  expect(notifies).toBe(1);
+  mainRow.hover(true, cx);
+  expect(notifies).toBe(1);
+
+  // Entering sub row mutually clears hovered main row and notifies once; repeated hover(true) does not notify.
+  subRow.hover(true, cx);
+  expect(h.agents.hovered).toBeNull();
+  expect(h.agents.hoveredSub).toBe("a15");
+  expect(notifies).toBe(2);
+  subRow.hover(true, cx);
+  expect(notifies).toBe(2);
+
+  // Leaving sub row notifies once; repeated leave does not notify.
+  subRow.hover(false, cx);
+  expect(h.agents.hoveredSub).toBeNull();
+  expect(notifies).toBe(3);
+  subRow.hover(false, cx);
+  expect(notifies).toBe(3);
+
+  // Plain left mouse down + up without dragging must not notify.
+  expect(mainRow.mouseDown?.[0]).toBe("left");
+  mainRow.mouseDown[1]({ position: { y: 40 } }, cx);
+  h.agents.finishAgentDrag(cx);
+  expect(notifies).toBe(3);
+});

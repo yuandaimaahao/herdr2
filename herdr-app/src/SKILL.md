@@ -184,6 +184,6 @@ capture or permissions. It needs a running window that has drawn a frame;
 ## Problems and safety
 
 Never experiment with pointer/key automation on the person's real display.
-When developing the app on Linux, its `scripts/sandbox` provides an isolated
-home, core and display: `up`, `do`, `status`, `shot`, then `down` when done.
+When developing the app on Linux, the repo's `scripts/qa/sandbox.sh` provides an isolated
+`HERDR2_APP_HOME`, `H2_SESSION` core, and headless display: `up`, `do`, `status`, `shot`, then `down` when done.
 Never stop a server or session you didn't start.

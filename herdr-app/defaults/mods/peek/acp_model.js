@@ -3243,9 +3243,9 @@ export function parseTaskSlashCommand(raw) {
 
 const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
 const PAIR_KNOWN_PRESETS = new Set([
-  "codex", "claude", "claude-code", "agy", "antigravity", "grok", "opencode", "qwen", "kimi",
+  "codex", "claude", "claude-code", "agy", "antigravity", "cursor", "cursor-agent", "grok", "opencode", "qwen", "kimi",
   "copilot", "hermes", "glm", "zcode", "pi", "dsh", "dsh-tui", "dst", "trae", "gemini",
-  "amp", "kiro", "qoder", "crush", "omp", "fake",
+  "amp", "kiro", "kiro-cli", "qoder", "qodercli", "crush", "goose", "aider", "auggie", "omp", "fake",
 ]);
 const PAIR_VALID_PERMS = new Set(["approve-all", "approve-reads", "ask", "deny-all"]);
 
@@ -3274,7 +3274,7 @@ export function supportsPairMain(term, paneInfo = null) {
  * - `/pair reset`                    -> `{ action: "reset" }`
  * - `/pair rollback [id] [--force]`  -> `{ action: "rollback", dispatchId?, force? }`
  * - `/pair diff [id] [--path <p>]`   -> `{ action: "diff", dispatchId?, path? }`
- * - `/pair [bind] <preset> [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
+ * - `/pair [bind] <preset> [--cli|--acp|--kind <acp|cli>] [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
  */
 export function parsePairSlashCommand(raw) {
   const s = String(raw ?? "").trim();
@@ -3384,6 +3384,7 @@ export function parsePairSlashCommand(raw) {
   }
 
   let agent = "";
+  let kind = "";
   let model = "";
   let effort = "";
   let fast = null;
@@ -3394,6 +3395,30 @@ export function parsePairSlashCommand(raw) {
   for (; i < tokens.length; i++) {
     const tok = tokens[i];
     const lower = tok.toLowerCase();
+    if (lower === "--cli") {
+      kind = "cli";
+      continue;
+    }
+    if (lower === "--acp") {
+      kind = "acp";
+      continue;
+    }
+    if ((lower === "--kind" || lower === "-k") && i + 1 < tokens.length) {
+      const kv = tokens[++i].toLowerCase();
+      if (kv !== "acp" && kv !== "cli") {
+        return { action: "invalid", reason: `invalid --kind "${kv}" (expected acp or cli)` };
+      }
+      kind = kv;
+      continue;
+    }
+    if (lower.startsWith("--kind=")) {
+      const kv = tok.slice("--kind=".length).toLowerCase();
+      if (kv !== "acp" && kv !== "cli") {
+        return { action: "invalid", reason: `invalid --kind "${kv}" (expected acp or cli)` };
+      }
+      kind = kv;
+      continue;
+    }
     if ((lower === "--model" || lower === "-m") && i + 1 < tokens.length) {
       model = tokens[++i];
       continue;
@@ -3462,6 +3487,7 @@ export function parsePairSlashCommand(raw) {
   return {
     action: "bind",
     agent,
+    ...(kind ? { kind } : {}),
     model,
     effort,
     ...(fast !== null ? { fast } : {}),
@@ -3495,7 +3521,7 @@ export function applyComposerCompletion(text, triggerState, item) {
 
 /**
  * Detects an ACP authentication / onboarding error and returns a terminal login action
- * (e.g. opening `claude` CLI for first-time theme setup & login, or `grok login`).
+ * (e.g. opening `claude` CLI for first-time theme setup & login, `cursor-agent login`, or `grok login`).
  */
 export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
   const raw = String(message ?? "").trim();
@@ -3505,6 +3531,8 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
     lower.includes("authentication required") ||
     lower.includes("auth_required") ||
     lower.includes("configure an api key") ||
+    lower.includes("cursor_login") ||
+    lower.includes("cursor-agent login") ||
     lower.includes("grok login") ||
     lower.includes("agent login") ||
     lower.includes("onboarding is incomplete") ||
@@ -3522,9 +3550,10 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
 
   const key = String(record?.agent || record?.program?.key || "").trim().toLowerCase();
   const isClaude = key === "claude" || key === "claude-code" || lower.includes("claude");
-  const isGrok = !isClaude && (key === "grok" || key === "grok-build" || lower.includes("grok"));
-  const isCodex = !isClaude && !isGrok && (key === "codex" || lower.includes("codex"));
-  const isPi = !isClaude && !isGrok && !isCodex && (key === "pi" || key === "pi-acp" || lower.includes("pi-acp") || lower.includes("pi has no configured api key"));
+  const isCursor = !isClaude && (key === "cursor" || key === "cursor-agent" || lower.includes("cursor"));
+  const isGrok = !isClaude && !isCursor && (key === "grok" || key === "grok-build" || lower.includes("grok"));
+  const isCodex = !isClaude && !isCursor && !isGrok && (key === "codex" || lower.includes("codex"));
+  const isPi = !isClaude && !isCursor && !isGrok && !isCodex && (key === "pi" || key === "pi-acp" || lower.includes("pi-acp") || lower.includes("pi has no configured api key"));
 
   if (isClaude) {
     return {
@@ -3536,6 +3565,18 @@ export function resolveAcpAuthErrorAction(record, message, isRemote = false) {
       buttonZh: "打开 Claude CLI",
       argv: isRemote ? null : ["claude"],
       tabName: "Claude CLI",
+    };
+  }
+  if (isCursor) {
+    return {
+      titleEn: "Cursor login required",
+      titleZh: "Cursor 需要先登录",
+      hintEn: "Run `cursor-agent login` in a terminal to sign in, then retry ACP.",
+      hintZh: "请先在终端运行 `cursor-agent login` 完成登录后重试。",
+      buttonEn: "Open Login Terminal",
+      buttonZh: "打开终端登录",
+      argv: isRemote ? null : ["cursor-agent", "login"],
+      tabName: "Cursor Login",
     };
   }
   if (isGrok) {

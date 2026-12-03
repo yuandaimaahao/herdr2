@@ -1159,6 +1159,56 @@ async fn agent_deny(core: Ctx<'_>, p: ApproveParams) -> Result<ApproveResult, Rp
 }
 
 async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<ApproveResult, RpcError> {
+    if let Ok(id) = resolve(core, &p.agent) {
+        let (request_id, option_id) = core.resolve_permission(id, approve, p.option.as_deref())?;
+        core.saw(p.caller.as_deref(), id);
+        core.flush_saved().await?;
+        let outcome = if approve { "approved" } else { "denied" }.into();
+        return Ok(ApproveResult { agent: crate::agents::address(id), request_id, option_id, outcome });
+    }
+    if let Ok(tid) = pty::resolve_pty(core, &p.agent) {
+        let addr = crate::terminals::address(tid);
+        let (req_id, key_to_send) = {
+            let mut st = core.lock();
+            let t = st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
+                RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
+            })?;
+            let perm = t.pending_permission.take().ok_or_else(|| {
+                RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), "")
+            })?;
+            let keys = t.pending_perm_keys.take().unwrap_or((None, None));
+            let chosen = p
+                .option
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| if approve { keys.0 } else { keys.1 });
+            (perm.request_id, chosen)
+        };
+        let Some(key_tok) = key_to_send else {
+            return Err(RpcError::new(
+                "unavailable",
+                format!("{addr} requires interactive confirmation in its terminal view"),
+                format!("open terminal {addr} in Herdr2 or run `h2 send --force {addr} <choice>`"),
+            ));
+        };
+        match key_tok.as_str() {
+            "enter" => {
+                let _ = core.pty_send(tid, "", true, None).await?;
+            }
+            "esc" => {
+                let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
+            }
+            other => {
+                let _ = core.pty_send(tid, other, true, None).await?;
+            }
+        }
+        core.pty_saw(p.caller.as_deref(), tid);
+        core.flush_saved().await?;
+        let outcome = if approve { "approved" } else { "denied" }.into();
+        return Ok(ApproveResult { agent: addr, request_id: req_id, option_id: Some(key_tok), outcome });
+    }
     let id = resolve(core, &p.agent)?;
     let (request_id, option_id) = core.resolve_permission(id, approve, p.option.as_deref())?;
     core.saw(p.caller.as_deref(), id);
@@ -1168,6 +1218,51 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
 }
 
 async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, RpcError> {
+    if let Ok(id) = resolve(core, &p.agent) {
+        let (request_id, outcome) = core.resolve_question(id, p.content, p.answer.as_deref(), p.cancel)?;
+        core.saw(p.caller.as_deref(), id);
+        core.flush_saved().await?;
+        return Ok(AnswerResult { agent: crate::agents::address(id), request_id, outcome });
+    }
+    if let Ok(tid) = pty::resolve_pty(core, &p.agent) {
+        let addr = crate::terminals::address(tid);
+        let req_id = {
+            let mut st = core.lock();
+            let t = st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
+                RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
+            })?;
+            t.pending_question.take().map_or_else(|| "pty-question".into(), |q| q.request_id)
+        };
+        let outcome = if p.cancel {
+            let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
+            "cancelled".into()
+        } else {
+            let text = p
+                .answer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    p.content
+                        .as_ref()
+                        .and_then(serde_json::Value::as_object)
+                        .map(|obj| {
+                            obj.values()
+                                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .filter(|s| !s.is_empty())
+                })
+                .ok_or_else(|| RpcError::invalid_params("give --answer <TEXT> or --cancel"))?;
+            let _ = core.pty_send(tid, &text, true, None).await?;
+            "answered".into()
+        };
+        core.pty_saw(p.caller.as_deref(), tid);
+        core.flush_saved().await?;
+        return Ok(AnswerResult { agent: addr, request_id: req_id, outcome });
+    }
     let id = resolve(core, &p.agent)?;
     let (request_id, outcome) = core.resolve_question(id, p.content, p.answer.as_deref(), p.cancel)?;
     core.saw(p.caller.as_deref(), id);
