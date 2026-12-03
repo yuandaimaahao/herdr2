@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.0.37
+
+### 中文
+
+**主从双 Agent 协同（Pair Mode）**
+- **1-to-1 Master/Sub-Agent 协同**：支持 CLI / ACP 主 Agent 与无头 ACP 副手结对（`h2 pair`、`h2_pair` MCP 工具、`PairDialog` 弹窗、`/pair` 斜杠命令及侧边栏嵌套展示）。
+- **全生命周期与无感注入**：支持默认立即启动与 `--lazy` 懒启动、WarmPool 热复用、空闲 TTL 休眠、主会话关闭自动清理副手、每轮无感 `<h2-pair>` 上下文注入及 `dsh-tui` 适配。
+- **安全护栏与增量回滚**：支持隐藏 Git Ref 快照与 GC、`verify_failed` 独立校验与两轮熔断保护、一键安全回滚及 Token 用量统计；模型选择升级为下拉列表并支持 Fast 模式，移除旧版 Cursor 预设。
+
+**AI 与交互**
+- **上下文提示预测**：为 ACP 幽灵文本补全与 CLI 弹窗新增上下文感知的 Prompt 预测能力。
+- **Files 与 Changes**：Markdown 分屏视图支持双向垂直滚动同步；Changes 面板支持完整 Git Log 分页历史、多行提交信息完整渲染及向上拖拽调整边界。
+- **IM 桥梁**：优化 CLI 输出渲染、`/send` / `@id` 直达路由、`/new` 路径支持与交互式会话卡片。
+
+**构建与发布**
+- 打包 UI 热更新包前校验所有 UI JS 模块的严格 ES Module 语法。
+
+### English
+
+**Pair Mode (1-to-1 Master/Sub-Agent)**
+- **Master/Sub-Agent pairing**: Pair CLI or ACP main sessions with headless ACP sub-agents (`h2 pair`, `h2_pair` MCP tool, `PairDialog`, `/pair` slash command, and nested sidebar display).
+- **Lifecycle & invisible per-turn injection**: Eager and `--lazy` bind modes, WarmPool reuse, idle TTL hibernation, automatic sub-agent teardown when main closes, invisible `<h2-pair>` per-turn injection, and `dsh-tui` support.
+- **Guardrails & surgical rollback**: Hidden Git Ref checkpoints with GC, independent `verify_failed` & 2-round circuit breaker, one-click rollback, token telemetry, dropdown model picker with fast-mode support, and removal of the legacy Cursor preset.
+
+**AI & UI**
+- **Contextual prompt prediction**: Added context-aware prompt prediction for ACP ghost text and CLI popup.
+- **Files & Changes**: Bidirectional vertical scroll sync in Markdown split-pane view; full git log pagination, untruncated multi-line commit rendering, and upward boundary resize in Changes.
+- **IM Bridge**: Improved CLI output rendering, direct `/send` / `@id` routing, `/new` path support, and interactive session cards.
+
+**Release & Tooling**
+- Validate strict ES module syntax across all UI JS modules before packing UI OTA bundles.
+
 ## v2.0.36
 
 ### 中文
