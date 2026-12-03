@@ -29,6 +29,38 @@ TAG="v$VERSION"
 
 log() { printf '\n[release-local] %s\n' "$*"; }
 
+find_iscc() {
+  if [[ -n ${INNO_ISCC:-} && -x ${INNO_ISCC} ]]; then
+    echo "$INNO_ISCC"
+    return 0
+  fi
+  if command -v iscc >/dev/null 2>&1; then
+    command -v iscc
+    return 0
+  fi
+  if command -v ISCC.exe >/dev/null 2>&1; then
+    command -v ISCC.exe
+    return 0
+  fi
+  local win_local=""
+  if [[ -x /mnt/c/Windows/System32/cmd.exe ]]; then
+    win_local="$(timeout 5 /mnt/c/Windows/System32/cmd.exe /c 'echo %LOCALAPPDATA%' </dev/null 2>/dev/null | tr -d '\r' || true)"
+    [[ -n "$win_local" ]] && win_local="$(wslpath "$win_local")"
+  fi
+  local cand
+  for cand in \
+    "${win_local:+$win_local/Programs/Inno Setup 6/ISCC.exe}" \
+    "${win_local:+$win_local/Programs/Antigravity IDE/_/resources/app/node_modules/innosetup/bin/ISCC.exe}" \
+    "/mnt/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
+    "/mnt/c/Program Files/Inno Setup 6/ISCC.exe"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 ensure_xwin() {
   if ! command -v cargo-xwin >/dev/null 2>&1; then
     log "Installing cargo-xwin (first run only)"
@@ -91,7 +123,7 @@ build() {
   bash herdr-app/scripts/package x86_64-pc-windows-msvc
   cp herdr-app/dist/herdr2-windows-x86_64.tar.gz dist/ota/herdr2-app-windows-x86_64.tar.gz
 
-  log "7/7 herdr-core Windows OTA zip"
+  log "7/8 herdr-core Windows OTA zip"
   python3 - "$ROOT" <<'PYEOF'
 import pathlib, sys, zipfile
 root = pathlib.Path(sys.argv[1])
@@ -104,6 +136,37 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(root / "herdr-core/crates/herdr2/THIRD-PARTY-NOTICES", "THIRD-PARTY-NOTICES")
 print(f"wrote {out}")
 PYEOF
+
+  log "8/8 Windows Inno Setup installer (Herdr2-Setup-$VERSION-windows-x86_64.exe)"
+  local iscc_bin=""
+  if iscc_bin="$(find_iscc)"; then
+    rm -rf dist/stage-app dist/stage-core
+    mkdir -p dist/stage-app dist/stage-core
+    tar -xzf dist/ota/herdr2-app-windows-x86_64.tar.gz -C dist/stage-app --strip-components=1
+    cp herdr-core/target/x86_64-pc-windows-msvc/release/herdr2.exe dist/stage-core/herdr2-core.exe
+    cp herdr-core/target/x86_64-pc-windows-msvc/release/herdr2.exe dist/stage-core/h2.exe
+    cp herdr-core/LICENSE dist/stage-core/LICENSE
+    cp herdr-core/crates/herdr2/THIRD-PARTY-NOTICES dist/stage-core/THIRD-PARTY-NOTICES
+    local iss_arg="$ROOT/herdr-app/distribution/windows/herdr2.iss"
+    local app_stage_arg="$ROOT/dist/stage-app"
+    local core_stage_arg="$ROOT/dist/stage-core"
+    local out_dir_arg="$ROOT/dist/installers"
+    if [[ "$iscc_bin" == *.exe ]] && command -v wslpath >/dev/null 2>&1; then
+      iss_arg="$(wslpath -w "$iss_arg")"
+      app_stage_arg="$(wslpath -w "$app_stage_arg")"
+      core_stage_arg="$(wslpath -w "$core_stage_arg")"
+      out_dir_arg="$(wslpath -w "$out_dir_arg")"
+    fi
+    "$iscc_bin" \
+      "/DMyAppVersion=$VERSION" \
+      "/DAppStageDir=$app_stage_arg" \
+      "/DCoreStageDir=$core_stage_arg" \
+      "/DOutputDir=$out_dir_arg" \
+      "$iss_arg" </dev/null
+    rm -rf dist/stage-app dist/stage-core
+  else
+    log "WARNING: ISCC.exe / iscc not found; skipping Herdr2-Setup-$VERSION-windows-x86_64.exe (set INNO_ISCC to override)"
+  fi
 
   log "Local build complete:"
   ls -lh dist/installers dist/ota
@@ -146,9 +209,18 @@ publish() {
     done
   }
 
-  log "1/5 Upload Linux installers to $TAG"
-  retry gh release upload "$TAG" dist/installers/herdr2_"$VERSION"_amd64.deb \
-    dist/installers/herdr2-"$VERSION"-linux-x86_64.tar.gz --repo "$REPO_SLUG" --clobber
+  log "1/5 Upload Linux & Windows installers to $TAG"
+  local installer_assets=(
+    "dist/installers/herdr2_${VERSION}_amd64.deb"
+    "dist/installers/herdr2-${VERSION}-linux-x86_64.tar.gz"
+  )
+  local win_setup="dist/installers/Herdr2-Setup-${VERSION}-windows-x86_64.exe"
+  if [[ -s "$win_setup" ]]; then
+    installer_assets+=("$win_setup")
+  else
+    log "WARNING: $win_setup not found — uploading Linux installers only"
+  fi
+  retry gh release upload "$TAG" "${installer_assets[@]}" --repo "$REPO_SLUG" --clobber
 
   log "2/5 Regenerate SHA256SUMS over the full asset set"
   rm -rf dist/release-assets && mkdir -p dist/release-assets
