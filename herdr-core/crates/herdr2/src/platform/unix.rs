@@ -251,9 +251,37 @@ pub fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
     status.signal()
 }
 
+/// The user's login shell from `passwd`, if readable and present on disk.
+fn passwd_shell() -> Option<String> {
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buffer = vec![0u8; 16384];
+    let mut result = std::ptr::null_mut();
+    let error = unsafe {
+        libc::getpwuid_r(libc::getuid(), entry.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &mut result)
+    };
+    if error != 0 || result.is_null() {
+        return None;
+    }
+    let raw = unsafe { (*result).pw_shell };
+    if raw.is_null() {
+        return None;
+    }
+    let shell = unsafe { std::ffi::CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    (!shell.is_empty() && Path::new(&shell).is_file()).then_some(shell)
+}
+
+/// The user's configured shell: `$SHELL`, else their account's login shell from `passwd`, else `/bin/sh`.
+pub(crate) fn user_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(passwd_shell)
+        .unwrap_or_else(|| "/bin/sh".into())
+}
+
 /// This machine's own shell, as a person here gets it.
 pub fn own_shell() -> Vec<String> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let shell = user_shell();
     if cfg!(target_os = "macos") { vec![shell, "-l".into()] } else { vec![shell] }
 }
 

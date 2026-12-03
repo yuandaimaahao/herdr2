@@ -347,29 +347,45 @@ impl Model {
                     || n.terminal().is_some_and(|a| self.status(a).is_some())
             };
             if p.tabs.iter().flat_map(|c| c.root.panes()).any(|n| is_agent_pane(&n)) {
-                let agent_folders: Vec<String> = p
+                let is_remote = p.machine.is_some();
+                let agent_folders: Vec<(String, Option<String>)> = p
                     .tabs
                     .iter()
                     .flat_map(|c| c.root.panes())
                     .filter(|n| is_agent_pane(&n))
-                    .filter_map(folder_of)
-                    .filter(|f| !f.is_empty())
+                    .filter_map(|n| {
+                        let folder = folder_of(n)?;
+                        if folder.is_empty() {
+                            return None;
+                        }
+                        let repo_top = n
+                            .any_terminal()
+                            .and_then(|a| self.folder_info.get(a))
+                            .and_then(|fi| fi.repo_top().map(str::to_owned));
+                        Some((folder, repo_top))
+                    })
                     .collect();
                 let sp_folder_non_home =
-                    !p.folder.is_empty() && !is_home_like_folder(&p.folder, home, p.machine.is_some());
+                    !p.folder.is_empty() && !is_home_like_folder(&p.folder, home, is_remote);
                 let sp_folder_matches_agent = sp_folder_non_home
                     && (agent_folders.is_empty()
-                        || agent_folders
-                            .iter()
-                            .any(|f| crate::window::path_matches_root(f, &p.folder, true)));
+                        || agent_folders.iter().any(|(f, repo_top)| {
+                            crate::window::path_matches_root_with_repo(
+                                f,
+                                repo_top.as_deref(),
+                                &p.folder,
+                                true,
+                                is_remote,
+                            )
+                        }));
                 if sp_folder_matches_agent {
                     p.folder.clone()
                 } else {
                     agent_folders
                         .iter()
-                        .find(|f| !is_home_like_folder(f, home, p.machine.is_some()))
+                        .find(|(f, _)| !is_home_like_folder(f, home, is_remote))
                         .or_else(|| agent_folders.first())
-                        .cloned()
+                        .map(|(f, _)| f.clone())
                         .unwrap_or_else(|| p.folder.clone())
                 }
             } else {
@@ -1132,6 +1148,15 @@ pub struct FolderInfo {
     /// The checkout's top folder (a worktree's own), else the folder itself.
     pub top: String,
     pub branch: Option<String>,
+    /// Whether `top` is an actual Git repository root (not a non-repo fallback folder).
+    pub is_repo: bool,
+}
+
+impl FolderInfo {
+    /// Returns the Git repository root when this folder is inside a Git repository.
+    pub fn repo_top(&self) -> Option<&str> {
+        (self.is_repo && !self.top.is_empty()).then_some(self.top.as_str())
+    }
 }
 
 /// A space as mods see it. `name` is what to call it; `named`: someone gave it
@@ -1228,13 +1253,13 @@ mod tests {
         assert_eq!(m.space_name(&p, "/home/me"), "~");
         m.pane_folders.insert("x1".into(), "/src/notes".into());
         assert_eq!(m.space_name(&p, "/home/me"), "notes");
-        m.folder_info.insert("t1".into(), FolderInfo { top: "/src/herdr".into(), branch: Some("main".into()) });
+        m.folder_info.insert("t1".into(), FolderInfo { top: "/src/herdr".into(), branch: Some("main".into()), is_repo: true });
         assert_eq!(m.space_name(&p, "/home/me"), "herdr");
         // When the active tab (`c3`/`t3`) has its own live folder (e.g. a Git Bash or CMD tab cd'd elsewhere),
         // unnamed space name follows the active tab's folder.
         m.pane_folders.insert("x3".into(), "/src/cmd-proj".into());
         assert_eq!(m.space_name(&p, "/home/me"), "cmd-proj");
-        m.folder_info.insert("t3".into(), FolderInfo { top: "/src/gitbash-repo".into(), branch: Some("dev".into()) });
+        m.folder_info.insert("t3".into(), FolderInfo { top: "/src/gitbash-repo".into(), branch: Some("dev".into()), is_repo: true });
         assert_eq!(m.space_name(&p, "/home/me"), "gitbash-repo");
         let names: Vec<String> = p.tabs.iter().map(|c| Model::tab_name(&p, c)).collect();
         assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
@@ -1856,7 +1881,7 @@ mod tests {
         m.add_space("sp-a", "", "/home/me/Work/ProjA", Tab::with_pane("tb-a1", "", acp_pane));
         m.add_tab("sp-a", Tab::new("tb-sh", "", "p-sh", "t2"));
         m.pane_folders.insert("p-sh".into(), "/home/me/Work/ProjB".into());
-        m.folder_info.insert("t2".into(), FolderInfo { top: "/home/me/Work/ProjB".into(), branch: Some("main".into()) });
+        m.folder_info.insert("t2".into(), FolderInfo { top: "/home/me/Work/ProjB".into(), branch: Some("main".into()), is_repo: true });
 
         // Active tab is the shell in ProjB, but sp-a already has an open ACP agent -> name stays ProjA.
         assert_eq!(m.space_name(m.space("sp-a").unwrap(), "/home/me"), "ProjA");
@@ -1910,5 +1935,23 @@ mod tests {
         assert_eq!(sj["name"], json!("lineageos"));
         assert_eq!(sj["folder"], json!("/home/me/MyWork/lineageos"));
         assert_eq!(sj["locked"], json!(true));
+    }
+
+    #[test]
+    fn space_name_does_not_swallow_nested_git_repo_under_parent_container_folder() {
+        let mut m = Model::default();
+        m.add_space("sp-graphic", "", "/home/me/Work", Tab::new("tb-1", "", "p-t12d", "t12d"));
+        m.set_word("t12d", Some("idle".into()), Some("antigravity".into()), true);
+        m.pane_folders.insert("p-t12d".into(), "/home/me/Work/KnowBase/Tutorial/Graphic".into());
+        m.folder_info.insert(
+            "t12d".into(),
+            FolderInfo {
+                top: "/home/me/Work/KnowBase/Tutorial/Graphic".into(),
+                branch: Some("main".into()),
+                is_repo: true,
+            },
+        );
+
+        assert_eq!(m.space_name(m.space("sp-graphic").unwrap(), "/home/me"), "Graphic");
     }
 }

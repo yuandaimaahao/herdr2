@@ -23,6 +23,7 @@ import {
   resolveFormScheduleRule,
   isManualScheduleInput,
   formatTaskCode,
+  stripMachineAgentPreset,
 } from "../defaults/mods/cron/model.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
@@ -152,7 +153,7 @@ async function loadCronPanel(opts: {
     "AGENT_CATALOG_KEY", "CRON_DRAFT_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
     "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext", "formatTrashAge",
     "formatDateTime", "formatScheduleRule", "formatJobNextRun",
-    "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode",
+    "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode", "stripMachineAgentPreset",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
@@ -162,7 +163,7 @@ async function loadCronPanel(opts: {
     AGENT_CATALOG_KEY, CRON_DRAFT_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
     normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext, formatTrashAge,
     formatDateTime, formatScheduleRule, formatJobNextRun,
-    extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode,
+    extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode, stripMachineAgentPreset,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
@@ -739,5 +740,73 @@ describe("mods/cron panel", () => {
     expect(promptBox).not.toBeNull();
     expect(promptBox.calls.min_h).toEqual([88]);
     expect(promptBox.calls.py).toEqual([10]);
+  });
+
+  test("strips machine prefix from agent preset on WSL edit, mode switch, create, and display while preserving paths", async () => {
+    expect(stripMachineAgentPreset("ubuntu-wsl/claude", "ubuntu-wsl")).toBe("claude");
+    expect(stripMachineAgentPreset("ubuntu-wsl/codex", null)).toBe("codex");
+    expect(stripMachineAgentPreset("ubuntu-wsl/my-template", "ubuntu-wsl")).toBe("my-template");
+    expect(stripMachineAgentPreset("/usr/local/bin/claude", "ubuntu-wsl")).toBe("/usr/local/bin/claude");
+    expect(stripMachineAgentPreset("./scripts/claude", "ubuntu-wsl")).toBe("./scripts/claude");
+    expect(stripMachineAgentPreset("~/bin/claude", "ubuntu-wsl")).toBe("~/bin/claude");
+    expect(stripMachineAgentPreset("python3 scripts/agent.py", "ubuntu-wsl")).toBe("python3 scripts/agent.py");
+
+    const wslPanel = await loadCronPanel({
+      lang: "zh-CN",
+      spaces: [{ id: "s_wsl", active: true, folder: "/home/u/herdr2", machine: "ubuntu-wsl" }],
+      focused: { space: "s_wsl" },
+    });
+
+    // Simulate legacy/prefixed job returned for a WSL space (e.g. from older remote core or persisted data).
+    const prefixedJob = {
+      id: "c3a5e497e",
+      seq: 4,
+      name: "夜间巡检",
+      kind: "acp",
+      agent: "ubuntu-wsl/claude",
+      state: "scheduled",
+      enabled: true,
+      running: false,
+      schedule: { kind: "manual", display: "手动执行" },
+      cwd: "/home/u/herdr2",
+      prompt: "检查项目状态",
+    };
+    wslPanel.panel.jobs = [prefixedJob];
+
+    // 1) Job list badge displays clean `ACP:claude` instead of `ACP:ubuntu-wsl/claude`.
+    const listTree = wslPanel.panel.render(wslPanel.cx);
+    const listTexts = collectTexts(listTree);
+    expect(listTexts).toContain("ACP:claude");
+    expect(listTexts).not.toContain("ACP:ubuntu-wsl/claude");
+
+    // 2) Opening Edit echoes bare `"claude"`, switches ACP -> CLI, and submits `--agent claude --on ubuntu-wsl`.
+    wslPanel.panel.openEditForm(prefixedJob, wslPanel.cx);
+    expect(wslPanel.panel.formAgent).toBe("claude");
+    expect(wslPanel.panel.agentInput.value()).toBe("claude");
+
+    const editTree = wslPanel.panel.render(wslPanel.cx);
+    findById(editTree, "cron-kind-cli").calls.on_click[0]({}, wslPanel.cx);
+    expect(wslPanel.panel.formKind).toBe("cli");
+
+    await wslPanel.panel.submitForm(wslPanel.cx);
+    expect(wslPanel.h2Calls[0]).toContain("--kind");
+    expect(wslPanel.h2Calls[0]).toContain("cli");
+    const agentFlagIdx = wslPanel.h2Calls[0].indexOf("--agent");
+    expect(agentFlagIdx).toBeGreaterThan(-1);
+    expect(wslPanel.h2Calls[0][agentFlagIdx + 1]).toBe("claude");
+    expect(wslPanel.h2Calls[0]).toContain("--on");
+    expect(wslPanel.h2Calls[0]).toContain("ubuntu-wsl");
+
+    // 3) Even if user manually types `ubuntu-wsl/claude` in create form, submit normalizes to `claude`.
+    wslPanel.panel.openCreateForm(wslPanel.cx);
+    wslPanel.panel.formKind = "cli";
+    wslPanel.panel.agentInput.set_value("ubuntu-wsl/claude");
+    wslPanel.panel.scheduleInput.set_value("manual");
+    wslPanel.panel.promptInput.set_value("Run CLI check");
+    await wslPanel.panel.submitForm(wslPanel.cx);
+    const createCall = wslPanel.h2Calls[1];
+    const createAgentIdx = createCall.indexOf("--agent");
+    expect(createAgentIdx).toBeGreaterThan(-1);
+    expect(createCall[createAgentIdx + 1]).toBe("claude");
   });
 });

@@ -279,6 +279,29 @@ fn remote_handoff_localizes_from_address_and_routes_into() {
             .expect("checkpoint.bisect routed to wsl");
     assert_eq!(bisect_routed.1["target"], "t22");
 
+    // 5. Cron RPC replies are opaque so `localize()` never prefixes `CronJob.agent` (e.g. `"claude"`)
+    //    or `CronRemoveResult.removed` (a job ID) with `<machine>/`.
+    for m in [
+        "cron.list",
+        "cron.get",
+        "cron.create",
+        "cron.edit",
+        "cron.pause",
+        "cron.resume",
+        "cron.run",
+        "cron.runs",
+        "cron.rm",
+        "cron.tick",
+        "doc.get",
+        "drove.settings.get",
+        "ai.status",
+    ] {
+        assert!(is_opaque_remote_reply(m), "{m} must skip address localization");
+    }
+    for m in ["agent.list", "agent.get", "agent.run", "terminal.list", "terminal.run", "agent.handoff"] {
+        assert!(!is_opaque_remote_reply(m), "{m} must continue localizing remote addresses");
+    }
+
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

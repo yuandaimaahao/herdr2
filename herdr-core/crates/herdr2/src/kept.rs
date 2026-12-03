@@ -283,9 +283,10 @@ impl Core {
                     .filter(|f| crate::foreground::is_cli_foreground(f))
                     .map(|f| f.argv.as_slice())
                     .unwrap_or(&argv_snapshot);
+                let root_shell = crate::pty_adapters::terminal_shell_executable(&argv_snapshot);
                 crate::pty_adapters::extract_saved_cli_from_argv(
                     candidate_argv,
-                    None,
+                    root_shell.as_deref(),
                     cli_sid,
                     cli_tp,
                 )
@@ -484,7 +485,7 @@ impl Core {
                 return Ok(());
             };
             let env = crate::api::pty_child_env(base_env, t.restart_env.clone());
-            let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
+            let (mut env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
             t.holder = Some(instance);
@@ -526,6 +527,9 @@ impl Core {
                     t.micro_summary = None;
                     t.title.clear();
                 }
+                if cfg!(windows) {
+                    crate::api::prepare_windows_pty_env(&t.argv, &mut env);
+                }
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let _ = std::fs::remove_file(self.snapshot_path(id));
@@ -553,6 +557,9 @@ impl Core {
                 t.semantic_title = None;
                 t.micro_summary = None;
                 t.title.clear();
+                if cfg!(windows) {
+                    crate::api::prepare_windows_pty_env(&t.argv, &mut env);
+                }
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let replay_screen = restore_screen && !is_cli_recovery;
@@ -1497,7 +1504,7 @@ impl Core {
                 continue;
             };
             let env = crate::api::pty_child_env(base_env.clone(), t.restart_env.clone());
-            let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
+            let (mut env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
             t.holder = Some(instance);
@@ -1537,6 +1544,9 @@ impl Core {
                     t.micro_summary = None;
                     t.title.clear();
                 }
+                if cfg!(windows) {
+                    crate::api::prepare_windows_pty_env(&t.argv, &mut env);
+                }
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let _ = std::fs::remove_file(self.snapshot_path(id));
@@ -1567,6 +1577,9 @@ impl Core {
                 t.semantic_title = None;
                 t.micro_summary = None;
                 t.title.clear();
+                if cfg!(windows) {
+                    crate::api::prepare_windows_pty_env(&t.argv, &mut env);
+                }
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let replay_screen = restore_screen && !is_cli_recovery;

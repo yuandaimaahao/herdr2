@@ -5,7 +5,7 @@
 export const AGENT_CATALOG_KEY = "handoff.agentCatalog";
 export const CRON_DRAFT_KEY = "cron.draft";
 
-export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "zcode", "hermes", "opencode", "kimi", "qwen"];
+export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "zcode", "trae", "hermes", "opencode", "kimi", "qwen"];
 
 export const AGENT_KEY_ALIAS = {
   "dsh-tui": "dsh",
@@ -14,6 +14,9 @@ export const AGENT_KEY_ALIAS = {
   "kimi-code": "kimi",
   "qwen-code": "qwen",
   "zcode-cli": "zcode",
+  traecli: "trae",
+  traex: "trae",
+  "trae-cli": "trae",
 };
 
 export const EFFORT_ORDER = [
@@ -145,6 +148,59 @@ export const CURATED_AGENT_CATALOG = {
     modelEfforts: {},
   },
 };
+
+const KNOWN_AGENT_PRESETS = new Set([
+  ...CRON_AGENT_PRESETS,
+  ...Object.keys(AGENT_KEY_ALIAS),
+  "claude-code",
+  "antigravity",
+  "antigravity-cli",
+  "hermes-agent",
+  "kimicodecli",
+  "copilot",
+  "github-copilot",
+  "amp",
+  "kiro",
+  "kiro-cli",
+  "crush",
+  "qoder",
+  "qodercli",
+  "dsh",
+  "pi",
+  "omp",
+  "oh-my-pi",
+  "goose",
+  "glm",
+]);
+
+const MACHINE_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/**
+ * Strip an accidental `<machine>/` prefix from an agent preset string (e.g.
+ * `"ubuntu-wsl/claude"` -> `"claude"`), while preserving filesystem paths
+ * (`/usr/local/bin/claude`, `./claude`, `~/bin/claude`, multi-segment paths)
+ * and multi-word custom commands.
+ */
+export function stripMachineAgentPreset(raw, machine = null) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || /^[/.~]/.test(trimmed) || trimmed.includes("\\") || /\s/.test(trimmed)) {
+    return trimmed;
+  }
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || trimmed.indexOf("/", slash + 1) !== -1) {
+    return trimmed;
+  }
+  const prefix = trimmed.slice(0, slash);
+  const tail = trimmed.slice(slash + 1);
+  if (!tail || !MACHINE_PREFIX_RE.test(prefix)) {
+    return trimmed;
+  }
+  const cleanMachine = typeof machine === "string" ? machine.trim() : "";
+  if ((cleanMachine && prefix === cleanMachine) || KNOWN_AGENT_PRESETS.has(tail.toLowerCase())) {
+    return tail;
+  }
+  return trimmed;
+}
 
 export function normalizeAgentKey(raw) {
   const first = String(raw ?? "").trim().split(/\s+/)[0] ?? "";

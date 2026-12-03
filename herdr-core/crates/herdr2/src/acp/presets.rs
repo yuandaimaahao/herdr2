@@ -64,7 +64,7 @@ fn is_grok_binary(program: &str) -> bool {
     matches!(base.as_str(), "grok" | "grok.exe" | "grok.cmd" | "grok.bat" | "grok.ps1")
 }
 
-fn wrapped_cmd_index(argv: &[String]) -> Option<usize> {
+pub(crate) fn wrapped_cmd_index(argv: &[String]) -> Option<usize> {
     if let Some(sep) = argv.iter().position(|a| a == "--")
         && sep + 1 < argv.len()
     {
@@ -513,6 +513,7 @@ pub fn apply_codex_env_quirks(argv: &[String], env: &mut BTreeMap<String, String
     };
 
     let merged_catalog = maybe_merge_codex_model_catalog(env);
+    maybe_inject_codex_drove_shell_env(env);
 
     if let Some(codex_bin) = resolved_codex {
         let effective_codex = merged_catalog
@@ -520,6 +521,74 @@ pub fn apply_codex_env_quirks(argv: &[String], env: &mut BTreeMap<String, String
             .and_then(|merged| write_codex_catalog_wrapper(&codex_bin, merged))
             .unwrap_or(codex_bin);
         env.insert("CODEX_PATH".into(), effective_codex.display().to_string());
+    }
+}
+
+/// Ensures Drove worker `H2_DROVE_*` and `H2_AGENT_*` variables survive Codex's internal
+/// `shell_environment_policy` (which strips `*TOKEN*` by default and strips custom env vars
+/// under `inherit = "core"` or Windows restricted sandboxes) by injecting them into
+/// `CODEX_CONFIG`'s `shell_environment_policy.set` table.
+fn maybe_inject_codex_drove_shell_env(env: &mut BTreeMap<String, String>) {
+    let has_drove = env_ignore_case(env, "H2_DROVE_URL").is_some()
+        || env_ignore_case(env, "H2_DROVE_WORKER_TOKEN").is_some()
+        || env_ignore_case(env, "H2_DROVE_WORKER_TICKET").is_some();
+    if !has_drove {
+        return;
+    }
+
+    const PASSTHROUGH_KEYS: &[&str] = &[
+        "H2_DROVE_URL",
+        "H2_DROVE_WORKER_TOKEN",
+        "H2_DROVE_WORKER_TICKET",
+        "H2_DROVE_WORKER_ID",
+        "H2_DROVE_RUN_ID",
+        "H2_DROVE_ATTEMPT_ID",
+        "H2_DROVE_ACCESS",
+        "H2_DROVE_WORK_CWD",
+        "H2_DROVE_ALLOWED_PATHS",
+        "H2_DROVE_BIN_DIR",
+        "H2_AGENT_ID",
+        "H2_AGENT_SOCKET",
+        "H2_SESSION",
+    ];
+
+    let mut pairs: Vec<(&str, String)> = Vec::new();
+    for &k in PASSTHROUGH_KEYS {
+        if let Some(v) = env_ignore_case(env, k).map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push((k, v.to_string()));
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+
+    let existing_cfg_key = env.keys().find(|k| k.eq_ignore_ascii_case("CODEX_CONFIG")).cloned();
+    let mut cfg_obj = match existing_cfg_key.as_deref().and_then(|k| env.get(k)) {
+        Some(raw) if !raw.trim().is_empty() => match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => return,
+        },
+        _ => serde_json::Map::new(),
+    };
+
+    let policy_entry = cfg_obj
+        .entry("shell_environment_policy".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(policy_obj) = policy_entry.as_object_mut() else {
+        return;
+    };
+    let set_entry =
+        policy_obj.entry("set".to_string()).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(set_obj) = set_entry.as_object_mut() else {
+        return;
+    };
+    for (k, v) in pairs {
+        set_obj.entry(k.to_string()).or_insert_with(|| serde_json::Value::String(v));
+    }
+
+    if let Ok(serialized) = serde_json::to_string(&serde_json::Value::Object(cfg_obj)) {
+        let key = existing_cfg_key.unwrap_or_else(|| "CODEX_CONFIG".into());
+        env.insert(key, serialized);
     }
 }
 
@@ -1453,6 +1522,27 @@ mod tests {
         let wrapper_text = std::fs::read_to_string(wrapper_path).unwrap();
         assert!(wrapper_text.contains("model_catalog_json="), "unexpected wrapper: {wrapper_text}");
         assert!(wrapper_text.contains(&codex_cli.display().to_string()), "unexpected wrapper: {wrapper_text}");
+
+        // Drove worker Codex sessions must inject H2_DROVE_* into CODEX_CONFIG.shell_environment_policy.set
+        // so Codex's exec sandbox does not strip H2_DROVE_URL or H2_DROVE_WORKER_TICKET.
+        let mut drove_env = env.clone();
+        drove_env.insert("CODEX_CONFIG".into(), r#"{"existing":true}"#.into());
+        drove_env.insert("H2_DROVE_URL".into(), "http://127.0.0.1:7799".into());
+        drove_env.insert("H2_DROVE_WORKER_TOKEN".into(), "tok_secret".into());
+        drove_env.insert("H2_DROVE_WORKER_TICKET".into(), "tok_secret".into());
+        drove_env.insert("H2_DROVE_WORKER_ID".into(), "wrk_123".into());
+        drove_env.insert("H2_DROVE_RUN_ID".into(), "run_456".into());
+        drove_env.insert("H2_DROVE_ATTEMPT_ID".into(), "att_789".into());
+        apply_codex_env_quirks(&["herdr2".into(), "__drove-sandbox".into(), "--".into(), "codex-acp".into()], &mut drove_env);
+        let drove_cfg: serde_json::Value =
+            serde_json::from_str(drove_env.get("CODEX_CONFIG").expect("drove CODEX_CONFIG set")).unwrap();
+        assert_eq!(drove_cfg["existing"], serde_json::json!(true));
+        let set_map = &drove_cfg["shell_environment_policy"]["set"];
+        assert_eq!(set_map["H2_DROVE_URL"], serde_json::json!("http://127.0.0.1:7799"));
+        assert_eq!(set_map["H2_DROVE_WORKER_TICKET"], serde_json::json!("tok_secret"));
+        assert_eq!(set_map["H2_DROVE_WORKER_ID"], serde_json::json!("wrk_123"));
+        assert_eq!(set_map["H2_DROVE_RUN_ID"], serde_json::json!("run_456"));
+        assert_eq!(set_map["H2_DROVE_ATTEMPT_ID"], serde_json::json!("att_789"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

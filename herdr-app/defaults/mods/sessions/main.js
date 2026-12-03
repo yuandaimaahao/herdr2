@@ -22,6 +22,7 @@ const BUILTIN_CLI_AGENTS = [
   { key: "cursor", name: "Cursor", icon: "icons/cursor.svg", tint: true },
   { key: "grok", name: "Grok", icon: "icons/grok.svg", tint: true },
   { key: "zcode", name: "ZCode", icon: "icons/zcode.svg", tint: true },
+  { key: "trae", name: "TRAE CLI", icon: "icons/trae.svg", tint: true },
   { key: "opencode", name: "OpenCode", icon: "icons/opencode.svg", tint: true },
   { key: "qwen", name: "Qwen Code", icon: "icons/agent.svg", tint: true },
   { key: "gemini", name: "Gemini CLI", icon: "icons/agent.svg", tint: true },
@@ -45,6 +46,7 @@ function normalizeAgentKey(raw) {
   if (s === "cursor" || s === "cursor-agent") return "cursor";
   if (s === "grok" || s === "grok-cli" || s === "grok-build") return "grok";
   if (s === "zcode" || s === "zcode-cli") return "zcode";
+  if (s === "trae" || s === "traecli" || s === "traex" || s === "trae-cli" || s === "trae cli") return "trae";
   if (s === "opencode") return "opencode";
   if (s === "qwen" || s === "qwen-code") return "qwen";
   if (s === "gemini" || s === "gemini-cli") return "gemini";

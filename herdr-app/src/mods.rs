@@ -1787,11 +1787,21 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 .map(from_host)
                 .and_then(|v| v.get("multiple").and_then(Value::as_bool))
                 .unwrap_or(true);
+            let directories = a
+                .get(0)
+                .map(from_host)
+                .and_then(|v| v.get("directories").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let files = a
+                .get(0)
+                .map(from_host)
+                .and_then(|v| v.get("files").and_then(Value::as_bool))
+                .unwrap_or(!directories);
             let app = app_dir();
             let picked = gpui_shell::with_current_app(|cx| {
                 cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
+                    files,
+                    directories,
                     multiple,
                     prompt: Some(prompt.into()),
                 })

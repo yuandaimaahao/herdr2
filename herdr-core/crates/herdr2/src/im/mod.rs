@@ -868,6 +868,33 @@ impl BridgeHost for ImRuntime {
             .collect()
     }
 
+    fn peers_bound_to_target(&self, target_addr: &str) -> Vec<(String, String)> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<(String, String)> = Vec::new();
+        for acc in &inner.config.accounts {
+            if !inner.live.get(&acc.id).is_some_and(|l| l.gateway.is_some()) {
+                continue;
+            }
+            let Some(rt) = inner.rt_state.accounts.get(&acc.id) else {
+                continue;
+            };
+            let mut matched_any = false;
+            for (peer, target) in &rt.peer_targets {
+                if target == target_addr {
+                    out.push((acc.id.clone(), peer.clone()));
+                    matched_any = true;
+                }
+            }
+            if !matched_any
+                && rt.active_target.as_deref() == Some(target_addr)
+                && let Some(peer) = &rt.last_peer_id
+            {
+                out.push((acc.id.clone(), peer.clone()));
+            }
+        }
+        out
+    }
+
     fn paths(&self) -> &ImPaths {
         &self.paths
     }

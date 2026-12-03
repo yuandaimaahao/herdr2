@@ -1,8 +1,8 @@
-//! The first Linux SSH start needs the same exported settings as a login.
+//! The first Linux SSH or non-interactive WSL start needs the same exported settings as a login.
 //! Capture outside the protocol and before systemd removes the SSH session.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
@@ -16,21 +16,42 @@ const MARKER: &[u8] = b"\0H2_LOGIN_ENV\0";
 const END: &[u8] = b"\0H2_LOGIN_END\0";
 const SCRIPT: &str = "printf '\\0H2_LOGIN_ENV\\0'; /usr/bin/env -0; printf '\\0H2_LOGIN_END\\0'";
 
+fn should_capture_login_env_from(
+    has_ssh_login: bool,
+    wsl_distro: Option<&OsStr>,
+    term: Option<&OsStr>,
+) -> bool {
+    if has_ssh_login {
+        return true;
+    }
+    // Non-interactive `wsl.exe -d <distro> -- sh -c '... h2 connect'` starts outside any login
+    // shell (no SSH vars and no TERM), so import login profile exports once just like SSH.
+    wsl_distro.is_some_and(|v| !v.is_empty()) && term.is_none_or(|v| v.is_empty())
+}
+
+fn should_capture_login_env() -> bool {
+    let has_ssh = super::SSH_LOGIN.iter().any(|key| std::env::var_os(key).is_some());
+    let wsl_distro = std::env::var_os("WSL_DISTRO_NAME");
+    let term = std::env::var_os("TERM");
+    should_capture_login_env_from(has_ssh, wsl_distro.as_deref(), term.as_deref())
+}
+
 pub(super) fn apply(cmd: &mut Command, state: &Path) {
     if std::env::var_os(CAPTURING).is_some() {
         cmd.env_remove(CAPTURING);
         return;
     }
-    if std::env::var_os(crate::sweep::RUNTIME).is_some()
-        || !super::SSH_LOGIN.iter().any(|key| std::env::var_os(key).is_some())
-    {
+    if std::env::var_os(crate::sweep::RUNTIME).is_some() || !should_capture_login_env() {
         return;
     }
-    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let shell = OsString::from(super::unix::user_shell());
     let result = capture(&shell, state);
     match result {
         Ok(mut vars) => {
-            vars.remove(std::ffi::OsStr::new(CAPTURING));
+            vars.remove(OsStr::new(CAPTURING));
+            if !vars.get(OsStr::new("SHELL")).is_some_and(|v| !v.is_empty()) {
+                vars.insert("SHELL".into(), shell.clone());
+            }
             let mut vars = super::restored_environment(vars, std::env::vars_os(), false);
             // Profiles must not hide the SSH origin from systemd's session filtering.
             for key in super::SSH_LOGIN {
@@ -170,5 +191,21 @@ mod tests {
         assert_eq!(vars[std::ffi::OsStr::new("VALUE")], "one\ntwo=three");
         assert!(parse(b"hello\n").is_err());
         assert!(parse(b"\0H2_LOGIN_ENV\0PATH=/bin").is_err());
+    }
+
+    #[test]
+    fn login_env_capture_triggers_for_ssh_and_noninteractive_wsl_only() {
+        assert!(should_capture_login_env_from(true, None, Some(OsStr::new("xterm-256color"))));
+        assert!(should_capture_login_env_from(false, Some(OsStr::new("Ubuntu")), None));
+        assert!(should_capture_login_env_from(false, Some(OsStr::new("Ubuntu")), Some(OsStr::new(""))));
+        assert!(
+            !should_capture_login_env_from(false, Some(OsStr::new("Ubuntu")), Some(OsStr::new("xterm-256color"))),
+            "interactive WSL terminal must keep its inherited environment"
+        );
+        assert!(
+            !should_capture_login_env_from(false, None, None),
+            "plain local Linux start without SSH or WSL must keep its inherited environment"
+        );
+        assert!(!should_capture_login_env_from(false, Some(OsStr::new("")), None));
     }
 }

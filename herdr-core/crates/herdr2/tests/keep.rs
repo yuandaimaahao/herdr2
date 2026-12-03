@@ -482,3 +482,215 @@ while :; do sleep 1; done\n",
         g["state"] == "live" && g["pid"].as_i64().is_some()
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn reboot_recovered_agent_post_exit_shell_matches_manual_shell_env() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut s = Session::new();
+    let work = s.root.join("work");
+    let fake_bin = s.root.join("fake-bin");
+    let rc_tools = s.root.join("rc-tools");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    std::fs::create_dir_all(&rc_tools).unwrap();
+
+    // Write `.bash_profile` (intentionally NOT sourcing `.bashrc`) and `.bashrc` with a distinct
+    // env var + PATH entry so any `-li` vs `-i` or `/bin/sh` fallback immediately diverges on Linux.
+    std::fs::write(
+        s.root.join(".bash_profile"),
+        "export H2_LOGIN_PROFILE_VAR=from_bash_profile\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.root.join(".bashrc"),
+        format!(
+            "export H2_RC_VAR=from_bashrc\nexport PATH=\"{}:$PATH\"\n",
+            rc_tools.display()
+        ),
+    )
+    .unwrap();
+
+    // Allow both kept CLI agents to eagerly recover on reboot.
+    std::fs::create_dir_all(s.root.join("config/herdr2")).unwrap();
+    std::fs::write(
+        s.root.join("config/herdr2/config.toml"),
+        "max_eager_cli_recoveries = 4\n",
+    )
+    .unwrap();
+
+    let encoded_cwd = work.to_string_lossy().replace('/', "-");
+    let claude_projects = s.root.join(".claude/projects").join(&encoded_cwd);
+    std::fs::create_dir_all(&claude_projects).unwrap();
+    let log_file = s.root.join("claude-invocations.log");
+
+    // Fake `claude`: on initial `--session-id` run, writes a non-empty transcript and sleeps;
+    // on reboot-recovered `--resume` run, exits cleanly so the wrapper drops into its interactive shell.
+    let fake_claude = fake_bin.join("claude");
+    let script = format!(
+        "#!/bin/sh\n\
+printf '%s\\n' \"$*\" >> '{}'\n\
+resumed=0\n\
+prev=''\n\
+for arg in \"$@\"; do\n\
+  if [ \"$prev\" = '--session-id' ]; then\n\
+    printf '{{\"type\":\"user\",\"message\":{{\"content\":\"hello\"}}}}\\n' > '{}/'$arg'.jsonl'\n\
+  fi\n\
+  if [ \"$arg\" = '--resume' ]; then\n\
+    resumed=1\n\
+  fi\n\
+  prev=\"$arg\"\n\
+done\n\
+if [ \"$resumed\" = 1 ]; then\n\
+  printf 'H2_FAKE_CLAUDE_RESUMED_EXIT\\n'\n\
+  exit 0\n\
+fi\n\
+while :; do sleep 1; done\n",
+        log_file.display(),
+        claude_projects.display(),
+    );
+    std::fs::write(&fake_claude, script).unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let base_path = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
+    s.env.extend([
+        ("SHELL".into(), "/bin/bash".into()),
+        ("PATH".into(), base_path.clone()),
+    ]);
+
+    assert!(s.h2(&["--json", "server", "start"]).status.success());
+
+    let mut c = s.connect();
+    let (flag, body) = if cfg!(target_os = "macos") {
+        ("-lic", "\"$@\"; exec \"$0\" -li")
+    } else {
+        ("-ic", "\"$@\"; exec \"$0\" -i")
+    };
+    let local_res = c.call(
+        1,
+        "terminal.run",
+        json!({
+            "argv": ["/bin/bash", flag, body, "/bin/bash", fake_claude.to_string_lossy(), "--dangerously-skip-permissions"],
+            "cwd": work.to_string_lossy(),
+            "keep": true
+        }),
+    );
+    assert!(local_res.get("error").is_none(), "local terminal.run failed: {local_res}");
+    let local_addr = local_res["result"]["address"].as_str().unwrap().to_owned();
+    let local_pid = local_res["result"]["pid"].as_i64().unwrap();
+
+    let remote_dispatch_script = "shell=${SHELL:-/bin/sh}\ncase \"${shell##*/}\" in\n  fish) exec \"$shell\" -lic 'command $argv[2..]; exec $argv[1] -li' \"$shell\" \"$@\" ;;\n  sh|bash|zsh|dash|ksh) exec \"$shell\" -lic '\"$@\"; exec \"$0\" -li' \"$shell\" \"$@\" ;;\n  *) exec sh -c '\"$@\"; exec \"${SHELL:-sh}\" -i' sh \"$@\" ;;\nesac";
+    let remote_res = c.call(
+        2,
+        "terminal.run",
+        json!({
+            "argv": ["sh", "-c", remote_dispatch_script, "sh", fake_claude.to_string_lossy(), "--dangerously-skip-permissions"],
+            "cwd": work.to_string_lossy(),
+            "keep": true
+        }),
+    );
+    assert!(remote_res.get("error").is_none(), "remote_shell terminal.run failed: {remote_res}");
+    let remote_addr = remote_res["result"]["address"].as_str().unwrap().to_owned();
+    let remote_pid = remote_res["result"]["pid"].as_i64().unwrap();
+
+    wait_until("both initial claude sessions recorded", || {
+        std::fs::read_to_string(&log_file).ok().is_some_and(|txt| txt.lines().count() >= 2)
+    });
+    drop(c);
+
+    // Simulate computer reboot: SIGKILL core + children, remove holder sockets, restart core.
+    let core_pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe {
+        libc::kill(core_pid as i32, libc::SIGKILL);
+        libc::kill(local_pid as i32, libc::SIGKILL);
+        libc::kill(remote_pid as i32, libc::SIGKILL);
+    }
+    for entry in std::fs::read_dir(&s.root).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains(".holder.") && name.ends_with(".sock") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    wait_until("old core gone", || !pid_alive(core_pid));
+
+    assert!(s.h2(&["--json", "server", "start"]).status.success());
+
+    let mut c2 = s.connect();
+    wait_until("both kept agents recovered and exited into post-exit shell", || {
+        let g1 = c2.call(10, "terminal.get", json!({ "terminal": &local_addr }))["result"].clone();
+        let g2 = c2.call(11, "terminal.get", json!({ "terminal": &remote_addr }))["result"].clone();
+        let r1 = c2.call(12, "terminal.read", json!({ "terminal": &local_addr }))["result"]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("H2_FAKE_CLAUDE_RESUMED_EXIT");
+        let r2 = c2.call(13, "terminal.read", json!({ "terminal": &remote_addr }))["result"]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("H2_FAKE_CLAUDE_RESUMED_EXIT");
+        g1["state"] == "live" && g1["pid"].is_i64() && g2["state"] == "live" && g2["pid"].is_i64() && r1 && r2
+    });
+
+    // Open a manual shell in the same rebooted session for direct comparison.
+    let manual_res = c2.call(
+        14,
+        "terminal.run",
+        json!({ "argv": [], "cwd": work.to_string_lossy() }),
+    );
+    assert!(manual_res.get("error").is_none(), "manual shell terminal.run failed: {manual_res}");
+    let manual_addr = manual_res["result"]["address"].as_str().unwrap().to_owned();
+
+    let probe_shell = |c: &mut Conn, id_base: u64, addr: &str, tag: &str| -> String {
+        let cmd = format!(
+            "printf '{tag}|BASH=%s|RC=%s|LOGIN=%s|HAS_RC_TOOLS=%s\\n' \"${{BASH_VERSION:+yes}}\" \"${{H2_RC_VAR:-missing}}\" \"${{H2_LOGIN_PROFILE_VAR:-missing}}\" \"$(case \":$PATH:\" in *\":{}:\"* ) printf yes ;; * ) printf no ;; esac)\"",
+            rc_tools.display()
+        );
+        // Wait briefly for shell prompt initialization, then send probe.
+        std::thread::sleep(Duration::from_millis(250));
+        let send_res = c.call(id_base, "terminal.send", json!({ "terminal": addr, "text": cmd }));
+        assert!(send_res.get("error").is_none(), "terminal.send to {addr} failed: {send_res}");
+        let mut found = String::new();
+        let needle = format!("{tag}|BASH=");
+        wait_until(&format!("probe output on {addr}"), || {
+            let txt = c.call(id_base + 1, "terminal.read", json!({ "terminal": addr }))["result"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            if let Some(line) = txt.lines().rev().find(|l| l.contains(&needle) && !l.contains("printf")) {
+                found = line[line.find(&needle).unwrap()..].trim().to_owned();
+                return true;
+            }
+            false
+        });
+        found
+    };
+
+    let manual_probe = probe_shell(&mut c2, 20, &manual_addr, "MANUAL");
+    let local_probe = probe_shell(&mut c2, 30, &local_addr, "LOCAL");
+    let remote_probe = probe_shell(&mut c2, 40, &remote_addr, "REMOTE");
+
+    fn norm(s: &str) -> &str {
+        s.split_once('|').map(|(_, rest)| rest).unwrap_or(s)
+    }
+    assert!(
+        norm(&manual_probe).starts_with("BASH=yes|"),
+        "expected manual shell to be bash: {manual_probe}"
+    );
+    assert_eq!(
+        norm(&local_probe),
+        norm(&manual_probe),
+        "recovered local agent post-exit shell env diverged from manual shell: local={local_probe:?}, manual={manual_probe:?}"
+    );
+    assert_eq!(
+        norm(&remote_probe),
+        norm(&manual_probe),
+        "recovered remote_shell agent post-exit shell env diverged from manual shell: remote={remote_probe:?}, manual={manual_probe:?}"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            norm(&local_probe).contains("RC=from_bashrc|") && norm(&local_probe).contains("HAS_RC_TOOLS=yes"),
+            "Linux post-exit shell must load .bashrc like manual shell: {local_probe}"
+        );
+    }
+}

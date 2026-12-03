@@ -577,7 +577,7 @@ async fn start_pty(
         }
         let mut argv = p.argv;
         if cfg!(windows) {
-            inject_windows_cmd_prompt_osc(&argv, &mut env);
+            prepare_windows_pty_env(&argv, &mut env);
         }
         let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
         let initial_saved_cli =
@@ -651,6 +651,21 @@ async fn start_pty(
             };
             Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
         }
+    }
+}
+
+/// Applies Windows-specific PTY shell environment defaults shared by initial runs,
+/// kept-session recovery, and rollbacks:
+/// - `cmd.exe`: injects OSC 9;9 (`$E]9;9;$P$E\`) into `PROMPT` for live CWD tracking.
+/// - Git Bash / MSYS2 POSIX shells: sets `CHERE_INVOKING=1` so `/etc/profile` preserves
+///   the terminal's working directory instead of `cd "$HOME"`.
+pub(crate) fn prepare_windows_pty_env(argv: &[String], env: &mut BTreeMap<String, String>) {
+    inject_windows_cmd_prompt_osc(argv, env);
+    if let Some(program) = argv.first()
+        && crate::foreground::is_windows_posix_shell(program)
+        && !env.keys().any(|k| k.eq_ignore_ascii_case("CHERE_INVOKING"))
+    {
+        env.insert("CHERE_INVOKING".into(), "1".into());
     }
 }
 
@@ -791,7 +806,7 @@ pub(crate) async fn spawn_pair_cli_pty(
         st.screens.insert(id, screen);
         let (mut env, scope) = terminal_env(core, id, &cwd, env);
         if cfg!(windows) {
-            inject_windows_cmd_prompt_osc(&argv, &mut env);
+            prepare_windows_pty_env(&argv, &mut env);
         }
         let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
         let initial_saved_cli =
@@ -851,5 +866,27 @@ pub(crate) async fn spawn_pair_cli_pty(
             };
             Err(RpcError::new("spawn_failed", error, "check the CLI program name and cwd"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_windows_pty_env_sets_cmd_prompt_and_git_bash_chere_without_clobbering() {
+        let mut cmd_env = BTreeMap::new();
+        prepare_windows_pty_env(&[r"C:\Windows\System32\cmd.exe".into()], &mut cmd_env);
+        assert!(cmd_env.get("PROMPT").is_some_and(|p| p.contains("9;9;")));
+        assert!(!cmd_env.contains_key("CHERE_INVOKING"));
+
+        let mut bash_env = BTreeMap::new();
+        prepare_windows_pty_env(&[r"C:\Program Files\Git\bin\bash.exe".into(), "-lic".into()], &mut bash_env);
+        assert_eq!(bash_env.get("CHERE_INVOKING").map(String::as_str), Some("1"));
+        assert!(!bash_env.contains_key("PROMPT"));
+
+        let mut custom_bash_env = BTreeMap::from([("CHERE_INVOKING".into(), "0".into())]);
+        prepare_windows_pty_env(&[r"C:\Program Files\Git\bin\bash.exe".into()], &mut custom_bash_env);
+        assert_eq!(custom_bash_env.get("CHERE_INVOKING").map(String::as_str), Some("0"));
     }
 }

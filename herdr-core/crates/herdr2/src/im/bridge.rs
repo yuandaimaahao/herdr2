@@ -16,16 +16,20 @@ use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::{Attachment, Entry};
 use serde_json::{Value, json};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PTY_WATCH_ID: AtomicU64 = AtomicU64::new(1);
 
 const STREAM_THROTTLE: Duration = Duration::from_millis(650);
+const PTY_MAX_ANCHORS: usize = 6;
 
 /// Callback hooks allowing `ConversationBridge` to persist config/state mutations back to `ImRuntime`.
 pub trait BridgeHost: Send + Sync {
@@ -41,6 +45,7 @@ pub trait BridgeHost: Send + Sync {
     fn update_account_defaults(&self, account_id: &str, preset: Option<Option<String>>, model: Option<Option<String>>);
     fn gateway(&self, account_id: &str) -> Option<Arc<dyn PlatformGateway>>;
     fn always_notify_account_ids(&self) -> Vec<String>;
+    fn peers_bound_to_target(&self, target_addr: &str) -> Vec<(String, String)>;
     fn paths(&self) -> &ImPaths;
 }
 
@@ -84,9 +89,36 @@ struct PendingAskEntry {
     created_at: Instant,
 }
 
+struct PtyWatchEntry {
+    watch_id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Anchor cursor over non-User transcript entries so incremental extraction survives
+/// `cap_entries` truncation, `merge_sent_prompts` optimistic User insertions, `Terminal.turn`
+/// mismatches, and in-place `ToolCall` status updates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TranscriptCursor {
+    non_user_len: usize,
+    disk_turn: u64,
+    tail_anchors: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PtyDeliveryCursor {
+    transcript: TranscriptCursor,
+    last_screen: String,
+    last_terminal_turn: u64,
+    last_blocked_sig: Option<String>,
+}
+
 struct BridgeState {
-    /// Active IM-initiated turns keyed by `(account_id, target_addr)`.
+    /// Active IM-initiated ACP turns keyed by `(account_id, target_addr)`.
     turns: HashMap<(String, String), ActiveTurn>,
+    /// Active IM-initiated PTY reply watchers keyed by `(account_id, target_addr)`.
+    pty_watchers: HashMap<(String, String), PtyWatchEntry>,
+    /// Last successfully delivered PTY transcript/screen cursor keyed by `(account_id, target_addr)`.
+    pty_cursors: HashMap<(String, String), PtyDeliveryCursor>,
     /// Pending approval cards keyed by `approval_id`.
     approvals: HashMap<u64, PendingApprovalEntry>,
     /// Pending ask cards keyed by `ask_id`.
@@ -119,17 +151,41 @@ struct SessionEntry {
 #[derive(Clone, Debug, Default)]
 struct PtyReplyBaseline {
     before_screen: String,
-    before_entries_len: usize,
-    before_last_turn: u64,
+    before_cursor: TranscriptCursor,
+    before_terminal_turn: u64,
+    sent_started: Option<bool>,
     sent_prompt: String,
     cwd: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct PtyTranscriptDelta {
     assistant_text: String,
+    plan_text: Option<String>,
     last_activity: Option<String>,
     error_message: Option<String>,
+}
+
+impl PtyTranscriptDelta {
+    fn has_deliverable(&self) -> bool {
+        !self.assistant_text.trim().is_empty()
+            || self.plan_text.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.error_message.as_deref().is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PtyWatchProgress {
+    reported: bool,
+    state_str: String,
+    cur_turn: u64,
+    before_turn: u64,
+    saw_working: bool,
+    has_transcript_output: bool,
+    screen_changed: bool,
+    elapsed: Duration,
+    since_last_change: Duration,
+    since_non_working: Option<Duration>,
 }
 
 impl ConversationBridge {
@@ -139,6 +195,8 @@ impl ConversationBridge {
             host,
             state: Mutex::new(BridgeState {
                 turns: HashMap::new(),
+                pty_watchers: HashMap::new(),
+                pty_cursors: HashMap::new(),
                 approvals: HashMap::new(),
                 asks: HashMap::new(),
                 notified_requests: HashMap::new(),
@@ -229,35 +287,39 @@ impl ConversationBridge {
     }
 
     /// Processes a single event emitted by `Core.events` (`Sink::Waiter`), covering both local
-    /// (`a1`) and mirrored remote (`machine/a1`) agents.
+    /// (`a1` / `t1`) and mirrored remote (`machine/a1` / `machine/t1`) agents and terminals.
     pub async fn handle_core_event(self: &Arc<Self>, event: Value) {
         let Some(ev_type) = event.get("type").and_then(Value::as_str) else {
             return;
         };
-        let Some(agent_addr) = event.get("agent").and_then(Value::as_str) else {
-            return;
-        };
-        if !matches!(parse_target_kind(agent_addr), Some((_, TargetKey::Agent(_)))) {
+        if let Some(agent_addr) = event.get("agent").and_then(Value::as_str) {
+            if !matches!(parse_target_kind(agent_addr), Some((_, TargetKey::Agent(_)))) {
+                return;
+            }
+            match ev_type {
+                "transcript" => {
+                    self.on_agent_transcript(agent_addr, &event["data"]).await;
+                }
+                "status" => {
+                    self.on_agent_status(agent_addr).await;
+                }
+                "turn" => {
+                    let state = event["data"]["state"].as_str().unwrap_or("");
+                    if matches!(state, "idle" | "done" | "error") {
+                        self.finalize_turns_for_agent(agent_addr, None).await;
+                    }
+                }
+                "finished" | "lost" => {
+                    self.finalize_turns_for_agent(agent_addr, Some("ℹ️ 会话已退出。")).await;
+                }
+                _ => {}
+            }
             return;
         }
-
-        match ev_type {
-            "transcript" => {
-                self.on_agent_transcript(agent_addr, &event["data"]).await;
-            }
-            "status" => {
-                self.on_agent_status(agent_addr).await;
-            }
-            "turn" => {
-                let state = event["data"]["state"].as_str().unwrap_or("");
-                if matches!(state, "idle" | "done" | "error") {
-                    self.finalize_turns_for_agent(agent_addr, None).await;
-                }
-            }
-            "finished" | "lost" => {
-                self.finalize_turns_for_agent(agent_addr, Some("ℹ️ 会话已退出。")).await;
-            }
-            _ => {}
+        if let Some(term_addr) = event.get("terminal").and_then(Value::as_str)
+            && matches!(parse_target_kind(term_addr), Some((_, TargetKey::Terminal(_))))
+        {
+            self.on_terminal_event(ev_type, term_addr, &event["data"]);
         }
     }
 
@@ -595,6 +657,10 @@ impl ConversationBridge {
         opts: SendOpts,
     ) {
         self.host.set_active_target(&cfg.id, peer_id, Some(chosen.address.clone()), true);
+        if chosen.is_pty {
+            let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
+            self.seed_pty_cursor_if_missing(&cfg.id, &chosen.address, use_transcript).await;
+        }
         let kind_label = if chosen.is_pty { "CLI (PTY)" } else { "ACP 智能体" };
         let status_badge = format_status_badge(&chosen.status, chosen.status_detail.as_deref(), chosen.is_live);
         let name_part = chosen
@@ -843,7 +909,7 @@ impl ConversationBridge {
                                     );
                                     let use_transcript =
                                         matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
-                                    let baseline =
+                                    let mut baseline =
                                         bridge.capture_local_pty_baseline(tid, &prompt_clone, use_transcript).await;
                                     let fm = bridge.core.pty_first_message(tid, use_quiet, &prompt_clone, None).await;
                                     if !fm.sent {
@@ -858,6 +924,10 @@ impl ConversationBridge {
                                             .await;
                                         return;
                                     }
+                                    if let Some(t) = fm.turn {
+                                        baseline.before_terminal_turn = t;
+                                    }
+                                    baseline.sent_started = fm.started;
                                     bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, baseline).await;
                                 }
                                 Some((Some(_), TargetKey::Terminal(_))) => {
@@ -867,13 +937,17 @@ impl ConversationBridge {
                                         .await;
                                     let use_transcript =
                                         matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
-                                    let baseline =
+                                    let mut baseline =
                                         bridge.capture_remote_pty_baseline(&addr, &prompt_clone, use_transcript).await;
                                     match bridge
                                         .call_rpc("terminal.send", json!({ "terminal": addr, "text": prompt_clone }))
                                         .await
                                     {
-                                        Ok(_) => {
+                                        Ok(sent) => {
+                                            if let Some(t) = sent["turn"].as_u64() {
+                                                baseline.before_terminal_turn = t;
+                                            }
+                                            baseline.sent_started = sent["started"].as_bool();
                                             bridge
                                                 .watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline)
                                                 .await;
@@ -917,6 +991,10 @@ impl ConversationBridge {
                         info_lines.push(String::new());
                         info_lines.push("> 直接发送消息即可在终端中继续对话。".into());
                         let _ = gw.send_text(&msg.peer_id, &info_lines.join("\n"), opts).await;
+                        if !addr.is_empty() {
+                            let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
+                            self.seed_pty_cursor_if_missing(&cfg.id, &addr, use_transcript).await;
+                        }
                     }
                 }
                 Err(err) => {
@@ -1500,9 +1578,37 @@ impl ConversationBridge {
             }
             Some((None, TargetKey::Terminal(tid))) => {
                 let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
-                let baseline = self.capture_local_pty_baseline(tid, text, use_transcript).await;
-                match self.core.pty_send(tid, text, false, None).await {
-                    Ok(_) => {
+                let mut payload_text = text.to_string();
+                if !msg.attachments.is_empty() {
+                    let mut staged_notes: Vec<String> = Vec::new();
+                    for att in &msg.attachments {
+                        if let Ok(bytes) = std::fs::read(&att.local_path)
+                            && let Ok(staged) = crate::put::stage_terminal(&self.core.paths.state, tid, &att.name, &bytes)
+                        {
+                            staged_notes.push(format!("[附件: {}]", staged.display()));
+                        }
+                    }
+                    if !staged_notes.is_empty() {
+                        if !payload_text.is_empty() {
+                            payload_text.push('\n');
+                        }
+                        payload_text.push_str(&staged_notes.join("\n"));
+                    }
+                }
+                let mut baseline = self.capture_local_pty_baseline(tid, &payload_text, use_transcript).await;
+                self.merge_existing_pty_cursor(&cfg.id, &target_addr, &mut baseline);
+                let is_blocked = self
+                    .core
+                    .lock()
+                    .pty_reg
+                    .terminals
+                    .get(&tid)
+                    .and_then(|t| t.status.as_ref())
+                    .is_some_and(|s| s.state == "blocked");
+                match self.core.pty_send(tid, &payload_text, is_blocked, None).await {
+                    Ok(sent) => {
+                        baseline.before_terminal_turn = sent.turn;
+                        baseline.sent_started = sent.started;
                         let _ = gw.send_typing(&msg.peer_id, true).await;
                         let bridge = Arc::clone(self);
                         let cfg_clone = cfg.clone();
@@ -1526,9 +1632,22 @@ impl ConversationBridge {
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
                 let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
-                let baseline = self.capture_remote_pty_baseline(&target_addr, text, use_transcript).await;
-                match self.call_rpc("terminal.send", json!({ "terminal": target_addr, "text": text })).await {
-                    Ok(_) => {
+                let mut baseline = self.capture_remote_pty_baseline(&target_addr, text, use_transcript).await;
+                self.merge_existing_pty_cursor(&cfg.id, &target_addr, &mut baseline);
+                let is_blocked = self
+                    .lookup_mirror_terminal(&target_addr)
+                    .and_then(|rec| rec["status"]["state"].as_str().map(|s| s == "blocked"))
+                    .unwrap_or(false);
+                let mut send_params = json!({ "terminal": target_addr, "text": text });
+                if is_blocked {
+                    send_params["force"] = json!(true);
+                }
+                match self.call_rpc("terminal.send", send_params).await {
+                    Ok(sent) => {
+                        if let Some(t) = sent["turn"].as_u64() {
+                            baseline.before_terminal_turn = t;
+                        }
+                        baseline.sent_started = sent["started"].as_bool();
                         let _ = gw.send_typing(&msg.peer_id, true).await;
                         let bridge = Arc::clone(self);
                         let cfg_clone = cfg.clone();
@@ -1558,9 +1677,10 @@ impl ConversationBridge {
     }
 
     async fn capture_local_pty_baseline(&self, tid: u32, sent_prompt: &str, use_transcript: bool) -> PtyReplyBaseline {
-        let (before_screen, cwd, snap) = {
+        let (before_screen, before_terminal_turn, cwd, snap) = {
             let mut st = self.core.lock();
             let before_screen = self.core.screen_text(&st, tid).unwrap_or_default();
+            let before_terminal_turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
             let cwd = st
                 .pty_reg
                 .terminals
@@ -1580,21 +1700,22 @@ impl ConversationBridge {
             } else {
                 None
             };
-            (before_screen, cwd, snap)
+            (before_screen, before_terminal_turn, cwd, snap)
         };
-        let (before_entries_len, before_last_turn) = if let Some(s) = snap {
+        let before_cursor = if let Some(s) = snap {
             tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0)
                 .await
                 .ok()
-                .map(|entries| (entries.len(), max_entry_turn(&entries)))
-                .unwrap_or((0, 0))
+                .map(|entries| TranscriptCursor::from_entries(&entries))
+                .unwrap_or_default()
         } else {
-            (0, 0)
+            TranscriptCursor::default()
         };
         PtyReplyBaseline {
             before_screen,
-            before_entries_len,
-            before_last_turn,
+            before_cursor,
+            before_terminal_turn,
+            sent_started: None,
             sent_prompt: sent_prompt.to_string(),
             cwd,
         }
@@ -1626,9 +1747,11 @@ impl ConversationBridge {
         sent_prompt: &str,
         use_transcript: bool,
     ) -> PtyReplyBaseline {
+        let mirror = self.lookup_mirror_terminal(addr);
         let mut baseline = PtyReplyBaseline {
             sent_prompt: sent_prompt.to_string(),
-            cwd: self.lookup_mirror_terminal(addr).and_then(|v| {
+            before_terminal_turn: mirror.as_ref().and_then(|v| v["turn"].as_u64()).unwrap_or(0),
+            cwd: mirror.and_then(|v| {
                 v["reported_cwd"]
                     .as_str()
                     .or_else(|| v["last_cwd"].as_str())
@@ -1639,8 +1762,7 @@ impl ConversationBridge {
         };
         if use_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
             let entries = parse_entries_from_rpc(&v);
-            baseline.before_entries_len = entries.len();
-            baseline.before_last_turn = max_entry_turn(&entries);
+            baseline.before_cursor = TranscriptCursor::from_entries(&entries);
             if let Some(text) = v["text"].as_str() {
                 baseline.before_screen = text.to_string();
             }
@@ -1652,6 +1774,103 @@ impl ConversationBridge {
             baseline.before_screen = text.to_string();
         }
         baseline
+    }
+
+    /// Initializes the delivery cursor for `(account_id, addr)` if not already present so
+    /// asynchronous Core terminal events never replay pre-existing historical messages.
+    async fn seed_pty_cursor_if_missing(&self, account_id: &str, addr: &str, use_transcript: bool) {
+        let key = (account_id.to_string(), addr.to_string());
+        if self.state.lock().unwrap_or_else(|p| p.into_inner()).pty_cursors.contains_key(&key) {
+            return;
+        }
+        let baseline = match parse_target_kind(addr) {
+            Some((None, TargetKey::Terminal(tid))) => self.capture_local_pty_baseline(tid, "", use_transcript).await,
+            Some((Some(_), TargetKey::Terminal(_))) => self.capture_remote_pty_baseline(addr, "", use_transcript).await,
+            _ => return,
+        };
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.pty_cursors.entry(key).or_insert_with(|| PtyDeliveryCursor {
+            transcript: baseline.before_cursor,
+            last_screen: baseline.before_screen,
+            last_terminal_turn: baseline.before_terminal_turn,
+            last_blocked_sig: None,
+        });
+    }
+
+    /// When a previous watcher was still running (or undelivered output already exists since the
+    /// last delivered cursor), preserve the earlier undelivered cursor so rapid back-to-back
+    /// messages never drop replies produced in between.
+    fn merge_existing_pty_cursor(&self, account_id: &str, addr: &str, baseline: &mut PtyReplyBaseline) {
+        let key = (account_id.to_string(), addr.to_string());
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cur) = st.pty_cursors.get(&key) {
+            if st.pty_watchers.contains_key(&key)
+                || cur.transcript.non_user_len < baseline.before_cursor.non_user_len
+                || cur.transcript.disk_turn < baseline.before_cursor.disk_turn
+            {
+                baseline.before_cursor = cur.transcript.clone();
+            }
+        } else {
+            st.pty_cursors.insert(
+                key,
+                PtyDeliveryCursor {
+                    transcript: baseline.before_cursor.clone(),
+                    last_screen: baseline.before_screen.clone(),
+                    last_terminal_turn: baseline.before_terminal_turn,
+                    last_blocked_sig: None,
+                },
+            );
+        }
+    }
+
+    fn register_pty_watcher(&self, account_id: &str, addr: &str) -> (u64, Arc<AtomicBool>) {
+        let watch_id = NEXT_PTY_WATCH_ID.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let key = (account_id.to_string(), addr.to_string());
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = st.pty_watchers.insert(key, PtyWatchEntry { watch_id, cancel: Arc::clone(&cancel) }) {
+            prev.cancel.store(true, Ordering::Relaxed);
+        }
+        (watch_id, cancel)
+    }
+
+    fn unregister_pty_watcher(&self, account_id: &str, addr: &str, watch_id: u64) {
+        let key = (account_id.to_string(), addr.to_string());
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.pty_watchers.get(&key).is_some_and(|w| w.watch_id == watch_id) {
+            st.pty_watchers.remove(&key);
+        }
+    }
+
+    fn has_active_pty_watcher(&self, account_id: &str, addr: &str) -> bool {
+        let key = (account_id.to_string(), addr.to_string());
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).pty_watchers.contains_key(&key)
+    }
+
+    fn commit_pty_cursor(
+        &self,
+        account_id: &str,
+        addr: &str,
+        transcript: Option<TranscriptCursor>,
+        screen: Option<String>,
+        terminal_turn: Option<u64>,
+        blocked_sig: Option<Option<String>>,
+    ) {
+        let key = (account_id.to_string(), addr.to_string());
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = st.pty_cursors.entry(key).or_default();
+        if let Some(tc) = transcript {
+            entry.transcript = tc;
+        }
+        if let Some(scr) = screen {
+            entry.last_screen = scr;
+        }
+        if let Some(turn) = terminal_turn {
+            entry.last_terminal_turn = entry.last_terminal_turn.max(turn);
+        }
+        if let Some(sig) = blocked_sig {
+            entry.last_blocked_sig = sig;
+        }
     }
 
     async fn send_pty_log_attachment(&self, gw: &Arc<dyn PlatformGateway>, peer_id: &str, addr: &str, full_log: &str) {
@@ -1677,8 +1896,15 @@ impl ConversationBridge {
         delta: PtyTranscriptDelta,
         blocked_notice: Option<&str>,
         stream: Option<Box<dyn StreamSession>>,
-    ) {
-        let (mut body, send_files) = extract_send_file_directives(&delta.assistant_text);
+    ) -> bool {
+        let primary_text = if !delta.assistant_text.trim().is_empty() {
+            delta.assistant_text.as_str()
+        } else if let Some(plan) = delta.plan_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            plan
+        } else {
+            ""
+        };
+        let (mut body, send_files) = extract_send_file_directives(primary_text);
         if let Some(notice) = blocked_notice.filter(|s| !s.trim().is_empty()) {
             body = if body.is_empty() { notice.to_string() } else { format!("{notice}\n\n{body}") };
         }
@@ -1698,19 +1924,37 @@ impl ConversationBridge {
             }
             body.push_str(&digest);
         }
+        if body.trim().is_empty() {
+            return false;
+        }
 
-        if let Some(s) = stream {
-            if s.finish(&body).await.is_err() {
-                let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
+        let delivered = if let Some(s) = stream {
+            if let Err(err) = s.finish(&body).await {
+                append_diagnostic(
+                    self.host.paths(),
+                    &cfg.id,
+                    "warn",
+                    &format!("stream finish failed for {addr}, falling back to chunked send: {err}"),
+                );
+                self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await.is_ok()
+            } else {
+                true
             }
         } else {
-            let _ = self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await;
-        }
+            self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await.is_ok()
+        };
 
         if gw.capabilities().supports_media {
             for raw_path in send_files {
                 if let Some(safe_path) = resolve_allowed_send_file(&raw_path, cwd) {
-                    let _ = gw.send_media(peer_id, &safe_path, None).await;
+                    if let Err(err) = gw.send_media(peer_id, &safe_path, None).await {
+                        append_diagnostic(
+                            self.host.paths(),
+                            &cfg.id,
+                            "warn",
+                            &format!("SEND_FILE delivery failed for {raw_path}: {err}"),
+                        );
+                    }
                 } else {
                     append_diagnostic(
                         self.host.paths(),
@@ -1721,6 +1965,7 @@ impl ConversationBridge {
                 }
             }
         }
+        delivered
     }
 
     async fn watch_pty_reply(
@@ -1732,6 +1977,7 @@ impl ConversationBridge {
         addr: &str,
         baseline: PtyReplyBaseline,
     ) {
+        let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
         let mode = cfg.effective_cli_output_mode();
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
@@ -1739,15 +1985,41 @@ impl ConversationBridge {
         let start = Instant::now();
         let mut last_seen = baseline.before_screen.clone();
         let mut last_change = Instant::now();
+        let mut last_heartbeat = Instant::now();
         let mut last_transcript_poll = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
         let mut last_stream_at = Instant::now().checked_sub(STREAM_THROTTLE).unwrap_or_else(Instant::now);
         let mut stream: Option<Box<dyn StreamSession>> = None;
         let mut latest_delta = PtyTranscriptDelta::default();
+        let mut latest_entries: Vec<Entry> = Vec::new();
         let mut blocked_info: Option<(Option<String>, String)> = None;
+        let mut saw_working = baseline.sent_started == Some(true);
+        let mut non_working_since: Option<Instant> = None;
+        let mut last_turn = baseline.before_terminal_turn;
+        let mut last_reported = false;
 
         loop {
             tokio::time::sleep(Duration::from_millis(800)).await;
-            let (live, state_str, status_kind, status_msg, cur_text) = {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = gw.send_typing(peer_id, false).await;
+                if let Some(s) = stream {
+                    let preview = if latest_delta.has_deliverable() {
+                        latest_delta
+                            .assistant_text
+                            .as_str()
+                            .trim()
+                            .to_string()
+                    } else {
+                        "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
+                    };
+                    if !preview.is_empty() {
+                        let _ = s.finish(&preview).await;
+                    }
+                }
+                self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+                return;
+            }
+
+            let (live, reported, cur_turn, state_str, status_kind, status_msg, cur_text) = {
                 let st = self.core.lock();
                 let Some(t) = st.pty_reg.terminals.get(&tid) else {
                     break;
@@ -1756,8 +2028,20 @@ impl ConversationBridge {
                 let kind = t.status.as_ref().and_then(|s| s.kind.clone());
                 let msg = t.status.as_ref().map(|s| s.msg.clone()).unwrap_or_default();
                 let txt = self.core.screen_text(&st, tid).unwrap_or_default();
-                (t.is_live(), state, kind, msg, txt)
+                (t.is_live(), t.reported, t.turn, state, kind, msg, txt)
             };
+            last_turn = cur_turn;
+            last_reported = reported;
+
+            if state_str == "working" || cur_turn > baseline.before_terminal_turn {
+                saw_working = true;
+            }
+            if state_str == "working" {
+                non_working_since = None;
+            } else if non_working_since.is_none() {
+                non_working_since = Some(Instant::now());
+            }
+
             if cur_text != last_seen {
                 last_seen = cur_text;
                 last_change = Instant::now();
@@ -1771,15 +2055,10 @@ impl ConversationBridge {
             if try_transcript && last_transcript_poll.elapsed() >= Duration::from_millis(1200) {
                 last_transcript_poll = Instant::now();
                 let entries = self.poll_local_pty_transcript(tid).await;
-                let new_delta = extract_transcript_delta_from_entries(
-                    &entries,
-                    baseline.before_entries_len,
-                    baseline.before_last_turn,
-                );
-                if new_delta.assistant_text != latest_delta.assistant_text
-                    || new_delta.last_activity != latest_delta.last_activity
-                {
+                let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                if new_delta != latest_delta {
                     latest_delta = new_delta;
+                    latest_entries = entries;
                     last_change = Instant::now();
                     if cfg.stream_reply
                         && gw.capabilities().supports_streaming
@@ -1791,7 +2070,11 @@ impl ConversationBridge {
                         {
                             render.push_str(&format!("> _{act}_\n\n"));
                         }
-                        render.push_str(&latest_delta.assistant_text);
+                        if !latest_delta.assistant_text.trim().is_empty() {
+                            render.push_str(&latest_delta.assistant_text);
+                        } else if let Some(plan) = &latest_delta.plan_text {
+                            render.push_str(plan);
+                        }
                         if !render.trim().is_empty() {
                             last_stream_at = Instant::now();
                             if stream.is_none()
@@ -1799,46 +2082,114 @@ impl ConversationBridge {
                             {
                                 stream = Some(s);
                             }
-                            if let Some(s) = &stream {
-                                let _ = s.update(&render).await;
+                            if let Some(s) = &stream
+                                && let Err(err) = s.update(&render).await
+                            {
+                                append_diagnostic(
+                                    self.host.paths(),
+                                    &cfg.id,
+                                    "warn",
+                                    &format!("pty stream update failed for {addr}: {err}"),
+                                );
                             }
                         }
                     }
+                } else {
+                    latest_entries = entries;
                 }
             }
 
-            let settled = state_str != "working" && last_change.elapsed() >= Duration::from_secs(2);
-            if !live || settled || start.elapsed() >= Duration::from_secs(90) {
+            // Heartbeat progress digest for long-running CLI tasks (matches ACP mode).
+            if cfg.digest_interval_sec > 0
+                && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
+            {
+                last_heartbeat = Instant::now();
+                let elapsed = start.elapsed().as_secs();
+                let activity = latest_delta
+                    .last_activity
+                    .clone()
+                    .unwrap_or_else(|| if state_str == "working" { "执行中".into() } else { "等待输出".into() });
+                let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
+                let _ = gw.send_text(peer_id, &line, SendOpts::default()).await;
+            }
+
+            let progress = PtyWatchProgress {
+                reported,
+                state_str: state_str.clone(),
+                cur_turn,
+                before_turn: baseline.before_terminal_turn,
+                saw_working,
+                has_transcript_output: latest_delta.has_deliverable(),
+                screen_changed: last_seen != baseline.before_screen,
+                elapsed: start.elapsed(),
+                since_last_change: last_change.elapsed(),
+                since_non_working: non_working_since.map(|t| t.elapsed()),
+            };
+            if !live || pty_watch_should_settle(&progress) {
                 break;
             }
         }
 
-        // Final transcript read after settlement so we never miss the last JSONL flush.
+        // Final transcript read(s) after settlement so we never miss a slightly delayed JSONL flush.
         if try_transcript {
-            let entries = self.poll_local_pty_transcript(tid).await;
-            let final_delta =
-                extract_transcript_delta_from_entries(&entries, baseline.before_entries_len, baseline.before_last_turn);
-            if !final_delta.assistant_text.trim().is_empty() || final_delta.error_message.is_some() {
-                latest_delta = final_delta;
+            let max_flush_attempts =
+                if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
+                    3
+                } else {
+                    1
+                };
+            for attempt in 0..max_flush_attempts {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                }
+                let entries = self.poll_local_pty_transcript(tid).await;
+                let final_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                if final_delta.has_deliverable() {
+                    latest_delta = final_delta;
+                    latest_entries = entries;
+                    break;
+                }
+                latest_entries = entries;
             }
         }
 
+        if cancel.load(Ordering::Relaxed) {
+            let _ = gw.send_typing(peer_id, false).await;
+            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+            return;
+        }
+
         let _ = gw.send_typing(peer_id, false).await;
+        let blocked_sig = blocked_info
+            .as_ref()
+            .map(|(kind, msg)| format!("{}:{}:{}", kind.as_deref().unwrap_or(""), msg.trim(), last_turn));
         let blocked_notice = blocked_info.as_ref().map(|(kind, msg)| format_blocked_notice(addr, kind.as_deref(), msg));
 
         // Layer 1: Structured coding-CLI transcript (clean Markdown, streaming, SEND_FILE, git digest).
-        if try_transcript && !latest_delta.assistant_text.trim().is_empty() {
-            self.deliver_pty_structured_reply(
-                cfg,
-                gw,
-                peer_id,
-                addr,
-                baseline.cwd.as_deref(),
-                latest_delta,
-                blocked_notice.as_deref(),
-                stream,
-            )
-            .await;
+        if try_transcript && latest_delta.has_deliverable() {
+            let delivered = self
+                .deliver_pty_structured_reply(
+                    cfg,
+                    gw,
+                    peer_id,
+                    addr,
+                    baseline.cwd.as_deref(),
+                    latest_delta,
+                    blocked_notice.as_deref(),
+                    stream,
+                )
+                .await;
+            if delivered {
+                self.commit_pty_cursor(
+                    &cfg.id,
+                    addr,
+                    Some(TranscriptCursor::from_entries(&latest_entries)),
+                    Some(last_seen),
+                    Some(last_turn),
+                    Some(blocked_sig),
+                );
+            }
+            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
             return;
         }
 
@@ -1856,16 +2207,35 @@ impl ConversationBridge {
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        if let Some(s) = stream {
+        let delivered = if let Some(s) = stream {
             if s.finish(&formatted.body).await.is_err() {
-                let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
+                self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+            } else {
+                true
             }
         } else {
-            let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
-        }
+            self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+        };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
         }
+        if delivered {
+            let next_tc = if try_transcript && !latest_entries.is_empty() {
+                Some(TranscriptCursor::from_entries(&latest_entries))
+            } else {
+                None
+            };
+            self.commit_pty_cursor(
+                &cfg.id,
+                addr,
+                next_tc,
+                Some(last_seen),
+                Some(last_turn),
+                Some(blocked_sig),
+            );
+        }
+        let _ = last_reported;
+        self.unregister_pty_watcher(&cfg.id, addr, watch_id);
     }
 
     async fn watch_remote_pty_reply(
@@ -1876,43 +2246,223 @@ impl ConversationBridge {
         addr: &str,
         baseline: PtyReplyBaseline,
     ) {
+        let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
         let mode = cfg.effective_cli_output_mode();
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
 
-        let _ = self.call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 90.0 })).await;
-        let _ = gw.send_typing(peer_id, false).await;
+        let start = Instant::now();
+        let mut last_seen = baseline.before_screen.clone();
+        let mut last_change = Instant::now();
+        let mut last_heartbeat = Instant::now();
+        let mut last_remote_poll = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+        let mut last_stream_at = Instant::now().checked_sub(STREAM_THROTTLE).unwrap_or_else(Instant::now);
+        let mut stream: Option<Box<dyn StreamSession>> = None;
+        let mut latest_delta = PtyTranscriptDelta::default();
+        let mut latest_entries: Vec<Entry> = Vec::new();
+        let mut blocked_info: Option<(Option<String>, String)>;
+        let mut saw_working = baseline.sent_started == Some(true);
+        let mut non_working_since: Option<Instant> = None;
+        let mut last_turn = baseline.before_terminal_turn;
 
-        let blocked_notice = self.lookup_mirror_terminal(addr).and_then(|rec| {
-            let state = rec["status"]["state"].as_str().unwrap_or("");
-            if state == "blocked" {
-                let kind = rec["status"]["kind"].as_str();
-                let msg = rec["status"]["msg"].as_str().unwrap_or("");
-                Some(format_blocked_notice(addr, kind, msg))
-            } else {
-                None
+        loop {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            if cancel.load(Ordering::Relaxed) {
+                let _ = gw.send_typing(peer_id, false).await;
+                if let Some(s) = stream {
+                    let preview = if latest_delta.has_deliverable() {
+                        latest_delta.assistant_text.trim().to_string()
+                    } else {
+                        "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
+                    };
+                    if !preview.is_empty() {
+                        let _ = s.finish(&preview).await;
+                    }
+                }
+                self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+                return;
             }
-        });
 
-        // Layer 1: Try structured transcript via remote `agent.read` (supports `machine/tN`).
-        if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
-            let entries = parse_entries_from_rpc(&v);
-            let delta =
-                extract_transcript_delta_from_entries(&entries, baseline.before_entries_len, baseline.before_last_turn);
-            if !delta.assistant_text.trim().is_empty() {
-                self.deliver_pty_structured_reply(
+            let mirror = self.lookup_mirror_terminal(addr);
+            let live = mirror.as_ref().is_none_or(|rec| rec["state"].as_str() == Some("live"));
+            let reported = mirror.as_ref().and_then(|rec| rec["reported"].as_bool()).unwrap_or(false);
+            let cur_turn = mirror.as_ref().and_then(|rec| rec["turn"].as_u64()).unwrap_or(last_turn);
+            let state_str = mirror
+                .as_ref()
+                .and_then(|rec| rec["status"]["state"].as_str())
+                .unwrap_or("idle")
+                .to_string();
+            let status_kind = mirror.as_ref().and_then(|rec| rec["status"]["kind"].as_str()).map(String::from);
+            let status_msg = mirror
+                .as_ref()
+                .and_then(|rec| rec["status"]["msg"].as_str())
+                .unwrap_or("")
+                .to_string();
+            last_turn = cur_turn;
+
+            if state_str == "working" || cur_turn > baseline.before_terminal_turn {
+                saw_working = true;
+            }
+            if state_str == "working" {
+                non_working_since = None;
+            } else if non_working_since.is_none() {
+                non_working_since = Some(Instant::now());
+            }
+
+            if state_str == "blocked" {
+                blocked_info = Some((status_kind, status_msg));
+            } else {
+                blocked_info = None;
+            }
+
+            if last_remote_poll.elapsed() >= Duration::from_millis(1600) {
+                last_remote_poll = Instant::now();
+                if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
+                    let entries = parse_entries_from_rpc(&v);
+                    if let Some(txt) = v["text"].as_str()
+                        && !txt.is_empty()
+                        && txt != last_seen
+                    {
+                        last_seen = txt.to_string();
+                        last_change = Instant::now();
+                    }
+                    let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                    if new_delta != latest_delta {
+                        latest_delta = new_delta;
+                        latest_entries = entries;
+                        last_change = Instant::now();
+                        if cfg.stream_reply
+                            && gw.capabilities().supports_streaming
+                            && last_stream_at.elapsed() >= STREAM_THROTTLE
+                        {
+                            let mut render = String::new();
+                            if cfg.show_activity
+                                && let Some(act) = &latest_delta.last_activity
+                            {
+                                render.push_str(&format!("> _{act}_\n\n"));
+                            }
+                            if !latest_delta.assistant_text.trim().is_empty() {
+                                render.push_str(&latest_delta.assistant_text);
+                            } else if let Some(plan) = &latest_delta.plan_text {
+                                render.push_str(plan);
+                            }
+                            if !render.trim().is_empty() {
+                                last_stream_at = Instant::now();
+                                if stream.is_none()
+                                    && let Ok(Some(s)) = gw.start_stream(peer_id, SendOpts::default()).await
+                                {
+                                    stream = Some(s);
+                                }
+                                if let Some(s) = &stream {
+                                    let _ = s.update(&render).await;
+                                }
+                            }
+                        }
+                    } else {
+                        latest_entries = entries;
+                    }
+                } else if let Ok(v) = self.call_rpc("terminal.read", json!({ "terminal": addr, "lines": 80 })).await
+                    && let Some(txt) = v["text"].as_str()
+                    && txt != last_seen
+                {
+                    last_seen = txt.to_string();
+                    last_change = Instant::now();
+                }
+            }
+
+            if cfg.digest_interval_sec > 0
+                && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
+            {
+                last_heartbeat = Instant::now();
+                let elapsed = start.elapsed().as_secs();
+                let activity = latest_delta
+                    .last_activity
+                    .clone()
+                    .unwrap_or_else(|| if state_str == "working" { "执行中".into() } else { "等待输出".into() });
+                let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
+                let _ = gw.send_text(peer_id, &line, SendOpts::default()).await;
+            }
+
+            let progress = PtyWatchProgress {
+                reported,
+                state_str,
+                cur_turn,
+                before_turn: baseline.before_terminal_turn,
+                saw_working,
+                has_transcript_output: latest_delta.has_deliverable(),
+                screen_changed: last_seen.trim_end() != baseline.before_screen.trim_end(),
+                elapsed: start.elapsed(),
+                since_last_change: last_change.elapsed(),
+                since_non_working: non_working_since.map(|t| t.elapsed()),
+            };
+            if !live || pty_watch_should_settle(&progress) {
+                break;
+            }
+        }
+
+        // Final remote transcript check after settlement.
+        if try_transcript {
+            let max_flush_attempts =
+                if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
+                    2
+                } else {
+                    1
+                };
+            for attempt in 0..max_flush_attempts {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                if let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
+                    let entries = parse_entries_from_rpc(&v);
+                    let final_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                    if final_delta.has_deliverable() {
+                        latest_delta = final_delta;
+                        latest_entries = entries;
+                        break;
+                    }
+                    latest_entries = entries;
+                }
+            }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            let _ = gw.send_typing(peer_id, false).await;
+            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+            return;
+        }
+
+        let _ = gw.send_typing(peer_id, false).await;
+        let blocked_sig = blocked_info
+            .as_ref()
+            .map(|(kind, msg)| format!("{}:{}:{}", kind.as_deref().unwrap_or(""), msg.trim(), last_turn));
+        let blocked_notice = blocked_info.as_ref().map(|(kind, msg)| format_blocked_notice(addr, kind.as_deref(), msg));
+
+        // Layer 1: Structured transcript via remote `agent.read`.
+        if try_transcript && latest_delta.has_deliverable() {
+            let delivered = self
+                .deliver_pty_structured_reply(
                     cfg,
                     gw,
                     peer_id,
                     addr,
                     baseline.cwd.as_deref(),
-                    delta,
+                    latest_delta,
                     blocked_notice.as_deref(),
-                    None,
+                    stream,
                 )
                 .await;
-                return;
+            if delivered {
+                self.commit_pty_cursor(
+                    &cfg.id,
+                    addr,
+                    Some(TranscriptCursor::from_entries(&latest_entries)),
+                    Some(last_seen),
+                    Some(last_turn),
+                    Some(blocked_sig),
+                );
             }
+            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+            return;
         }
 
         // Layer 2: Fallback to remote `terminal.read` + incremental delta + TUI cleaning + smart formatting.
@@ -1921,10 +2471,10 @@ impl ConversationBridge {
             .await
             .ok()
             .and_then(|v| v["text"].as_str().map(String::from))
-            .unwrap_or_default();
+            .unwrap_or(last_seen);
         let screen_changed = text.trim_end() != baseline.before_screen.trim_end();
         let content = if raw_mode {
-            if screen_changed { text } else { String::new() }
+            if screen_changed { text.clone() } else { String::new() }
         } else if !screen_changed {
             String::new()
         } else {
@@ -1935,9 +2485,295 @@ impl ConversationBridge {
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
+        let delivered = if let Some(s) = stream {
+            if s.finish(&formatted.body).await.is_err() {
+                self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+            } else {
+                true
+            }
+        } else {
+            self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+        };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
+        }
+        if delivered {
+            let next_tc = if try_transcript && !latest_entries.is_empty() {
+                Some(TranscriptCursor::from_entries(&latest_entries))
+            } else {
+                None
+            };
+            self.commit_pty_cursor(&cfg.id, addr, next_tc, Some(text), Some(last_turn), Some(blocked_sig));
+        }
+        self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+    }
+
+    /// Handles Core terminal events (`status`, `finished`, `lost`) so asynchronous CLI replies,
+    /// desktop-initiated turns on a bound terminal, and permission/question (`blocked`) prompts
+    /// are proactively pushed to IM when no active `watch_pty_reply` already owns the turn.
+    fn on_terminal_event(self: &Arc<Self>, ev_type: &str, term_addr: &str, data: &Value) {
+        if !matches!(ev_type, "status" | "finished" | "lost") {
+            return;
+        }
+        let status_state = data["status"]["state"].as_str().unwrap_or("").to_string();
+        let status_kind = data["status"]["kind"].as_str().map(String::from);
+        let status_msg = data["status"]["msg"].as_str().unwrap_or("").to_string();
+
+        if ev_type == "status" && status_state == "working" {
+            // Clear blocked dedup signature so a subsequent blocked prompt notifies again.
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            for ((_, addr), cur) in st.pty_cursors.iter_mut() {
+                if addr == term_addr {
+                    cur.last_blocked_sig = None;
+                }
+            }
+            return;
+        }
+
+        let bound_peers = self.host.peers_bound_to_target(term_addr);
+        let mut recipients: Vec<(String, String, bool)> = Vec::new();
+        for (acc_id, peer_id) in bound_peers {
+            if !self.has_active_pty_watcher(&acc_id, term_addr) {
+                recipients.push((acc_id, peer_id, true));
+            }
+        }
+        if ev_type == "status" && status_state == "blocked" {
+            for acc_id in self.collect_always_notify_accounts(term_addr) {
+                if !recipients.iter().any(|(a, _, _)| a == &acc_id)
+                    && !self.has_active_pty_watcher(&acc_id, term_addr)
+                    && let Some(peer) = self.host.last_peer_id(&acc_id)
+                {
+                    recipients.push((acc_id, peer, false));
+                }
+            }
+        }
+        if recipients.is_empty() {
+            return;
+        }
+
+        let bridge = Arc::clone(self);
+        let ev_owned = ev_type.to_string();
+        let addr_owned = term_addr.to_string();
+        tokio::spawn(async move {
+            bridge
+                .process_terminal_event_async(
+                    &ev_owned,
+                    &addr_owned,
+                    &status_state,
+                    status_kind.as_deref(),
+                    &status_msg,
+                    recipients,
+                )
+                .await;
+        });
+    }
+
+    async fn process_terminal_event_async(
+        &self,
+        ev_type: &str,
+        term_addr: &str,
+        status_state: &str,
+        status_kind: Option<&str>,
+        status_msg: &str,
+        recipients: Vec<(String, String, bool)>,
+    ) {
+        let (local_tid, cur_turn, cwd) = match parse_target_kind(term_addr) {
+            Some((None, TargetKey::Terminal(tid))) => {
+                let st = self.core.lock();
+                let turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
+                let cwd = st
+                    .pty_reg
+                    .terminals
+                    .get(&tid)
+                    .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
+                (Some(tid), turn, cwd)
+            }
+            Some((Some(_), TargetKey::Terminal(_))) => {
+                let rec = self.lookup_mirror_terminal(term_addr);
+                let turn = rec.as_ref().and_then(|v| v["turn"].as_u64()).unwrap_or(0);
+                let cwd = rec.and_then(|v| {
+                    v["reported_cwd"]
+                        .as_str()
+                        .or_else(|| v["last_cwd"].as_str())
+                        .or_else(|| v["cwd"].as_str())
+                        .map(String::from)
+                });
+                (None, turn, cwd)
+            }
+            _ => return,
+        };
+
+        // Wait briefly so the CLI's final JSONL line flushes to disk before reading.
+        if matches!(ev_type, "finished" | "lost") || matches!(status_state, "done" | "idle" | "error") {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+
+        for (account_id, peer_id, is_bound) in recipients {
+            if self.has_active_pty_watcher(&account_id, term_addr) {
+                continue;
+            }
+            let Some(cfg) = self.host.account_config(&account_id) else { continue };
+            let Some(gw) = self.host.gateway(&account_id) else { continue };
+            let mode = cfg.effective_cli_output_mode();
+            let try_transcript = matches!(mode, "auto" | "transcript");
+            let raw_mode = mode == "raw";
+
+            let existing_cursor = {
+                let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                st.pty_cursors.get(&(account_id.clone(), term_addr.to_string())).cloned()
+            };
+
+            if ev_type == "status" && status_state == "blocked" {
+                let sig = format!("{}:{}:{}", status_kind.unwrap_or(""), status_msg.trim(), cur_turn);
+                if existing_cursor.as_ref().and_then(|c| c.last_blocked_sig.as_deref()) == Some(sig.as_str()) {
+                    continue;
+                }
+                let notice = format_blocked_notice(term_addr, status_kind, status_msg);
+                let mut sent_structured = false;
+                if is_bound
+                    && try_transcript
+                    && let Some(cur) = &existing_cursor
+                {
+                    let entries = if let Some(tid) = local_tid {
+                        self.poll_local_pty_transcript(tid).await
+                    } else {
+                        self.call_rpc("agent.read", json!({ "agent": term_addr }))
+                            .await
+                            .map(|v| parse_entries_from_rpc(&v))
+                            .unwrap_or_default()
+                    };
+                    let delta = extract_transcript_delta(&entries, &cur.transcript);
+                    if delta.has_deliverable() {
+                        if self
+                            .deliver_pty_structured_reply(
+                                &cfg,
+                                &gw,
+                                &peer_id,
+                                term_addr,
+                                cwd.as_deref(),
+                                delta,
+                                Some(&notice),
+                                None,
+                            )
+                            .await
+                        {
+                            self.commit_pty_cursor(
+                                &account_id,
+                                term_addr,
+                                Some(TranscriptCursor::from_entries(&entries)),
+                                None,
+                                Some(cur_turn),
+                                Some(Some(sig.clone())),
+                            );
+                            sent_structured = true;
+                        }
+                    }
+                }
+                if !sent_structured {
+                    if self.send_chunked(&cfg, &gw, &peer_id, &notice, SendOpts::default()).await.is_ok() {
+                        self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
+                    }
+                }
+                continue;
+            }
+
+            if !is_bound {
+                continue;
+            }
+
+            // Only push unsolicited turn completions when we already seeded a baseline cursor for
+            // this `(account_id, term_addr)` so pre-existing history is never replayed.
+            let Some(cur) = existing_cursor else {
+                continue;
+            };
+
+            let exit_notice = matches!(ev_type, "finished" | "lost").then(|| format!("ℹ️ 终端会话 `{term_addr}` 已退出。"));
+
+            if try_transcript {
+                let entries = if let Some(tid) = local_tid {
+                    self.poll_local_pty_transcript(tid).await
+                } else {
+                    self.call_rpc("agent.read", json!({ "agent": term_addr }))
+                        .await
+                        .map(|v| parse_entries_from_rpc(&v))
+                        .unwrap_or_default()
+                };
+                let delta = extract_transcript_delta(&entries, &cur.transcript);
+                if delta.has_deliverable() {
+                    if self
+                        .deliver_pty_structured_reply(
+                            &cfg,
+                            &gw,
+                            &peer_id,
+                            term_addr,
+                            cwd.as_deref(),
+                            delta,
+                            exit_notice.as_deref(),
+                            None,
+                        )
+                        .await
+                    {
+                        self.commit_pty_cursor(
+                            &account_id,
+                            term_addr,
+                            Some(TranscriptCursor::from_entries(&entries)),
+                            None,
+                            Some(cur_turn),
+                            Some(None),
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            // Fallback for clean/raw mode or CLIs without structured transcripts when turn advanced.
+            if cur_turn > cur.last_terminal_turn {
+                let cur_screen = if let Some(tid) = local_tid {
+                    let st = self.core.lock();
+                    self.core.screen_text(&st, tid).unwrap_or_default()
+                } else {
+                    self.call_rpc("terminal.read", json!({ "terminal": term_addr, "lines": 80 }))
+                        .await
+                        .ok()
+                        .and_then(|v| v["text"].as_str().map(String::from))
+                        .unwrap_or_default()
+                };
+                if !cur_screen.is_empty() && cur_screen.trim_end() != cur.last_screen.trim_end() {
+                    let content = if raw_mode {
+                        cur_screen.clone()
+                    } else {
+                        let d = extract_pty_delta(&cur.last_screen, &cur_screen, None);
+                        clean_terminal_output(&d)
+                    };
+                    if !content.trim().is_empty() {
+                        let formatted = format_pty_for_im(
+                            &content,
+                            term_addr,
+                            cfg.effective_max_chars(),
+                            raw_mode,
+                            exit_notice.as_deref(),
+                        );
+                        if self.send_chunked(&cfg, &gw, &peer_id, &formatted.body, SendOpts::default()).await.is_ok() {
+                            self.commit_pty_cursor(
+                                &account_id,
+                                term_addr,
+                                None,
+                                Some(cur_screen),
+                                Some(cur_turn),
+                                Some(None),
+                            );
+                        }
+                        if let Some(full_log) = formatted.attachment_text {
+                            self.send_pty_log_attachment(&gw, &peer_id, term_addr, &full_log).await;
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            if let Some(note) = exit_notice {
+                let _ = self.send_chunked(&cfg, &gw, &peer_id, &note, SendOpts::default()).await;
+            }
         }
     }
 
@@ -2429,7 +3265,15 @@ impl ConversationBridge {
         for (i, chunk) in chunks.iter().enumerate() {
             let chunk_opts =
                 if i == 0 { opts.clone() } else { SendOpts { reply_to: None, thread_id: opts.thread_id.clone() } };
-            gw.send_text(peer_id, chunk, chunk_opts).await?;
+            if let Err(err) = gw.send_text(peer_id, chunk, chunk_opts).await {
+                append_diagnostic(
+                    self.host.paths(),
+                    &cfg.id,
+                    "warn",
+                    &format!("send_chunked failed (chunk {}/{}): {err}", i + 1, chunks.len()),
+                );
+                return Err(err);
+            }
             if i + 1 < chunks.len() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
@@ -3309,28 +4153,132 @@ fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&str>, inclu
     lines.join("\n")
 }
 
-fn max_entry_turn(entries: &[Entry]) -> u64 {
-    entries.iter().filter_map(Entry::turn).max().unwrap_or(0)
+fn entry_fingerprint(entry: &Entry) -> Option<u64> {
+    let mut h = DefaultHasher::new();
+    match entry {
+        // Skip User entries: `merge_sent_prompts` inserts/removes optimistic User entries at the
+        // tail using `Terminal.turn`, which must never shift our disk-transcript cursor.
+        Entry::User { .. } => return None,
+        Entry::Assistant { text, ts_ms, .. } => {
+            "assistant".hash(&mut h);
+            text.trim().hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Thought { text, ts_ms, .. } => {
+            "thought".hash(&mut h);
+            text.trim().hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::ToolCall { id, title, ts_ms, .. } => {
+            // Hash immutable fields only: `status` and `detail` are updated in-place on completion.
+            "tool_call".hash(&mut h);
+            id.hash(&mut h);
+            title.trim().hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Plan { items, ts_ms, .. } => {
+            "plan".hash(&mut h);
+            items.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Permission { title, outcome, ts_ms, .. } => {
+            "permission".hash(&mut h);
+            title.hash(&mut h);
+            outcome.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Error { message, ts_ms, .. } => {
+            "error".hash(&mut h);
+            message.trim().hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Stderr { text, ts_ms } => {
+            "stderr".hash(&mut h);
+            text.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Checkpoint { ref_name, commit_oid, ts_ms, .. } => {
+            "checkpoint".hash(&mut h);
+            ref_name.hash(&mut h);
+            commit_oid.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Rewind { to_turn, restore_files, ts_ms } => {
+            "rewind".hash(&mut h);
+            to_turn.hash(&mut h);
+            restore_files.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+        Entry::Handoff { handoff_kind, from_address, ts_ms, .. } => {
+            "handoff".hash(&mut h);
+            handoff_kind.hash(&mut h);
+            from_address.hash(&mut h);
+            ts_ms.hash(&mut h);
+        }
+    }
+    Some(h.finish())
+}
+
+impl TranscriptCursor {
+    fn from_entries(entries: &[Entry]) -> Self {
+        let mut fps: Vec<u64> = Vec::new();
+        let mut disk_turn = 0u64;
+        for e in entries {
+            if let Some(fp) = entry_fingerprint(e) {
+                fps.push(fp);
+                if let Some(t) = e.turn() {
+                    disk_turn = disk_turn.max(t);
+                }
+            }
+        }
+        let non_user_len = fps.len();
+        let tail_start = non_user_len.saturating_sub(PTY_MAX_ANCHORS);
+        Self { non_user_len, disk_turn, tail_anchors: fps[tail_start..].to_vec() }
+    }
 }
 
 fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
     v.get("entries").cloned().and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok()).unwrap_or_default()
 }
 
-fn extract_transcript_delta_from_entries(
-    entries: &[Entry],
-    before_entries_len: usize,
-    before_last_turn: u64,
-) -> PtyTranscriptDelta {
-    let slice: Vec<&Entry> = if entries.len() > before_entries_len {
-        entries[before_entries_len..].iter().collect()
-    } else if before_last_turn > 0 {
-        entries.iter().filter(|e| e.turn().is_some_and(|t| t > before_last_turn)).collect()
+fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCursor) -> PtyTranscriptDelta {
+    let non_user: Vec<(&Entry, u64)> =
+        entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
+
+    let slice: Vec<&Entry> = if cursor.non_user_len == 0 && cursor.disk_turn == 0 && cursor.tail_anchors.is_empty() {
+        non_user.iter().map(|(e, _)| *e).collect()
     } else {
-        Vec::new()
+        let mut anchored_start: Option<usize> = None;
+        let anchor_total = cursor.tail_anchors.len();
+        for k in (1..=anchor_total).rev() {
+            let suffix = &cursor.tail_anchors[anchor_total - k..];
+            if non_user.len() < k {
+                continue;
+            }
+            for idx in (0..=non_user.len() - k).rev() {
+                if (0..k).all(|off| non_user[idx + off].1 == suffix[off]) {
+                    anchored_start = Some(idx + k);
+                    break;
+                }
+            }
+            if anchored_start.is_some() {
+                break;
+            }
+        }
+
+        if let Some(start) = anchored_start {
+            non_user[start..].iter().map(|(e, _)| *e).collect()
+        } else if non_user.len() > cursor.non_user_len {
+            non_user[cursor.non_user_len..].iter().map(|(e, _)| *e).collect()
+        } else if cursor.disk_turn > 0 {
+            non_user.iter().filter_map(|(e, _)| e.turn().is_some_and(|t| t > cursor.disk_turn).then_some(*e)).collect()
+        } else {
+            Vec::new()
+        }
     };
 
     let mut assistant_parts: Vec<String> = Vec::new();
+    let mut latest_plan: Option<String> = None;
     let mut last_activity: Option<String> = None;
     let mut error_message: Option<String> = None;
     for entry in slice {
@@ -3339,6 +4287,13 @@ fn extract_transcript_delta_from_entries(
                 let t = text.trim();
                 if !t.is_empty() {
                     assistant_parts.push(t.to_string());
+                }
+            }
+            Entry::Plan { items, .. } => {
+                let lines: Vec<String> =
+                    items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| format!("- {s}")).collect();
+                if !lines.is_empty() {
+                    latest_plan = Some(format!("### 📋 执行计划\n{}", lines.join("\n")));
                 }
             }
             Entry::ToolCall { title, status, .. } => {
@@ -3356,7 +4311,49 @@ fn extract_transcript_delta_from_entries(
             _ => {}
         }
     }
-    PtyTranscriptDelta { assistant_text: assistant_parts.join("\n\n"), last_activity, error_message }
+    PtyTranscriptDelta {
+        assistant_text: assistant_parts.join("\n\n"),
+        plan_text: latest_plan,
+        last_activity,
+        error_message,
+    }
+}
+
+/// Decides whether a PTY reply watcher has settled and should flush its reply to IM.
+///
+/// Crucially:
+/// - Never settles while the CLI actively reports `working` (no 90s hard cutoff).
+/// - Gives slow-TTFT / starting CLIs a generous grace period before assuming no output.
+/// - Settles promptly on `blocked` / `error` or after a confirmed turn increment.
+fn pty_watch_should_settle(p: &PtyWatchProgress) -> bool {
+    if p.state_str == "working" {
+        return false;
+    }
+    if p.state_str == "blocked" {
+        return p.since_last_change >= Duration::from_millis(1200);
+    }
+    if p.state_str == "error" {
+        return p.since_last_change >= Duration::from_millis(1500);
+    }
+    if p.reported {
+        if p.cur_turn > p.before_turn {
+            return p.since_last_change >= Duration::from_millis(1500)
+                && p.since_non_working.is_some_and(|d| d >= Duration::from_millis(1200));
+        }
+        if p.saw_working {
+            return p.since_last_change >= Duration::from_millis(2500)
+                && p.since_non_working.is_some_and(|d| d >= Duration::from_millis(2000));
+        }
+        if p.has_transcript_output {
+            return p.since_last_change >= Duration::from_secs(3);
+        }
+        return p.elapsed >= Duration::from_secs(20) && p.since_last_change >= Duration::from_secs(3);
+    }
+    if p.has_transcript_output || p.screen_changed {
+        p.since_last_change >= Duration::from_secs(4)
+    } else {
+        p.elapsed >= Duration::from_secs(15)
+    }
 }
 
 fn extract_latest_assistant_from_entries(entries: &[Entry]) -> Option<String> {
@@ -3616,6 +4613,11 @@ mod tests {
 
     #[test]
     fn extract_transcript_delta_and_latest_assistant_work() {
+        let before = vec![
+            Entry::User { turn: 1, from: None, text: "first".into(), attachments: vec![], ts_ms: 1 },
+            Entry::Assistant { turn: 1, text: "old reply".into(), attachments: vec![], ts_ms: 2 },
+        ];
+        let cursor = TranscriptCursor::from_entries(&before);
         let entries = vec![
             Entry::User { turn: 1, from: None, text: "first".into(), attachments: vec![], ts_ms: 1 },
             Entry::Assistant { turn: 1, text: "old reply".into(), attachments: vec![], ts_ms: 2 },
@@ -3632,10 +4634,156 @@ mod tests {
             },
             Entry::Assistant { turn: 2, text: "## Done\nAll tests pass.".into(), attachments: vec![], ts_ms: 5 },
         ];
-        let delta = extract_transcript_delta_from_entries(&entries, 2, 1);
+        let delta = extract_transcript_delta(&entries, &cursor);
         assert_eq!(delta.assistant_text, "## Done\nAll tests pass.");
         assert_eq!(delta.last_activity.as_deref(), Some("⚙️ 正在处理：cargo test"));
         assert_eq!(extract_latest_assistant_from_entries(&entries).as_deref(), Some("## Done\nAll tests pass."));
+    }
+
+    #[test]
+    fn transcript_cursor_survives_cap_truncation_optimistic_prompts_and_tool_mutation() {
+        // Baseline includes an optimistic User entry with a mismatched higher Terminal.turn (9)
+        // and an in-progress ToolCall whose status will mutate to "completed".
+        let before = vec![
+            Entry::User { turn: 1, from: None, text: "turn 1".into(), attachments: vec![], ts_ms: 10 },
+            Entry::Assistant { turn: 1, text: "reply 1".into(), attachments: vec![], ts_ms: 20 },
+            Entry::ToolCall {
+                turn: 1,
+                id: "t1".into(),
+                title: "read file".into(),
+                tool_kind: None,
+                status: "in_progress".into(),
+                detail: None,
+                attachments: vec![],
+                ts_ms: 25,
+            },
+            Entry::User { turn: 9, from: None, text: "optimistic prompt".into(), attachments: vec![], ts_ms: 30 },
+        ];
+        let cursor = TranscriptCursor::from_entries(&before);
+
+        // Simulate cap_entries dropping the earliest entries AND optimistic User being replaced by
+        // disk User turn 2 AND ToolCall mutating in-place to "completed".
+        let after = vec![
+            Entry::ToolCall {
+                turn: 1,
+                id: "t1".into(),
+                title: "read file".into(),
+                tool_kind: None,
+                status: "completed".into(),
+                detail: Some("ok".into()),
+                attachments: vec![],
+                ts_ms: 25,
+            },
+            Entry::User { turn: 2, from: None, text: "optimistic prompt".into(), attachments: vec![], ts_ms: 31 },
+            Entry::Assistant { turn: 2, text: "final answer after cap".into(), attachments: vec![], ts_ms: 40 },
+        ];
+        let delta = extract_transcript_delta(&after, &cursor);
+        assert_eq!(delta.assistant_text, "final answer after cap");
+        assert!(delta.has_deliverable());
+
+        // Plan-only and Error-only deltas are also deliverable.
+        let plan_only = vec![
+            after[0].clone(),
+            after[1].clone(),
+            after[2].clone(),
+            Entry::Plan { turn: 3, items: vec!["Step 1".into(), "Step 2".into()], ts_ms: 50 },
+        ];
+        let after_cursor = TranscriptCursor::from_entries(&after);
+        let plan_delta = extract_transcript_delta(&plan_only, &after_cursor);
+        assert!(plan_delta.assistant_text.is_empty());
+        assert!(plan_delta.plan_text.as_deref().is_some_and(|p| p.contains("- Step 1")));
+        assert!(plan_delta.has_deliverable());
+
+        let err_only = vec![
+            after[0].clone(),
+            after[1].clone(),
+            after[2].clone(),
+            Entry::Error { turn: 3, message: "rate limited".into(), ts_ms: 60 },
+        ];
+        let err_delta = extract_transcript_delta(&err_only, &after_cursor);
+        assert_eq!(err_delta.error_message.as_deref(), Some("rate limited"));
+        assert!(err_delta.has_deliverable());
+    }
+
+    #[test]
+    fn pty_watch_should_settle_avoids_premature_exit_and_90s_cutoff() {
+        // 1. Actively working past 90s must NEVER settle.
+        let long_working = PtyWatchProgress {
+            reported: true,
+            state_str: "working".into(),
+            cur_turn: 1,
+            before_turn: 1,
+            saw_working: true,
+            has_transcript_output: false,
+            screen_changed: true,
+            elapsed: Duration::from_secs(300),
+            since_last_change: Duration::from_secs(30),
+            since_non_working: None,
+        };
+        assert!(!pty_watch_should_settle(&long_working));
+
+        // 2. Slow TTFT (reported CLI still idle at 3s after send) must NOT settle at 2s.
+        let slow_ttft = PtyWatchProgress {
+            reported: true,
+            state_str: "idle".into(),
+            cur_turn: 1,
+            before_turn: 1,
+            saw_working: false,
+            has_transcript_output: false,
+            screen_changed: false,
+            elapsed: Duration::from_secs(3),
+            since_last_change: Duration::from_secs(3),
+            since_non_working: Some(Duration::from_secs(3)),
+        };
+        assert!(!pty_watch_should_settle(&slow_ttft));
+
+        // 3. Turn incremented and settled for 1.6s -> settles cleanly.
+        let turn_done = PtyWatchProgress {
+            reported: true,
+            state_str: "done".into(),
+            cur_turn: 2,
+            before_turn: 1,
+            saw_working: true,
+            has_transcript_output: true,
+            screen_changed: true,
+            elapsed: Duration::from_secs(12),
+            since_last_change: Duration::from_millis(1600),
+            since_non_working: Some(Duration::from_millis(1300)),
+        };
+        assert!(pty_watch_should_settle(&turn_done));
+
+        // 4. Blocked state settles promptly once screen is quiet for 1.2s.
+        let blocked = PtyWatchProgress {
+            reported: true,
+            state_str: "blocked".into(),
+            cur_turn: 1,
+            before_turn: 1,
+            saw_working: true,
+            has_transcript_output: false,
+            screen_changed: true,
+            elapsed: Duration::from_secs(5),
+            since_last_change: Duration::from_millis(1300),
+            since_non_working: Some(Duration::from_millis(1300)),
+        };
+        assert!(pty_watch_should_settle(&blocked));
+
+        // 5. Unreported CLI waits 4s after screen output (not 2s).
+        let plain_still_streaming = PtyWatchProgress {
+            reported: false,
+            state_str: "idle".into(),
+            cur_turn: 0,
+            before_turn: 0,
+            saw_working: false,
+            has_transcript_output: false,
+            screen_changed: true,
+            elapsed: Duration::from_secs(6),
+            since_last_change: Duration::from_secs(2),
+            since_non_working: Some(Duration::from_secs(6)),
+        };
+        assert!(!pty_watch_should_settle(&plain_still_streaming));
+        let mut plain_done = plain_still_streaming;
+        plain_done.since_last_change = Duration::from_secs(4);
+        assert!(pty_watch_should_settle(&plain_done));
     }
 
     #[test]

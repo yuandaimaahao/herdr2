@@ -989,22 +989,36 @@ export default class Peek extends View {
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
       if (item.error) {
-        this.error = String(item.error);
+        const displayPath = String(item.path || item.name || "");
+        if (item.code === "unreadable" && displayPath) {
+          this.error = tr(`Cannot read \`${displayPath}\`.`, `无法读取 \`${displayPath}\`。`);
+        } else if (item.code === "not_regular_file" && displayPath) {
+          this.error = tr(`\`${displayPath}\` is not a regular file or folder.`, `\`${displayPath}\` 不是普通文件或文件夹。`);
+        } else if (item.code === "too_large" && displayPath) {
+          this.error = tr(`\`${displayPath}\` exceeds the 8 MiB limit.`, `\`${displayPath}\` 超过 8 MiB 大小限制。`);
+        } else {
+          this.error = String(item.error);
+        }
         continue;
       }
       if (!item.path) continue;
       if (this.draftAttachments.length >= MAX_ATTACH) {
-        this.error = tr(`Up to ${MAX_ATTACH} attachments per message.`, `单条消息最多附加 ${MAX_ATTACH} 个文件。`);
+        this.error = tr(`Up to ${MAX_ATTACH} attachments per message.`, `单条消息最多附加 ${MAX_ATTACH} 个附件。`);
         break;
       }
       if (this.draftAttachments.some((d) => d.path === item.path)) continue;
+      const kind = item.kind === "image" ? "image" : item.kind === "directory" ? "directory" : "resource";
       this.draftAttachments.push({
-        kind: item.kind === "image" ? "image" : "resource",
+        kind,
         path: String(item.path),
         preview: item.preview ? String(item.preview) : null,
         name: String(item.name || attachmentDisplayName(item)),
         mimeType: String(item.mimeType || item.mime_type || ""),
         bytes: Number(item.bytes) || 0,
+        fileCount: Number(item.fileCount) || 0,
+        dirCount: Number(item.dirCount) || 0,
+        truncated: Boolean(item.truncated),
+        summary: item.summary ? String(item.summary) : "",
       });
       added += 1;
     }
@@ -1461,12 +1475,22 @@ export default class Peek extends View {
     this.followBottom();
     const args = ["send", "--json"];
     if (steer) args.push("--steer");
+    const dirSummaries = [];
     for (const att of attachments) {
-      if (att.kind === "image") args.push("--image", att.path);
-      else args.push("--resource", att.path);
+      if (att.kind === "image") {
+        args.push("--image", att.path);
+      } else if (att.kind === "directory") {
+        args.push("--resource-link", att.path);
+        dirSummaries.push(att.summary || `[Attached folder: ${att.path}]`);
+      } else {
+        args.push("--resource", att.path);
+      }
     }
+    const finalText = dirSummaries.length > 0
+      ? (text ? `${text}\n\n${dirSummaries.join("\n\n")}` : dirSummaries.join("\n\n"))
+      : text;
     args.push("--", terminal);
-    if (text) args.push(text);
+    if (finalText) args.push(finalText);
     const ok = await this.runH2(args);
     if (!ok && this.activeTerminal() === terminal) {
       if (!(this.input?.value?.() ?? "").trim() && text) {
@@ -6376,10 +6400,16 @@ export default class Peek extends View {
                       .child("×"),
                   );
               }
+              const isDir = att.kind === "directory";
+              const metaBadge = isDir
+                ? (att.fileCount > 0
+                    ? `${att.fileCount}${att.truncated ? "+" : ""} ${tr("files", "个文件")}`
+                    : tr("folder", "文件夹"))
+                : sizeStr;
               return h_flex()
                 .id(`acp-draft-att-${idx}`)
                 .h(30)
-                .max_w(220)
+                .max_w(260)
                 .pl(8)
                 .pr(5)
                 .gap(5)
@@ -6388,9 +6418,10 @@ export default class Peek extends View {
                 .border_1()
                 .border_color(t.border)
                 .bg(t.raised)
-                .child(svg(att.kind === "image" ? ICONS.paperclip : ICONS.fileText).size(12).flex_none().text_color(t.accent ?? t.muted))
+                .tooltip(att.path || att.name)
+                .child(svg(isDir ? ICONS.folder : att.kind === "image" ? ICONS.paperclip : ICONS.fileText).size(12).flex_none().text_color(t.accent ?? t.muted))
                 .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(att.name))
-                .when(Boolean(sizeStr), (el) => el.child(div().flex_none().font_family(mono).text_size(10).text_color(t.dim).child(sizeStr)))
+                .when(Boolean(metaBadge), (el) => el.child(div().flex_none().font_family(mono).text_size(10).text_color(t.dim).child(metaBadge)))
                 .child(
                   div()
                     .id(`acp-draft-att-rm-${idx}`)
@@ -8337,7 +8368,7 @@ export default class Peek extends View {
             .bg(withAlpha(t.blocked ?? "#ef4444", "12"))
             .border_b(1)
             .border_color(withAlpha(t.blocked ?? "#ef4444", "55"))
-            .child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked ?? "#ef4444").child(this.error))
+            .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(t.blocked ?? "#ef4444").child(this.error))
             .child(
               this.pillButton(t, "acp-error-dismiss", svg(ICONS.x).size(12), (_e, cx) => {
                 this.error = null;

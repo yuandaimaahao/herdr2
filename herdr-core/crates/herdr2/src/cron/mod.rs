@@ -197,10 +197,11 @@ impl CronRuntime {
             return Err(RpcError::invalid_params("paused_reason requires paused=true"));
         }
 
-        let agent = clean_opt(p.agent);
-        let line = clean_opt(p.line);
-        let target = clean_opt(p.target);
         let cwd = validate_cwd(clean_opt(p.cwd))?;
+        let agent =
+            clean_opt(p.agent).map(|a| runner::normalize_agent_preset_in_cwd(&a, cwd.as_deref()).to_string());
+        let line = clean_opt(p.line);
+        let target = clean_opt(p.target).map(|t| runner::strip_machine_prefix(&t).to_string());
 
         validate_execution_target(p.kind, agent.as_deref(), &p.argv, line.as_deref(), target.as_deref())?;
 
@@ -357,8 +358,16 @@ impl CronRuntime {
                 }
                 job.kind = kind;
             }
+            if let Some(cwd) = p.cwd {
+                let next_cwd = validate_cwd(clean_opt(Some(cwd)))?;
+                if job.cwd != next_cwd {
+                    session_config_changed = true;
+                }
+                job.cwd = next_cwd;
+            }
             if let Some(agent) = p.agent {
-                let next_agent = clean_opt(Some(agent));
+                let next_agent = clean_opt(Some(agent))
+                    .map(|a| runner::normalize_agent_preset_in_cwd(&a, job.cwd.as_deref()).to_string());
                 if job.agent != next_agent {
                     session_config_changed = true;
                 }
@@ -372,13 +381,6 @@ impl CronRuntime {
             }
             if let Some(line) = p.line {
                 job.line = clean_opt(Some(line));
-            }
-            if let Some(cwd) = p.cwd {
-                let next_cwd = validate_cwd(clean_opt(Some(cwd)))?;
-                if job.cwd != next_cwd {
-                    session_config_changed = true;
-                }
-                job.cwd = next_cwd;
             }
             if let Some(model) = p.model {
                 let next_model = clean_opt(Some(model));
@@ -417,7 +419,7 @@ impl CronRuntime {
                 job.labels = labels;
             }
             if let Some(target) = p.target {
-                job.target = clean_opt(Some(target));
+                job.target = clean_opt(Some(target)).map(|t| runner::strip_machine_prefix(&t).to_string());
             }
             if let Some(keep) = p.keep_session {
                 job.keep_session = keep;

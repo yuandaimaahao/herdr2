@@ -683,6 +683,7 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
     let settings = crate::config::load(&core.paths.config)?;
     let mut resolved = presets::resolve(Some(&req.agent), &[], None, &settings.agents)?;
 
+    let mut restart_env = req.env.clone();
     let bin_dir = ensure_drove_bin_links(&core.drove.paths.state_dir);
     let base_env = crate::platform::program_env().await;
     let mut env = child_env(base_env, req.env);
@@ -724,9 +725,12 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
     };
     env.insert("H2_DROVE_ACCESS".into(), access_str.into());
     env.insert("H2_DROVE_WORK_CWD".into(), req.cwd.clone());
+    restart_env.insert("H2_DROVE_ACCESS".into(), access_str.into());
+    restart_env.insert("H2_DROVE_WORK_CWD".into(), req.cwd.clone());
     let allowed_json = if req.allowed_paths.is_empty() { None } else { serde_json::to_string(&req.allowed_paths).ok() };
     if let Some(ref aj) = allowed_json {
         env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
+        restart_env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
     }
     let mut labels = req.labels;
     labels.insert("drove.access".into(), access_str.into());
@@ -791,13 +795,17 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         a.scope = Some(scope);
         a.title = req.title.clone();
         a.config_overrides = overrides.clone();
+        a.restart_env = restart_env;
         let addr = a.address.clone();
         core.save(&st);
         (id, addr, env)
     };
 
     let mcp_profile = env.contains_key("H2_DROVE_WORKER_TOKEN").then(|| "drove-worker".to_string());
-    let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
+    let mcp_exe = crate::client::exe_path()
+        .or_else(|| std::env::current_exe().ok())
+        .map(|exe| exe.display().to_string())
+        .unwrap_or_else(|| "herdr2".into());
     let can_load_fork = req.resume_session_id.is_some();
     let spec = SpawnSpec {
         address: address.clone(),

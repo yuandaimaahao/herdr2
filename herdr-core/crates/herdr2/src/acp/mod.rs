@@ -45,7 +45,8 @@ pub(crate) fn trace_spawn_enabled() -> bool {
 }
 
 fn adapter_quirk_key(argv: &[String]) -> Option<String> {
-    argv.first().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
+    let idx = presets::wrapped_cmd_index(argv)?;
+    argv.get(idx).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
 }
 
 fn adapter_prefers_untagged_mcp(key: Option<&str>) -> bool {
@@ -844,11 +845,26 @@ async fn setup_session(
         {
             env.push(EnvVar { name: "H2_SESSION".into(), value: sess });
         }
-        for k in
-            ["H2_DROVE_URL", "H2_DROVE_WORKER_TOKEN", "H2_DROVE_WORKER_TICKET", "H2_DROVE_WORKER_ID", "H2_DROVE_RUN_ID"]
-        {
+        for k in [
+            "H2_DROVE_URL",
+            "H2_DROVE_WORKER_TOKEN",
+            "H2_DROVE_WORKER_TICKET",
+            "H2_DROVE_WORKER_ID",
+            "H2_DROVE_RUN_ID",
+            "H2_DROVE_ATTEMPT_ID",
+        ] {
             if let Some(v) = spec.env.get(k).filter(|s| !s.is_empty()) {
                 env.push(EnvVar { name: k.into(), value: v.clone() });
+            }
+        }
+        #[cfg(windows)]
+        {
+            for win_key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP"] {
+                if let Some((actual_k, v)) =
+                    spec.env.iter().find(|(k, v)| k.eq_ignore_ascii_case(win_key) && !v.is_empty())
+                {
+                    env.push(EnvVar { name: actual_k.clone(), value: v.clone() });
+                }
             }
         }
         Some(StdioMcpServer {
@@ -1164,6 +1180,15 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
         if !cc_opts.is_empty() {
             obj.insert("claudeCode".into(), json!({ "options": Value::Object(cc_opts) }));
         }
+    }
+    if presets::is_codex_agent(None, &spec.argv)
+        && (spec.mcp_profile.as_deref() == Some("drove-worker") || spec.inject_mcp)
+    {
+        // `@agentclientprotocol/codex-acp` does not await `mcpServers` startup on `session/new`
+        // unless `_meta.mcpStartupAwaitTimeoutMs` is explicitly provided. Without it, Turn 1 can
+        // launch before `h2 mcp --profile drove-worker` (or `h2 mcp`) finishes initializing and
+        // expose 0 MCP tools for the session.
+        obj.insert("mcpStartupAwaitTimeoutMs".into(), json!(8_000));
     }
     (!obj.is_empty()).then_some(Value::Object(obj))
 }
@@ -3123,6 +3148,16 @@ mod tests {
         assert!(meta_normal["claudeCode"]["options"].get("strictMcpConfig").is_none());
 
         let codex_worker = mk_spec(vec!["codex-acp"], Some("drove-worker"));
-        assert!(build_session_meta(&codex_worker, true).is_none());
+        let meta_codex_worker = build_session_meta(&codex_worker, true).expect("codex worker meta");
+        assert_eq!(meta_codex_worker["mcpStartupAwaitTimeoutMs"], json!(8_000));
+
+        let mut codex_plain = mk_spec(vec!["codex-acp"], None);
+        codex_plain.inject_mcp = false;
+        assert!(build_session_meta(&codex_plain, true).is_none());
+
+        assert_eq!(
+            adapter_quirk_key(&["herdr2.exe".into(), "__drove-sandbox".into(), "--".into(), "codex-acp.cmd".into()]),
+            Some("codex-acp.cmd".into())
+        );
     }
 }

@@ -77,10 +77,96 @@ pub fn assemble_prompt(
     sections.join("\n\n")
 }
 
+/// Returns `true` when `name` matches any built-in CLI or ACP agent preset alias.
+pub(crate) fn is_known_agent_preset(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "claude"
+            | "claude-code"
+            | "codex"
+            | "agy"
+            | "antigravity"
+            | "antigravity-cli"
+            | "hermes"
+            | "hermes-agent"
+            | "kimi"
+            | "kimi-code"
+            | "kimicodecli"
+            | "copilot"
+            | "github-copilot"
+            | "amp"
+            | "kiro"
+            | "kiro-cli"
+            | "crush"
+            | "qoder"
+            | "qodercli"
+            | "dsh"
+            | "dsh-tui"
+            | "opencode"
+            | "cursor"
+            | "cursor-agent"
+            | "grok"
+            | "zcode"
+            | "zcode-cli"
+            | "qwen"
+            | "qwen-code"
+            | "pi"
+            | "omp"
+            | "oh-my-pi"
+            | "trae"
+            | "traecli"
+            | "traex"
+            | "trae-cli"
+            | "goose"
+    ) || crate::acp::presets::BUILTIN_PRESETS.iter().any(|(k, _)| k.eq_ignore_ascii_case(&lower))
+}
+
+fn is_machine_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.as_bytes()[0].is_ascii_alphanumeric()
+        && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Strips an accidental `<machine>/` prefix from a known built-in agent preset (e.g.
+/// `"ubuntu-wsl/claude"` -> `"claude"`) while leaving filesystem paths (`/usr/local/bin/claude`,
+/// `./claude`, `~/bin/claude`, existing relative files) and multi-word commands untouched.
+pub(crate) fn normalize_agent_preset_in_cwd<'a>(raw: &'a str, cwd: Option<&str>) -> &'a str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with(['/', '.', '~'])
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return trimmed;
+    }
+    if let Some((prefix, tail)) = trimmed.split_once('/')
+        && !tail.is_empty()
+        && !tail.contains('/')
+        && is_machine_prefix(prefix)
+        && is_known_agent_preset(tail)
+    {
+        let path_exists = std::path::Path::new(trimmed).is_file()
+            || cwd.is_some_and(|dir| std::path::Path::new(dir).join(trimmed).is_file());
+        if !path_exists {
+            return tail;
+        }
+    }
+    trimmed
+}
+
+pub(crate) fn normalize_agent_preset(raw: &str) -> &str {
+    normalize_agent_preset_in_cwd(raw, None)
+}
+
 /// Resolve default interactive CLI argv for a preset name (extending `handoff::default_pty_argv`
 /// with additional CLI presets shipped in `programs.json`).
 pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
-    match preset.trim().to_ascii_lowercase().as_str() {
+    let clean = normalize_agent_preset(preset);
+    match clean.to_ascii_lowercase().as_str() {
         "hermes" | "hermes-agent" => vec!["hermes".into(), "--yolo".into(), "--accept-hooks".into()],
         "kimi" | "kimi-code" | "kimicodecli" => vec!["kimi".into(), "--auto".into()],
         "copilot" | "github-copilot" => vec!["copilot".into(), "--allow-all".into()],
@@ -89,7 +175,7 @@ pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
         "crush" => vec!["crush".into(), "--yolo".into()],
         "qoder" | "qodercli" => vec!["qodercli".into(), "--dangerously-skip-permissions".into()],
         "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
-        _ => crate::handoff::default_pty_argv(preset),
+        _ => crate::handoff::default_pty_argv(clean),
     }
 }
 
@@ -100,10 +186,11 @@ pub(crate) fn resolve_cli_preset_argv_with_permissions(
     preset: &str,
     permissions: crate::permissions::PermissionMode,
 ) -> Vec<String> {
+    let clean = normalize_agent_preset(preset);
     if permissions == crate::permissions::PermissionMode::ApproveAll {
-        return resolve_cli_preset_argv(preset);
+        return resolve_cli_preset_argv(clean);
     }
-    match preset.trim().to_ascii_lowercase().as_str() {
+    match clean.to_ascii_lowercase().as_str() {
         "claude" | "claude-code" => vec!["claude".into()],
         "codex" => vec!["codex".into(), "--no-daemon".into()],
         "agy" | "antigravity" | "antigravity-cli" => vec!["agy".into()],
@@ -123,7 +210,7 @@ pub(crate) fn resolve_cli_preset_argv_with_permissions(
         "pi" | "omp" | "oh-my-pi" => vec!["pi".into()],
         "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
         "goose" => vec!["goose".into()],
-        other if !other.is_empty() => vec![other.to_string()],
+        _ if !clean.is_empty() => vec![clean.to_string()],
         _ => Vec::new(),
     }
 }
@@ -374,7 +461,8 @@ async fn execute_acp(
             "wait": false,
         });
         if let Some(a) = &job.agent {
-            params["agent"] = json!(a);
+            let clean = normalize_agent_preset_in_cwd(a, job.cwd.as_deref());
+            params["agent"] = json!(clean);
         }
         if !prompt.trim().is_empty() {
             params["prompt"] = json!(prompt);
@@ -555,11 +643,12 @@ async fn execute_cli(
         let mut spawn_argv: Vec<String> = if !job.argv.is_empty() {
             job.argv.clone()
         } else if let Some(preset) = job.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            // If a Herdr2 template matches `preset`, pass it directly so `terminal.run` loads it.
-            if crate::templates::load(&core.paths, preset).ok().flatten().is_some() {
-                vec![preset.to_string()]
+            let clean = normalize_agent_preset_in_cwd(preset, job.cwd.as_deref());
+            // If a Herdr2 template matches `clean`, pass it directly so `terminal.run` loads it.
+            if crate::templates::load(&core.paths, clean).ok().flatten().is_some() {
+                vec![clean.to_string()]
             } else {
-                resolve_cli_preset_argv(preset)
+                resolve_cli_preset_argv(clean)
             }
         } else {
             Vec::new()
@@ -810,4 +899,66 @@ async fn read_cli_output(core: &Arc<Core>, id: u32, addr: &str) -> String {
     }
     let _ = now_ms();
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_agent_preset_strips_machine_prefix_for_known_presets_only() {
+        assert_eq!(normalize_agent_preset("ubuntu-wsl/claude"), "claude");
+        assert_eq!(normalize_agent_preset("ubuntu-wsl/claude-code"), "claude-code");
+        assert_eq!(normalize_agent_preset("box-1.prod/codex"), "codex");
+        assert_eq!(normalize_agent_preset("my_wsl/agy"), "agy");
+        assert_eq!(normalize_agent_preset("wsl/hermes"), "hermes");
+        assert_eq!(normalize_agent_preset("wsl/glm"), "glm");
+        assert_eq!(normalize_agent_preset("wsl/trae"), "trae");
+
+        // Real filesystem paths, multi-segment paths, and multi-word commands must stay intact.
+        assert_eq!(normalize_agent_preset("/usr/local/bin/claude"), "/usr/local/bin/claude");
+        assert_eq!(normalize_agent_preset("./claude"), "./claude");
+        assert_eq!(normalize_agent_preset("../bin/claude"), "../bin/claude");
+        assert_eq!(normalize_agent_preset("~/bin/claude"), "~/bin/claude");
+        assert_eq!(normalize_agent_preset("foo/bar/claude"), "foo/bar/claude");
+        assert_eq!(normalize_agent_preset("C:/tools/claude"), "C:/tools/claude");
+        assert_eq!(normalize_agent_preset("python3 scripts/claude"), "python3 scripts/claude");
+        assert_eq!(normalize_agent_preset("ubuntu-wsl/custom-unknown-bin"), "ubuntu-wsl/custom-unknown-bin");
+    }
+
+    #[test]
+    fn normalize_agent_preset_preserves_existing_relative_file_in_cwd() {
+        let dir = crate::test_tmp().join(format!("h2-cron-preset-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/claude"), "#!/bin/sh\n").unwrap();
+
+        assert_eq!(normalize_agent_preset_in_cwd("bin/claude", Some(dir.to_str().unwrap())), "bin/claude");
+        assert_eq!(normalize_agent_preset_in_cwd("ubuntu-wsl/claude", Some(dir.to_str().unwrap())), "claude");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolve_cli_preset_argv_handles_machine_prefixed_presets() {
+        assert_eq!(
+            resolve_cli_preset_argv("ubuntu-wsl/claude"),
+            vec!["claude".to_string(), "--dangerously-skip-permissions".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv("ubuntu-wsl/hermes"),
+            vec!["hermes".to_string(), "--yolo".to_string(), "--accept-hooks".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv_with_permissions("ubuntu-wsl/claude", PermissionMode::Ask),
+            vec!["claude".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv_with_permissions("ubuntu-wsl/codex", PermissionMode::Ask),
+            vec!["codex".to_string(), "--no-daemon".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv("/usr/local/bin/my-agent"),
+            vec!["/usr/local/bin/my-agent".to_string()]
+        );
+    }
 }

@@ -467,7 +467,12 @@ async fn compute_program_env() -> std::collections::BTreeMap<String, String> {
     env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()));
     drop_unreachable_displays(&mut env);
     #[cfg(unix)]
-    augment_user_path_env(&mut env);
+    {
+        if !env.get("SHELL").is_some_and(|s| !s.is_empty()) {
+            env.insert("SHELL".into(), unix::user_shell());
+        }
+        augment_user_path_env(&mut env);
+    }
     #[cfg(windows)]
     {
         augment_windows_user_path_env(&mut env);

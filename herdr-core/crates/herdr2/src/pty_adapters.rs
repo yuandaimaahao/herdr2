@@ -327,30 +327,99 @@ fn is_shell_stem(stem: &str) -> bool {
 }
 
 /// Returns the shell executable if `argv` launches an interactive shell (with or without login/interactive flags,
-/// e.g. `["/usr/bin/zsh"]`, `["/usr/bin/zsh", "-l"]`, `["/bin/bash", "-li"]`, `["pwsh.exe", "-NoLogo"]`).
+/// e.g. `["/usr/bin/zsh"]`, `["/usr/bin/zsh", "-l"]`, `["/bin/bash", "-li"]`, `["pwsh.exe", "-NoLogo"]`,
+/// `["bash.exe", "--rcfile", ".../git-bash-init.sh", "-i"]`).
 fn extract_interactive_shell(argv: &[String]) -> Option<String> {
     let first = argv.first()?;
     if !is_shell_stem(&exe_stem(first)) {
         return None;
     }
-    let has_command = argv.iter().skip(1).any(|arg| {
-        (!arg.starts_with('-') && !arg.starts_with('+'))
+    let mut i = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if matches!(arg, "--rcfile" | "--init-file") {
+            i += 2;
+            continue;
+        }
+        let is_cmd = (!arg.starts_with('-') && !arg.starts_with('+'))
             || matches!(
                 arg.split('=').next(),
                 Some("--command" | "--commands" | "-Command" | "/c" | "/C" | "/k" | "/K")
             )
-            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
-    });
-    (!has_command).then(|| first.clone())
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'));
+        if is_cmd {
+            return None;
+        }
+        i += 1;
+    }
+    Some(first.clone())
 }
 
-/// Returns the outer shell executable if `argv` is a Herdr login-shell wrapper around a CLI command.
+/// Detects `herdr-app`'s `remote_shell` dynamic shell dispatcher (`sh -c 'shell=${SHELL:-/bin/sh} ...' sh <cli>`).
+/// Its outer `sh` only exists to select and `exec` the target machine's real `$SHELL`, so recovery must never
+/// record `"sh"` as the user's interactive wrapper shell.
+fn is_remote_shell_dispatcher(argv: &[String], sh_idx: usize) -> bool {
+    let Some(sh) = argv.get(sh_idx) else {
+        return false;
+    };
+    if exe_stem(sh) != "sh" {
+        return false;
+    }
+    if argv.get(sh_idx + 1).map(String::as_str) != Some("-c") {
+        return false;
+    }
+    argv.get(sh_idx + 2)
+        .is_some_and(|script| script.contains("shell=${SHELL:-") && script.contains("exec \"$shell\""))
+}
+
+/// Returns true when a shell command's option flags (before any `-c`/command) request a login shell (`-l`/`--login`).
+fn shell_flags_use_login(argv: &[String]) -> bool {
+    let mut i = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg, "--rcfile" | "--init-file") {
+            i += 2;
+            continue;
+        }
+        if arg == "--login" {
+            return true;
+        }
+        if arg.starts_with('-') && !arg.starts_with("--") {
+            if arg[1..].contains('l') {
+                return true;
+            }
+            if arg[1..].contains('c') {
+                break;
+            }
+        } else if !arg.starts_with('+') {
+            break;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Returns the outer shell executable if `argv` is a Herdr shell wrapper around a CLI command.
 fn extract_wrapper_shell(argv: &[String]) -> Option<String> {
     let cmd_idx = pty_command_offset(argv)?;
     if cmd_idx < 4 {
         return None;
     }
-    let sh = argv.get(cmd_idx.saturating_sub(4))?;
+    let sh_idx = cmd_idx - 4;
+    if is_remote_shell_dispatcher(argv, sh_idx) {
+        return None;
+    }
+    // Prefer `$0` (`argv[cmd_idx - 1]`) when it names a known shell: for non-POSIX shells (`nu`, `tcsh`),
+    // `herdr-app` runs `/bin/sh -c '"$@"; exec "$0" -i' /usr/bin/nu <cli>`, so `$0` is the real target shell.
+    if let Some(target) = argv.get(cmd_idx - 1)
+        && is_shell_stem(&exe_stem(target))
+    {
+        return Some(target.clone());
+    }
+    let sh = argv.get(sh_idx)?;
     is_shell_stem(&exe_stem(sh)).then(|| sh.clone())
 }
 
@@ -370,10 +439,19 @@ pub(crate) fn unwrap_shell_cli_argv(argv: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn wrap_cli_in_shell(shell: &str, cli_argv: Vec<String>) -> Vec<String> {
+    wrap_cli_in_shell_with_login(shell, cli_argv, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn wrap_cli_in_shell_with_login(shell: &str, cli_argv: Vec<String>, login: bool) -> Vec<String> {
     let stem = exe_stem(shell);
+    let use_login = login || cfg!(windows);
     if stem == "fish" {
-        let mut out =
-            vec![shell.to_string(), "-lic".into(), "command $argv[2..]; exec $argv[1] -li".into(), shell.to_string()];
+        let (flag, script) = if use_login {
+            ("-lic", "command $argv[2..]; exec $argv[1] -li")
+        } else {
+            ("-ic", "command $argv[2..]; exec $argv[1] -i")
+        };
+        let mut out = vec![shell.to_string(), flag.into(), script.into(), shell.to_string()];
         out.extend(cli_argv);
         return out;
     }
@@ -393,7 +471,18 @@ pub(crate) fn wrap_cli_in_shell(shell: &str, cli_argv: Vec<String>) -> Vec<Strin
         let cmdline = if joined.starts_with('"') { format!("\"{joined}\"") } else { joined };
         return vec![shell.to_string(), "/d".into(), "/k".into(), cmdline];
     }
-    let mut out = vec![shell.to_string(), "-lic".into(), "\"$@\"; exec \"$0\" -li".into(), shell.to_string()];
+    if !matches!(stem.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash") {
+        // Non-POSIX interactive shells (e.g. nushell, tcsh) do not accept POSIX `-ic`/`-lic` `"$@"`.
+        let mut out = vec!["/bin/sh".into(), "-c".into(), "\"$@\"; exec \"$0\" -i".into(), shell.to_string()];
+        out.extend(cli_argv);
+        return out;
+    }
+    let (flag, script) = if use_login {
+        ("-lic", "\"$@\"; exec \"$0\" -li")
+    } else {
+        ("-ic", "\"$@\"; exec \"$0\" -i")
+    };
+    let mut out = vec![shell.to_string(), flag.into(), script.into(), shell.to_string()];
     out.extend(cli_argv);
     out
 }
@@ -1117,16 +1206,17 @@ pub fn build_rollback_argv_for_terminal(
         return build_rollback_argv(kind, orig_argv, hooks_dir, h2_exe, to_turn, fork_session_id);
     }
     if let Some(sh) = extract_interactive_shell(orig_argv).or_else(|| extract_wrapper_shell(orig_argv)) {
+        let login = cfg!(target_os = "macos") || shell_flags_use_login(orig_argv);
         if kind != PtyCliKind::Generic {
             let cli_base: Vec<String> = fg_argv
                 .filter(|a| !a.is_empty() && PtyCliKind::detect(a) == kind)
                 .map(<[String]>::to_vec)
                 .unwrap_or_else(|| vec![kind.as_str().to_string()]);
             let rebuilt_cli = build_direct_cli_argv(kind, &cli_base, hooks_dir, h2_exe, to_turn, fork_session_id);
-            return wrap_cli_in_shell(&sh, rebuilt_cli);
+            return wrap_cli_in_shell_with_login(&sh, rebuilt_cli, login);
         }
         if let Some(fg) = fg_argv.filter(|a| !a.is_empty() && extract_interactive_shell(a).is_none()) {
-            return wrap_cli_in_shell(&sh, fg.to_vec());
+            return wrap_cli_in_shell_with_login(&sh, fg.to_vec(), login);
         }
     }
     build_rollback_argv(kind, orig_argv, hooks_dir, h2_exe, to_turn, fork_session_id)
@@ -1456,11 +1546,15 @@ pub fn build_recovery_argv(
     }
     let resolved_sid =
         verify_cli_session_exists(kind, cwd, saved.session_id.as_deref(), saved.transcript_path.as_deref());
+    // Treat bare `"sh"` (previously captured from `remote_shell`'s `sh -c` dispatcher) as
+    // deferring to the machine's real configured/default shell when available.
     let wrapper_shell = saved
         .wrapper_shell
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| default_shell.first().map(String::as_str).filter(|s| !s.trim().is_empty()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "sh")
+        .or_else(|| default_shell.first().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()))
+        .or_else(|| saved.wrapper_shell.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or("/bin/sh")
         .to_string();
 
@@ -1509,7 +1603,8 @@ pub fn build_recovery_argv(
         PtyCliKind::Generic => return None,
     };
 
-    let argv = wrap_cli_in_shell(&wrapper_shell, cli_argv.clone());
+    let login = cfg!(target_os = "macos") || shell_flags_use_login(default_shell);
+    let argv = wrap_cli_in_shell_with_login(&wrapper_shell, cli_argv.clone(), login);
     Some(RecoveredCliPlan { argv, cli_argv, wrapper_shell, resumed_existing, session_id: final_sid })
 }
 
@@ -3346,7 +3441,10 @@ pub async fn rollback_pty_terminal(
     let settings = crate::config::load(&core.paths.config).unwrap_or_default();
     let base_env = crate::platform::program_env().await;
     let env = crate::api::pty_child_env(base_env, restart_env);
-    let (env, scope) = crate::api::terminal_env(core, id, &orig_cwd, env);
+    let (mut env, scope) = crate::api::terminal_env(core, id, &orig_cwd, env);
+    if cfg!(windows) {
+        crate::api::prepare_windows_pty_env(&new_argv, &mut env);
+    }
 
     // Ensure a live, non-draining current holder exists so terminals created before a core
     // restart migrate cleanly instead of failing with `holder is draining` on rollback respawn.
@@ -3503,7 +3601,8 @@ mod tests {
         assert!(wrapped_rebuilt.contains(&"--settings".to_string()));
         assert!(wrapped_rebuilt.windows(2).any(|w| w == ["--resume", "fork-wrapped-sid"]));
 
-        // User-started Claude inside an interactive `/usr/bin/zsh` wraps resumed CLI back into login shell.
+        // User-started Claude inside an interactive `/usr/bin/zsh` wraps resumed CLI back into
+        // the same interactive mode as a manual shell (login on macOS, non-login on Linux unless `-l` was passed).
         let manual_shell = build_rollback_argv_for_terminal(
             PtyCliKind::Claude,
             &["/usr/bin/zsh".into()],
@@ -3513,10 +3612,31 @@ mod tests {
             2,
             Some("fork-manual-sid"),
         );
-        assert_eq!(&manual_shell[..5], ["/usr/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/usr/bin/zsh", "claude"]);
+        let (expected_flag, expected_script) =
+            if cfg!(target_os = "macos") || cfg!(windows) {
+                ("-lic", "\"$@\"; exec \"$0\" -li")
+            } else {
+                ("-ic", "\"$@\"; exec \"$0\" -i")
+            };
+        assert_eq!(&manual_shell[..5], ["/usr/bin/zsh", expected_flag, expected_script, "/usr/bin/zsh", "claude"]);
         assert!(manual_shell.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(manual_shell.contains(&"--settings".to_string()));
         assert!(manual_shell.windows(2).any(|w| w == ["--resume", "fork-manual-sid"]));
+
+        // Explicit `-l` on the original interactive shell preserves login wrapping on all platforms.
+        let manual_login_shell = build_rollback_argv_for_terminal(
+            PtyCliKind::Claude,
+            &["/usr/bin/zsh".into(), "-l".into()],
+            Some(&["claude".into()]),
+            &dir,
+            "/usr/bin/h2",
+            2,
+            Some("fork-manual-login-sid"),
+        );
+        assert_eq!(
+            &manual_login_shell[..5],
+            ["/usr/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/usr/bin/zsh", "claude"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4504,5 +4624,107 @@ mod tests {
         assert!(!rebuilt.contains(&"--continue".to_string()));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_shell_parity_for_remote_dispatcher_linux_flags_non_posix_and_git_bash() {
+        let root = crate::test_tmp().join(format!("h2-shell-parity-{}", crate::platform::random_hex()));
+        let hooks_dir = root.join("hooks");
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        let cwd = root.to_string_lossy().to_string();
+        let tpath = root.join("sid-1.jsonl");
+        std::fs::write(&tpath, "{\"type\":\"user\"}\n").unwrap();
+
+        // 1. `remote_shell::launch` dispatcher must NOT be recorded as `wrapper_shell = Some("sh")`.
+        let remote_dispatch = vec![
+            "sh".into(),
+            "-c".into(),
+            "shell=${SHELL:-/bin/sh}\ncase \"${shell##*/}\" in\n  fish) exec \"$shell\" -lic 'command $argv[2..]; exec $argv[1] -li' \"$shell\" \"$@\" ;;\n  sh|bash|zsh|dash|ksh) exec \"$shell\" -lic '\"$@\"; exec \"$0\" -li' \"$shell\" \"$@\" ;;\n  *) exec sh -c '\"$@\"; exec \"${SHELL:-sh}\" -i' sh \"$@\" ;;\nesac".into(),
+            "sh".into(),
+            "claude".into(),
+            "--dangerously-skip-permissions".into(),
+            "--session-id".into(),
+            "sid-1".into(),
+        ];
+        let saved = extract_saved_cli_from_argv(
+            &remote_dispatch,
+            None,
+            None,
+            Some(tpath.to_string_lossy().to_string()),
+        )
+        .expect("extract remote_shell claude");
+        assert_eq!(saved.wrapper_shell, None, "remote_shell sh dispatcher must defer to default_shell");
+
+        let plan = build_recovery_argv(&saved, &cwd, &["/usr/bin/zsh".into()], &hooks_dir, "/usr/bin/h2")
+            .expect("recovery plan");
+        assert_eq!(plan.wrapper_shell, "/usr/bin/zsh");
+        let (expected_flag, expected_script) =
+            if cfg!(target_os = "macos") || cfg!(windows) {
+                ("-lic", "\"$@\"; exec \"$0\" -li")
+            } else {
+                ("-ic", "\"$@\"; exec \"$0\" -i")
+            };
+        assert_eq!(&plan.argv[..5], ["/usr/bin/zsh", expected_flag, expected_script, "/usr/bin/zsh", "claude"]);
+
+        // 2. Legacy persisted `wrapper_shell: Some("sh")` also defers to the real `default_shell`,
+        //    whereas an explicit path like `Some("/bin/sh")` is preserved.
+        let legacy_sh = crate::terminals::SavedCliResume {
+            wrapper_shell: Some("sh".into()),
+            ..saved.clone()
+        };
+        let legacy_plan = build_recovery_argv(&legacy_sh, &cwd, &["/bin/bash".into()], &hooks_dir, "/usr/bin/h2")
+            .expect("legacy sh recovery");
+        assert_eq!(legacy_plan.wrapper_shell, "/bin/bash");
+        assert_eq!(legacy_plan.argv[0], "/bin/bash");
+
+        let explicit_bin_sh = crate::terminals::SavedCliResume {
+            wrapper_shell: Some("/bin/sh".into()),
+            ..saved.clone()
+        };
+        let explicit_plan =
+            build_recovery_argv(&explicit_bin_sh, &cwd, &["/bin/bash".into()], &hooks_dir, "/usr/bin/h2")
+                .expect("explicit /bin/sh recovery");
+        assert_eq!(explicit_plan.wrapper_shell, "/bin/sh");
+        assert_eq!(explicit_plan.argv[0], "/bin/sh");
+
+        // 3. `default_shell` with `-l` / `--login` opts into login wrapping even on Linux.
+        let login_plan =
+            build_recovery_argv(&saved, &cwd, &["/bin/bash".into(), "-l".into()], &hooks_dir, "/usr/bin/h2")
+                .expect("explicit login recovery");
+        assert_eq!(&login_plan.argv[..5], ["/bin/bash", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/bash", "claude"]);
+
+        let fish_non_login = wrap_cli_in_shell_with_login("/usr/bin/fish", vec!["claude".into()], false);
+        let fish_login = wrap_cli_in_shell_with_login("/usr/bin/fish", vec!["claude".into()], true);
+        if cfg!(windows) {
+            assert_eq!(fish_non_login, ["/usr/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/usr/bin/fish", "claude"]);
+        } else {
+            assert_eq!(fish_non_login, ["/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "/usr/bin/fish", "claude"]);
+        }
+        assert_eq!(fish_login, ["/usr/bin/fish", "-lic", "command $argv[2..]; exec $argv[1] -li", "/usr/bin/fish", "claude"]);
+
+        // 4. Non-POSIX interactive shell (`nu`) wraps via `/bin/sh -c` with `$0 = /usr/bin/nu`,
+        //    and re-extraction preserves `/usr/bin/nu` instead of `/bin/sh`.
+        let nu_wrapped = wrap_cli_in_shell_with_login("/usr/bin/nu", vec!["claude".into(), "--session-id".into(), "sid-1".into()], false);
+        assert_eq!(&nu_wrapped[..5], ["/bin/sh", "-c", "\"$@\"; exec \"$0\" -i", "/usr/bin/nu", "claude"]);
+        let nu_saved = extract_saved_cli_from_argv(&nu_wrapped, None, None, None).expect("extract nu claude");
+        assert_eq!(nu_saved.wrapper_shell.as_deref(), Some("/usr/bin/nu"));
+
+        // 5. Git Bash interactive shell with `--rcfile <path> -i` is recognized as an interactive shell.
+        let git_bash = vec![
+            r"C:\Program Files\Git\bin\bash.exe".into(),
+            "--rcfile".into(),
+            r"C:\Users\dev\.herdr2\git-bash-init.sh".into(),
+            "-i".into(),
+        ];
+        assert_eq!(
+            extract_interactive_shell(&git_bash).as_deref(),
+            Some(r"C:\Program Files\Git\bin\bash.exe")
+        );
+        assert_eq!(
+            extract_interactive_shell(&[r"C:\Program Files\Git\bin\bash.exe".into(), "script.sh".into()]),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

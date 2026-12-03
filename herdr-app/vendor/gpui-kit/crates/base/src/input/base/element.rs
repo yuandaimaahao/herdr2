@@ -5704,4 +5704,194 @@ mod tests {
             raw.min(half),
         );
     }
+
+    #[test]
+    fn test_wrap_ghost_line_segments_wraps_long_suffix_without_truncation() {
+        // Measure each ASCII char as 8px and non-ASCII char as 14px to mirror
+        // mixed CJK + Windows path prompts deterministically.
+        let measure = |s: &str| -> Pixels {
+            let width: f32 = s
+                .chars()
+                .map(|c| if c.is_ascii() { 8.0 } else { 14.0 })
+                .sum();
+            px(width)
+        };
+
+        let suffix = r#" 到 "D:\android\Documents\Doc\工具\需求整理\需求说明.md""#;
+        let first_available = px(96.);
+        let continuation_width = px(220.);
+        let segments =
+            wrap_ghost_line_segments(suffix, first_available, continuation_width, true, measure);
+
+        assert!(
+            segments.len() >= 2,
+            "long suffix must soft-wrap onto continuation rows: {segments:?}"
+        );
+        assert_eq!(
+            segments.concat(),
+            suffix,
+            "wrapped ghost segments must preserve the full suffix without truncation"
+        );
+        assert!(
+            measure(segments[0]) <= first_available,
+            "first segment {:?} ({:?}) must fit remaining width {:?}",
+            segments[0],
+            measure(segments[0]),
+            first_available
+        );
+        for seg in &segments[1..] {
+            assert!(
+                measure(seg) <= continuation_width,
+                "continuation segment {:?} ({:?}) must fit wrap width {:?}",
+                seg,
+                measure(seg),
+                continuation_width
+            );
+        }
+
+        // When cursor sits near the right edge so not even one grapheme fits,
+        // emit an empty first segment and wrap the full text onto the next line.
+        let pushed_next = wrap_ghost_line_segments(suffix, px(4.), continuation_width, true, measure);
+        assert_eq!(pushed_next[0], "");
+        assert_eq!(pushed_next.concat(), suffix);
+        assert!(pushed_next.len() >= 3);
+
+        // At column 0 (allow_empty_first = false), even a tight width still makes progress.
+        let col0 = wrap_ghost_line_segments("中文测试", px(4.), px(20.), false, measure);
+        assert!(!col0.is_empty() && !col0[0].is_empty());
+        assert_eq!(col0.concat(), "中文测试");
+    }
+
+    #[gpui::test]
+    fn test_textarea_ghost_text_wraps_multiline_and_auto_grows(cx: &mut TestAppContext) {
+        use crate::input::{TextareaMode, TextareaState};
+
+        struct TextareaHarness(Entity<TextareaState>);
+
+        impl Render for TextareaHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().flex().flex_col().items_start().child(
+                    div().w(px(260.)).child(
+                        crate::input::InputBase::new("ghost-wrap-unit")
+                            .flex()
+                            .items_start()
+                            .w_full()
+                            .child(crate::input::Textarea::new(&self.0)),
+                    ),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let mut textarea = None;
+        let window = cx.open_window(size(px(280.), px(260.)), |window, cx| {
+            let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8));
+            textarea = Some(state.clone());
+            TextareaHarness(state)
+        });
+        let textarea = textarea.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+        let draft = "同步禅道任务 http://zentao.example.com/task-123.html";
+        let ghost = " 到 \"D:\\android\\Documents\\Doc\\工具\\需求整理\\需求说明.md\"\n第二行补充：同步完成后核对变更并输出摘要";
+
+        let draw_settled = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+        };
+
+        cx.update(|window, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_value(draft, window, cx);
+                let end = state.text.len();
+                state.set_selected_range(end..end, cx);
+                state.focus(window, cx);
+            });
+        });
+        draw_settled(&mut cx);
+
+        let base_rows = cx.read(|cx| textarea.read(cx).mode.rows());
+        let base_scroll_h = cx.read(|cx| textarea.read(cx).scroll_size.height);
+
+        cx.update(|_, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_ghost_text(Some(ghost.to_string()), cx);
+            });
+        });
+        draw_settled(&mut cx);
+
+        cx.update(|window, cx| {
+            let state = textarea.read(cx);
+            let last_layout = state
+                .last_layout
+                .as_ref()
+                .expect("textarea layout must be recorded");
+            let wrap_width = last_layout
+                .wrap_width
+                .expect("soft-wrapped textarea must have a wrap width");
+            let (first_line, ghost_lines, first_y_offset) =
+                TextElement::<TextareaMode>::layout_inline_completion(
+                    state,
+                    last_layout,
+                    window.text_style().font_size.to_pixels(window.rem_size()),
+                    window,
+                    cx,
+                );
+            assert!(
+                ghost_lines.len() >= 2,
+                "long + multiline ghost text must wrap into multiple continuation rows, got {}",
+                ghost_lines.len()
+            );
+            if let Some(first) = first_line {
+                assert!(
+                    first.width <= wrap_width,
+                    "first ghost segment width {:?} must not exceed wrap_width {:?}",
+                    first.width,
+                    wrap_width
+                );
+            }
+            for (idx, line) in ghost_lines.iter().enumerate() {
+                assert!(
+                    line.width <= wrap_width,
+                    "ghost continuation line {idx} width {:?} must not exceed wrap_width {:?}",
+                    line.width,
+                    wrap_width
+                );
+            }
+            // Draft itself wraps in a 260px textarea, so cursor sits below visual row 0.
+            if state.display_map.wrap_row_count() > 1 {
+                assert!(
+                    first_y_offset > px(0.),
+                    "ghost first line y offset must follow wrapped cursor row"
+                );
+            }
+            assert!(
+                state.mode.rows() > base_rows,
+                "auto-grow textarea rows ({}) must expand past base ({}) for wrapped ghost lines",
+                state.mode.rows(),
+                base_rows
+            );
+            assert!(
+                state.scroll_size.height > base_scroll_h,
+                "scroll height ({:?}) must expand past base ({:?}) for wrapped ghost lines",
+                state.scroll_size.height,
+                base_scroll_h
+            );
+        });
+
+        // Clearing ghost text shrinks auto-grow rows back to the draft height.
+        cx.update(|_, cx| {
+            textarea.update(cx, |state, cx| {
+                state.set_ghost_text(None, cx);
+            });
+        });
+        draw_settled(&mut cx);
+        let cleared_rows = cx.read(|cx| textarea.read(cx).mode.rows());
+        assert_eq!(
+            cleared_rows, base_rows,
+            "clearing ghost text must restore auto-grow rows back to draft height"
+        );
+    }
 }

@@ -9,7 +9,7 @@
 
 use crate::im::config::{ImAccountConfig, ImAccountSecret, ImPaths, ImPlatformKind, append_diagnostic};
 use crate::im::feishu_pb::{PbFrame, PbHeader};
-use crate::im::formatting::{has_markdown_table, normalize_feishu_markdown, render_qr_payload};
+use crate::im::formatting::{has_markdown_table, normalize_feishu_markdown, render_qr_payload, split_for_im};
 use crate::im::platform::{
     AgentListItem, ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction,
     InboundActionKind, InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities,
@@ -32,6 +32,9 @@ const LARK_OPEN_DOMAIN: &str = "https://open.larksuite.com";
 const FEISHU_ACCOUNTS_DOMAIN: &str = "https://accounts.feishu.cn";
 const LARK_ACCOUNTS_DOMAIN: &str = "https://accounts.larksuite.com";
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Safe UTF-8 byte ceiling for a single Feishu CardKit 2.0 streaming card payload
+/// (Feishu enforces ~30 KB serialized envelope limit across the whole card JSON).
+const FEISHU_STREAM_CARD_MAX_BYTES: usize = 20_000;
 
 pub type StatusCallback = Arc<dyn Fn(ConnectionStatus, Option<String>, Option<BotIdentity>) + Send + Sync>;
 
@@ -277,7 +280,7 @@ pub struct FeishuGateway {
     client: reqwest::Client,
     paths: ImPaths,
     max_chars: usize,
-    token_cache: tokio::sync::Mutex<Option<(String, Instant)>>,
+    token_cache: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
     bot_open_id: Mutex<Option<String>>,
     seen_events: Mutex<HashMap<String, Instant>>,
     stopped: AtomicBool,
@@ -316,7 +319,7 @@ impl FeishuGateway {
             client,
             paths,
             max_chars: cfg.effective_max_chars().min(4000),
-            token_cache: tokio::sync::Mutex::new(None),
+            token_cache: Arc::new(tokio::sync::Mutex::new(None)),
             bot_open_id: Mutex::new(None),
             seen_events: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
@@ -357,22 +360,75 @@ impl FeishuGateway {
         Ok(tok)
     }
 
+    async fn clear_cached_token(&self) {
+        *self.token_cache.lock().await = None;
+    }
+
     async fn api_json(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-        let tok = self.tenant_token().await?;
-        let url = format!("{}{path}", self.open_base);
-        let mut req = self.client.request(method, &url).header("Authorization", format!("Bearer {tok}"));
-        if let Some(b) = body {
-            req = req.json(&b);
+        const MAX_ATTEMPTS: usize = 3;
+        let mut refreshed_token = false;
+        let mut last_err = String::new();
+
+        for attempt in 0..MAX_ATTEMPTS {
+            let tok = self.tenant_token().await?;
+            let url = format!("{}{path}", self.open_base);
+            let mut req = self.client.request(method.clone(), &url).header("Authorization", format!("Bearer {tok}"));
+            if let Some(b) = &body {
+                req = req.json(b);
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("飞书 API {path} 网络错误: {e}");
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+            };
+            let status = resp.status();
+            let raw = match resp.text().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("飞书 API {path} 读取响应失败: {e}");
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+            };
+            if (status.as_u16() == 429 || status.is_server_error()) && attempt + 1 < MAX_ATTEMPTS {
+                last_err = format!("飞书 API {path} HTTP {status}");
+                tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                continue;
+            }
+            let v: Value = match serde_json::from_str(&raw) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    return Err(format!("飞书 API {path} JSON 解析失败 (HTTP {status}): {e}"));
+                }
+            };
+            let code = v["code"].as_i64().unwrap_or(0);
+            if code == 0 {
+                return Ok(v);
+            }
+            // Invalid / expired tenant_access_token -> clear cache and retry once.
+            if matches!(code, 99991661 | 99991663 | 99991668) && !refreshed_token {
+                refreshed_token = true;
+                self.clear_cached_token().await;
+                continue;
+            }
+            // Rate limit / transient card sequence busy -> brief backoff retry.
+            if matches!(code, 99991400 | 230020 | 11232) && attempt + 1 < MAX_ATTEMPTS {
+                last_err = format!("飞书 API {path} 限流 ({code}): {}", v["msg"].as_str().unwrap_or(&raw));
+                tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                continue;
+            }
+            return Err(format!("飞书 API {path} 失败 ({code}): {}", v["msg"].as_str().unwrap_or(&raw)));
         }
-        let resp = req.send().await.map_err(|e| format!("飞书 API {path} 网络错误: {e}"))?;
-        let status = resp.status();
-        let raw = resp.text().await.map_err(|e| format!("飞书 API {path} 读取响应失败: {e}"))?;
-        let v: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("飞书 API {path} JSON 解析失败 (HTTP {status}): {e}"))?;
-        if v["code"].as_i64().unwrap_or(0) != 0 {
-            return Err(format!("飞书 API {path} 失败 ({}): {}", v["code"], v["msg"].as_str().unwrap_or(&raw)));
-        }
-        Ok(v)
+        Err(last_err)
     }
 
     async fn fetch_bot_identity(&self) -> Option<BotIdentity> {
@@ -860,7 +916,7 @@ impl FeishuGateway {
         if let Some(reply_to) = opts.reply_to.as_deref().filter(|s| !s.is_empty())
             && opts.thread_id.is_some()
         {
-            let res = self
+            match self
                 .api_json(
                     reqwest::Method::POST,
                     &format!("/open-apis/im/v1/messages/{reply_to}/reply"),
@@ -870,8 +926,18 @@ impl FeishuGateway {
                         "reply_in_thread": true,
                     })),
                 )
-                .await?;
-            return Ok(res["data"]["message_id"].as_str().unwrap_or("").to_string());
+                .await
+            {
+                Ok(res) => return Ok(res["data"]["message_id"].as_str().unwrap_or("").to_string()),
+                Err(err) => {
+                    append_diagnostic(
+                        &self.paths,
+                        &self.account_id,
+                        "warn",
+                        &format!("feishu thread reply failed ({err}), falling back to direct chat send"),
+                    );
+                }
+            }
         }
         let id_type = receive_id_type(to);
         let res = self
@@ -998,43 +1064,114 @@ fn reassemble_fragment(frags: &mut HashMap<String, FragmentBuf>, frame: &PbFrame
 struct FeishuStream {
     gw: Arc<FeishuGateway>,
     card_id: String,
+    peer_id: String,
+    thread_id: Option<String>,
     seq: AtomicU32,
 }
 
-impl StreamSession for FeishuStream {
-    fn update<'a>(&'a self, full_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-            let content = normalize_feishu_markdown(full_text);
-            let capped: String = content.chars().take(28_000).collect();
-            let _ = self
-                .gw
-                .api_json(
-                    reqwest::Method::PUT,
-                    &format!("/open-apis/cardkit/v1/cards/{}/elements/stream_md/content", self.card_id),
-                    Some(json!({
-                        "content": capped,
-                        "sequence": seq,
-                        "uuid": format!("c_{}_{seq}", self.card_id),
-                    })),
-                )
-                .await?;
-            Ok(())
-        })
+/// Splits normalized Markdown into a UTF-8 byte-bounded prefix for a Feishu CardKit streaming
+/// card (`<= max_bytes`) plus any overflow tail, keeping fenced code blocks balanced across
+/// the boundary so neither side renders broken Markdown.
+pub(crate) fn split_feishu_stream_body(text: &str, max_bytes: usize) -> (String, Option<String>) {
+    let limit = max_bytes.max(512);
+    if text.len() <= limit {
+        return (text.to_string(), None);
     }
 
-    fn finish<'a>(&'a self, final_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let _ = self.update(final_text).await;
-            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-            let summary: String = final_text.chars().take(60).collect();
-            let settings = json!({
-                "config": {
-                    "streaming_mode": false,
-                    "summary": { "content": summary }
+    let mut head = String::new();
+    let mut open_fence: Option<String> = None;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut split_line_idx: Option<usize> = None;
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let fence_reserve = if open_fence.is_some() { 5 } else { 0 };
+        let add_len = raw_line.len() + usize::from(!head.is_empty());
+        if !head.is_empty() && head.len() + add_len + fence_reserve > limit {
+            split_line_idx = Some(idx);
+            break;
+        }
+        if head.is_empty() && raw_line.len() + fence_reserve > limit {
+            // Single oversized line: split cleanly on a UTF-8 char boundary.
+            let budget = limit.saturating_sub(fence_reserve);
+            let mut cut = 0usize;
+            for (bidx, ch) in raw_line.char_indices() {
+                if bidx + ch.len_utf8() > budget {
+                    break;
                 }
-            });
-            let _ = self
+                cut = bidx + ch.len_utf8();
+            }
+            if cut == 0 {
+                cut = raw_line.chars().next().map_or(0, char::len_utf8);
+            }
+            head.push_str(&raw_line[..cut]);
+            let mut tail = String::from(&raw_line[cut..]);
+            if idx + 1 < lines.len() {
+                tail.push('\n');
+                tail.push_str(&lines[idx + 1..].join("\n"));
+            }
+            return (head, (!tail.trim().is_empty()).then_some(tail));
+        }
+
+        if !head.is_empty() {
+            head.push('\n');
+        }
+        head.push_str(raw_line);
+
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") {
+            if open_fence.is_some() {
+                open_fence = None;
+            } else {
+                open_fence = Some(trimmed.trim_start_matches('`').trim().to_string());
+            }
+        }
+    }
+
+    let Some(next_idx) = split_line_idx else {
+        return (head, None);
+    };
+
+    let mut tail = String::new();
+    if let Some(lang) = &open_fence {
+        head.push_str("\n```");
+        tail.push_str("```");
+        tail.push_str(lang);
+        tail.push('\n');
+    }
+    tail.push_str(&lines[next_idx..].join("\n"));
+    let tail_trimmed = tail.trim();
+    (head, (!tail_trimmed.is_empty()).then(|| tail_trimmed.to_string()))
+}
+
+impl FeishuStream {
+    async fn push_content(&self, content: &str) -> Result<(), String> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        self.gw
+            .api_json(
+                reqwest::Method::PUT,
+                &format!("/open-apis/cardkit/v1/cards/{}/elements/stream_md/content", self.card_id),
+                Some(json!({
+                    "content": content,
+                    "sequence": seq,
+                    "uuid": format!("c_{}_{seq}", self.card_id),
+                })),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn close_streaming_mode(&self, summary_src: &str) -> Result<(), String> {
+        let summary: String = summary_src.chars().take(60).collect();
+        let settings = json!({
+            "config": {
+                "streaming_mode": false,
+                "summary": { "content": summary }
+            }
+        });
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            match self
                 .gw
                 .api_json(
                     reqwest::Method::PATCH,
@@ -1045,7 +1182,81 @@ impl StreamSession for FeishuStream {
                         "uuid": format!("s_{}_{seq}", self.card_id),
                     })),
                 )
-                .await?;
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    last_err = err;
+                    if attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
+impl StreamSession for FeishuStream {
+    fn update<'a>(&'a self, full_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let content = normalize_feishu_markdown(full_text);
+            let (head, overflow) = split_feishu_stream_body(&content, FEISHU_STREAM_CARD_MAX_BYTES);
+            let body = if overflow.is_some() {
+                format!("{head}\n\n> _（内容较长，完成后将自动分段补发剩余部分…）_")
+            } else {
+                head
+            };
+            self.push_content(&body).await
+        })
+    }
+
+    fn finish<'a>(&'a self, final_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let normalized = normalize_feishu_markdown(final_text);
+            let (first_part, overflow) = split_feishu_stream_body(&normalized, FEISHU_STREAM_CARD_MAX_BYTES);
+
+            // Never swallow final content push errors: if updating the card fails (e.g. 10-minute
+            // CardKit streaming expiry, payload/rate error), close streaming best-effort and return
+            // Err so ConversationBridge delivers the complete reply via send_chunked.
+            if let Err(err) = self.push_content(&first_part).await {
+                append_diagnostic(
+                    &self.gw.paths,
+                    &self.gw.account_id,
+                    "warn",
+                    &format!("feishu stream finish update failed (card={}): {err}", self.card_id),
+                );
+                let _ = self.close_streaming_mode(final_text).await;
+                return Err(err);
+            }
+
+            if let Err(err) = self.close_streaming_mode(final_text).await {
+                append_diagnostic(
+                    &self.gw.paths,
+                    &self.gw.account_id,
+                    "warn",
+                    &format!("feishu stream close_streaming_mode failed (card={}): {err}", self.card_id),
+                );
+            }
+
+            if let Some(rest) = overflow {
+                let chunks = split_for_im(&rest, self.gw.max_chars);
+                let overflow_opts = SendOpts { reply_to: None, thread_id: self.thread_id.clone() };
+                for (i, chunk) in chunks.iter().enumerate() {
+                    if i > 0 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                    if let Err(err) = self.gw.send_text(&self.peer_id, chunk, overflow_opts.clone()).await {
+                        append_diagnostic(
+                            &self.gw.paths,
+                            &self.gw.account_id,
+                            "warn",
+                            &format!("feishu stream overflow chunk send failed: {err}"),
+                        );
+                        return Err(err);
+                    }
+                }
+            }
             Ok(())
         })
     }
@@ -1396,13 +1607,19 @@ impl PlatformGateway for FeishuGateway {
                 client: self.client.clone(),
                 paths: self.paths.clone(),
                 max_chars: self.max_chars,
-                token_cache: tokio::sync::Mutex::new(self.token_cache.lock().await.clone()),
+                token_cache: Arc::clone(&self.token_cache),
                 bot_open_id: Mutex::new(None),
                 seen_events: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
                 stop_notify: Notify::new(),
             });
-            Ok(Some(Box::new(FeishuStream { gw, card_id, seq: AtomicU32::new(1) }) as Box<dyn StreamSession>))
+            Ok(Some(Box::new(FeishuStream {
+                gw,
+                card_id,
+                peer_id: peer_id.to_string(),
+                thread_id: opts.thread_id,
+                seq: AtomicU32::new(1),
+            }) as Box<dyn StreamSession>))
         })
     }
 
@@ -1636,5 +1853,23 @@ mod tests {
         assert_eq!(cols.len(), 1);
         assert_eq!(cols[0]["elements"][0]["value"]["action"], "command");
         assert_eq!(cols[0]["elements"][0]["value"]["command"], "/use a1");
+    }
+
+    #[test]
+    fn split_feishu_stream_body_respects_utf8_byte_budget_and_balances_code_fences() {
+        let short = "简短回复";
+        assert_eq!(split_feishu_stream_body(short, 1024), (short.to_string(), None));
+
+        let mut md = String::from("## 代码分析\n```rust\n");
+        for i in 0..80 {
+            md.push_str(&format!("// 中文注释行 {i}: 这是一段用于测试字节上限的较长文本\n"));
+        }
+        md.push_str("```\n结论完成。");
+        let (head, tail) = split_feishu_stream_body(&md, 1024);
+        assert!(head.len() <= 1024, "head bytes {} exceeded 1024", head.len());
+        assert_eq!(head.matches("```").count() % 2, 0, "head must close open code fence:\n{head}");
+        let rest = tail.expect("overflow tail must be preserved");
+        assert_eq!(rest.matches("```").count() % 2, 0, "tail must reopen and balance code fence:\n{rest}");
+        assert!(rest.contains("结论完成。"));
     }
 }

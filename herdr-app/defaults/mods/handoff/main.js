@@ -8,8 +8,14 @@ import { terminals, agents, panes, spaces, knownAgents, run, h2, props, closeOve
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi"];
-const ACP_ALIAS = { antigravity: "agy" };
+const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"];
+const ACP_ALIAS = {
+  antigravity: "agy",
+  traecli: "trae",
+  traex: "trae",
+  "trae-cli": "trae",
+  "dsh-tui": "dsh",
+};
 
 const CREATE_MODES = () => [
   { id: "handoff", label: tr("Handoff", "上下文接力"), color: "#3b82f6" },
@@ -77,7 +83,7 @@ function withAlpha(hex, alphaHex) {
 function providerPresetOf(rec) {
   if (!rec) return null;
   const raw = String(rec.agent || rec.program?.key || rec.report?.app || rec.template || "").toLowerCase();
-  for (const key of ["claude", "codex", "agy", "antigravity", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi"]) {
+  for (const key of ["claude", "codex", "agy", "antigravity", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"]) {
     if (raw.includes(key)) return ACP_ALIAS[key] ?? key;
   }
   return null;

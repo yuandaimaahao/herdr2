@@ -4802,7 +4802,9 @@ impl AppWindow {
         // the shell's space (e.g. user cd'd to path B and started an agent), do not pin the new
         // agent to the shell's space A — let folder resolution place it in space B instead.
         let rec_cwd = self.agent_live_cwd(addr, rec);
-        let rec_top = self.model.folder_info.get(addr).map(|f| f.top.as_str()).filter(|s| !s.is_empty());
+        let rec_fi = self.model.folder_info.get(addr);
+        let rec_top = rec_fi.map(|f| f.top.as_str()).filter(|s| !s.is_empty());
+        let rec_repo_top = rec_fi.and_then(model::FolderInfo::repo_top);
         for parent_ptr in ["/parent", "/lineage/parent"] {
             if let Some(parent_local) = rec.pointer(parent_ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 let parent_addr = if parent_local.contains('/') {
@@ -4817,7 +4819,7 @@ impl AppWindow {
                     if parent_ptr == "/parent"
                         && self.is_plain_shell_pty(&parent_addr)
                         && let Some(ref cwd) = rec_cwd
-                        && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, Some(&parent_pane))
+                        && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, rec_repo_top, Some(&parent_pane))
                     {
                         continue;
                     }
@@ -4836,7 +4838,7 @@ impl AppWindow {
                             if parent_ptr == "/parent"
                                 && self.is_plain_shell_pty(&parent_addr)
                                 && let Some(ref cwd) = rec_cwd
-                                && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, None)
+                                && !self.space_owns_path_excluding_pane(sp, cwd, rec_top, rec_repo_top, None)
                             {
                                 continue;
                             }
@@ -4872,7 +4874,7 @@ impl AppWindow {
         // Tier 5: most specific folder match across all spaces on the same machine.
         let cwd = self.cwds.get(addr).map(String::as_str).or_else(|| rec.get("cwd").and_then(Value::as_str));
         let wt_origin = rec.pointer("/lineage/worktree_origin").and_then(Value::as_str).filter(|s| !s.is_empty());
-        let top = self.model.folder_info.get(addr).map(|f| f.top.as_str());
+        let top = rec_top;
         let cands: Vec<&str> = [cwd, wt_origin, top]
             .into_iter()
             .flatten()
@@ -4882,12 +4884,13 @@ impl AppWindow {
         if cands.is_empty() {
             return None;
         }
-        self.find_best_space_for_candidates(&cands, machine, None, &local_home)
+        self.find_best_space_for_candidates(&cands, rec_repo_top, machine, None, &local_home)
     }
 
     fn find_best_space_for_candidates(
         &self,
         cands: &[&str],
+        cand_repo_top: Option<&str>,
         machine: Option<&str>,
         exclude_space: Option<&str>,
         local_home: &str,
@@ -4928,6 +4931,9 @@ impl AppWindow {
                         .terminal()
                         .is_some_and(|p_addr| self.is_plain_shell_pty(p_addr))
                         && concrete_root.is_some();
+                    let pane_repo_top = n
+                        .any_terminal()
+                        .and_then(|a| self.model.folder_info.get(a).and_then(model::FolderInfo::repo_top));
                     let allows_pane_root = |f: &str| {
                         if !is_foreign_shell_pane {
                             return true;
@@ -4936,7 +4942,7 @@ impl AppWindow {
                             return true;
                         };
                         let allow_desc = !model::is_home_like_folder(base_root, local_home, is_remote);
-                        path_matches_root(f, base_root, allow_desc)
+                        path_matches_root_with_repo(f, pane_repo_top, base_root, allow_desc, is_remote)
                     };
                     let mut pane_matched = false;
                     let mut pane_has_path = false;
@@ -4945,7 +4951,10 @@ impl AppWindow {
                             pane_has_path = true;
                             push_root(f, 1);
                             let allow_desc = !model::is_home_like_folder(f, local_home, is_remote);
-                            if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
+                            if cands
+                                .iter()
+                                .any(|cand| path_matches_root_with_repo(cand, cand_repo_top, f, allow_desc, is_remote))
+                            {
                                 pane_matched = true;
                             }
                         }
@@ -4956,7 +4965,10 @@ impl AppWindow {
                                 pane_has_path = true;
                                 push_root(&f.top, 1);
                                 let allow_desc = !model::is_home_like_folder(&f.top, local_home, is_remote);
-                                if cands.iter().any(|cand| path_matches_root(cand, &f.top, allow_desc)) {
+                                if cands
+                                    .iter()
+                                    .any(|cand| path_matches_root_with_repo(cand, cand_repo_top, &f.top, allow_desc, is_remote))
+                                {
                                     pane_matched = true;
                                 }
                             }
@@ -4966,7 +4978,10 @@ impl AppWindow {
                                 pane_has_path = true;
                                 push_root(f, 0);
                                 let allow_desc = !model::is_home_like_folder(f, local_home, is_remote);
-                                if cands.iter().any(|cand| path_matches_root(cand, f, allow_desc)) {
+                                if cands
+                                    .iter()
+                                    .any(|cand| path_matches_root_with_repo(cand, cand_repo_top, f, allow_desc, is_remote))
+                                {
                                     pane_matched = true;
                                 }
                             }
@@ -4990,7 +5005,7 @@ impl AppWindow {
             for (root, root_rank) in &roots {
                 let allow_descendants = !model::is_home_like_folder(root, local_home, is_remote);
                 for cand in cands {
-                    if !path_matches_root(cand, root, allow_descendants) {
+                    if !path_matches_root_with_repo(cand, cand_repo_top, root, allow_descendants, is_remote) {
                         continue;
                     }
                     let exact = u8::from(same_path(cand, root));
@@ -5055,6 +5070,7 @@ impl AppWindow {
         sp: &model::Space,
         live_cwd: &str,
         top: Option<&str>,
+        repo_top: Option<&str>,
         exclude_pane: Option<&str>,
     ) -> bool {
         let local_home = home();
@@ -5095,8 +5111,8 @@ impl AppWindow {
         }
         roots.into_iter().any(|root| {
             let allow_desc = !model::is_home_like_folder(root, &local_home, is_remote);
-            path_matches_root(live_cwd, root, allow_desc)
-                || top.is_some_and(|t| path_matches_root(t, root, allow_desc))
+            path_matches_root_with_repo(live_cwd, repo_top, root, allow_desc, is_remote)
+                || top.is_some_and(|t| path_matches_root_with_repo(t, repo_top, root, allow_desc, is_remote))
         })
     }
 
@@ -5141,8 +5157,10 @@ impl AppWindow {
         let Some(cwd) = self.agent_live_cwd(addr, rec) else {
             return false;
         };
-        let top = self.model.folder_info.get(addr).map(|f| f.top.as_str()).filter(|s| !s.is_empty());
-        !self.space_owns_path_excluding_pane(parent_space, &cwd, top, Some(&parent_pane))
+        let fi = self.model.folder_info.get(addr);
+        let top = fi.map(|f| f.top.as_str()).filter(|s| !s.is_empty());
+        let repo_top = fi.and_then(model::FolderInfo::repo_top);
+        !self.space_owns_path_excluding_pane(parent_space, &cwd, top, repo_top, Some(&parent_pane))
     }
 
     fn has_live_owned_child(&self, addr: &str) -> bool {
@@ -5272,13 +5290,15 @@ impl AppWindow {
                 None => continue,
             };
 
-            let agent_entries: Vec<(String, Option<String>)> = addrs
+            let agent_entries: Vec<(String, Option<String>, Option<String>)> = addrs
                 .iter()
                 .filter_map(|a| {
                     let rec = self.live.get(a)?;
                     let live_cwd = self.agent_live_cwd(a, rec)?;
-                    let top = self.model.folder_info.get(a).map(|f| f.top.clone()).filter(|s| !s.is_empty());
-                    Some((live_cwd, top))
+                    let fi = self.model.folder_info.get(a);
+                    let top = fi.map(|f| f.top.clone()).filter(|s| !s.is_empty());
+                    let repo_top = fi.and_then(|f| f.repo_top().map(str::to_owned));
+                    Some((live_cwd, top, repo_top))
                 })
                 .collect();
 
@@ -5287,9 +5307,11 @@ impl AppWindow {
                     return true;
                 }
                 let allow_desc = !model::is_home_like_folder(root, &local_home, is_remote);
-                agent_entries.iter().any(|(cwd, top)| {
-                    path_matches_root(cwd, root, allow_desc)
-                        || top.as_deref().is_some_and(|t| path_matches_root(t, root, allow_desc))
+                agent_entries.iter().any(|(cwd, top, repo_top)| {
+                    path_matches_root_with_repo(cwd, repo_top.as_deref(), root, allow_desc, is_remote)
+                        || top
+                            .as_deref()
+                            .is_some_and(|t| path_matches_root_with_repo(t, repo_top.as_deref(), root, allow_desc, is_remote))
                 })
             };
 
@@ -5301,6 +5323,17 @@ impl AppWindow {
                 .cloned()
             {
                 if matches_any_agent(&existing_locked) {
+                    if allow_heal_stale_folder
+                        && !model::is_home_like_folder(&existing_locked, &local_home, is_remote)
+                        && !same_path(&sp_folder, &existing_locked)
+                        && (sp_folder.is_empty()
+                            || model::is_home_like_folder(&sp_folder, &local_home, is_remote)
+                            || !matches_any_agent(&sp_folder))
+                        && let Some(sp) = self.model.space_mut(&sid)
+                    {
+                        sp.folder = existing_locked;
+                        folder_updated = true;
+                    }
                     continue;
                 }
                 if !allow_heal_stale_folder {
@@ -5312,11 +5345,21 @@ impl AppWindow {
 
             let canonical_candidates: Vec<String> = agent_entries
                 .iter()
-                .map(|(cwd, top)| {
-                    if let Some(t) = top
-                        && !model::is_home_like_folder(t, &local_home, is_remote)
+                .map(|(cwd, top, repo_top)| {
+                    if let Some(t) = repo_top
+                        .as_deref()
+                        .filter(|t| path_within_or_eq(cwd, t) && !model::is_home_like_folder(t, &local_home, is_remote))
                     {
-                        t.clone()
+                        t.to_owned()
+                    } else if let Some(t) = top
+                        .as_deref()
+                        .filter(|t| path_within_or_eq(cwd, t) && !model::is_home_like_folder(t, &local_home, is_remote))
+                    {
+                        t.to_owned()
+                    } else if !is_remote
+                        && let Some(git_root) = local_git_root(cwd, &local_home)
+                    {
+                        git_root
                     } else {
                         cwd.clone()
                     }
@@ -5332,9 +5375,11 @@ impl AppWindow {
                     let allow_desc = !model::is_home_like_folder(cand, &local_home, is_remote);
                     let covered = agent_entries
                         .iter()
-                        .filter(|(cwd, top)| {
-                            path_matches_root(cwd, cand, allow_desc)
-                                || top.as_deref().is_some_and(|t| path_matches_root(t, cand, allow_desc))
+                        .filter(|(cwd, top, repo_top)| {
+                            path_matches_root_with_repo(cwd, repo_top.as_deref(), cand, allow_desc, is_remote)
+                                || top.as_deref().is_some_and(|t| {
+                                    path_matches_root_with_repo(t, repo_top.as_deref(), cand, allow_desc, is_remote)
+                                })
                         })
                         .count();
                     let segments = trim_path_sep(cand).split(['/', '\\']).filter(|s| !s.is_empty()).count();
@@ -5389,7 +5434,7 @@ impl AppWindow {
             return false;
         }
         let local_home = home();
-        let candidates: Vec<(String, String, String, String, Option<String>, Option<String>)> = self
+        let candidates: Vec<(String, String, String, String, Option<String>, Option<String>, Option<String>)> = self
             .model
             .spaces
             .iter()
@@ -5419,29 +5464,50 @@ impl AppWindow {
                 if self.routed_cli_agents.get(&addr).is_some_and(|prev| same_path(prev, &live_cwd)) {
                     return None;
                 }
-                let top = self.model.folder_info.get(&addr).map(|f| f.top.clone()).filter(|s| !s.is_empty());
-                Some((addr, pane_id, sp_id, live_cwd, top, machine))
+                let fi = self.model.folder_info.get(&addr);
+                let top = fi.map(|f| f.top.clone()).filter(|s| !s.is_empty());
+                let repo_top = fi.and_then(|f| f.repo_top().map(str::to_owned));
+                Some((addr, pane_id, sp_id, live_cwd, top, repo_top, machine))
             })
             .collect();
 
         let mut relocated = false;
-        for (addr, pane_id, src_space_id, live_cwd, top, machine) in candidates {
+        for (addr, pane_id, src_space_id, live_cwd, top, repo_top, machine) in candidates {
             let Some(src_space) = self.model.space(&src_space_id) else {
                 continue;
             };
-            if self.space_owns_path_excluding_pane(src_space, &live_cwd, top.as_deref(), Some(&pane_id)) {
+            let is_remote = machine.is_some();
+            if self.space_owns_path_excluding_pane(src_space, &live_cwd, top.as_deref(), repo_top.as_deref(), Some(&pane_id)) {
                 self.routed_cli_agents.insert(addr, live_cwd);
                 continue;
             }
-            let cands: Vec<&str> = std::iter::once(live_cwd.as_str()).chain(top.as_deref()).collect();
+            let effective_repo_top = repo_top
+                .clone()
+                .filter(|t| path_within_or_eq(&live_cwd, t))
+                .or_else(|| (!is_remote).then(|| local_git_root(&live_cwd, &local_home)).flatten());
+            let target_folder = effective_repo_top
+                .as_deref()
+                .filter(|t| !model::is_home_like_folder(t, &local_home, is_remote))
+                .unwrap_or(&live_cwd)
+                .to_owned();
+            let mut cands: Vec<&str> = Vec::with_capacity(3);
+            cands.push(live_cwd.as_str());
+            if !same_path(&target_folder, &live_cwd) {
+                cands.push(target_folder.as_str());
+            }
+            if let Some(t) = top.as_deref()
+                && !cands.iter().any(|c| same_path(c, t))
+            {
+                cands.push(t);
+            }
             let existing_dest = self
-                .find_best_space_for_candidates(&cands, machine.as_deref(), Some(&src_space_id), &local_home)
+                .find_best_space_for_candidates(&cands, effective_repo_top.as_deref(), machine.as_deref(), Some(&src_space_id), &local_home)
                 .map(|sp| sp.id.clone());
 
             let src_single_pane_only = src_space.tabs.len() == 1 && src_space.tabs[0].root.panes().len() == 1;
             let src_has_other_agent = self.space_has_other_live_agent(&src_space_id, &addr);
             let src_has_other_pane_in_src_folder = !src_space.folder.is_empty()
-                && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())
+                && !model::is_home_like_folder(&src_space.folder, &local_home, is_remote)
                 && src_space.tabs.iter().flat_map(|c| c.root.panes()).any(|n| {
                     if n.id == pane_id {
                         return false;
@@ -5455,11 +5521,11 @@ impl AppWindow {
                                 .or_else(|| self.live.get(a).and_then(|r| r.pointer("/foreground/cwd").and_then(Value::as_str)))
                         })
                         .or_else(|| self.model.pane_folders.get(&n.id).map(String::as_str));
-                    let pane_top = n
-                        .any_terminal()
-                        .and_then(|a| self.model.folder_info.get(a).map(|fi| fi.top.as_str()).filter(|s| !s.is_empty()));
-                    pane_folder.is_some_and(|f| path_matches_root(f, &src_space.folder, true))
-                        || pane_top.is_some_and(|t| path_matches_root(t, &src_space.folder, true))
+                    let pane_fi = n.any_terminal().and_then(|a| self.model.folder_info.get(a));
+                    let pane_top = pane_fi.map(|fi| fi.top.as_str()).filter(|s| !s.is_empty());
+                    let pane_repo_top = pane_fi.and_then(model::FolderInfo::repo_top);
+                    pane_folder.is_some_and(|f| path_matches_root_with_repo(f, pane_repo_top, &src_space.folder, true, is_remote))
+                        || pane_top.is_some_and(|t| path_matches_root_with_repo(t, pane_repo_top, &src_space.folder, true, is_remote))
                 });
             let src_all_other_panes_match_live_cwd = src_space.tabs.iter().flat_map(|c| c.root.panes()).all(|n| {
                 if n.id == pane_id {
@@ -5474,13 +5540,16 @@ impl AppWindow {
                             .or_else(|| self.live.get(a).and_then(|r| r.pointer("/foreground/cwd").and_then(Value::as_str)))
                     })
                     .or_else(|| self.model.pane_folders.get(&n.id).map(String::as_str));
-                let allow_desc = !model::is_home_like_folder(&live_cwd, &local_home, machine.is_some());
-                pane_folder.is_some_and(|f| path_matches_root(f, &live_cwd, allow_desc))
+                let pane_repo_top = n
+                    .any_terminal()
+                    .and_then(|a| self.model.folder_info.get(a).and_then(model::FolderInfo::repo_top));
+                let allow_desc = !model::is_home_like_folder(&target_folder, &local_home, is_remote);
+                pane_folder.is_some_and(|f| path_matches_root_with_repo(f, pane_repo_top, &target_folder, allow_desc, is_remote))
             });
             let other_space_owns_src_folder = !src_space.folder.is_empty()
-                && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())
+                && !model::is_home_like_folder(&src_space.folder, &local_home, is_remote)
                 && self
-                    .find_best_space_for_candidates(&[src_space.folder.as_str()], machine.as_deref(), Some(&src_space_id), &local_home)
+                    .find_best_space_for_candidates(&[src_space.folder.as_str()], None, machine.as_deref(), Some(&src_space_id), &local_home)
                     .is_some_and(|other| {
                         same_path(&other.folder, &src_space.folder)
                             || self
@@ -5500,9 +5569,9 @@ impl AppWindow {
                 && (src_single_pane_only || src_all_other_panes_match_live_cwd)
             {
                 if let Some(sp) = self.model.space_mut(&src_space_id) {
-                    sp.folder = live_cwd.clone();
+                    sp.folder = target_folder.clone();
                 }
-                self.model.locked_space_folders.insert(src_space_id.clone(), live_cwd.clone());
+                self.model.locked_space_folders.insert(src_space_id.clone(), target_folder);
                 self.routed_cli_agents.insert(addr, live_cwd);
                 relocated = true;
                 continue;
@@ -5519,7 +5588,7 @@ impl AppWindow {
                     || !src_space.name.is_empty()
                     || (!other_space_owns_src_folder
                         && !src_space.folder.is_empty()
-                        && !model::is_home_like_folder(&src_space.folder, &local_home, machine.is_some())));
+                        && !model::is_home_like_folder(&src_space.folder, &local_home, is_remote)));
             if should_keep_src_space {
                 let src_folder = self
                     .model
@@ -5544,7 +5613,7 @@ impl AppWindow {
                 Some(id) => (id, None),
                 None => (
                     self.model.fresh_id_on("sp", machine.as_deref()),
-                    Some((live_cwd.clone(), machine.clone())),
+                    Some((target_folder.clone(), machine.clone())),
                 ),
             };
             let Ok(dest_tab_id) = self.model.relocate_pane_to_space(&pane_id, &dest_space_id, create_space, was_focused) else {
@@ -5553,7 +5622,7 @@ impl AppWindow {
             self.model
                 .locked_space_folders
                 .entry(dest_space_id.clone())
-                .or_insert_with(|| live_cwd.clone());
+                .or_insert_with(|| target_folder);
 
             let local_space = crate::mirror::local(&dest_space_id, machine.as_deref()).to_owned();
             let local_tab = crate::mirror::local(&dest_tab_id, machine.as_deref()).to_owned();
@@ -7959,7 +8028,7 @@ impl AppWindow {
                 self.alert(&addr, alert, looking, window, cx);
             }
         }
-        self.track_folders(cx);
+        self.track_folders(window, cx);
         let drop_routed: Vec<String> = self
             .routed_cli_agents
             .keys()
@@ -8211,7 +8280,7 @@ impl AppWindow {
     }
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
-    fn track_folders(&mut self, cx: &mut Context<Self>) {
+    fn track_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home = mods::home().to_string_lossy().into_owned();
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         let mut moved = false;
@@ -8247,19 +8316,35 @@ impl AppWindow {
         // Once per machine and folder, however many terminals are there.
         for ((on, cwd), addrs) in todo {
             let home = home.clone();
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let asked = cwd.clone();
                 let (info, repo) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     let mut changed = false;
+                    let mut repo_updated = false;
                     // Not one that moved on meanwhile: its own answer is coming.
                     for addr in addrs.into_iter().filter(|a| this.cwds.get(a) == Some(&cwd)) {
                         if let Some(check) = this.folders_checked.get_mut(&addr) {
                             check.repo = repo;
                         }
                         if this.model.folder_info.get(&addr) != Some(&info) {
-                            this.model.folder_info.insert(addr, info.clone());
+                            this.model.folder_info.insert(addr.clone(), info.clone());
+                            if info.is_repo {
+                                this.routed_cli_agents.remove(&addr);
+                                repo_updated = true;
+                            }
                             changed = true;
+                        }
+                    }
+                    if repo_updated {
+                        let relocated = this.relocate_cli_agents_to_cwd_spaces(window, cx);
+                        let (locked_changed, folder_healed) = this.sync_locked_space_folders(true);
+                        if relocated || locked_changed {
+                            this.sync_without_marking_seen(window, cx);
+                            if relocated || folder_healed {
+                                this.flush_documents(false, window, cx);
+                            }
+                            return;
                         }
                     }
                     if changed {
@@ -15568,7 +15653,7 @@ pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
 /// folder itself, and the branch; and whether it is a repo (or git couldn't say).
 fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
-    let none = model::FolderInfo { top: cwd.into(), branch: None };
+    let none = model::FolderInfo { top: cwd.into(), branch: None, is_repo: false };
     if on.is_none() && cwd == home {
         return (none, false);
     }
@@ -15586,7 +15671,7 @@ fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, b
     let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
     let [top, head] = out.as_slice() else { return (none, true) };
     let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch }, true)
+    (model::FolderInfo { top: top.clone(), branch, is_repo: true }, true)
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -15824,17 +15909,78 @@ pub(crate) fn path_within_or_eq(child: &str, root: &str) -> bool {
     child.strip_prefix(root).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
 }
 
-pub(crate) fn path_matches_root(child: &str, root: &str, allow_descendants: bool) -> bool {
+fn repo_top_strictly_inside(repo_top: &str, root: &str) -> bool {
+    let top = trim_path_sep(repo_top);
+    let r = trim_path_sep(root);
+    !top.is_empty() && !r.is_empty() && path_within_or_eq(top, r) && !same_path(top, r)
+}
+
+fn local_git_root(path: &str, home: &str) -> Option<String> {
+    let mut cur = std::path::Path::new(trim_path_sep(path));
+    loop {
+        let cur_s = cur.to_string_lossy();
+        if cur_s.is_empty() || model::is_home_like_folder(&cur_s, home, false) {
+            return None;
+        }
+        if std::fs::symlink_metadata(cur.join(".git")).is_ok() {
+            return Some(cur_s.into_owned());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+fn local_nested_git_root(child: &str, root: &str) -> Option<String> {
+    let mut cur = std::path::Path::new(trim_path_sep(child));
+    let r = trim_path_sep(root);
+    if r.is_empty() {
+        return None;
+    }
+    loop {
+        let cur_s = cur.to_string_lossy();
+        if same_path(&cur_s, r) || !path_within_or_eq(&cur_s, r) {
+            return None;
+        }
+        if std::fs::symlink_metadata(cur.join(".git")).is_ok() {
+            return Some(cur_s.into_owned());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+pub(crate) fn path_matches_root_with_repo(
+    child: &str,
+    child_repo_top: Option<&str>,
+    root: &str,
+    allow_descendants: bool,
+    is_remote: bool,
+) -> bool {
     let c = trim_path_sep(child);
     let r = trim_path_sep(root);
     if c.is_empty() || r.is_empty() {
         return false;
     }
-    if c == r {
+    if same_path(c, r) {
         return true;
     }
     let segments = r.split(['/', '\\']).filter(|s| !s.is_empty()).count();
-    allow_descendants && segments >= 3 && path_within_or_eq(c, r)
+    if !(allow_descendants && segments >= 3 && path_within_or_eq(c, r)) {
+        return false;
+    }
+    if let Some(top) = child_repo_top
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && path_within_or_eq(c, t))
+    {
+        return !repo_top_strictly_inside(top, r);
+    }
+    if !is_remote && local_nested_git_root(c, r).is_some() {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn path_matches_root(child: &str, root: &str, allow_descendants: bool) -> bool {
+    path_matches_root_with_repo(child, None, root, allow_descendants, false)
 }
 
 fn is_trashed_record(rec: &Value) -> bool {
@@ -18879,6 +19025,60 @@ export default class SystemToast extends View {
         assert!(!super::path_matches_root("/home/u/Work/herdr2", "/home/u", true));
         assert!(super::path_matches_root("/home/u", "/home/u", false));
         assert!(!super::path_matches_root("/home/u/Work/herdr2", "/home/u/Work/herdr2/sub", true));
+
+        // Explicit repo boundary: a parent container folder like `/home/u/Work` must not swallow
+        // an independent Git repo nested under it, while subdirectories inside the same repo still match.
+        assert!(!super::path_matches_root_with_repo(
+            "/home/u/Work/KnowBase/Tutorial/Graphic",
+            Some("/home/u/Work/KnowBase/Tutorial/Graphic"),
+            "/home/u/Work",
+            true,
+            true,
+        ));
+        assert!(!super::path_matches_root_with_repo(
+            "/home/u/Work/KnowBase/Tutorial/Graphic/001/tutorial",
+            Some("/home/u/Work/KnowBase/Tutorial/Graphic"),
+            "/home/u/Work",
+            true,
+            true,
+        ));
+        assert!(super::path_matches_root_with_repo(
+            "/home/u/Work/KnowBase/Tutorial/Graphic/001/tutorial",
+            Some("/home/u/Work/KnowBase/Tutorial/Graphic"),
+            "/home/u/Work/KnowBase/Tutorial/Graphic",
+            true,
+            true,
+        ));
+        assert!(super::path_matches_root_with_repo(
+            "/home/u/Work/KnowBase/Tutorial/Graphic/001/tutorial",
+            Some("/home/u/Work/KnowBase/Tutorial/Graphic"),
+            "/home/u/Work/KnowBase/Tutorial/Graphic/001",
+            true,
+            true,
+        ));
+        assert!(super::path_matches_root_with_repo(
+            "/home/u/Work",
+            None,
+            "/home/u/Work",
+            true,
+            true,
+        ));
+
+        // Local filesystem `.git` detection (even before async folder_info resolves).
+        let tmp = std::env::temp_dir().join(format!("herdr-nested-git-test-{}", std::process::id()));
+        let work = tmp.join("Work");
+        let graphic = work.join("KnowBase").join("Tutorial").join("Graphic");
+        let graphic_sub = graphic.join("001").join("tutorial");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(graphic.join(".git")).unwrap();
+        std::fs::create_dir_all(&graphic_sub).unwrap();
+        let work_s = work.to_string_lossy();
+        let graphic_s = graphic.to_string_lossy();
+        let graphic_sub_s = graphic_sub.to_string_lossy();
+        assert!(!super::path_matches_root_with_repo(&graphic_s, None, &work_s, true, false));
+        assert!(!super::path_matches_root_with_repo(&graphic_sub_s, None, &work_s, true, false));
+        assert!(super::path_matches_root_with_repo(&graphic_sub_s, None, &graphic_s, true, false));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -20323,6 +20523,162 @@ export default class SystemToast extends View {
             assert_eq!(t20_entry["space"], json!("sp-single"));
             assert_eq!(t20_entry["space_name"], json!("kernel"));
         });
+    }
+
+    #[test]
+    fn nested_git_repo_under_parent_work_space_gets_own_workspace() {
+        in_own_process("nested_git_repo_under_parent_work_space_routes_to_repo_workspace");
+    }
+
+    #[gpui::test]
+    fn nested_git_repo_under_parent_work_space_routes_to_repo_workspace(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("nested_git_repo_under_parent_work_space_routes_to_repo_workspace") {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("herdr-nested-repo-space-{}", std::process::id()));
+        let work = tmp.join("Work");
+        let temp = tmp.join("temp");
+        let graphic = work.join("KnowBase").join("Tutorial").join("Graphic");
+        let graphic_sub = graphic.join("001").join("tutorial");
+        let graphic2 = work.join("KnowBase").join("Tutorial").join("Graphic2");
+        let graphic2_sub = graphic2.join("sub");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::create_dir_all(graphic.join(".git")).unwrap();
+        std::fs::create_dir_all(&graphic_sub).unwrap();
+        std::fs::create_dir_all(graphic2.join(".git")).unwrap();
+        std::fs::create_dir_all(&graphic2_sub).unwrap();
+
+        let work_s = work.to_string_lossy().into_owned();
+        let temp_s = temp.to_string_lossy().into_owned();
+        let graphic_s = graphic.to_string_lossy().into_owned();
+        let graphic_sub_s = graphic_sub.to_string_lossy().into_owned();
+        let graphic2_s = graphic2.to_string_lossy().into_owned();
+        let graphic2_sub_s = graphic2_sub.to_string_lossy().into_owned();
+        let fake_home = tmp.to_string_lossy().into_owned();
+
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.spaces.clear();
+
+            // 1. Existing `Work` space running a job in `<tmp>/Work` (non-git parent folder),
+            //    plus a second tab `t-from-work` that cd'd into `Graphic/001/tutorial` and started `agy`.
+            this.model.add_space(
+                "sp-work",
+                "",
+                &work_s,
+                super::Tab::new("tb-cron", "", "p-cron", "t-cron"),
+            );
+            this.model.add_tab("sp-work", super::Tab::new("tb-from-work", "", "p-from-work", "t-from-work"));
+
+            // 2. Newly created unnamed space `sp-new` whose initial folder inherited `<tmp>/Work`,
+            //    with single pane `t12d` cd'd into `<tmp>/Work/KnowBase/Tutorial/Graphic` running `agy`.
+            this.model.add_space(
+                "sp-new",
+                "",
+                &work_s,
+                super::Tab::new("tb-12d", "", "p-12d", "t12d"),
+            );
+
+            // 3. Space `sp-temp` (`<tmp>/temp`) whose pane `t12c` cd'd into `<tmp>/Work/KnowBase/Tutorial/Graphic2/sub`
+            //    and started `agy`. Must NOT be swallowed by `sp-work`.
+            this.model.add_space(
+                "sp-temp",
+                "",
+                &temp_s,
+                super::Tab::new("tb-127", "", "p-127", "t127"),
+            );
+            this.model.add_tab("sp-temp", super::Tab::new("tb-12c", "", "p-12c", "t12c"));
+
+            this.terminals_listed(json!({
+                "terminals": [
+                    {
+                        "address": "t-cron",
+                        "state": "live",
+                        "argv": ["claude"],
+                        "foreground": { "pid": 2001, "name": "claude", "argv": ["claude"], "cwd": work_s },
+                        "cwd": work_s,
+                        "status": { "state": "done", "app": "claude-code" },
+                        "labels": { "herdr.space": "sp-work", "herdr.owner_space": "sp-work", "herdr.tab": "tb-cron" }
+                    },
+                    {
+                        "address": "t12d",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 2002, "name": "agy.real", "argv": ["agy.real"], "cwd": graphic_s },
+                        "cwd": work_s,
+                        "status": { "state": "idle", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-new", "herdr.owner_space": "sp-new", "herdr.tab": "tb-12d" }
+                    },
+                    {
+                        "address": "t-from-work",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 2003, "name": "agy.real", "argv": ["agy.real"], "cwd": graphic_sub_s },
+                        "cwd": work_s,
+                        "status": { "state": "working", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-work", "herdr.owner_space": "sp-work", "herdr.tab": "tb-from-work" }
+                    },
+                    {
+                        "address": "t127",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 2004, "name": "agy.real", "argv": ["agy.real"], "cwd": temp_s },
+                        "cwd": temp_s,
+                        "status": { "state": "done", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-temp", "herdr.owner_space": "sp-temp", "herdr.tab": "tb-127" }
+                    },
+                    {
+                        "address": "t12c",
+                        "state": "live",
+                        "argv": ["zsh"],
+                        "foreground": { "pid": 2005, "name": "agy.real", "argv": ["agy.real"], "cwd": graphic2_sub_s },
+                        "cwd": temp_s,
+                        "status": { "state": "working", "app": "antigravity" },
+                        "labels": { "herdr.space": "sp-temp", "herdr.owner_space": "sp-temp", "herdr.tab": "tb-12c" }
+                    }
+                ],
+                "agents": []
+            }), window, cx);
+
+            // `sp-work` remains `Work` with only `t-cron`.
+            let sp_work = this.model.space("sp-work").expect("sp-work exists");
+            assert_eq!(sp_work.folder, work_s);
+            assert_eq!(this.model.space_name(sp_work, &fake_home), "Work");
+            assert_eq!(this.model.space_of("p-cron").map(|s| s.id.as_str()), Some("sp-work"));
+
+            // `t12d` promoted `sp-new` (or relocated into Graphic) and `t-from-work` joined the same `Graphic` space.
+            let graphic_space = this
+                .model
+                .spaces
+                .iter()
+                .find(|s| s.folder == graphic_s)
+                .expect("Graphic space exists");
+            let graphic_space_id = graphic_space.id.clone();
+            assert_eq!(this.model.space_name(graphic_space, &fake_home), "Graphic");
+            assert_eq!(this.model.space_of("p-12d").map(|s| s.id.as_str()), Some(graphic_space_id.as_str()));
+            assert_eq!(this.model.space_of("p-from-work").map(|s| s.id.as_str()), Some(graphic_space_id.as_str()));
+
+            // `t12c` (started in `Graphic2/sub` from `temp`) got its own `Graphic2` space at repo root,
+            // NOT swallowed into `sp-work`.
+            let graphic2_space = this
+                .model
+                .spaces
+                .iter()
+                .find(|s| s.folder == graphic2_s)
+                .expect("Graphic2 space created at repo root");
+            let graphic2_space_id = graphic2_space.id.clone();
+            assert_eq!(this.model.space_name(graphic2_space, &fake_home), "Graphic2");
+            assert_eq!(this.model.space_of("p-12c").map(|s| s.id.as_str()), Some(graphic2_space_id.as_str()));
+            assert_ne!(graphic2_space_id, "sp-work");
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

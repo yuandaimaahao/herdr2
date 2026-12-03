@@ -1404,6 +1404,16 @@ pub async fn forward(core: &Core, m: &Machine, method: &str, params: Value) -> R
     }
 }
 
+/// Methods whose replies belong to a client/subsystem rather than the agent/terminal address plane.
+/// Running `localize()` over these would corrupt non-address keys such as `CronJob.agent`
+/// (preset names like `"claude"`) or `CronRemoveResult.removed` (cron job IDs).
+pub(crate) fn is_opaque_remote_reply(method: &str) -> bool {
+    method.starts_with("doc.")
+        || method.starts_with("drove.")
+        || method.starts_with("ai.")
+        || method.starts_with("cron.")
+}
+
 pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Result<Value, RpcError> {
     match to {
         To::Machine(m) => forward(core, m, method, params).await,
@@ -1414,7 +1424,7 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
             let calls_me = core.lock().peers.get(id).map(|p| p.calls_me.clone()).unwrap_or_default();
             let deadline = deadline_for(core, method, &params);
             let reply = line.call(name, method, params, deadline).await?;
-            Ok(if method.starts_with("doc.") || method.starts_with("drove.") || method.starts_with("ai.") {
+            Ok(if is_opaque_remote_reply(method) {
                 reply
             } else {
                 localize(core, name, &[calls_me.as_str()], reply)

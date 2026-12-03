@@ -7,6 +7,29 @@ use std::sync::Mutex;
 pub const LIMIT: u64 = 1024 * 1024;
 pub const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
 pub const MAX_ATTACHMENT_BATCH: usize = 8;
+const MAX_DIR_SCAN_DEPTH: usize = 4;
+const MAX_DIR_TREE_ENTRIES: usize = 200;
+const MAX_DIR_SUMMARY_BYTES: usize = 16 * 1024;
+const IGNORED_DIR_NAMES: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
+    ".idea",
+    ".vscode",
+    "coverage",
+    "out",
+];
 const ATTACHMENT_DIR_REL: &str = "data/acp-attachments";
 const ATTACHMENT_TTL_SECS: u64 = 24 * 60 * 60;
 static WRITES: Mutex<()> = Mutex::new(());
@@ -132,39 +155,270 @@ pub fn stage_clipboard_image(app_dir: &Path, raw_bytes: &[u8]) -> Result<serde_j
     }))
 }
 
+fn clean_display_path(p: &Path) -> String {
+    let raw = p.display().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    raw
+}
+
+fn load_simple_gitignore_rules(dir: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(dir.join(".gitignore")) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with('!'))
+        .map(|line| line.trim_start_matches("./").trim_start_matches('/').to_string())
+        .filter(|line| !line.is_empty())
+        .take(256)
+        .collect()
+}
+
+fn matches_simple_glob(pattern: &str, text: &str) -> bool {
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        return text.ends_with(&format!(".{suffix}"));
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        return text.starts_with(prefix);
+    }
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        return text.ends_with(suffix);
+    }
+    pattern == text
+}
+
+fn is_ignored_dir_entry(name: &str, rel_posix: &str, is_dir: bool, gitignore: &[String]) -> bool {
+    if is_dir && IGNORED_DIR_NAMES.iter().any(|ignored| name.eq_ignore_ascii_case(ignored)) {
+        return true;
+    }
+    for rule in gitignore {
+        let dir_only = rule.ends_with('/');
+        let pat = rule.trim_end_matches('/');
+        if pat.is_empty() || (dir_only && !is_dir) {
+            continue;
+        }
+        if pat.contains('/') {
+            if matches_simple_glob(pat, rel_posix) {
+                return true;
+            }
+        } else if matches_simple_glob(pat, name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn summarize_directory_attachment(dir: &Path) -> serde_json::Value {
+    let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let abs_display = clean_display_path(&abs);
+    let name = abs
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| abs_display.clone());
+    let gitignore = load_simple_gitignore_rules(&abs);
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut tree_bytes: usize = 0;
+    let mut shown_entries: usize = 0;
+    let mut file_count: usize = 0;
+    let mut dir_count: usize = 0;
+    let mut truncated = false;
+
+    fn walk_dir(
+        root: &Path,
+        current: &Path,
+        depth: usize,
+        gitignore: &[String],
+        lines: &mut Vec<String>,
+        tree_bytes: &mut usize,
+        shown_entries: &mut usize,
+        file_count: &mut usize,
+        dir_count: &mut usize,
+        truncated: &mut bool,
+    ) {
+        if depth > MAX_DIR_SCAN_DEPTH {
+            *truncated = true;
+            return;
+        }
+        let Ok(read_dir) = std::fs::read_dir(current) else {
+            return;
+        };
+        let mut children: Vec<(String, std::path::PathBuf, bool)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = ft.is_dir();
+            let rel_posix = path
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| entry_name.clone());
+            if is_ignored_dir_entry(&entry_name, &rel_posix, is_dir, gitignore) {
+                continue;
+            }
+            children.push((entry_name, path, is_dir));
+        }
+        children.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+
+        let indent = "  ".repeat(depth.saturating_sub(1));
+        for (entry_name, path, is_dir) in children {
+            if *shown_entries >= MAX_DIR_TREE_ENTRIES || *tree_bytes >= MAX_DIR_SUMMARY_BYTES {
+                *truncated = true;
+                return;
+            }
+            let line = if is_dir {
+                *dir_count += 1;
+                format!("{indent}- {entry_name}/")
+            } else {
+                *file_count += 1;
+                format!("{indent}- {entry_name}")
+            };
+            if *tree_bytes + line.len() + 1 > MAX_DIR_SUMMARY_BYTES {
+                *truncated = true;
+                return;
+            }
+            *tree_bytes += line.len() + 1;
+            *shown_entries += 1;
+            lines.push(line);
+            if is_dir {
+                if depth < MAX_DIR_SCAN_DEPTH {
+                    walk_dir(
+                        root,
+                        &path,
+                        depth + 1,
+                        gitignore,
+                        lines,
+                        tree_bytes,
+                        shown_entries,
+                        file_count,
+                        dir_count,
+                        truncated,
+                    );
+                } else {
+                    *truncated = true;
+                }
+            }
+        }
+    }
+
+    walk_dir(
+        &abs,
+        &abs,
+        1,
+        &gitignore,
+        &mut lines,
+        &mut tree_bytes,
+        &mut shown_entries,
+        &mut file_count,
+        &mut dir_count,
+        &mut truncated,
+    );
+
+    let mut summary = if truncated {
+        format!("[Attached folder: {abs_display} ({file_count}+ files, {dir_count}+ subdirs, truncated)]")
+    } else {
+        format!("[Attached folder: {abs_display} ({file_count} files, {dir_count} subdirs)]")
+    };
+    if !lines.is_empty() {
+        summary.push('\n');
+        summary.push_str(&lines.join("\n"));
+        if truncated {
+            summary.push_str("\n… (additional entries omitted)");
+        }
+    }
+
+    serde_json::json!({
+        "kind": "directory",
+        "path": abs_display,
+        "name": name,
+        "mimeType": "inode/directory",
+        "bytes": 0,
+        "fileCount": file_count,
+        "dirCount": dir_count,
+        "truncated": truncated,
+        "summary": summary,
+    })
+}
+
 /// Inspects local paths (from drag-and-drop, file picker, or copied files) into composer attachment descriptors.
-/// Images get a cached preview under `<app_dir>/data/acp-attachments/`; other files attach as ACP resources.
+/// Images get a cached preview under `<app_dir>/data/acp-attachments/`; folders produce a bounded directory
+/// context summary (`kind: "directory"`); other regular files attach as ACP resources.
 pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<serde_json::Value> {
     prune_stale_attachments(app_dir);
     paths
         .iter()
         .take(MAX_ATTACHMENT_BATCH)
         .map(|p| {
+            let full_path = clean_display_path(p);
             let name = p
                 .file_name()
                 .and_then(|s| s.to_str())
                 .filter(|s| !s.is_empty())
-                .unwrap_or("attachment")
-                .to_string();
+                .map(str::to_owned)
+                .unwrap_or_else(|| full_path.clone());
             let meta = match std::fs::metadata(p) {
                 Ok(m) => m,
-                Err(_) => return serde_json::json!({ "error": format!("Cannot read `{name}`.") }),
+                Err(_) => {
+                    return serde_json::json!({
+                        "code": "unreadable",
+                        "path": full_path,
+                        "name": name,
+                        "error": format!("Cannot read `{full_path}`."),
+                    });
+                }
             };
+            if meta.is_dir() {
+                return summarize_directory_attachment(p);
+            }
             if !meta.is_file() {
-                return serde_json::json!({ "error": format!("`{name}` is not a regular file.") });
+                return serde_json::json!({
+                    "code": "not_regular_file",
+                    "path": full_path,
+                    "name": name,
+                    "error": format!("`{full_path}` is not a regular file."),
+                });
             }
             if meta.len() > IMAGE_LIMIT {
-                return serde_json::json!({ "error": format!("`{name}` exceeds the 8 MiB limit.") });
+                return serde_json::json!({
+                    "code": "too_large",
+                    "path": full_path,
+                    "name": name,
+                    "error": format!("`{full_path}` exceeds the 8 MiB limit."),
+                });
             }
             let bytes = match std::fs::read(p) {
                 Ok(b) => b,
-                Err(_) => return serde_json::json!({ "error": format!("Cannot read `{name}`.") }),
+                Err(_) => {
+                    return serde_json::json!({
+                        "code": "unreadable",
+                        "path": full_path,
+                        "name": name,
+                        "error": format!("Cannot read `{full_path}`."),
+                    });
+                }
             };
             let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            let abs_display = clean_display_path(&abs);
             if let Some(mime) = detect_image_mime(&name, &bytes) {
                 let (final_bytes, final_mime, send_path) = match mime {
                     "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml" => {
-                        (bytes, mime, abs.display().to_string())
+                        (bytes, mime, abs_display.clone())
                     }
                     _ => match image::load_from_memory(&bytes) {
                         Ok(img) => {
@@ -172,25 +426,37 @@ pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<
                             if img.write_to(&mut png, image::ImageFormat::Png).is_ok() {
                                 let out = png.into_inner();
                                 if out.len() as u64 > IMAGE_LIMIT {
-                                    return serde_json::json!({ "error": format!("`{name}` exceeds the 8 MiB limit.") });
+                                    return serde_json::json!({
+                                        "code": "too_large",
+                                        "path": full_path,
+                                        "name": name,
+                                        "error": format!("`{full_path}` exceeds the 8 MiB limit."),
+                                    });
                                 }
                                 match write_preview_file(app_dir, "att", "png", &out) {
                                     Ok((conv_abs, preview)) => {
                                         return serde_json::json!({
                                             "kind": "image",
-                                            "path": conv_abs.display().to_string(),
+                                            "path": clean_display_path(&conv_abs),
                                             "preview": preview,
                                             "name": name,
                                             "mimeType": "image/png",
                                             "bytes": out.len(),
                                         });
                                     }
-                                    Err(e) => return serde_json::json!({ "error": e }),
+                                    Err(e) => {
+                                        return serde_json::json!({
+                                            "code": "stage_failed",
+                                            "path": full_path,
+                                            "name": name,
+                                            "error": e,
+                                        });
+                                    }
                                 }
                             }
-                            (bytes, mime, abs.display().to_string())
+                            (bytes, mime, abs_display.clone())
                         }
-                        Err(_) => (bytes, mime, abs.display().to_string()),
+                        Err(_) => (bytes, mime, abs_display.clone()),
                     },
                 };
                 let preview = write_preview_file(app_dir, "att", mime_ext(final_mime), &final_bytes)
@@ -208,7 +474,7 @@ pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<
                 let mime = detect_resource_mime(&name, &bytes);
                 serde_json::json!({
                     "kind": "resource",
-                    "path": abs.display().to_string(),
+                    "path": abs_display,
                     "name": name,
                     "mimeType": mime,
                     "bytes": bytes.len(),
@@ -529,6 +795,43 @@ mod tests {
         assert_eq!(prepared[1]["mimeType"], "text/markdown");
         assert_eq!(prepared[1]["name"], "spec.md");
         assert!(prepared[2]["error"].as_str().is_some());
+        assert_eq!(prepared[2]["code"], "unreadable");
+        assert!(
+            prepared[2]["error"]
+                .as_str()
+                .unwrap()
+                .contains(&files_dir.join("missing.png").display().to_string())
+        );
+
+        // Folder attachment with Chinese path components, ignore rules (.git, node_modules, .gitignore).
+        let folder_dir = root.join("中文项目").join("Ux");
+        std::fs::create_dir_all(folder_dir.join("src")).unwrap();
+        std::fs::create_dir_all(folder_dir.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(folder_dir.join(".git")).unwrap();
+        std::fs::write(folder_dir.join(".gitignore"), "*.log\nsecret_dir/\n").unwrap();
+        std::fs::create_dir_all(folder_dir.join("secret_dir")).unwrap();
+        std::fs::write(folder_dir.join("secret_dir/key.txt"), "skip").unwrap();
+        std::fs::write(folder_dir.join("debug.log"), "skip").unwrap();
+        std::fs::write(folder_dir.join("node_modules/pkg/index.js"), "skip").unwrap();
+        std::fs::write(folder_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(folder_dir.join("README.md"), "# Ux\n").unwrap();
+        std::fs::write(folder_dir.join("src/app.ts"), "export const x = 1;\n").unwrap();
+
+        let dir_prepared = prepare_attachments(&app_dir, &[folder_dir.clone()]);
+        assert_eq!(dir_prepared.len(), 1);
+        assert_eq!(dir_prepared[0]["kind"], "directory");
+        assert_eq!(dir_prepared[0]["name"], "Ux");
+        assert_eq!(dir_prepared[0]["mimeType"], "inode/directory");
+        let dir_path = dir_prepared[0]["path"].as_str().unwrap();
+        assert!(dir_path.contains("中文项目"), "full Chinese path must be preserved: {dir_path}");
+        let summary = dir_prepared[0]["summary"].as_str().unwrap();
+        assert!(summary.contains("README.md"), "{summary}");
+        assert!(summary.contains("src/"), "{summary}");
+        assert!(summary.contains("app.ts"), "{summary}");
+        assert!(!summary.contains("node_modules"), "node_modules must be ignored: {summary}");
+        assert!(!summary.contains(".git/"), ".git must be ignored: {summary}");
+        assert!(!summary.contains("debug.log"), ".gitignore pattern must be respected: {summary}");
+        assert!(!summary.contains("secret_dir"), ".gitignore dir must be respected: {summary}");
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -21,10 +21,18 @@ export const ACP_PRESETS = new Set([
   "hermes",
   "glm",
   "zcode",
+  "trae",
   "dsh-tui",
   "dsh",
 ]);
-export const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh", "cursor-agent": "cursor" };
+export const ACP_AGENT_KEY = {
+  antigravity: "agy",
+  "dsh-tui": "dsh",
+  "cursor-agent": "cursor",
+  traecli: "trae",
+  traex: "trae",
+  "trae-cli": "trae",
+};
 
 const CURATED_AGENT_CATALOG = {
   claude: {

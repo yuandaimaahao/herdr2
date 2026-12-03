@@ -2875,6 +2875,37 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
     }
 
     #[test]
+    fn parse_predicted_suggestions_preserves_acp_multiline_and_long_paths() {
+        let draft = "同步禅道任务 http://zentao.example.com/zentao/execution-task-1234.html";
+        let full = format!(
+            "{draft} 到 \"D:\\android\\Documents\\Doc\\工具\\需求整理\\需求说明.md\"\r\n\r\n并补充关键验收项清单"
+        );
+        let payload = serde_json::json!({
+            "suggestions": [
+                { "label": "同步到文档", "text": full, "kind": "complete" }
+            ]
+        });
+
+        let acp = parse_predicted_suggestions(&payload, draft, "complete", "acp", true, 3);
+        assert_eq!(acp.len(), 1);
+        assert!(acp[0].text.starts_with(draft));
+        assert!(
+            acp[0].text.contains("需求说明.md\"\n\n并补充关键验收项清单"),
+            "ACP prediction must normalize CRLF and preserve multi-line paragraph breaks: {:?}",
+            acp[0].text
+        );
+
+        let cli = parse_predicted_suggestions(&payload, draft, "complete", "cli", true, 3);
+        assert_eq!(cli.len(), 1);
+        assert!(
+            cli[0].text.contains("需求说明.md\"\n并补充关键验收项清单")
+                && !cli[0].text.contains("\n\n"),
+            "CLI prediction should still collapse double blank lines while keeping single newlines: {:?}",
+            cli[0].text
+        );
+    }
+
+    #[test]
     fn strip_pasted_content_tags_prevents_paste_placeholder_titles() {
         assert_eq!(clean_bounded(Some("<pasted_content id=\"6f35\">"), 24), None);
         assert_eq!(clean_bounded(Some("<pasted_content id=\"6…"), 24), None);

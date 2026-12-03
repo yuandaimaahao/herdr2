@@ -710,3 +710,39 @@ fn cron_run_current_handles_machine_prefixed_target_and_trash_closes_agent() {
         "warm_target should be cleared when associated agent is closed: {job_after}"
     );
 }
+
+#[test]
+fn cron_create_and_edit_normalize_machine_prefixed_agent_preset() {
+    let s = Session::new();
+
+    let created = s.json(&[
+        "cron",
+        "create",
+        "manual",
+        "check prefixed preset on create",
+        "--name",
+        "wsl-prefixed-create",
+        "--kind",
+        "cli",
+        "--agent",
+        "ubuntu-wsl/claude",
+    ]);
+    assert_eq!(created["agent"], "claude", "cron create must normalize machine-prefixed preset: {created}");
+    let job_id = created["id"].as_str().unwrap().to_string();
+
+    let edited = s.json(&["cron", "edit", &job_id, "--kind", "cli", "--agent", "ubuntu-wsl/codex"]);
+    assert_eq!(edited["agent"], "codex", "cron edit must normalize machine-prefixed preset: {edited}");
+
+    // Switching ACP -> CLI with a machine-prefixed preset must persist the bare preset name.
+    let edited_acp = s.json(&["cron", "edit", &job_id, "--kind", "acp", "--agent", "ubuntu-wsl/claude"]);
+    assert_eq!(edited_acp["kind"], "acp");
+    assert_eq!(edited_acp["agent"], "claude");
+
+    let edited_cli = s.json(&["cron", "edit", &job_id, "--kind", "cli", "--agent", "ubuntu-wsl/claude"]);
+    assert_eq!(edited_cli["kind"], "cli");
+    assert_eq!(edited_cli["agent"], "claude");
+
+    // Explicit filesystem path commands must NOT be stripped.
+    let edited_path = s.json(&["cron", "edit", &job_id, "--kind", "cli", "--agent", "/usr/local/bin/claude"]);
+    assert_eq!(edited_path["agent"], "/usr/local/bin/claude");
+}

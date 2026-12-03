@@ -19,6 +19,7 @@ import {
   resolveFormScheduleRule,
   isManualScheduleInput,
   formatTaskCode,
+  stripMachineAgentPreset,
 } from "./model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -557,10 +558,12 @@ export default class CronPanel extends View {
   }
 
   openCreateForm(cx, draft = null) {
-    const { folder } = activeSpaceContext();
+    const { folder, machine } = activeSpaceContext();
     const isDraft = Boolean(draft && typeof draft === "object");
     const draftKind = isDraft && draft.kind === "cli" ? "cli" : "acp";
-    const draftAgent = isDraft && typeof draft.agent === "string" && draft.agent.trim() ? draft.agent.trim() : "claude";
+    const draftAgent = isDraft && typeof draft.agent === "string" && draft.agent.trim()
+      ? stripMachineAgentPreset(draft.agent, machine)
+      : "claude";
     const draftModel = isDraft && typeof draft.model === "string" ? draft.model.trim() : "";
     const draftEffort = isDraft && typeof draft.effort === "string" ? draft.effort.trim().toLowerCase() : "";
     const draftName = isDraft && typeof draft.name === "string" ? draft.name.trim() : "";
@@ -597,12 +600,15 @@ export default class CronPanel extends View {
   }
 
   openEditForm(job, cx) {
+    const { machine } = activeSpaceContext();
+    const cleanAgent = job.agent ? stripMachineAgentPreset(job.agent, machine) : "";
+    const agentDisplay = cleanAgent || (Array.isArray(job.argv) ? job.argv.join(" ") : "");
     this.formOpen = true;
     this.editingJobId = job.id;
     this.editingJob = job;
     this.scheduleForceDirty = false;
     this.formKind = job.kind || "acp";
-    this.formAgent = job.agent || "";
+    this.formAgent = cleanAgent;
     this.formModel = job.model || "";
     this.formEffort = String(job.effort || "").trim().toLowerCase();
     this.modelPickerOpen = false;
@@ -613,7 +619,7 @@ export default class CronPanel extends View {
     const initialNl = extractInitialScheduleInput(job);
     this.editingInitialSchedule = initialNl;
     this.scheduleInput.set_value(initialNl);
-    this.agentInput.set_value(job.agent || (Array.isArray(job.argv) ? job.argv.join(" ") : ""));
+    this.agentInput.set_value(agentDisplay);
     this.customModelInput.set_value("");
     this.cwdInput.set_value(job.cwd || "");
     this.promptInput.set_value(job.prompt || "");
@@ -768,10 +774,11 @@ export default class CronPanel extends View {
   }
 
   async performSubmit() {
+    const { machine } = activeSpaceContext();
     const schedule = String(this.scheduleInput.value?.() ?? "").trim();
     const prompt = String(this.promptInput.value?.() ?? "").trim();
     const name = String(this.nameInput.value?.() ?? "").trim();
-    const agent = this.currentAgentKey();
+    const agent = stripMachineAgentPreset(this.currentAgentKey(), machine);
     const cwd = String(this.cwdInput.value?.() ?? "").trim();
     const model = String(this.formModel ?? "").trim();
     const effort = String(this.formEffort ?? "").trim();
@@ -2122,7 +2129,11 @@ export default class CronPanel extends View {
     const dotColor = statusColor(effectiveState, t);
     const taskCode = formatTaskCode(job);
     const curAgentTarget = activeFocusedAgent();
-    const agentLabel = job.agent || (Array.isArray(job.argv) && job.argv[0]) || job.target || "shell";
+    const { machine } = activeSpaceContext();
+    const agentLabel = (job.agent ? stripMachineAgentPreset(job.agent, machine) : "")
+      || (Array.isArray(job.argv) && job.argv[0])
+      || job.target
+      || "shell";
     const planeTag = `${String(job.kind || "acp").toUpperCase()}:${agentLabel}`;
     const effLabels = effortLabels(zh);
     const modelTag = job.model || job.effort

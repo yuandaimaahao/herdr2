@@ -561,15 +561,17 @@ pub fn cli_files_to_content_blocks(
         if trimmed.is_empty() {
             continue;
         }
+        let mut is_dir = false;
         let uri = if trimmed.contains("://") {
             trimmed.to_string()
         } else {
             let p = Path::new(trimmed);
+            is_dir = std::fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false);
             let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             file_uri_from_path(&abs.display().to_string())
         };
         let name = name_from_uri(&uri).unwrap_or_else(|| trimmed.to_string());
-        let mime = detect_mime_type(&name, &[]).map(String::from);
+        let mime = if is_dir { Some("inode/directory".to_string()) } else { detect_mime_type(&name, &[]).map(String::from) };
         blocks.push(ContentBlock::ResourceLink {
             uri,
             name,

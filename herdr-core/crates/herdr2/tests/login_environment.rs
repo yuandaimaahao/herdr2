@@ -127,3 +127,30 @@ fn a_login_profile_cannot_block_machine_start_forever() {
     let log = std::fs::read_to_string(s.root.join("state/herdr2/test/core.log")).unwrap();
     assert!(log.contains("/bin/bash") && log.contains("exceeded 5 s"), "{log}");
 }
+
+#[test]
+fn noninteractive_wsl_start_loads_login_exports_while_interactive_wsl_keeps_inherited() {
+    let mut noninteractive = Session::new();
+    noninteractive.env.extend([
+        ("WSL_DISTRO_NAME".into(), "Ubuntu".into()),
+        ("SHELL".into(), "/bin/bash".into()),
+    ]);
+    std::fs::write(
+        noninteractive.root.join(".bash_profile"),
+        "export LOGIN_TEST='wsl login value'\n",
+    )
+    .unwrap();
+    assert_eq!(value(&noninteractive), "wsl login value");
+    std::fs::write(noninteractive.root.join(".bash_profile"), "export LOGIN_TEST=changed\n").unwrap();
+    assert_eq!(value(&noninteractive), "wsl login value", "reconnecting must not reload profiles");
+
+    let mut interactive = Session::new();
+    interactive.env.extend([
+        ("WSL_DISTRO_NAME".into(), "Ubuntu".into()),
+        ("TERM".into(), "xterm-256color".into()),
+        ("SHELL".into(), "/bin/bash".into()),
+        ("LOGIN_TEST".into(), "inherited wsl".into()),
+    ]);
+    std::fs::write(interactive.root.join(".bash_profile"), "export LOGIN_TEST='from profile'\n").unwrap();
+    assert_eq!(value(&interactive), "inherited wsl");
+}

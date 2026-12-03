@@ -7218,6 +7218,54 @@ fn side_panel_multiple_side_chats_and_handoff_dialog_render_cleanly(cx: &mut Tes
 }
 
 #[gpui::test]
+fn handoff_dialog_exposes_trae_across_handoff_fork_and_side_chat(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let base = fixture(true, json!({}), updates("current", "current"));
+    let installed_setup = "this.knownList = [{key:'codex',name:'Codex',installed:true},{key:'trae',name:'TRAE CLI',installed:true}]; this.ensurePresetSelected();";
+
+    for kind in ["handoff", "fork", "side-chat"] {
+        let mut vals = base.clone();
+        vals.insert(
+            "terminals".into(),
+            json!([{ "address": "a1", "state": "live", "acp": true, "agent": "codex" }]),
+        );
+        vals.insert(
+            "props".into(),
+            json!({ "overlay": "handoff", "source": "a1", "kind": kind }),
+        );
+        let tree = describe_with_values(cx, &staged, "mods/handoff", vals, Some(installed_setup)).unwrap();
+        assert!(
+            tree.contains("ho-pre-trae"),
+            "expected installed TRAE target chip in {kind} dialog: {tree}"
+        );
+    }
+
+    // Forking from a TRAE source session should recognize `traecli` and default-select `trae`.
+    let mut fork_vals = base;
+    fork_vals.insert(
+        "terminals".into(),
+        json!([{ "address": "a2", "state": "live", "acp": true, "agent": "traecli" }]),
+    );
+    fork_vals.insert(
+        "props".into(),
+        json!({ "overlay": "handoff", "source": "a2", "kind": "fork" }),
+    );
+    let fork_tree = describe_with_values(
+        cx,
+        &staged,
+        "mods/handoff",
+        fork_vals,
+        Some("this.knownList = [{key:'codex',name:'Codex',installed:true},{key:'trae',name:'TRAE CLI',installed:true}]; this.applyMode('fork', true); if (this.preset !== 'trae') throw new Error('expected preset=trae, got ' + this.preset);"),
+    )
+    .unwrap();
+    assert!(
+        fork_tree.contains("ho-pre-trae"),
+        "expected TRAE chip when forking from TRAE session: {fork_tree}"
+    );
+}
+
+#[gpui::test]
 fn checkpoints_long_multiline_names_render_single_line_cleanly(cx: &mut TestAppContext) {
     cx.update(gpui_shell::init);
     let staged = Staged::new();
@@ -10674,6 +10722,205 @@ fn prompt_predict_ui_supports_acp_ghost_text_and_cli_popup(cx: &mut TestAppConte
     assert!(
         ready_tree.contains("Inspect git diff for regressions"),
         "prompt-predict mod must render suggestion text: {ready_tree}"
+    );
+}
+
+#[gpui::test]
+fn prompt_predict_acp_preserves_long_suffix_and_multiline_without_truncation(cx: &mut TestAppContext) {
+    let staged = Staged::new();
+    let mut peek_values = fixture(
+        true,
+        json!({ "terminal": "a1", "acp": true, "tab": true }),
+        updates("current", "current"),
+    );
+    peek_values.insert(
+        "terminals".into(),
+        json!([
+            {
+                "address": "a1",
+                "title": "Claude ACP",
+                "acp": true,
+                "agent": "claude",
+                "state": "live",
+                "status": "idle",
+                "cwd": "/fixture/project"
+            }
+        ]),
+    );
+
+    let tree = describe_with_values(
+        cx,
+        &staged,
+        "mods/peek",
+        peek_values,
+        Some(
+            r#"
+            const draft = '同步禅道任务 http://zentao.example.com/zentao/execution-task-1234.html';
+            const fullLong = draft + ' 到 "D:\\android\\Documents\\Doc\\工具\\需求整理\\需求说明.md"';
+            const fullMulti = '第一行：同步任务到文档\r\n第二行：核对路径 "D:\\android\\Documents\\Doc\\需求说明.md"\n第三行：输出变更摘要';
+
+            this.applyComposerText(draft, draft.length);
+            this.predictMode = 'complete';
+            this.predictBaseDraft = draft;
+            this.predictItems = [
+                { label: '同步到文档', text: fullLong, kind: 'complete' },
+                { label: '多行指令', text: fullMulti, kind: 'complete' },
+            ];
+            this.predictIdx = 0;
+            this.syncPredictGhostText();
+
+            const suffix = this.predictGhostSuffix();
+            const expectedSuffix = ' 到 "D:\\android\\Documents\\Doc\\工具\\需求整理\\需求说明.md"';
+            if (suffix !== expectedSuffix) {
+                throw new Error('expected full unsliced ghost suffix, got: ' + JSON.stringify(suffix));
+            }
+
+            // Moving caret into the middle of the draft suppresses inline ghost overlap
+            // while keeping the full suggestion available for preview/Tab accept.
+            this.input.set_selected_range({ start: 4, end: 4 });
+            if (this.predictGhostSuffix() !== null) {
+                throw new Error('expected ghost suffix hidden when caret is not at end of draft');
+            }
+            this.input.set_selected_range({ start: draft.length, end: draft.length });
+            if (this.predictGhostSuffix() !== expectedSuffix) {
+                throw new Error('expected ghost suffix restored when caret returns to end');
+            }
+
+            // Accepting long completion writes the complete text without truncation.
+            const acceptedLong = this.handleCompletionKeyDown(
+                { key: 'tab', modifiers: { shift: false, control: false, alt: false, platform: false } },
+                { notify() {} },
+            );
+            if (!acceptedLong || this.input.value() !== fullLong) {
+                throw new Error('expected Tab to write full long completion without truncation: ' + JSON.stringify(this.input.value()));
+            }
+            const selAfterLong = this.input.selected_range();
+            if (selAfterLong.start !== fullLong.length || selAfterLong.end !== fullLong.length) {
+                throw new Error('expected caret at end after accepting long completion: ' + JSON.stringify(selAfterLong));
+            }
+
+            // Empty draft + CRLF/LF multi-line prediction normalizes to LF and preserves all newlines.
+            this.applyComposerText('', 0);
+            this.predictMode = 'next_turn';
+            this.predictBaseDraft = '';
+            this.predictItems = [{ label: '多行指令', text: fullMulti, kind: 'next' }];
+            this.predictIdx = 0;
+            this.syncPredictGhostText();
+            const expectedMulti = '第一行：同步任务到文档\n第二行：核对路径 "D:\\android\\Documents\\Doc\\需求说明.md"\n第三行：输出变更摘要';
+            if (this.predictGhostSuffix() !== expectedMulti) {
+                throw new Error('expected CRLF normalized and newlines preserved in ghost suffix: ' + JSON.stringify(this.predictGhostSuffix()));
+            }
+            const acceptedMulti = this.handleCompletionKeyDown(
+                { key: 'tab', modifiers: { shift: false, control: false, alt: false, platform: false } },
+                { notify() {} },
+            );
+            if (!acceptedMulti || this.input.value() !== expectedMulti) {
+                throw new Error('expected Tab to preserve multi-line newlines verbatim: ' + JSON.stringify(this.input.value()));
+            }
+        "#,
+        ),
+    )
+    .unwrap();
+    assert!(
+        tree.contains("acp-input-area"),
+        "peek composer must remain rendered after accepting predictions: {tree}"
+    );
+}
+
+#[gpui::test]
+fn prompt_predict_textarea_ghost_text_soft_wraps_and_auto_grows(cx: &mut TestAppContext) {
+    use gpui::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        VisualTestContext, Window, div, px, size,
+    };
+    use gpui_base::input::{InputBase, Textarea, TextareaState};
+
+    struct GhostWrapHarness(gpui::Entity<TextareaState>);
+
+    impl Render for GhostWrapHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().items_start().child(
+                div().w(px(280.)).child(
+                    InputBase::new("ghost-wrap-test")
+                        .flex()
+                        .items_start()
+                        .w_full()
+                        .child(Textarea::new(&self.0)),
+                ),
+            )
+        }
+    }
+
+    cx.update(gpui_base::init);
+    let mut textarea = None;
+    let window = cx.open_window(size(px(300.), px(400.)), |window, cx| {
+        let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8));
+        textarea = Some(state.clone());
+        GhostWrapHarness(state)
+    });
+    let textarea = textarea.unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+    let draft = "同步禅道任务 http://zentao.example.com/task-123.html";
+    let long_single_line_ghost =
+        " 到 \"D:\\android\\Documents\\Doc\\工具\\需求整理\\需求说明.md\"，并把关键验收项整理成表格输出";
+    let multiline_ghost = format!("{long_single_line_ghost}\n第二行：核对接口字段\n第三行：输出改动清单");
+
+    let draw_settled = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    cx.update(|window, cx| {
+        textarea.update(cx, |state, cx| {
+            state.set_value(draft, window, cx);
+            let end = state.value().len();
+            state.set_selected_range(end..end, cx);
+            state.focus(window, cx);
+        });
+    });
+    draw_settled(&mut cx);
+    let base_height = cx.read(|cx| textarea.read(cx).input_bounds().size.height);
+
+    // 1) Long single-line ghost suffix (no '\n') must soft-wrap and auto-grow the textarea.
+    cx.update(|_, cx| {
+        textarea.update(cx, |state, cx| {
+            state.set_ghost_text(Some(long_single_line_ghost.to_string()), cx);
+        });
+    });
+    draw_settled(&mut cx);
+    let wrapped_height = cx.read(|cx| textarea.read(cx).input_bounds().size.height);
+    assert!(
+        wrapped_height > base_height,
+        "long single-line ghost text must soft-wrap and grow textarea height: wrapped={wrapped_height:?}, base={base_height:?}"
+    );
+
+    // 2) Adding explicit newlines expands further without losing line breaks.
+    cx.update(|_, cx| {
+        textarea.update(cx, |state, cx| {
+            state.set_ghost_text(Some(multiline_ghost), cx);
+        });
+    });
+    draw_settled(&mut cx);
+    let multiline_height = cx.read(|cx| textarea.read(cx).input_bounds().size.height);
+    assert!(
+        multiline_height > wrapped_height,
+        "multi-line ghost text must preserve explicit newlines and expand height further: multi={multiline_height:?}, wrapped={wrapped_height:?}"
+    );
+
+    // 3) Clearing ghost text restores the textarea height back to the draft height.
+    cx.update(|_, cx| {
+        textarea.update(cx, |state, cx| {
+            state.set_ghost_text(None, cx);
+        });
+    });
+    draw_settled(&mut cx);
+    let restored_height = cx.read(|cx| textarea.read(cx).input_bounds().size.height);
+    assert_eq!(
+        restored_height, base_height,
+        "clearing ghost text must restore textarea height to base draft height"
     );
 }
 
