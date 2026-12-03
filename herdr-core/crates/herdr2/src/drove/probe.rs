@@ -1053,18 +1053,10 @@ fn push_semicolon_cap_models(raw: &str, dest: &mut Vec<String>) {
 }
 
 fn expand_tilde_in_homes(raw: &str, homes: &[PathBuf]) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = homes.first()
-    {
-        return home.clone();
+    match homes.first() {
+        Some(home) => herdr_proto::paths::expand_user_path(raw, home),
+        None => PathBuf::from(raw.trim()),
     }
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix(r"~\"))
-        && let Some(home) = homes.first()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
 }
 
 fn collect_pi_agent_dir_models(agent_dir: &Path, models: &mut Vec<String>, default_model: &mut Option<String>) {

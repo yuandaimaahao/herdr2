@@ -131,10 +131,9 @@ pub fn folder(cwd: Option<&str>, from_afar: bool) -> String {
         _ => std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_else(|_| "/".into()),
     };
     match cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Some("~") => user_home_dir().unwrap_or(start),
-        Some(rest) if rest.starts_with("~/") || (cfg!(windows) && rest.starts_with("~\\")) => {
+        Some(raw) if raw == "~" || raw.starts_with("~/") || raw.starts_with(r"~\") => {
             let base = user_home_dir().unwrap_or(start);
-            Path::new(&base).join(&rest[2..]).display().to_string()
+            herdr_proto::paths::expand_user_path(raw, Path::new(&base)).display().to_string()
         }
         Some(cwd) => Path::new(&start).join(cwd).display().to_string(),
         None => start,

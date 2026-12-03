@@ -1291,10 +1291,7 @@ fn pair_unlimited_working_liveness_and_p1_p2_p4_p5_foundation_fixes() {
             .as_array()
             .is_some_and(|h| h.iter().any(|r| r["id"] == hold_id && r["status"] == "cancelled"))
     });
-    assert!(
-        !repo_dir.join("verify_should_not_run.txt").exists(),
-        "cancelled dispatch must never run --verify"
-    );
+    assert!(!repo_dir.join("verify_should_not_run.txt").exists(), "cancelled dispatch must never run --verify");
 
     // 4. P2 & P1 fix: Unexpected sub-agent crash (`EXIT:1`) and timeout force-kill (`a94` bug)
     //    MUST preserve `PairBinding` (`bound == true`), and the next dispatch auto-spawns a healthy sub-agent!
@@ -1338,7 +1335,8 @@ fn pair_unlimited_working_liveness_and_p1_p2_p4_p5_foundation_fixes() {
     );
 
     // Follow-up dispatch right after timeout force-kill spawns `sub_3` seamlessly without re-binding!
-    let d_after_kill = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "after-timeout-kill"]);
+    let d_after_kill =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "after-timeout-kill"]);
     assert_eq!(d_after_kill["status"], "done", "{d_after_kill}");
     let sub_3 = d_after_kill["subAddr"].as_str().unwrap().to_owned();
     assert_ne!(sub_3, sub_2);
@@ -1603,10 +1601,7 @@ finally:
         "--auto-sync-context",
         "false",
     ]);
-    assert_eq!(
-        rebound["cwd"], custom_repo_str,
-        "rebind without --cwd must preserve existing custom cwd: {rebound}"
-    );
+    assert_eq!(rebound["cwd"], custom_repo_str, "rebind without --cwd must preserve existing custom cwd: {rebound}");
     assert_eq!(rebound["subAddr"], sub_t, "unchanged spec must keep warm sub_t: {rebound}");
 
     // 4. P0-2 regression: `--no-wait` CLI dispatch + mid-turn interrupt-mode `h2 pair steer` must NOT

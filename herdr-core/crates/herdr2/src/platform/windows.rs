@@ -1541,6 +1541,18 @@ pub fn local_utc_offset_secs(epoch_secs: i64) -> i32 {
     }
 }
 
+/// On Windows each agent's job object ends everything it started when the job closes:
+/// no detached process-environment sweep is required.
+pub fn sweep_clock_now() -> u64 {
+    0
+}
+
+pub fn sweep_scopes(_tokens: &[String]) {}
+
+pub fn sweep_members(_tokens: &[String]) -> Vec<i32> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod quote_tests {
     use super::*;

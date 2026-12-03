@@ -10,7 +10,10 @@ pub fn expand_user_path(raw: &str, home: &Path) -> PathBuf {
     if trimmed == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix(r"~\")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix(r"~\"))
+    {
         let rest = rest.trim_start_matches(['/', '\\']);
         if rest.is_empty() {
             return home.to_path_buf();
@@ -42,10 +45,22 @@ mod tests {
         let home = Path::new("/home/alice");
         assert_eq!(expand_user_path("~", home), PathBuf::from("/home/alice"));
         assert_eq!(expand_user_path("~/", home), PathBuf::from("/home/alice"));
-        assert_eq!(expand_user_path("~/work/repo", home), PathBuf::from("/home/alice/work/repo"));
-        assert_eq!(expand_user_path(r"~\work\repo", home), PathBuf::from(r"/home/alice/work\repo"));
-        assert_eq!(expand_user_path("~other/repo", home), PathBuf::from("~other/repo"));
-        assert_eq!(expand_user_path("/abs/path", home), PathBuf::from("/abs/path"));
+        assert_eq!(
+            expand_user_path("~/work/repo", home),
+            PathBuf::from("/home/alice/work/repo")
+        );
+        assert_eq!(
+            expand_user_path(r"~\work\repo", home),
+            PathBuf::from(r"/home/alice/work\repo")
+        );
+        assert_eq!(
+            expand_user_path("~other/repo", home),
+            PathBuf::from("~other/repo")
+        );
+        assert_eq!(
+            expand_user_path("/abs/path", home),
+            PathBuf::from("/abs/path")
+        );
     }
 
     #[test]
@@ -58,6 +73,9 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\dir")),
             PathBuf::from(r"\\server\share\dir")
         );
-        assert_eq!(strip_windows_verbatim_prefix(Path::new("/tmp/repo")), PathBuf::from("/tmp/repo"));
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new("/tmp/repo")),
+            PathBuf::from("/tmp/repo")
+        );
     }
 }

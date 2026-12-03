@@ -32,6 +32,7 @@ pub mod paths;
 pub mod permissions;
 pub mod picker;
 pub mod platform;
+pub mod providers;
 pub mod pty_adapters;
 pub mod pty_input;
 pub mod pty_transcript;

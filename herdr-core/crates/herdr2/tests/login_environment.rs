@@ -131,15 +131,8 @@ fn a_login_profile_cannot_block_machine_start_forever() {
 #[test]
 fn noninteractive_wsl_start_loads_login_exports_while_interactive_wsl_keeps_inherited() {
     let mut noninteractive = Session::new();
-    noninteractive.env.extend([
-        ("WSL_DISTRO_NAME".into(), "Ubuntu".into()),
-        ("SHELL".into(), "/bin/bash".into()),
-    ]);
-    std::fs::write(
-        noninteractive.root.join(".bash_profile"),
-        "export LOGIN_TEST='wsl login value'\n",
-    )
-    .unwrap();
+    noninteractive.env.extend([("WSL_DISTRO_NAME".into(), "Ubuntu".into()), ("SHELL".into(), "/bin/bash".into())]);
+    std::fs::write(noninteractive.root.join(".bash_profile"), "export LOGIN_TEST='wsl login value'\n").unwrap();
     assert_eq!(value(&noninteractive), "wsl login value");
     std::fs::write(noninteractive.root.join(".bash_profile"), "export LOGIN_TEST=changed\n").unwrap();
     assert_eq!(value(&noninteractive), "wsl login value", "reconnecting must not reload profiles");

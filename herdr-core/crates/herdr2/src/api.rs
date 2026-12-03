@@ -2404,14 +2404,12 @@ async fn collect_git_dirty_summary(cwd: &str) -> Option<String> {
     if dir.is_empty() || !std::path::Path::new(dir).is_dir() {
         return None;
     }
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = crate::platform::bg_tokio_command("git");
     cmd.args(["status", "--porcelain=v1", "--untracked-files=normal"])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
     let out = tokio::time::timeout(std::time::Duration::from_millis(120), cmd.output()).await.ok()?.ok()?;
     if !out.status.success() {
         return None;

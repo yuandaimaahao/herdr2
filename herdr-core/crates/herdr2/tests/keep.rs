@@ -499,27 +499,16 @@ fn reboot_recovered_agent_post_exit_shell_matches_manual_shell_env() {
 
     // Write `.bash_profile` (intentionally NOT sourcing `.bashrc`) and `.bashrc` with a distinct
     // env var + PATH entry so any `-li` vs `-i` or `/bin/sh` fallback immediately diverges on Linux.
-    std::fs::write(
-        s.root.join(".bash_profile"),
-        "export H2_LOGIN_PROFILE_VAR=from_bash_profile\n",
-    )
-    .unwrap();
+    std::fs::write(s.root.join(".bash_profile"), "export H2_LOGIN_PROFILE_VAR=from_bash_profile\n").unwrap();
     std::fs::write(
         s.root.join(".bashrc"),
-        format!(
-            "export H2_RC_VAR=from_bashrc\nexport PATH=\"{}:$PATH\"\n",
-            rc_tools.display()
-        ),
+        format!("export H2_RC_VAR=from_bashrc\nexport PATH=\"{}:$PATH\"\n", rc_tools.display()),
     )
     .unwrap();
 
     // Allow both kept CLI agents to eagerly recover on reboot.
     std::fs::create_dir_all(s.root.join("config/herdr2")).unwrap();
-    std::fs::write(
-        s.root.join("config/herdr2/config.toml"),
-        "max_eager_cli_recoveries = 4\n",
-    )
-    .unwrap();
+    std::fs::write(s.root.join("config/herdr2/config.toml"), "max_eager_cli_recoveries = 4\n").unwrap();
 
     let encoded_cwd = work.to_string_lossy().replace('/', "-");
     let claude_projects = s.root.join(".claude/projects").join(&encoded_cwd);
@@ -555,19 +544,13 @@ while :; do sleep 1; done\n",
     std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let base_path = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
-    s.env.extend([
-        ("SHELL".into(), "/bin/bash".into()),
-        ("PATH".into(), base_path.clone()),
-    ]);
+    s.env.extend([("SHELL".into(), "/bin/bash".into()), ("PATH".into(), base_path.clone())]);
 
     assert!(s.h2(&["--json", "server", "start"]).status.success());
 
     let mut c = s.connect();
-    let (flag, body) = if cfg!(target_os = "macos") {
-        ("-lic", "\"$@\"; exec \"$0\" -li")
-    } else {
-        ("-ic", "\"$@\"; exec \"$0\" -i")
-    };
+    let (flag, body) =
+        if cfg!(target_os = "macos") { ("-lic", "\"$@\"; exec \"$0\" -li") } else { ("-ic", "\"$@\"; exec \"$0\" -i") };
     let local_res = c.call(
         1,
         "terminal.run",
@@ -633,11 +616,7 @@ while :; do sleep 1; done\n",
     });
 
     // Open a manual shell in the same rebooted session for direct comparison.
-    let manual_res = c2.call(
-        14,
-        "terminal.run",
-        json!({ "argv": [], "cwd": work.to_string_lossy() }),
-    );
+    let manual_res = c2.call(14, "terminal.run", json!({ "argv": [], "cwd": work.to_string_lossy() }));
     assert!(manual_res.get("error").is_none(), "manual shell terminal.run failed: {manual_res}");
     let manual_addr = manual_res["result"]["address"].as_str().unwrap().to_owned();
 
@@ -673,10 +652,7 @@ while :; do sleep 1; done\n",
     fn norm(s: &str) -> &str {
         s.split_once('|').map(|(_, rest)| rest).unwrap_or(s)
     }
-    assert!(
-        norm(&manual_probe).starts_with("BASH=yes|"),
-        "expected manual shell to be bash: {manual_probe}"
-    );
+    assert!(norm(&manual_probe).starts_with("BASH=yes|"), "expected manual shell to be bash: {manual_probe}");
     assert_eq!(
         norm(&local_probe),
         norm(&manual_probe),

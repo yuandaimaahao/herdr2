@@ -101,7 +101,10 @@ pub struct EventLines {
 impl EventLines {
     /// Initializes from `events.subscribe` snapshot (`seq`, `terminals`, `agents`).
     pub fn new(snapshot: &Value) -> Self {
-        let terminals = snapshot["terminals"].as_array().cloned().unwrap_or_default();
+        let terminals = snapshot["terminals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let agents = snapshot["agents"].as_array().cloned().unwrap_or_default();
         EventLines {
             seq: snapshot["seq"].as_u64().unwrap_or(0),
@@ -114,13 +117,19 @@ impl EventLines {
 
     /// Returns highest observed `herdr.seen` per address since last call, plus resync flag.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
-        (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
+        (
+            std::mem::take(&mut self.seen),
+            std::mem::take(&mut self.resynced),
+        )
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) =
-            (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok()))
-        else {
+        let (Some(address), Some(seen)) = (
+            address.as_str(),
+            labels["herdr.seen"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok()),
+        ) else {
             return;
         };
         let high = self.seen.entry(address.to_owned()).or_default();
@@ -129,8 +138,16 @@ impl EventLines {
 
     /// Returns live terminals and live ACP agents in core list order.
     pub fn live(&self) -> Value {
-        let terminals: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
-        let agents: Vec<&Value> = self.agents.iter().filter(|a| a["state"] == "live").collect();
+        let terminals: Vec<&Value> = self
+            .terminals
+            .iter()
+            .filter(|t| t["state"] == "live")
+            .collect();
+        let agents: Vec<&Value> = self
+            .agents
+            .iter()
+            .filter(|a| a["state"] == "live")
+            .collect();
         json!({ "terminals": terminals, "agents": agents })
     }
 
@@ -161,7 +178,8 @@ impl EventLines {
             .enumerate()
             .filter(|(_, b)| **b == b'\n')
             .map(|(i, _)| {
-                let line = serde_json::from_slice::<Value>(&self.pending[consumed..i]).unwrap_or_default();
+                let line =
+                    serde_json::from_slice::<Value>(&self.pending[consumed..i]).unwrap_or_default();
                 consumed = i + 1;
                 line
             })
@@ -206,13 +224,28 @@ impl EventLines {
         let Some(kind) = p["type"].as_str().and_then(EventKind::parse) else {
             return false;
         };
-        let address = if is_agent { &p["agent"] } else { &p["terminal"] };
+        let address = if is_agent {
+            &p["agent"]
+        } else {
+            &p["terminal"]
+        };
         let data = &p["data"];
-        if matches!(kind, EventKind::Created | EventKind::Restarted | EventKind::Labels) {
-            let labels = if !data["labels"].is_null() { &data["labels"] } else { &data["record"]["labels"] };
+        if matches!(
+            kind,
+            EventKind::Created | EventKind::Restarted | EventKind::Labels
+        ) {
+            let labels = if !data["labels"].is_null() {
+                &data["labels"]
+            } else {
+                &data["record"]["labels"]
+            };
             self.note_seen(address, labels);
         }
-        let list = if is_agent { &mut self.agents } else { &mut self.terminals };
+        let list = if is_agent {
+            &mut self.agents
+        } else {
+            &mut self.terminals
+        };
         let at = list.iter().position(|t| &t["address"] == address);
         let whole = match kind {
             EventKind::Created | EventKind::Restarted => Some(data),
@@ -224,13 +257,18 @@ impl EventLines {
             if let Some(i) = at {
                 for seq_key in ["transcript_seq", "checkpoint_seq"] {
                     let prev = list[i][seq_key].as_u64().unwrap_or(0);
-                    let bumped = if kind == EventKind::Restarted { prev + 1 } else { prev };
+                    let bumped = if kind == EventKind::Restarted {
+                        prev + 1
+                    } else {
+                        prev
+                    };
                     if bumped > 0 {
                         next[seq_key] = json!(bumped);
                     }
                 }
                 if is_agent && kind == EventKind::Labels && next.get("context_usage").is_some() {
-                    next["context_usage"] = merge_context_usage(&list[i]["context_usage"], &next["context_usage"]);
+                    next["context_usage"] =
+                        merge_context_usage(&list[i]["context_usage"], &next["context_usage"]);
                 }
                 list[i] = next;
             } else {
@@ -248,7 +286,12 @@ impl EventLines {
         match kind {
             EventKind::Finished | EventKind::Lost => {
                 set(&["reason", "exit_code", "signal", "finished_ms"]);
-                t["state"] = if kind == EventKind::Lost { "live" } else { "finished" }.into();
+                t["state"] = if kind == EventKind::Lost {
+                    "live"
+                } else {
+                    "finished"
+                }
+                .into();
                 if kind == EventKind::Lost {
                     t["pid"] = Value::Null;
                 }
@@ -293,7 +336,9 @@ impl EventLines {
             EventKind::Keep => set(&["keep"]),
             EventKind::Size => set(&["cols", "rows"]),
             EventKind::Foreground => t["foreground"] = data.clone(),
-            EventKind::Config if is_agent => set(&["model", "mode", "permission_mode", "config_options"]),
+            EventKind::Config if is_agent => {
+                set(&["model", "mode", "permission_mode", "config_options"])
+            }
             EventKind::Commands if is_agent => set(&["available_commands"]),
             EventKind::Usage if is_agent => {
                 let merged = merge_context_usage(&t["context_usage"], data);
@@ -338,18 +383,22 @@ pub fn merge_context_usage(prev: &Value, next: &Value) -> Value {
 
 pub fn normalize_parent_address(parent: &str, hello: &Value, machines: &Value) -> Option<String> {
     let (prefix, id) = parent.split_once('/')?;
-    let local = [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()].contains(&Some(prefix));
+    let local =
+        [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()].contains(&Some(prefix));
     if local {
         return Some(id.to_owned());
     }
     let known = machines["machines"].as_array().into_iter().flatten();
-    let machine = known.clone().find(|m| m["name"] == prefix || m["id"] == prefix).or_else(|| {
-        let mut hosts = known.filter(|m| m["host"] == prefix);
-        match (hosts.next(), hosts.next()) {
-            (Some(machine), None) => Some(machine),
-            _ => None,
-        }
-    });
+    let machine = known
+        .clone()
+        .find(|m| m["name"] == prefix || m["id"] == prefix)
+        .or_else(|| {
+            let mut hosts = known.filter(|m| m["host"] == prefix);
+            match (hosts.next(), hosts.next()) {
+                (Some(machine), None) => Some(machine),
+                _ => None,
+            }
+        });
     let name = machine.and_then(|m| m["name"].as_str())?;
     Some(format!("{name}/{id}"))
 }
@@ -418,6 +467,9 @@ mod tests {
         assert!(pushed.terminals);
         let live = lines.live();
         assert_eq!(live["terminals"][0]["turn"], 3);
-        assert_eq!(live["agents"][0]["context_usage"]["used"], 1200, "zero usage must not erase non-zero watermark");
+        assert_eq!(
+            live["agents"][0]["context_usage"]["used"], 1200,
+            "zero usage must not erase non-zero watermark"
+        );
     }
 }

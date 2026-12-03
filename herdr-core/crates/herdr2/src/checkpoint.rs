@@ -182,24 +182,7 @@ pub fn checkpoint_prefix(session_slug: &str, addr: &str) -> String {
 /// Normalizes a filesystem path, stripping Windows `\\?\` verbatim prefixes.
 pub fn canonicalize_path(path: &Path) -> PathBuf {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    strip_verbatim_prefix(canon)
-}
-
-#[cfg(windows)]
-fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path
-    }
-}
-
-#[cfg(not(windows))]
-fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    path
+    herdr_proto::paths::strip_windows_verbatim_prefix(&canon)
 }
 
 fn now_ms() -> u64 {

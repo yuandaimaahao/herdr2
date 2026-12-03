@@ -1,8 +1,25 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
-const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
+async function loadBundledSettingsSource(): Promise<string> {
+  const settingsRoot = new URL("../defaults/frame/settings/", import.meta.url);
+  const catalogSrc = await readFile(new URL("catalog.js", settingsRoot), "utf8");
+  const sectionNames = (await readdir(new URL("sections/", settingsRoot)))
+    .filter((f) => f.endsWith(".js"))
+    .sort();
+  const sectionSrcs = await Promise.all(
+    sectionNames.map((f) => readFile(new URL(`sections/${f}`, settingsRoot), "utf8")),
+  );
+  const mainSrc = await readFile(new URL("main.js", settingsRoot), "utf8");
+  const cleanPart = (txt: string) =>
+    txt
+      .replace(/^import\s+[^;]*?from\s+["'](?:\.\.?\/catalog\.js|\.\/sections\/[^"']+)["'];?\s*\n?/gm, "")
+      .replace(/from\s+["']\.\.\/shortcuts_model\.js["']/g, 'from "./shortcuts_model.js"')
+      .replace(/^export\s+(const|function)\s+/gm, "$1 ");
+  return [cleanPart(catalogSrc), ...sectionSrcs.map(cleanPart), cleanPart(mainSrc)].join("\n\n");
+}
+const source = await loadBundledSettingsSource();
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;
@@ -32,14 +49,16 @@ const values: Record<string, any> = {
     disk.raw = text;
   },
 };
-const names = [...source.matchAll(/^import\s*\{([\s\S]*?)\}\s*from\s*["'][^"']+["'];?/gm)]
-  .flatMap(m => m[1].split(",").map(n => n.trim()).filter(Boolean));
+const names = [...new Set(
+  [...source.matchAll(/^import\s*\{([\s\S]*?)\}\s*from\s*["'][^"']+["'];?/gm)]
+    .flatMap(m => m[1].split(",").map(n => n.trim()).filter(Boolean)),
+)];
 const args = names.map(name => values[name] ?? (() => undefined));
 const Settings = new Function(
   ...names,
   source
     .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-    .replace("export default class Settings", "return class Settings"),
+    .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
 )(...args);
 
 /** Runs `edit` through the Settings window's change() on `raw`; the toasts it posts. */
@@ -659,7 +678,7 @@ test("triggerUpdateCheck persists edited releases_url and opens modal when check
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   Object.assign(disk, { raw: "{}", writes: 0, fail: undefined, readFail: undefined, toasts: [] });
@@ -723,7 +742,7 @@ test("AI settings are global across all machines and never forward --on even whe
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -778,7 +797,7 @@ test("runDroveProbe passes an extended 180s timeout to hc so cold-start ACP prob
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -890,7 +909,7 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -1039,7 +1058,7 @@ test("launchAiUpdate invokes a local CLI AI agent with GitHub release and failur
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -1108,7 +1127,7 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -1314,7 +1333,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -1449,7 +1468,7 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -1588,7 +1607,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...customArgs);
 
   const view = new CustomSettings();
@@ -2385,7 +2404,7 @@ test("IM Bots disables and greys out Reasoning Effort buttons when selected mode
     ...names,
     source
       .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*\n?/gm, "")
-      .replace("export default class Settings", "return class Settings"),
+      .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
   )(...uiArgs);
 
   const view = new UiSettings();

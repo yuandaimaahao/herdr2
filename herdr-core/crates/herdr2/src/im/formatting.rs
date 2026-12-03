@@ -141,13 +141,8 @@ pub fn validate_safe_workspace_path(raw: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("路径不能为空".into());
     }
-    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-        std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(rest)
-    } else if trimmed == "~" {
-        std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
-    } else {
-        PathBuf::from(trimmed)
-    };
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let expanded = herdr_proto::paths::expand_user_path(trimmed, &home);
     if !expanded.is_absolute() {
         return Err("请提供绝对路径".into());
     }

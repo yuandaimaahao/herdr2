@@ -1,0 +1,719 @@
+//! Structured transcript extraction for terminal-hosted coding agents (Claude Code,
+//! Codex CLI, Cursor CLI, Grok CLI, Qwen Code, Pi / oh-my-pi, and Antigravity CLI)
+//! plus optimistic merging of prompts sent via `h2 send`.
+
+
+mod discovery;
+mod parsers;
+mod parsers_ext;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use discovery::{
+    ProcAgyProbe, claude_root, claude_slug, codex_root, created_ms, cursor_project_slug, cwd_matches,
+    find_agy_transcript_by_cid, find_claude_session_file, find_codex_rollout_by_sid, grok_project_slug,
+    grok_sid_from_path, mtime_ms, normalize_cwd, pick_agy_log_file, probe_agy_proc, sorted_subdirs_desc,
+};
+pub(crate) use parsers::{
+    clean_claude_text, is_claude_user_noise, parse_claude_jsonl, parse_codex_jsonl, strip_system_reminders,
+};
+pub(crate) use parsers_ext::{
+    clean_cursor_user_text, clean_grok_user_text, parse_agy_jsonl, parse_cursor_jsonl, parse_gemini_json,
+    parse_grok_jsonl, parse_pi_jsonl, strip_user_request_wrapper,
+};
+
+#[allow(unused_imports)]
+pub(self) use self::{discovery::*, parsers::*, parsers_ext::*};
+#[allow(unused_imports)]
+use crate::acp::proto::AcpContextUsage;
+use crate::api::ReadSessionMeta;
+use crate::drove::crypto::sha256_hex;
+use crate::terminals::Terminal;
+use crate::transcript::{Entry, cap_tool_detail};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 2000;
+const MAX_BYTES: usize = 2 << 20;
+const MTIME_SLACK_MS: u64 = 3_000;
+const START_SLACK_MS: u64 = 2_000;
+
+
+#[derive(Clone, Debug, Default)]
+pub struct PtySnapshot {
+    pub cwd: String,
+    pub started_ms: u64,
+    pub agent_hint: Option<String>,
+    pub sent_prompts: Vec<(u64, u64, String)>,
+    pub turn: u64,
+    pub resumed: bool,
+    pub fg_pid: Option<u32>,
+    /// Session ID pinned to this terminal (from checkpoint/hook capture), when known.
+    pub pinned_session_id: Option<String>,
+    /// Session IDs owned by other agents/terminals (e.g. ACP side-chat/handoff agents in the same cwd)
+    /// that must never be attributed to this PTY terminal.
+    pub excluded_session_ids: HashSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Provider {
+    Claude,
+    Codex,
+    Cursor,
+    Grok,
+    Qwen,
+    Pi,
+    Agy,
+}
+
+impl Provider {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+            Provider::Cursor => "cursor",
+            Provider::Grok => "grok",
+            Provider::Qwen => "qwen",
+            Provider::Pi => "pi",
+            Provider::Agy => "agy",
+        }
+    }
+}
+
+pub(crate) fn is_valid_agy_cid(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && !matches!(s, "transcript" | "transcript_full" | "logs" | ".system_generated")
+        && !s.contains('/')
+        && !s.contains('\\')
+        && !s.contains("..")
+}
+
+pub(crate) fn agy_cid_from_path(path: &Path) -> Option<String> {
+    let logs = path.parent()?;
+    if logs.file_name().and_then(|s| s.to_str()) != Some("logs") {
+        return None;
+    }
+    let sys = logs.parent()?;
+    if sys.file_name().and_then(|s| s.to_str()) != Some(".system_generated") {
+        return None;
+    }
+    sys.parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| is_valid_agy_cid(s))
+        .map(str::to_string)
+}
+
+pub(super) fn codex_sid_from_header(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    for line in BufReader::new(file).lines().take(12).flatten() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) == Some("session_meta")
+            && let Some(sid) = v.pointer("/payload/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            return Some(sid.to_string());
+        }
+    }
+    None
+}
+
+pub(super) struct Candidate {
+    pub(super) path: PathBuf,
+    pub(super) provider: Provider,
+    pub(super) mtime_ms: u64,
+    pub(super) first_ts_ms: u64,
+}
+
+pub(super) fn candidate_session_id(c: &Candidate) -> Option<String> {
+    match c.provider {
+        Provider::Claude | Provider::Cursor | Provider::Qwen => c
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("agent-"))
+            .map(str::to_string),
+        Provider::Grok => grok_sid_from_path(&c.path),
+        Provider::Codex => codex_sid_from_header(&c.path),
+        Provider::Agy => agy_cid_from_path(&c.path),
+        Provider::Pi => None,
+    }
+}
+
+pub(crate) fn argv_has_resume(argv: &[String]) -> bool {
+    let has_flag = argv.iter().any(|arg| {
+        matches!(arg.as_str(), "--resume" | "-r" | "--continue" | "-c" | "--conversation")
+            || arg.starts_with("--resume=")
+            || arg.starts_with("--conversation=")
+    });
+    if has_flag {
+        return true;
+    }
+    let is_codex = argv.iter().any(|a| {
+        let base = a.rsplit(['/', '\\']).next().unwrap_or(a).to_ascii_lowercase();
+        base == "codex" || base == "codex.exe"
+    });
+    is_codex && argv.iter().any(|a| a == "resume")
+}
+
+pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64, String)>>) -> PtySnapshot {
+    let raw_cwd = t
+        .foreground
+        .as_ref()
+        .map(|f| f.cwd.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| t.last_cwd.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or(t.cwd.as_str());
+    let cwd = normalize_cwd(raw_cwd);
+    let started_ms = t.program_started_ms.unwrap_or(t.created_ms);
+    let agent_hint = detect_agent_hint(t);
+    let turn = t.turn;
+    let fg_pid = t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok());
+    let resumed = crate::pty_adapters::terminal_active_resume_argv(t).is_some();
+    PtySnapshot {
+        cwd,
+        started_ms,
+        agent_hint,
+        sent_prompts: sent_prompts.cloned().unwrap_or_default(),
+        turn,
+        resumed,
+        fg_pid,
+        pinned_session_id: None,
+        excluded_session_ids: HashSet::new(),
+    }
+}
+
+pub(super) fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Option<&str>) -> Option<String> {
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        for flag in ["--conversation", "--session-id", "--resume", "-r"] {
+            if arg == flag {
+                if let Some(val) = argv.get(i + 1).map(String::as_str).map(str::trim)
+                    && !val.is_empty()
+                    && !val.starts_with('-')
+                    && (agent_hint != Some("agy") || is_valid_agy_cid(val))
+                {
+                    return Some(val.to_string());
+                }
+            } else if let Some(val) = arg.strip_prefix(&format!("{flag}=")).map(str::trim)
+                && !val.is_empty()
+                && !val.starts_with('-')
+                && (agent_hint != Some("agy") || is_valid_agy_cid(val))
+            {
+                return Some(val.to_string());
+            }
+        }
+        i += 1;
+    }
+    if agent_hint == Some("codex")
+        && let Some(pos) = argv.iter().position(|a| a == "resume")
+        && let Some(val) = argv.get(pos + 1).map(String::as_str).map(str::trim)
+        && !val.is_empty()
+        && !val.starts_with('-')
+    {
+        return Some(val.to_string());
+    }
+    None
+}
+
+pub(crate) fn terminal_known_session_id(t: &Terminal, hint: Option<&str>) -> Option<String> {
+    // Live process state wins: after an in-process `/clear` the agy conversation lock is released
+    // while the stale `--conversation <old-id>` startup flag stays in `fg.argv`, so probe first
+    // and never fall back to argv while a live agy process holds no lock.
+    if hint == Some("agy")
+        && let Some(pid) = t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok())
+    {
+        match probe_agy_proc(pid) {
+            ProcAgyProbe::Locked(cid) => return Some(cid),
+            ProcAgyProbe::IdleNoLock => return None,
+            ProcAgyProbe::Unavailable => {}
+        }
+    }
+    if let Some(saved) = &t.saved_cli
+        && let Some(sid) = saved.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && (hint != Some("agy") || is_valid_agy_cid(sid))
+    {
+        return Some(sid.to_string());
+    }
+    if let Some(fg) = &t.foreground
+        && let Some(sid) = explicit_cli_session_id_from_argv(&fg.argv, hint)
+    {
+        return Some(sid);
+    }
+    None
+}
+
+/// Populates `pinned_session_id` and `excluded_session_ids` so ACP agents (e.g. side-chat /
+/// handoff / fork agents running in the same cwd) and other terminals never hijack this PTY
+/// terminal's discovered session JSONL.
+pub fn populate_session_affinity(
+    snap: &mut PtySnapshot,
+    target_addr: &str,
+    core: &crate::runtime::Core,
+    st: &mut crate::runtime::State,
+) {
+    let mut acp_sids: HashSet<String> = HashSet::new();
+    for a in st.reg.agents.values() {
+        if let Some(sid) = a.acp_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            acp_sids.insert(sid.to_string());
+            snap.excluded_session_ids.insert(sid.to_string());
+        }
+    }
+    let is_agy = snap.agent_hint.as_deref() == Some("agy");
+    let own_tc = core.target_checkpoints(st, target_addr);
+    if let Some(sid) =
+        own_tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty() && (!is_agy || is_valid_agy_cid(s)))
+        && !acp_sids.contains(sid)
+    {
+        snap.pinned_session_id = Some(sid.to_string());
+    }
+    if snap.pinned_session_id.is_none()
+        && let Some(target) = st.pty_reg.terminals.values().find(|t| t.address == target_addr)
+        && let Some(sid) = terminal_known_session_id(target, snap.agent_hint.as_deref())
+        && !acp_sids.contains(&sid)
+    {
+        snap.pinned_session_id = Some(sid);
+    }
+    for (addr, tc) in &st.checkpoints {
+        if addr == target_addr {
+            continue;
+        }
+        if let Some(sid) =
+            tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty() && (!is_agy || is_valid_agy_cid(s)))
+            && snap.pinned_session_id.as_deref() != Some(sid)
+        {
+            snap.excluded_session_ids.insert(sid.to_string());
+        }
+    }
+    for other in st.pty_reg.terminals.values() {
+        if other.address == target_addr || !other.is_live() {
+            continue;
+        }
+        let other_hint = detect_agent_hint(other);
+        if let Some(sid) = terminal_known_session_id(other, other_hint.as_deref())
+            && snap.pinned_session_id.as_deref() != Some(sid.as_str())
+        {
+            snap.excluded_session_ids.insert(sid);
+        }
+    }
+}
+
+pub fn extract_entries(snap: &PtySnapshot) -> Vec<Entry> {
+    extract_transcript(snap).0
+}
+
+pub fn extract_transcript(snap: &PtySnapshot) -> (Vec<Entry>, Option<ReadSessionMeta>) {
+    let (mut entries, meta) = home_dir()
+        .map(|home| extract_transcript_with_home(snap, &home, None, None))
+        .unwrap_or_else(|| (Vec::new(), None));
+    merge_sent_prompts(&mut entries, &snap.sent_prompts);
+    cap_entries(&mut entries);
+    (entries, meta)
+}
+
+/// Parses an explicit on-disk CLI transcript file (`tc.cli_transcript_path`) reported by hooks.
+pub fn extract_transcript_from_path(path: &Path, kind_hint: Option<&str>) -> (Vec<Entry>, Option<ReadSessionMeta>) {
+    if !path.is_file() {
+        return (Vec::new(), None);
+    }
+    let hint = kind_hint.unwrap_or("claude").trim().to_ascii_lowercase();
+    let (mut entries, mut meta) = match hint.as_str() {
+        "codex" => parse_codex_jsonl(path),
+        "cursor" | "cursor-agent" => parse_cursor_jsonl(path),
+        "grok" => parse_grok_jsonl(path),
+        "agy" | "antigravity" => parse_agy_jsonl(path),
+        "pi" | "omp" => parse_pi_jsonl(path),
+        "qwen" | "gemini" if path.extension().and_then(|s| s.to_str()) != Some("jsonl") => parse_gemini_json(path),
+        _ => parse_claude_jsonl(path),
+    };
+    cap_entries(&mut entries);
+    if !entries.is_empty() || !meta.is_empty() {
+        if meta.provider.is_none() {
+            meta.provider = Some(hint);
+        }
+        (entries, Some(meta))
+    } else {
+        (Vec::new(), None)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn extract_entries_with_home(
+    snap: &PtySnapshot,
+    home: &Path,
+    claude_dir_override: Option<&Path>,
+    codex_dir_override: Option<&Path>,
+) -> Vec<Entry> {
+    extract_transcript_with_home(snap, home, claude_dir_override, codex_dir_override).0
+}
+
+pub(super) fn extract_transcript_with_home(
+    snap: &PtySnapshot,
+    home: &Path,
+    claude_dir_override: Option<&Path>,
+    codex_dir_override: Option<&Path>,
+) -> (Vec<Entry>, Option<ReadSessionMeta>) {
+    let norm_cwd = normalize_cwd(&snap.cwd);
+    if norm_cwd.is_empty() {
+        return (Vec::new(), None);
+    }
+    let allow_older_fallback = snap.resumed || snap.turn > 0;
+    let fg_started_ms = snap.fg_pid.and_then(proc_started_ms);
+    let effective_start =
+        if snap.resumed { 0 } else { fg_started_ms.map_or(snap.started_ms, |f| snap.started_ms.max(f)) };
+    let min_mtime = if snap.resumed { 0 } else { effective_start.saturating_sub(MTIME_SLACK_MS) };
+    let providers = ordered_providers(snap.agent_hint.as_deref());
+
+    for provider in providers {
+        let mut candidates = match provider {
+            Provider::Claude => discover_claude(
+                home,
+                claude_dir_override,
+                &norm_cwd,
+                if snap.pinned_session_id.is_some() { 0 } else { min_mtime },
+            ),
+            Provider::Codex => discover_codex(
+                home,
+                codex_dir_override,
+                &norm_cwd,
+                if snap.pinned_session_id.is_some() { 0 } else { min_mtime },
+            ),
+            Provider::Cursor => {
+                discover_cursor(home, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            }
+            Provider::Grok => {
+                discover_grok(home, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            }
+            Provider::Qwen => discover_qwen(home, &norm_cwd, min_mtime),
+            Provider::Pi => discover_pi(home, &norm_cwd, min_mtime),
+            Provider::Agy => {
+                if let Some(cid) = snap.pinned_session_id.as_deref().filter(|s| is_valid_agy_cid(s)) {
+                    let logs = home.join(".gemini/antigravity-cli/brain").join(cid).join(".system_generated/logs");
+                    match pick_agy_log_file(&logs) {
+                        Some(path) => vec![Candidate {
+                            mtime_ms: mtime_ms(&path),
+                            first_ts_ms: agy_first_ts(&path),
+                            path,
+                            provider: Provider::Agy,
+                        }],
+                        None => Vec::new(),
+                    }
+                } else {
+                    discover_agy(home, min_mtime, snap.fg_pid)
+                }
+            }
+        };
+        if !snap.excluded_session_ids.is_empty() {
+            candidates.retain(|c| {
+                candidate_session_id(c).as_deref().is_none_or(|sid| !snap.excluded_session_ids.contains(sid))
+            });
+        }
+        let pinned_hit = snap.pinned_session_id.as_deref().and_then(|wanted| {
+            candidates
+                .iter()
+                .position(|c| candidate_session_id(c).as_deref() == Some(wanted))
+                .map(|idx| candidates.remove(idx))
+        });
+        let picked = if snap.pinned_session_id.is_some() {
+            pinned_hit
+        } else {
+            pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback)
+        };
+        if let Some(best) = picked {
+            let (entries, mut meta) = match best.provider {
+                Provider::Claude => parse_claude_jsonl(&best.path),
+                Provider::Codex => parse_codex_jsonl(&best.path),
+                Provider::Cursor => parse_cursor_jsonl(&best.path),
+                Provider::Grok => parse_grok_jsonl(&best.path),
+                Provider::Qwen => {
+                    if best.path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                        parse_claude_jsonl(&best.path)
+                    } else {
+                        parse_gemini_json(&best.path)
+                    }
+                }
+                Provider::Pi => parse_pi_jsonl(&best.path),
+                Provider::Agy => parse_agy_jsonl(&best.path),
+            };
+            if !entries.is_empty() || !meta.is_empty() {
+                meta.provider = Some(best.provider.as_str().to_string());
+                return (entries, Some(meta));
+            }
+        }
+    }
+    (Vec::new(), None)
+}
+
+pub(super) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+pub(super) fn ordered_providers(hint: Option<&str>) -> Vec<Provider> {
+    match hint {
+        Some("claude") => vec![Provider::Claude],
+        Some("codex") => vec![Provider::Codex],
+        Some("cursor") => vec![Provider::Cursor],
+        Some("grok") => vec![Provider::Grok],
+        Some("qwen") => vec![Provider::Qwen],
+        Some("pi") => vec![Provider::Pi],
+        Some("agy") => vec![Provider::Agy],
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn hint_from_label(raw: &str) -> Option<&'static str> {
+    crate::providers::pty_transcript_label_hint(raw)
+}
+
+pub(crate) fn detect_agent_hint(t: &Terminal) -> Option<String> {
+    if let Some(fg) = &t.foreground {
+        if let Some(h) = hint_from_words(std::iter::once(fg.name.as_str()).chain(fg.argv.iter().map(String::as_str))) {
+            return Some(h.to_string());
+        }
+    }
+    if let Some(h) = hint_from_words(t.argv.iter().map(String::as_str)) {
+        return Some(h.to_string());
+    }
+    if let Some(h) = t.status.as_ref().and_then(|s| hint_from_label(&s.app)) {
+        return Some(h.to_string());
+    }
+    let title = t.title.trim();
+    if !title.contains('/')
+        && !title.contains('\\')
+        && let Some(h) = hint_from_label(title)
+    {
+        return Some(h.to_string());
+    }
+    None
+}
+
+pub(super) fn hint_from_single_word(raw: &str) -> Option<&'static str> {
+    crate::providers::pty_transcript_hint(raw)
+}
+
+pub(super) fn first_powershell_command_token(raw: &str) -> Option<&str> {
+    let rest = raw.trim_start().strip_prefix('&')?.trim_start();
+    if let Some(after) = rest.strip_prefix('\'') {
+        let end = after.find('\'')?;
+        Some(&after[..end])
+    } else if let Some(after) = rest.strip_prefix('"') {
+        let end = after.find('"')?;
+        Some(&after[..end])
+    } else {
+        rest.split_whitespace().next()
+    }
+}
+
+pub(crate) fn hint_from_words<'a>(words: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    for raw in words {
+        if raw.starts_with('-') {
+            continue;
+        }
+        if let Some(h) = hint_from_single_word(raw) {
+            return Some(h);
+        }
+        if let Some(ps_cmd) = first_powershell_command_token(raw)
+            && let Some(h) = hint_from_single_word(ps_cmd)
+        {
+            return Some(h);
+        }
+    }
+    None
+}
+
+
+pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64, u64, String)]) {
+    if sent_prompts.is_empty() {
+        return;
+    }
+    let last_disk_user_ts = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::User { ts_ms, .. } => Some(*ts_ms),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let mut recent_user_texts: Vec<String> = entries
+        .iter()
+        .rev()
+        .filter_map(|e| match e {
+            Entry::User { text, .. } => Some(text.trim().to_string()),
+            _ => None,
+        })
+        .take(8)
+        .collect();
+    for (turn, ts_ms, text) in sent_prompts {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if (last_disk_user_ts == 0 || *ts_ms > last_disk_user_ts) && !recent_user_texts.iter().any(|u| u == trimmed) {
+            entries.push(Entry::User {
+                turn: (*turn).max(1),
+                from: None,
+                text: text.clone(),
+                attachments: vec![],
+                ts_ms: *ts_ms,
+            });
+            recent_user_texts.push(trimmed.to_string());
+        }
+    }
+}
+
+pub(super) fn cap_entries(entries: &mut Vec<Entry>) {
+    if entries.len() > MAX_ENTRIES {
+        let drop_n = entries.len() - MAX_ENTRIES;
+        entries.drain(0..drop_n);
+    }
+    let mut total_bytes: usize = entries.iter().map(entry_approx_bytes).sum();
+    let mut drop_n = 0usize;
+    while drop_n < entries.len() && total_bytes > MAX_BYTES {
+        total_bytes -= entry_approx_bytes(&entries[drop_n]);
+        drop_n += 1;
+    }
+    if drop_n > 0 {
+        entries.drain(0..drop_n);
+    }
+}
+
+pub(super) fn entry_approx_bytes(e: &Entry) -> usize {
+    e.approx_bytes()
+}
+
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
+    home_dir()
+}
+
+
+pub(crate) fn discover_cli_transcript(
+    kind: &str,
+    cwd: &str,
+    min_mtime_ms: u64,
+    fg_pid: Option<u32>,
+    allow_older_fallback: bool,
+) -> Option<PathBuf> {
+    let home = home_dir()?;
+    let fg_started = (!allow_older_fallback).then(|| fg_pid.and_then(proc_started_ms)).flatten();
+    let effective_start =
+        if allow_older_fallback { 0 } else { fg_started.map_or(min_mtime_ms, |f| min_mtime_ms.max(f)) };
+    let scan_min_mtime = if allow_older_fallback { 0 } else { effective_start.saturating_sub(MTIME_SLACK_MS) };
+    let mut candidates = match kind {
+        "claude" => discover_claude(&home, None, cwd, scan_min_mtime),
+        "codex" => discover_codex(&home, None, cwd, scan_min_mtime),
+        "cursor" => discover_cursor(&home, cwd, scan_min_mtime),
+        "grok" => discover_grok(&home, cwd, scan_min_mtime),
+        "agy" => discover_agy(&home, scan_min_mtime, fg_pid),
+        _ => return None,
+    };
+    if !allow_older_fallback && let Some(fg_ms) = fg_started {
+        // A clean non-resumed CLI session can only own transcripts created once that foreground
+        // CLI process started (2s slack for filesystem/clock jitter), never a previous session.
+        let strict_floor = fg_ms.saturating_sub(2_000);
+        candidates.retain(|c| c.first_ts_ms > 0 && c.first_ts_ms >= strict_floor);
+    }
+    pick_best_candidate(candidates, effective_start, fg_started, allow_older_fallback).map(|c| c.path)
+}
+
+pub(crate) fn parse_cli_transcript(kind: &str, path: &Path) -> Vec<Entry> {
+    match kind {
+        "claude" => parse_claude_jsonl(path).0,
+        "codex" => parse_codex_jsonl(path).0,
+        "cursor" => parse_cursor_jsonl(path).0,
+        "grok" => parse_grok_jsonl(path).0,
+        "agy" => parse_agy_jsonl(path).0,
+        _ => Vec::new(),
+    }
+}
+
+
+pub(crate) fn parse_ts_ms(raw: &str) -> u64 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return 0;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u64>().unwrap_or(0);
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return 0;
+    }
+    let Some(year) = s[0..4].parse::<i64>().ok() else { return 0 };
+    let Some(month) = s[5..7].parse::<u32>().ok() else { return 0 };
+    let Some(day) = s[8..10].parse::<u32>().ok() else { return 0 };
+    if bytes[13] != b':' || bytes[16] != b':' {
+        return 0;
+    }
+    let Some(hour) = s[11..13].parse::<i64>().ok() else { return 0 };
+    let Some(min) = s[14..16].parse::<i64>().ok() else { return 0 };
+    let Some(sec) = s[17..19].parse::<i64>().ok() else { return 0 };
+
+    let mut pos = 19;
+    let mut ms: i64 = 0;
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        pos += 1;
+        let frac_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        let frac = &s[frac_start..pos];
+        if !frac.is_empty() {
+            let mut digits = [b'0'; 3];
+            for (i, b) in frac.bytes().take(3).enumerate() {
+                digits[i] = b;
+            }
+            ms = std::str::from_utf8(&digits).ok().and_then(|d| d.parse::<i64>().ok()).unwrap_or(0);
+        }
+    }
+
+    let mut tz_offset_secs: i64 = 0;
+    if pos < bytes.len() {
+        if bytes[pos] == b'Z' || bytes[pos] == b'z' {
+            tz_offset_secs = 0;
+        } else if (bytes[pos] == b'+' || bytes[pos] == b'-') && pos + 3 <= bytes.len() {
+            let sign = if bytes[pos] == b'+' { 1i64 } else { -1i64 };
+            let tz_rest = &s[pos + 1..];
+            let (hh, mm) = if let Some((h, m)) = tz_rest.split_once(':') {
+                (h.parse::<i64>().ok().unwrap_or(0), m.get(..2).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0))
+            } else if tz_rest.len() >= 4 {
+                (tz_rest[..2].parse::<i64>().ok().unwrap_or(0), tz_rest[2..4].parse::<i64>().ok().unwrap_or(0))
+            } else if tz_rest.len() >= 2 {
+                (tz_rest[..2].parse::<i64>().ok().unwrap_or(0), 0)
+            } else {
+                (0, 0)
+            };
+            tz_offset_secs = sign * (hh * 3600 + mm * 60);
+        }
+    }
+
+    let Some(days) = days_from_civil(year, month, day) else {
+        return 0;
+    };
+    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs;
+    if secs < 0 { 0 } else { (secs as u64) * 1000 + (ms as u64) }
+}
+
+pub(super) fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(m);
+    let d = i64::from(d);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}

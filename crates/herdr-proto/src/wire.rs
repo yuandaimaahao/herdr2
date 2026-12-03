@@ -54,7 +54,10 @@ mod tests {
     fn round_trips_and_rejects_oversized_frames() {
         let frame = encode(7, DATA, b"hi");
         let (channel, kind, len) = decode_header(frame[..HEADER].try_into().unwrap()).unwrap();
-        assert_eq!((channel, kind, len, &frame[HEADER..]), (7, DATA, 2, &b"hi"[..]));
+        assert_eq!(
+            (channel, kind, len, &frame[HEADER..]),
+            (7, DATA, 2, &b"hi"[..])
+        );
 
         let mut huge = [0u8; HEADER];
         huge[5..9].copy_from_slice(&u32::MAX.to_le_bytes());

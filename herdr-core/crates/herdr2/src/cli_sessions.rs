@@ -78,66 +78,11 @@ pub struct CliSessionReadResult {
 
 /// Maps aliases, binary stems, or OSC 7501 app names to a canonical CLI agent key.
 pub fn canonical_cli_agent(raw: &str) -> Option<&'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('-') {
-        return None;
-    }
-    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).to_ascii_lowercase();
-    let no_ext = [".exe", ".cmd", ".bat", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb"]
-        .iter()
-        .find_map(|ext| base.strip_suffix(ext))
-        .unwrap_or(&base);
-    let stem = no_ext.strip_suffix(".real").unwrap_or(no_ext);
-    match stem {
-        "claude" | "claude-code" | "claude code" => Some("claude"),
-        "codex" => Some("codex"),
-        "agy" | "antigravity" | "antigravity-cli" => Some("agy"),
-        "cursor" | "cursor-agent" | "cursor agent" => Some("cursor"),
-        "grok" | "grok-cli" | "grok-build" => Some("grok"),
-        "zcode" | "zcode-cli" if !trimmed.replace('\\', "/").to_ascii_lowercase().contains("/opt/zcode/") => {
-            Some("zcode")
-        }
-        "opencode" | "opencode-ai" => Some("opencode"),
-        "qwen" | "qwen-code" | "qwen code" => Some("qwen"),
-        "gemini" | "gemini-cli" | "gemini cli" => Some("gemini"),
-        "pi" => Some("pi"),
-        "omp" | "oh-my-pi" => Some("omp"),
-        "hermes" => Some("hermes"),
-        "kimi" | "kimi-code" | "kimi-cli" | "kimicodecli" => Some("kimi"),
-        "copilot" | "github-copilot" => Some("copilot"),
-        "qoder" | "qodercli" => Some("qoder"),
-        "kiro" | "kiro-cli" => Some("kiro"),
-        "amp" => Some("amp"),
-        "crush" => Some("crush"),
-        "trae" | "traecli" | "traex" | "trae-cli" => Some("trae"),
-        _ => None,
-    }
+    crate::providers::canonical_agent_key(raw)
 }
 
 pub fn cli_agent_display_name(agent: &str) -> &'static str {
-    match canonical_cli_agent(agent).unwrap_or(agent) {
-        "all" | "*" => "All CLI Agents",
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "agy" => "Antigravity",
-        "cursor" => "Cursor",
-        "grok" => "Grok",
-        "zcode" => "ZCode",
-        "opencode" => "OpenCode",
-        "qwen" => "Qwen Code",
-        "gemini" => "Gemini CLI",
-        "pi" => "Pi",
-        "omp" => "oh-my-pi",
-        "hermes" => "Hermes",
-        "kimi" => "Kimi",
-        "copilot" => "GitHub Copilot",
-        "qoder" => "Qoder",
-        "kiro" => "Kiro",
-        "amp" => "Amp",
-        "crush" => "Crush",
-        "trae" => "TRAE CLI",
-        _ => "CLI Agent",
-    }
+    crate::providers::agent_display_name(agent)
 }
 
 /// Detects the CLI agent key and active session ID (when known) for a PTY terminal.
