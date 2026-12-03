@@ -85,12 +85,11 @@ pub fn disk_build_id() -> Option<String> {
     {
         use std::io::Read;
         let mut head = Vec::new();
-        if let Ok(file) = std::fs::File::open(&exe) {
-            if file.take(64 << 10).read_to_end(&mut head).is_ok() {
-                if let Some(id) = elf_build_id(&head) {
-                    return Some(format!("elf:{id}"));
-                }
-            }
+        if let Ok(file) = std::fs::File::open(&exe)
+            && file.take(64 << 10).read_to_end(&mut head).is_ok()
+            && let Some(id) = elf_build_id(&head)
+        {
+            return Some(format!("elf:{id}"));
         }
     }
     std::fs::metadata(&exe).ok().map(|m| platform::file_identity(&m))

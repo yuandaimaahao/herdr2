@@ -269,15 +269,15 @@ pub fn when_matches(when: Option<&TaskWhen>, run_tasks: &[Task]) -> bool {
             return false;
         }
     }
-    if let Some(expected) = &w.equals {
-        if val != Some(expected) {
-            return false;
-        }
+    if let Some(expected) = &w.equals
+        && val != Some(expected)
+    {
+        return false;
     }
-    if let Some(allowed) = &w.in_values {
-        if !val.is_some_and(|v| allowed.contains(v)) {
-            return false;
-        }
+    if let Some(allowed) = &w.in_values
+        && !val.is_some_and(|v| allowed.contains(v))
+    {
+        return false;
     }
     true
 }
@@ -473,7 +473,7 @@ mod tests {
             fallbacks: Vec::new(),
             prompt: None,
         };
-        let prompt = build_task_prompt(&run, &task, &attempt, "coder", &role_cfg, &[dep.clone()], None);
+        let prompt = build_task_prompt(&run, &task, &attempt, "coder", &role_cfg, std::slice::from_ref(&dep), None);
         assert!(prompt.contains("Compact handover sentence"), "{prompt}");
         assert!(!prompt.contains("Very long raw summary"), "{prompt}");
         assert!(prompt.contains("Required outputSchema"), "{prompt}");
@@ -518,7 +518,7 @@ mod tests {
             blockers: None,
             output_file_hashes: None,
         });
-        let mut consumer = task.clone();
+        let mut consumer = task;
         consumer.channels = vec!["api-v2".into()];
         let contracts = vec![ContractPost {
             seq: 3,

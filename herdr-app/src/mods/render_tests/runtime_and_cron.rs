@@ -467,8 +467,8 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
     assert!(form_tree.contains("cron-schedule-preview"), "{form_tree}");
     assert!(form_tree.contains("cron-schedule-optimize"), "{form_tree}");
     assert!(form_tree.contains("cron-prompt-optimize"), "{form_tree}");
-    // Blocked agy preset should not appear in default cron chips
-    assert!(!form_tree.contains("cron-agent-agy"), "{form_tree}");
+    // Supported agy preset appears in default cron chips
+    assert!(form_tree.contains("cron-agent-agy"), "{form_tree}");
 }
 
 #[gpui::test]

@@ -949,7 +949,7 @@ impl AiRuntime {
         let cfg_changed = next.enabled != prev.enabled
             || url_changed
             || model_changed
-            || next.effort.trim().to_ascii_lowercase() != prev.effort.trim().to_ascii_lowercase()
+            || !next.effort.trim().eq_ignore_ascii_case(prev.effort.trim())
             || next.context_window != prev.context_window
             || next.max_tokens != prev.max_tokens
             || next.language != prev.language
@@ -1075,8 +1075,7 @@ impl AiRuntime {
         let target_norm = base_url.trim().trim_end_matches('/');
         let same_as_saved = !saved_norm.is_empty() && target_norm == saved_norm;
         let (stored_key, _) = read_ai_key(&self.paths);
-        let key =
-            key_override.filter(|s| !s.trim().is_empty()).or_else(|| if same_as_saved { stored_key } else { None });
+        let key = key_override.filter(|s| !s.trim().is_empty()).or(if same_as_saved { stored_key } else { None });
         let res = fetch_ai_models_detailed(&base_url, key.as_deref()).await;
         if res.ok && !res.models.is_empty() && same_as_saved {
             self.update_models(&res.base_url, res.models.clone());
@@ -1099,8 +1098,7 @@ impl AiRuntime {
         let target_norm = base_url.trim().trim_end_matches('/');
         let same_as_saved = !saved_norm.is_empty() && target_norm == saved_norm;
         let (stored_key, _) = read_ai_key(&self.paths);
-        let key =
-            key_override.filter(|s| !s.trim().is_empty()).or_else(|| if same_as_saved { stored_key } else { None });
+        let key = key_override.filter(|s| !s.trim().is_empty()).or(if same_as_saved { stored_key } else { None });
         let model = model_override
             .filter(|s| !s.trim().is_empty())
             .or_else(|| (same_as_saved && !cfg.model.trim().is_empty()).then_some(cfg.model));

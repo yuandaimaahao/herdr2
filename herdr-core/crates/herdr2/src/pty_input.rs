@@ -523,14 +523,10 @@ impl Core {
         loop {
             let ready = {
                 let st = self.lock();
-                let age = st
-                    .pty_reg
-                    .terminals
-                    .get(&id)
-                    .map(|t| {
-                        let since = t.program_started_ms.unwrap_or(t.created_ms);
-                        Duration::from_millis(crate::runtime::now_ms().saturating_sub(since))
-                    });
+                let age = st.pty_reg.terminals.get(&id).map(|t| {
+                    let since = t.program_started_ms.unwrap_or(t.created_ms);
+                    Duration::from_millis(crate::runtime::now_ms().saturating_sub(since))
+                });
                 age.is_none_or(|age| {
                     age >= Duration::from_millis(STARTUP_MS)
                         || st.last_output.get(&id).map_or(age, Instant::elapsed) >= env_ms("H2_SETTLE_MS", 800)

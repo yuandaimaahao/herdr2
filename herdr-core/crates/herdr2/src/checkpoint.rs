@@ -890,9 +890,7 @@ pub fn restore_pair_checkpoint(
     if !ref_exists(repo, pre_ref) {
         return Err(format!("checkpoint ref {pre_ref} no longer exists"));
     }
-    if !force
-        && let Some(post) = post_ref.map(str::trim).filter(|r| !r.is_empty() && ref_exists(repo, r))
-    {
+    if !force && let Some(post) = post_ref.map(str::trim).filter(|r| !r.is_empty() && ref_exists(repo, r)) {
         let pre_commit = resolve_commit(repo, pre_ref)?;
         let post_commit = resolve_commit(repo, post)?;
         let pre_tree =
@@ -961,8 +959,9 @@ pub fn restore_pair_checkpoint(
 
     // Full snapshot restore (`force == true`, `post_ref == None`, or clean-tree fallback):
     // preserve pre-existing staged `.git/index` entries when `HEAD` has not moved and `!force`.
-    let head_tree =
-        run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD^{tree}"], &[]).ok().filter(|s| !s.is_empty());
+    let head_tree = run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD^{tree}"], &[])
+        .ok()
+        .filter(|s| !s.is_empty());
     let saved_index_tree = (!force && repo.index_path.is_file())
         .then(|| run_git_text(&repo.toplevel, &["write-tree"], &[]).ok())
         .flatten()
@@ -1293,9 +1292,9 @@ pub async fn capture_target_checkpoint_with_session_turn(
                         crate::transcript::Entry::Checkpoint {
                             turn: ckpt_turn,
                             ref_name: ref_name.clone(),
-                            commit_oid: commit_oid.clone(),
+                            commit_oid,
                             head_oid,
-                            files: files.clone(),
+                            files,
                             ts_ms,
                         },
                     );
@@ -1429,7 +1428,7 @@ pub async fn capture_pre_turn_baseline(
             }
         };
         let tc = core.target_checkpoints(&mut st, &addr);
-        let ref_owner = tc.ref_namespace.clone().unwrap_or_else(|| addr.clone());
+        let ref_owner = tc.ref_namespace.unwrap_or_else(|| addr.clone());
         (addr, cwd, core.session_slug(), ref_owner)
     };
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 /// Sends a concise, non-spammy wakeup notification to the Run's coordinator session (`t*` or `a*`)
 /// and records a matching `DaemonEvent`.
+#[allow(clippy::too_many_arguments)]
 pub async fn notify_coordinator(
     core: &Arc<Core>,
     run: &Run,

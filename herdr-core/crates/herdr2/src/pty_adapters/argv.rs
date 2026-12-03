@@ -1,6 +1,8 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Unwraps npm/JS interpreter shims such as `["node.exe", "C:\\...\\@anthropic-ai\\claude-code\\cli.js", "--flag"]`
+/// into `(PtyCliKind::Claude, ["claude", "--flag"])`.
 pub(super) fn unwrap_interpreter_cli_argv(argv: &[String]) -> Option<(PtyCliKind, Vec<String>)> {
     let first = argv.first()?;
     if !matches!(exe_stem(first).as_str(), "node" | "bun" | "deno") {
@@ -188,8 +190,7 @@ pub(super) fn is_remote_shell_dispatcher(argv: &[String], sh_idx: usize) -> bool
     if argv.get(sh_idx + 1).map(String::as_str) != Some("-c") {
         return false;
     }
-    argv.get(sh_idx + 2)
-        .is_some_and(|script| script.contains("shell=${SHELL:-") && script.contains("exec \"$shell\""))
+    argv.get(sh_idx + 2).is_some_and(|script| script.contains("shell=${SHELL:-") && script.contains("exec \"$shell\""))
 }
 
 /// Returns true when a shell command's option flags (before any `-c`/command) request a login shell (`-l`/`--login`).
@@ -297,11 +298,8 @@ pub(crate) fn wrap_cli_in_shell_with_login(shell: &str, cli_argv: Vec<String>, l
         out.extend(cli_argv);
         return out;
     }
-    let (flag, script) = if use_login {
-        ("-lic", "\"$@\"; exec \"$0\" -li")
-    } else {
-        ("-ic", "\"$@\"; exec \"$0\" -i")
-    };
+    let (flag, script) =
+        if use_login { ("-lic", "\"$@\"; exec \"$0\" -li") } else { ("-ic", "\"$@\"; exec \"$0\" -i") };
     let mut out = vec![shell.to_string(), flag.into(), script.into(), shell.to_string()];
     out.extend(cli_argv);
     out
@@ -330,9 +328,6 @@ pub fn pty_command_offset(argv: &[String]) -> Option<usize> {
     (idx < argv.len()).then_some(idx)
 }
 
-/// Resolves a live PTY terminal's CLI backend from saved state, `argv` (including wrappers),
-/// foreground process metadata, and OSC 7501 `app` identity.
-
 pub(super) fn exe_stem(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let lower = base.to_ascii_lowercase();
@@ -350,7 +345,6 @@ pub(super) fn shell_quote(raw: &str) -> String {
         format!("'{}'", raw.replace('\'', "'\\''"))
     }
 }
-
 
 /// Builds replacement `argv` to re-launch a CLI inside the same PTY pane after rollback,
 /// preserving Herdr's login-shell `"$@"` wrapper when present.

@@ -374,18 +374,18 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 let mut spec: PairSubSpec = base_val
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_else(|| PairSubSpec::with_agent(agent.clone().unwrap_or_default()));
-                if let Some(a) = agent {
-                    if spec.agent != a {
-                        spec.agent = a;
-                        if model.is_none() {
-                            spec.model = None;
-                        }
-                        if effort.is_none() {
-                            spec.effort = None;
-                        }
-                        if fast.is_none() {
-                            spec.fast = None;
-                        }
+                if let Some(a) = agent
+                    && spec.agent != a
+                {
+                    spec.agent = a;
+                    if model.is_none() {
+                        spec.model = None;
+                    }
+                    if effort.is_none() {
+                        spec.effort = None;
+                    }
+                    if fast.is_none() {
+                        spec.fast = None;
                     }
                 }
                 if let Some(k) = effective_kind {
@@ -707,7 +707,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.rollback", params)?;
-            let mode_tag = if r["surgical"].as_bool() == Some(true) { "surgical reverse diff" } else { "full snapshot" };
+            let mode_tag =
+                if r["surgical"].as_bool() == Some(true) { "surgical reverse diff" } else { "full snapshot" };
             let human = format!(
                 "Rolled back {} ({mode_tag}) for dispatch {} ({})",
                 r["mainAddr"].as_str().unwrap_or("?"),
@@ -745,7 +746,10 @@ fn format_config(r: &Value) -> String {
         let model = sub["model"].as_str().unwrap_or("default");
         let effort = sub["effort"].as_str().unwrap_or("default");
         let perm = sub["permissions"].as_str().unwrap_or("approve-all");
-        lines.push(format!("Default {kind} sub-agent: {} (model={model}, effort={effort}, permissions={perm})", spec_display(sub)));
+        lines.push(format!(
+            "Default {kind} sub-agent: {} (model={model}, effort={effort}, permissions={perm})",
+            spec_display(sub)
+        ));
     } else {
         lines.push("Default sub-agent: (not configured)".into());
     }
@@ -777,7 +781,8 @@ fn format_status(r: &Value) -> String {
     let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
     let sub = b["subAddr"].as_str().unwrap_or("lazy");
     let status = b["status"].as_str().unwrap_or("ready");
-    let mut lines = vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
+    let mut lines =
+        vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
     if let Some(err) = b["lastError"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(format!("Last error: {err}"));
     }
@@ -797,9 +802,7 @@ fn format_status(r: &Value) -> String {
             } else {
                 String::new()
             };
-            lines.push(format!(
-                "Sub-agent usage: in={inp}{cache_str}, out={out}, context_used={ctx_used}"
-            ));
+            lines.push(format!("Sub-agent usage: in={inp}{cache_str}, out={out}, context_used={ctx_used}"));
         }
     }
     if let Some(hist) = b["history"].as_array()
@@ -820,7 +823,8 @@ fn format_list(r: &Value) -> String {
     if bindings.is_empty() {
         return format!("No active pair bindings.\n{}", format_config(&r["config"]));
     }
-    let mut lines = vec![format!("{:<8} {:<16} {:<5} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "KIND", "SUB", "STATUS", "CWD")];
+    let mut lines =
+        vec![format!("{:<8} {:<16} {:<5} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "KIND", "SUB", "STATUS", "CWD")];
     for b in bindings {
         let main_a = b["mainAddr"].as_str().unwrap_or("-");
         let sub = b["subAddr"].as_str().unwrap_or("lazy");
@@ -952,10 +956,7 @@ mod tests {
         let out = format_dispatch(&v);
         assert!(out.contains("Changed files:"), "out: {out}");
         assert!(out.contains("src/a.rs (+3 / -1)"), "out: {out}");
-        assert!(
-            out.contains("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')"),
-            "out: {out}"
-        );
+        assert!(out.contains("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')"), "out: {out}");
     }
 
     #[test]

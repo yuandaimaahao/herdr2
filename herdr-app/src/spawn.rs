@@ -51,7 +51,12 @@ mod tests {
         let mut offenders = Vec::new();
         for path in files {
             let rel = path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
-            if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || allowlisted.contains(&rel.as_str()) {
+            if rel.ends_with("_tests.rs")
+                || rel.ends_with("/tests.rs")
+                || rel.starts_with("window/tests/")
+                || rel.starts_with("mods/render_tests/")
+                || allowlisted.contains(&rel.as_str())
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();

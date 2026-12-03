@@ -491,7 +491,6 @@ pub(crate) fn strip_user_request_wrapper(raw: &str) -> String {
     no_sys.trim().to_string()
 }
 
-
 pub(super) fn extract_cursor_message_ts_ms(v: &Value) -> Option<u64> {
     if let Some(ts) = v.get("timestamp").and_then(Value::as_str).map(parse_ts_ms).filter(|&t| t > 0) {
         return Some(ts);
@@ -574,15 +573,11 @@ pub(super) fn parse_cursor_human_ts(raw: &str) -> Option<u64> {
     let sec: i64 = clock_it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     if let Some(mer) = ampm.as_deref() {
         match mer {
-            "AM" => {
-                if hour == 12 {
-                    hour = 0;
-                }
+            "AM" if hour == 12 => {
+                hour = 0;
             }
-            "PM" => {
-                if hour < 12 {
-                    hour += 12;
-                }
+            "PM" if hour < 12 => {
+                hour += 12;
             }
             _ => {}
         }
@@ -1058,5 +1053,3 @@ pub(crate) fn parse_grok_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
     }
     (entries, meta)
 }
-
-/// Parses RFC3339 / ISO-8601 timestamps or numeric epoch milliseconds into UTC ms.

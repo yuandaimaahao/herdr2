@@ -397,7 +397,7 @@ impl PairRuntime {
             // Sweep any live paired sub-agents (`a*` or `t*`) whose main session is already gone/trashed,
             // or that were left orphaned (`pid.is_none()` / `program_lost`) and detached after a core restart.
             for a in st.reg.agents.values() {
-                if !a.is_live() || !a.labels.get("pair.role").is_some_and(|v| v == "sub") {
+                if !a.is_live() || a.labels.get("pair.role").is_none_or(|v| v != "sub") {
                     continue;
                 }
                 let Some(main_raw) = a.labels.get("pair.main") else {
@@ -425,7 +425,7 @@ impl PairRuntime {
                 }
             }
             for t in st.pty_reg.terminals.values() {
-                if !t.is_live() || !t.labels.get("pair.role").is_some_and(|v| v == "sub") {
+                if !t.is_live() || t.labels.get("pair.role").is_none_or(|v| v != "sub") {
                     continue;
                 }
                 let Some(main_raw) = t.labels.get("pair.main") else {
@@ -506,7 +506,12 @@ impl PairRuntime {
     /// sub-agent exit preserves the `PairBinding` (clearing `sub_addr` so the next dispatch respawns cleanly)
     /// unless the sub-agent carries `herdr.trashed`. When `explicit_user_close == true` (called from
     /// `agent.kill/rm/trash` or `terminal.kill/rm/trash`), closing the bound sub-agent unbinds it cleanly.
-    pub fn on_session_closed_collect(&self, core: &Core, address: &str, explicit_user_close: bool) -> (Vec<u32>, Vec<u32>) {
+    pub fn on_session_closed_collect(
+        &self,
+        core: &Core,
+        address: &str,
+        explicit_user_close: bool,
+    ) -> (Vec<u32>, Vec<u32>) {
         let local = address.rsplit_once('/').map_or(address, |(_, tail)| tail);
         let mut bound_sub_addr: Option<String> = None;
         let mut sync_main_update: Option<(String, Option<PairBinding>)> = None;
@@ -680,7 +685,9 @@ impl PairRuntime {
                 }
                 inner.config.workspaces = workspaces;
             }
-            if let Some(clear_ws) = p.clear_workspace.as_deref().map(store::normalize_workspace_key).filter(|k| !k.is_empty()) {
+            if let Some(clear_ws) =
+                p.clear_workspace.as_deref().map(store::normalize_workspace_key).filter(|k| !k.is_empty())
+            {
                 inner.config.workspaces.retain(|k, _| store::normalize_workspace_key(k) != clear_ws);
             }
             if let (Some(ws_raw), Some(ws_sub)) = (p.workspace.as_deref(), p.workspace_sub) {
@@ -700,11 +707,7 @@ impl PairRuntime {
 
     /// Interrupts any active in-flight dispatch on `main_addr` and acquires its per-main dispatch lock
     /// so lifecycle mutations (`bind`, `unbind`, `reset`) never race with `finalize_dispatch`.
-    async fn interrupt_and_lock_main(
-        &self,
-        core: &Arc<Core>,
-        main_addr: &str,
-    ) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn interrupt_and_lock_main(&self, core: &Arc<Core>, main_addr: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let active_sub = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner
@@ -965,11 +968,8 @@ impl PairRuntime {
     pub async fn unbind(&self, core: &Arc<Core>, p: PairUnbindParams) -> Result<PairUnbindResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        let _lifecycle_guard = if p.kill_sub {
-            Some(self.interrupt_and_lock_main(core, &main_addr).await)
-        } else {
-            None
-        };
+        let _lifecycle_guard =
+            if p.kill_sub { Some(self.interrupt_and_lock_main(core, &main_addr).await) } else { None };
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let r = inner.state.bindings.remove(&main_addr);
@@ -1365,10 +1365,7 @@ impl PairRuntime {
             }
         }
         if !rollback_notices.is_empty() {
-            context_sections.push(format!(
-                "[Workspace Rollback Notice]\n{}",
-                rollback_notices.join("\n")
-            ));
+            context_sections.push(format!("[Workspace Rollback Notice]\n{}", rollback_notices.join("\n")));
         }
         let context_prefix = context_sections.join("\n\n");
 
@@ -1394,13 +1391,9 @@ impl PairRuntime {
         }
 
         let pre_context_used = match sub_target {
-            TargetKey::Agent(sub_id) => core
-                .lock()
-                .reg
-                .agents
-                .get(&sub_id)
-                .and_then(|a| a.context_usage.map(|u| u.used))
-                .unwrap_or(0),
+            TargetKey::Agent(sub_id) => {
+                core.lock().reg.agents.get(&sub_id).and_then(|a| a.context_usage.map(|u| u.used)).unwrap_or(0)
+            }
             TargetKey::Terminal(_) => {
                 if freshly_spawned {
                     0
@@ -1484,7 +1477,8 @@ impl PairRuntime {
                                 t.pending_perm_keys = Some(inferred_keys);
                             }
                             let elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
-                            let summary = format!("sub-agent blocked awaiting startup confirmation dialog · {prompt_desc}");
+                            let summary =
+                                format!("sub-agent blocked awaiting startup confirmation dialog · {prompt_desc}");
                             let (sub_reply, _) = truncate_utf8(dialog_tail.trim(), MAX_SUB_REPLY_BYTES);
                             self.update_binding_state(core, &main_addr, |b| {
                                 b.status = PairStatus::Blocked;
@@ -1805,9 +1799,11 @@ impl PairRuntime {
                 Some(TargetKey::Agent(aid)) => {
                     st.reg.agents.get(&aid).is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"))
                 }
-                Some(TargetKey::Terminal(tid)) => {
-                    st.pty_reg.terminals.get(&tid).is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub"))
-                }
+                Some(TargetKey::Terminal(tid)) => st
+                    .pty_reg
+                    .terminals
+                    .get(&tid)
+                    .is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub")),
                 None => false,
             };
             if is_sub_label {
@@ -1965,10 +1961,8 @@ impl PairRuntime {
                 return Some(build_unbound_pair_notice());
             }
             let b = inner.state.bindings.get_mut(local)?;
-            let sid_changed = match (b.injected_session_id.as_deref(), clean_sid) {
-                (Some(prev), Some(cur)) if prev != cur => true,
-                _ => false,
-            };
+            let sid_changed =
+                matches!((b.injected_session_id.as_deref(), clean_sid), (Some(prev), Some(cur)) if prev != cur);
             if sid_changed {
                 // Main CLI/ACP started a brand-new conversation (`/clear` or fresh session):
                 // reset stale sub-agent context so old task state does not bleed across topics.
@@ -2047,7 +2041,7 @@ enum SessionSlashKind {
 }
 
 fn classify_session_slash_cmd(raw: &str) -> Option<SessionSlashKind> {
-    let first_tok = raw.trim().split_whitespace().next()?;
+    let first_tok = raw.split_whitespace().next()?;
     if first_tok.eq_ignore_ascii_case("/clear")
         || first_tok.eq_ignore_ascii_case("/new")
         || first_tok.eq_ignore_ascii_case("/reset")
@@ -2118,7 +2112,11 @@ fn build_full_pair_context(b: &PairBinding, is_acp: bool) -> String {
 fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool) -> String {
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
-    let call_hint = if is_acp { "MCP `h2_pair` (`action: \"dispatch\"`)" } else { "`h2 pair dispatch --stdin` (single-quote CLI flags)" };
+    let call_hint = if is_acp {
+        "MCP `h2_pair` (`action: \"dispatch\"`)"
+    } else {
+        "`h2 pair dispatch --stdin` (single-quote CLI flags)"
+    };
     let blocked_note =
         if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
     let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
@@ -2394,17 +2392,11 @@ fn build_dispatch_prompt(dispatch_id: &str, context_prefix: &str, p: &PairDispat
     }
     if let Some(acc) = p.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let (capped, trunc) = truncate_utf8(acc, MAX_SPEC_FIELD_BYTES);
-        body.push_str(&format!(
-            "\n\nAcceptance criteria:\n{capped}{}",
-            if trunc { "\n…(truncated)" } else { "" }
-        ));
+        body.push_str(&format!("\n\nAcceptance criteria:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
     }
     if let Some(cons) = p.constraints.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let (capped, trunc) = truncate_utf8(cons, MAX_SPEC_FIELD_BYTES);
-        body.push_str(&format!(
-            "\n\nConstraints:\n{capped}{}",
-            if trunc { "\n…(truncated)" } else { "" }
-        ));
+        body.push_str(&format!("\n\nConstraints:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
     }
     if p.verify_cmd.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
         body.push_str(
@@ -2420,12 +2412,7 @@ fn build_dispatch_prompt(dispatch_id: &str, context_prefix: &str, p: &PairDispat
 }
 
 fn flatten_prompt_for_line_cli(prompt: &str) -> String {
-    prompt
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" | ")
+    prompt.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ")
 }
 
 enum CliReadyOutcome {
@@ -2675,11 +2662,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
 }
 
 fn dispatch_elapsed_ms(created_ms: u64, started_at: Instant, finished_ms: u64) -> u64 {
-    if finished_ms >= created_ms {
-        finished_ms - created_ms
-    } else {
-        started_at.elapsed().as_millis() as u64
-    }
+    if finished_ms >= created_ms { finished_ms - created_ms } else { started_at.elapsed().as_millis() as u64 }
 }
 
 async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult {
@@ -2702,9 +2685,7 @@ async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult {
         Some((reader, writer, writer_err))
     });
     if let Some((reader, writer_out, writer_err)) = merged_pipe {
-        command
-            .stdout(std::process::Stdio::from(writer_out))
-            .stderr(std::process::Stdio::from(writer_err));
+        command.stdout(std::process::Stdio::from(writer_out)).stderr(std::process::Stdio::from(writer_err));
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -2975,29 +2956,15 @@ async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitResult {
 
     loop {
         let unreported_pty = match ctx.sub_target {
-            TargetKey::Terminal(tid) => ctx
-                .core
-                .lock()
-                .pty_reg
-                .terminals
-                .get(&tid)
-                .is_some_and(|t| !t.reported),
+            TargetKey::Terminal(tid) => ctx.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| !t.reported),
             TargetKey::Agent(_) => false,
         };
-        let slice_dur = if unreported_pty {
-            base_slice.min(Duration::from_millis(1200))
-        } else {
-            base_slice
-        };
+        let slice_dur = if unreported_pty { base_slice.min(Duration::from_millis(1200)) } else { base_slice };
         let wait_res = ctx
             .core
             .wait(
                 ctx.sub_target,
-                WaitSpec {
-                    output: None,
-                    timeout: Some(slice_dur),
-                    after_turn: Some(current_after_turn),
-                },
+                WaitSpec { output: None, timeout: Some(slice_dur), after_turn: Some(current_after_turn) },
                 waiter,
             )
             .await;
@@ -3170,14 +3137,11 @@ async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitResult {
                     }
                 }
             }
-            return ctx
-                .core
-                .wait_result(ctx.sub_target, true, "status", Some(Some("idle".into())));
+            return ctx.core.wait_result(ctx.sub_target, true, "status", Some(Some("idle".into())));
         }
 
-        let pty_recently_printed = cur_mark
-            .pty_output_elapsed_ms
-            .is_some_and(|ms| Duration::from_millis(ms) < slice_dur);
+        let pty_recently_printed =
+            cur_mark.pty_output_elapsed_ms.is_some_and(|ms| Duration::from_millis(ms) < slice_dur);
         let mark_advanced = cur_mark.transcript_entries != prev_mark.transcript_entries
             || cur_mark.last_entry_bytes != prev_mark.last_entry_bytes
             || cur_mark.last_entry_ts != prev_mark.last_entry_ts
@@ -3205,10 +3169,7 @@ async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitResult {
     }
 }
 
-async fn finalize_dispatch(
-    ctx: DispatchFinalizeCtx,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-) -> PairDispatchResult {
+async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedMutexGuard<()>) -> PairDispatchResult {
     let wait_res = wait_while_sub_working(&ctx).await;
 
     let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
@@ -3243,37 +3204,29 @@ async fn finalize_dispatch(
         }
     }
 
-    let (
-        sub_reply_raw,
-        pending_permission,
-        pending_question,
-        sub_live,
-        post_ctx_usage,
-        turn_outcome,
-    ) = match ctx.sub_target {
-        TargetKey::Agent(sub_id) => {
-            let outcome = {
-                let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-                map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
-                    .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
-                    .unwrap_or_default()
-            };
-            let st = ctx.core.lock();
-            let reply = st.transcripts.get(&sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
-            let a = st.reg.agents.get(&sub_id);
-            (
-                reply,
-                a.and_then(|a| a.pending_permission.clone()),
-                a.and_then(|a| a.pending_question.clone()),
-                a.is_some_and(is_acp_sub_healthy),
-                a.and_then(|a| a.context_usage),
-                outcome,
-            )
-        }
-        TargetKey::Terminal(sub_tid) => {
-            extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await
-        }
-    };
+    let (sub_reply_raw, pending_permission, pending_question, sub_live, post_ctx_usage, turn_outcome) =
+        match ctx.sub_target {
+            TargetKey::Agent(sub_id) => {
+                let outcome = {
+                    let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
+                    map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
+                        .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
+                        .unwrap_or_default()
+                };
+                let st = ctx.core.lock();
+                let reply = st.transcripts.get(&sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
+                let a = st.reg.agents.get(&sub_id);
+                (
+                    reply,
+                    a.and_then(|a| a.pending_permission.clone()),
+                    a.and_then(|a| a.pending_question.clone()),
+                    a.is_some_and(is_acp_sub_healthy),
+                    a.and_then(|a| a.context_usage),
+                    outcome,
+                )
+            }
+            TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await,
+        };
     let (sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
 
     let is_cancelled = !is_timeout && turn_outcome.cancelled;
@@ -3844,7 +3797,8 @@ async fn extract_cli_sub_post_turn(
     // 2. Check / arbitrate interactive `blocked` prompts on live CLI sub-agents (`[y/n]` permissions or clarifying questions).
     let mut pending_perm: Option<PublicPermission> = None;
     let mut pending_q: Option<PublicQuestion> = None;
-    let mut effective_blocked = wait_res.status.as_deref() == Some("blocked") || existing_status.as_deref() == Some("blocked");
+    let mut effective_blocked =
+        wait_res.status.as_deref() == Some("blocked") || existing_status.as_deref() == Some("blocked");
     let mut blocked_kind: Option<String> = None;
     let mut blocked_summary: Option<String> = (!status_msg.trim().is_empty()).then(|| status_msg.clone());
     let mut inferred_keys: (Option<String>, Option<String>) = (None, None);
@@ -3878,15 +3832,12 @@ async fn extract_cli_sub_post_turn(
         // triggers either when the terminal explicitly reported `blocked` or when its last visible line ends with `[y/n]` / `(y/n)`.
         if inferred_keys.0.is_none() {
             let bottom = crate::ai::strip_tui_chrome_fallback(&raw_screen, 6);
-            let last_lower = bottom
-                .lines()
-                .last()
-                .unwrap_or("")
-                .trim_end_matches([':', '>', '?', ' '])
-                .to_ascii_lowercase();
+            let last_lower =
+                bottom.lines().last().unwrap_or("").trim_end_matches([':', '>', '?', ' ']).to_ascii_lowercase();
             let bottom_lower = bottom.to_ascii_lowercase();
             let trailing_yn = last_lower.ends_with("[y/n]") || last_lower.ends_with("(y/n)");
-            if trailing_yn || (effective_blocked && (bottom_lower.contains("[y/n]") || bottom_lower.contains("(y/n)"))) {
+            if trailing_yn || (effective_blocked && (bottom_lower.contains("[y/n]") || bottom_lower.contains("(y/n)")))
+            {
                 effective_blocked = true;
                 blocked_kind.get_or_insert_with(|| "permission".into());
                 inferred_keys = (Some("y".into()), Some("n".into()));
@@ -3895,16 +3846,14 @@ async fn extract_cli_sub_post_turn(
     }
 
     if !is_timeout && sub_live && effective_blocked {
-        let prompt_desc = blocked_summary
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 4);
-                if tail.is_empty() {
-                    format!("CLI sub-agent {} is awaiting interactive input", ctx.sub_addr)
-                } else {
-                    tail.lines().last().unwrap_or("Awaiting confirmation").chars().take(120).collect()
-                }
-            });
+        let prompt_desc = blocked_summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+            let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 4);
+            if tail.is_empty() {
+                format!("CLI sub-agent {} is awaiting interactive input", ctx.sub_addr)
+            } else {
+                tail.lines().last().unwrap_or("Awaiting confirmation").chars().take(120).collect()
+            }
+        });
         let req_id = format!("pty-{}", ctx.dispatch_id);
         if blocked_kind.as_deref() == Some("question") {
             let pq = PublicQuestion {
@@ -3992,14 +3941,9 @@ async fn extract_cli_sub_post_turn(
             format!("CLI sub-agent {} terminated ({exit_tag}):\n{}", ctx.sub_addr, tail.trim())
         }
     } else {
-        let distilled = crate::ai::distill_cli_pair_reply(
-            &ctx.core.ai,
-            Some(&ctx.sub_agent_name),
-            &ctx.task,
-            &raw_screen,
-            None,
-        )
-        .await;
+        let distilled =
+            crate::ai::distill_cli_pair_reply(&ctx.core.ai, Some(&ctx.sub_agent_name), &ctx.task, &raw_screen, None)
+                .await;
         if let Some(toks) = distilled.tokens_used {
             outcome.usage.context_used = toks;
         }
@@ -4049,7 +3993,8 @@ Quick safety check: Is this a project you created or one you trust?
             truncated: false,
             duration_ms: 42,
         };
-        let summary = build_dispatch_summary("verify_failed", &[], &[], Some(&failed), false, "Final summary line\nDetails");
+        let summary =
+            build_dispatch_summary("verify_failed", &[], &[], Some(&failed), false, "Final summary line\nDetails");
         assert!(summary.contains("verify failed (exit 1)"), "summary: {summary}");
         assert!(!summary.contains("Some("), "must not leak Option Debug format: {summary}");
         assert!(summary.contains("Final summary line"), "summary: {summary}");

@@ -1,0 +1,459 @@
+use super::*;
+
+impl AppWindow {
+    /// Closes any dedicated worktree spaces matching `wt_targets`, trashing unrelated live agents
+    /// and returning plain shell PTYs to terminate before core deletes the worktree directories.
+    pub(super) fn close_worktree_spaces_for(
+        &mut self,
+        wt_targets: &[(Option<String>, String)],
+        doomed: &[String],
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        if wt_targets.is_empty() {
+            return Vec::new();
+        }
+        let space_ids: Vec<String> = self
+            .model
+            .spaces
+            .iter()
+            .filter(|sp| {
+                wt_targets
+                    .iter()
+                    .any(|(machine, wt_path)| self.space_matches_worktree(sp, wt_path, machine.as_deref()))
+            })
+            .map(|sp| sp.id.clone())
+            .collect();
+        let mut shells_to_kill = Vec::new();
+        for sp_id in space_ids {
+            let addrs = self.model.remove_space(&sp_id);
+            for addr in addrs {
+                if doomed.iter().any(|d| d == &addr) {
+                    continue;
+                }
+                if is_acp_addr(&addr) || self.is_agent_pty(&addr) {
+                    if let Some(rec) = self.live.get(&addr).or_else(|| self.ended_acp.get(&addr)).cloned()
+                        && !is_trashed_record(&rec)
+                    {
+                        let snap = self.trash_snapshot(&addr, &rec);
+                        self.trash_detached(&addr, snap, cx);
+                    }
+                } else if self.live.contains_key(&addr) && !shells_to_kill.contains(&addr) {
+                    shells_to_kill.push(addr);
+                }
+            }
+        }
+        shells_to_kill
+    }
+
+    pub(super) fn extract_worktree_info(rec: &Value) -> Option<(String, Option<String>, bool)> {
+        let lin = rec.get("lineage")?;
+        let wt_path = lin.get("worktree_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_owned();
+        let wt_branch = lin.get("worktree_branch").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let merged = lin.get("worktree_merged").and_then(Value::as_bool).unwrap_or(false);
+        Some((wt_path, wt_branch, merged))
+    }
+
+    /// Returns `(worktree_path, worktree_branch, worktree_merged)` if `addr` is a forked agent/terminal
+    /// owning an isolated Git worktree (checking live, ended ACP, and recycle-bin records).
+    pub(super) fn fork_worktree_info(&self, addr: &str) -> Option<(String, Option<String>, bool)> {
+        if let Some(rec) = self.live.get(addr).or_else(|| self.ended_acp.get(addr))
+            && let Some(info) = Self::extract_worktree_info(rec)
+        {
+            return Some(info);
+        }
+        let trash = mods::shared("agents.trash")?;
+        let entry = trash
+            .as_array()?
+            .iter()
+            .find(|v| v.get("address").and_then(Value::as_str) == Some(addr))?;
+        Self::extract_worktree_info(entry)
+    }
+
+    pub(super) fn parse_worktree_blocked_error(err_text: &str) -> Option<Value> {
+        let marker = "WORKTREE_BLOCKED:";
+        let idx = err_text.find(marker)?;
+        let rest = &err_text[idx + marker.len()..];
+        let mut de = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        match de.next() {
+            Some(Ok(v)) if v.is_object() => Some(v),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_worktree_blocked_dialog(&mut self, source: &str, info: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let zh = settings::get().language == settings::Language::ZhCn;
+        let code = info.get("code").and_then(Value::as_str).unwrap_or("unknown");
+        let cwd = info.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
+        let op = info.get("op").and_then(Value::as_str).unwrap_or("git");
+        let files: Vec<String> = info
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let total_dirty = info.get("total_dirty").and_then(Value::as_u64).unwrap_or(files.len() as u64);
+        let source_name = self.worktree_agent_display_name(source, None);
+        let target_label = if source_name == source {
+            source.to_owned()
+        } else {
+            format!("{source_name} ({source})")
+        };
+
+        let op_zh = match op {
+            "merge" => "合并（merge）",
+            "rebase" => "变基（rebase）",
+            "cherry-pick" => "拣选（cherry-pick）",
+            "revert" => "还原（revert）",
+            "bisect" => "二分排查（bisect）",
+            "conflict" => "冲突合并",
+            other => other,
+        };
+
+        let title = if zh { "无法创建 Worktree 分叉" } else { "Cannot Create Worktree Fork" };
+
+        let (detail, fix_prompt): (String, Option<String>) = match code {
+            "not_git_repo" => (
+                if zh {
+                    format!(
+                        "原因：当前工作目录尚未初始化 Git 仓库。\n工作目录：{cwd}\n创建独立 Worktree 分叉前，需要先初始化 Git 仓库并完成至少一次初始提交。你可以点击下方按钮，让当前 Agent（{target_label}）帮你处理。"
+                    )
+                } else {
+                    format!(
+                        "Reason: the current working directory is not a Git repository.\nDirectory: {cwd}\nCreating an isolated Worktree fork requires initializing Git and making at least one initial commit. Click below to ask the current agent ({target_label}) to set it up for you."
+                    )
+                },
+                Some(if zh {
+                    format!(
+                        "我需要基于当前工作目录（{cwd}）创建独立的 Git Worktree 分叉，但当前目录尚未初始化 Git 仓库。请帮我在当前目录执行 git init，按需添加合理的 .gitignore（忽略临时缓存与构建产物），并将现有代码文件做一次初始提交（initial commit），完成后告诉我以便我重新创建 Worktree 分叉。"
+                    )
+                } else {
+                    format!(
+                        "I want to create an isolated Git worktree fork from the current directory ({cwd}), but it is not a Git repository yet. Please run `git init`, add a sensible `.gitignore` for build/cache artifacts, and create an initial commit with the existing files. Let me know once it's ready so I can retry creating the Worktree fork."
+                    )
+                }),
+            ),
+            "no_commits" => (
+                if zh {
+                    format!(
+                        "原因：当前目录虽然已执行 git init，但还没有任何提交记录（No commits yet）。\n工作目录：{cwd}\nGit Worktree 需要基于至少一个已有提交（HEAD）才能创建独立分支。你可以点击下方按钮，让当前 Agent（{target_label}）帮你完成初始提交。"
+                    )
+                } else {
+                    format!(
+                        "Reason: this directory was initialized with `git init`, but has no commits yet.\nDirectory: {cwd}\nGit worktree requires at least one existing commit (HEAD) to branch from. Click below to ask the current agent ({target_label}) to make the initial commit."
+                    )
+                },
+                Some(if zh {
+                    format!(
+                        "我需要基于当前工作目录（{cwd}）创建独立的 Git Worktree 分叉，但当前 Git 仓库仅初始化了，还没有任何提交记录（No commits yet）。请帮我检查目录中的文件，通过 .gitignore 合理忽略临时缓存文件（如 __pycache__/、node_modules/ 等），然后完成一次初始提交（initial commit），完成后告诉我以便我重新创建 Worktree 分叉。"
+                    )
+                } else {
+                    format!(
+                        "I want to create an isolated Git worktree fork from the current directory ({cwd}), but this Git repository has no commits yet. Please review the files, ignore temporary cache artifacts via `.gitignore` (such as `__pycache__/`, `node_modules/`), and make an initial commit. Let me know once it's ready so I can retry creating the Worktree fork."
+                    )
+                }),
+            ),
+            "in_progress_op" => (
+                if zh {
+                    format!(
+                        "原因：当前 Git 仓库存在未完成的{op_zh}操作或未解决的合并冲突。\n工作目录：{cwd}\n请先完成或中止当前 Git 操作并保持工作区干净，再创建 Worktree 分叉。你可以点击下方按钮，让当前 Agent（{target_label}）帮你处理。"
+                    )
+                } else {
+                    format!(
+                        "Reason: the current Git repository has an unfinished {op} operation or unresolved conflicts.\nDirectory: {cwd}\nPlease finish or abort the in-progress Git operation and leave the working tree clean before creating a Worktree fork. Click below to ask the current agent ({target_label}) to resolve it."
+                    )
+                },
+                Some(if zh {
+                    format!(
+                        "我需要基于当前工作目录（{cwd}）创建独立的 Git Worktree 分叉，但当前 Git 仓库存在未完成的{op_zh}操作或冲突。请帮我查看 git status，安全地完成或中止该操作并使工作区恢复干净状态，完成后告诉我以便我重新创建 Worktree 分叉。"
+                    )
+                } else {
+                    format!(
+                        "I want to create an isolated Git worktree fork from the current directory ({cwd}), but the Git repository has an unfinished {op} operation or unresolved conflicts. Please inspect `git status`, safely finish or abort the operation so the working tree is clean, and let me know once ready."
+                    )
+                }),
+            ),
+            "dirty_worktree" => {
+                let preview = if files.is_empty() {
+                    String::new()
+                } else if total_dirty as usize > files.len() {
+                    format!("{} ...", files.join(", "))
+                } else {
+                    files.join(", ")
+                };
+                (
+                    if zh {
+                        format!(
+                            "原因：当前 Git 仓库存在 {total_dirty} 项未提交的修改或未跟踪文件。\n工作目录：{cwd}\n为避免主干与 Worktree 仓库提交历史不一致，请先提交（或清理/忽略）这些未提交改动后再创建 Worktree 分叉。你可以点击下方按钮，让当前 Agent（{target_label}）帮你整理并提交。"
+                        )
+                    } else {
+                        format!(
+                            "Reason: the current Git repository has {total_dirty} uncommitted change(s) or untracked file(s).\nDirectory: {cwd}\nTo keep Git history consistent between main and the forked worktree, please commit (or clean/ignore) these changes first. Click below to ask the current agent ({target_label}) to handle it."
+                        )
+                    },
+                    Some(if zh {
+                        format!(
+                            "我需要基于当前工作目录（{cwd}）创建独立的 Git Worktree 分叉，但当前 Git 仓库还有未提交的改动（{preview}）。请帮我检查 git status 和 diff，合理配置 .gitignore（忽略临时缓存文件）并将需要保留的改动提交到当前分支，使工作区保持干净后告诉我，以便我重新创建 Worktree 分叉。"
+                        )
+                    } else {
+                        format!(
+                            "I want to create an isolated Git worktree fork from the current directory ({cwd}), but the Git repository has uncommitted changes ({preview}). Please inspect `git status` and diff, ignore any temporary cache artifacts via `.gitignore`, and commit the intended changes so the working tree is clean. Let me know once ready."
+                        )
+                    }),
+                )
+            }
+            "aosp_harness" => (
+                if zh {
+                    format!(
+                        "原因：当前工作目录属于 AOSP Harness 工作区，已禁用 Git Worktree 隔离。\n工作目录：{cwd}\n请取消勾选「独立 Git Worktree 隔离」，改为在共享工作区中分叉。"
+                    )
+                } else {
+                    format!(
+                        "Reason: worktree isolation is disabled for AOSP harness workspaces.\nDirectory: {cwd}\nUncheck \"Isolated Git Worktree\" to fork in the shared workspace instead."
+                    )
+                },
+                None,
+            ),
+            _ => (
+                if zh {
+                    format!("原因：当前工作目录（{cwd}）暂不满足创建 Git Worktree 的条件。")
+                } else {
+                    format!("Reason: the current directory ({cwd}) is not ready for creating a Git worktree.")
+                },
+                None,
+            ),
+        };
+
+        let items: Vec<Value> = files
+            .iter()
+            .map(|entry| {
+                let trimmed = entry.trim();
+                json!({ "name": trimmed })
+            })
+            .collect();
+
+        let mut props = json!({
+            "title": title,
+            "detail": detail,
+            "items": items,
+            "cancelLabel": if zh { "关闭" } else { "Close" },
+        });
+        if let Some(prompt_text) = fix_prompt {
+            props["confirmLabel"] = json!(if zh {
+                format!("发消息让 {source} 处理")
+            } else {
+                format!("Ask {source} to Fix")
+            });
+            props["command"] = json!({
+                "name": "agent.send",
+                "args": {
+                    "agent": source,
+                    "text": prompt_text,
+                    "focus": true,
+                }
+            });
+        } else {
+            props["confirmLabel"] = json!(if zh { "知道了" } else { "Got It" });
+        }
+
+        self.open_overlay(
+            "worktree-blocked".into(),
+            json!({
+                "mod": "confirm",
+                "kind": "dialog",
+                "width": 520,
+                "props": props,
+            }),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn worktree_agent_display_name(&self, addr: &str, entry: Option<&Value>) -> String {
+        let rec = self.live.get(addr).or_else(|| self.ended_acp.get(addr));
+        let pick = |v: Option<&Value>, ptr: &str| {
+            v.and_then(|x| x.pointer(ptr))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        pick(entry, "/custom_name")
+            .or_else(|| pick(rec, "/labels/herdr.name"))
+            .or_else(|| pick(entry, "/name"))
+            .or_else(|| pick(rec, "/name"))
+            .or_else(|| pick(entry, "/tab_name"))
+            .or_else(|| pick(entry, "/title"))
+            .or_else(|| pick(rec, "/title"))
+            .unwrap_or_else(|| addr.to_owned())
+    }
+
+    pub(super) fn worktree_confirm_item(
+        &self,
+        addr: &str,
+        entry: Option<&Value>,
+        wt_path: &str,
+        wt_branch: Option<&str>,
+    ) -> Value {
+        let label = self.worktree_agent_display_name(addr, entry);
+        let space_name = entry
+            .and_then(|e| e.get("space_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::path::Path::new(wt_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let live = !self.closing_terminals.contains_key(addr)
+            && self
+                .live
+                .get(addr)
+                .is_some_and(|r| r.get("state").and_then(Value::as_str) == Some("live"));
+        json!({
+            "address": addr,
+            "name": label,
+            "branch": wt_branch.unwrap_or("worktree"),
+            "path": wt_path,
+            "space_name": space_name,
+            "live": live,
+        })
+    }
+
+    /// Collects all worktree-type forked agents currently in the recycle bin as structured
+    /// confirmation items (`address`, `name`, `branch`, `path`, `space_name`, `live`).
+    pub(super) fn trashed_fork_worktrees(&self) -> Vec<Value> {
+        let list = mods::shared("agents.trash")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for entry in &list {
+            let Some(addr) = entry.get("address").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            if self.closing_terminals.contains_key(&addr) || !seen.insert(addr.clone()) {
+                continue;
+            }
+            if let Some((wt_path, wt_branch, _)) = self.fork_worktree_info(&addr) {
+                out.push(self.worktree_confirm_item(&addr, Some(entry), &wt_path, wt_branch.as_deref()));
+            }
+        }
+        let mut extra_addrs: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(addr, rec)| {
+                !self.closing_terminals.contains_key(*addr)
+                    && is_trashed_record(rec)
+                    && !seen.contains(*addr)
+            })
+            .map(|(addr, _)| addr.clone())
+            .collect();
+        extra_addrs.sort();
+        for addr in extra_addrs {
+            if let Some((wt_path, wt_branch, _)) = self.fork_worktree_info(&addr) {
+                out.push(self.worktree_confirm_item(&addr, None, &wt_path, wt_branch.as_deref()));
+            }
+        }
+        out
+    }
+
+    /// Prompts a single confirmation dialog reminding the user that permanently deleting this
+    /// worktree-type forked agent from the recycle bin will also remove its entire worktree directory.
+    pub(super) fn prompt_purge_fork_worktree(
+        &mut self,
+        addr: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((wt_path, wt_branch, _)) = self.fork_worktree_info(addr) else {
+            return;
+        };
+        let entry = mods::shared("agents.trash")
+            .and_then(|v| v.as_array().cloned())
+            .and_then(|list| list.into_iter().find(|e| e.get("address").and_then(Value::as_str) == Some(addr)));
+        let item = self.worktree_confirm_item(addr, entry.as_ref(), &wt_path, wt_branch.as_deref());
+        let zh = settings::get().language == settings::Language::ZhCn;
+        let title = if zh {
+            "删除分叉 Agent 并移除 Worktree？"
+        } else {
+            "Delete forked agent & remove Worktree?"
+        };
+        let detail = if zh {
+            "彻底删除该分叉 Agent 后，将会同时移除以下整个 Worktree 目录及其分支，目录内的所有文件改动将无法恢复："
+        } else {
+            "Permanently deleting this forked agent will also remove the entire Worktree directory and its branch below, and all files inside it will be lost:"
+        };
+        let spec = json!({
+            "mod": "confirm",
+            "kind": "dialog",
+            "width": 480,
+            "props": {
+                "title": title,
+                "detail": detail,
+                "items": [item],
+                "confirmLabel": if zh { "确认删除" } else { "Delete & Remove Worktree" },
+                "confirmDanger": true,
+                "command": {
+                    "name": "agent.purge",
+                    "args": { "terminal": addr, "confirmed": true }
+                }
+            }
+        });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+
+    /// Prompts a single aggregated confirmation dialog when emptying the recycle bin while it
+    /// contains one or more worktree-type forked agents.
+    pub(super) fn prompt_empty_trash_fork_worktrees(
+        &mut self,
+        wt_items: &[Value],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if wt_items.is_empty() {
+            return;
+        }
+        let zh = settings::get().language == settings::Language::ZhCn;
+        let count = wt_items.len();
+        let title = if zh {
+            if count == 1 {
+                "清空回收站并移除 Worktree？".to_owned()
+            } else {
+                format!("清空回收站并移除 {count} 个 Worktree？")
+            }
+        } else if count == 1 {
+            "Empty recycle bin & remove Worktree?".to_owned()
+        } else {
+            format!("Empty recycle bin & remove {count} Worktrees?")
+        };
+        let detail = if zh {
+            format!(
+                "回收站中包含 {count} 个 Worktree 类型的分叉 Agent，清空回收站后将会同时移除以下整个 Worktree 目录及其分支，目录内的所有文件改动将无法恢复："
+            )
+        } else {
+            format!(
+                "The recycle bin contains {count} forked agent(s) with isolated Worktrees. Emptying the recycle bin will also permanently remove the entire Worktree directories and branches below:"
+            )
+        };
+        let spec = json!({
+            "mod": "confirm",
+            "kind": "dialog",
+            "width": 520,
+            "props": {
+                "title": title,
+                "detail": detail,
+                "items": wt_items,
+                "confirmLabel": if zh { "确认清空并删除" } else { "Empty & Remove Worktrees" },
+                "confirmDanger": true,
+                "command": {
+                    "name": "agent.empty_trash",
+                    "args": { "confirmed": true }
+                }
+            }
+        });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    }
+}

@@ -16,11 +16,7 @@ const MARKER: &[u8] = b"\0H2_LOGIN_ENV\0";
 const END: &[u8] = b"\0H2_LOGIN_END\0";
 const SCRIPT: &str = "printf '\\0H2_LOGIN_ENV\\0'; /usr/bin/env -0; printf '\\0H2_LOGIN_END\\0'";
 
-fn should_capture_login_env_from(
-    has_ssh_login: bool,
-    wsl_distro: Option<&OsStr>,
-    term: Option<&OsStr>,
-) -> bool {
+fn should_capture_login_env_from(has_ssh_login: bool, wsl_distro: Option<&OsStr>, term: Option<&OsStr>) -> bool {
     if has_ssh_login {
         return true;
     }
@@ -49,8 +45,8 @@ pub(super) fn apply(cmd: &mut Command, state: &Path) {
     match result {
         Ok(mut vars) => {
             vars.remove(OsStr::new(CAPTURING));
-            if !vars.get(OsStr::new("SHELL")).is_some_and(|v| !v.is_empty()) {
-                vars.insert("SHELL".into(), shell.clone());
+            if vars.get(OsStr::new("SHELL")).is_none_or(|v| v.is_empty()) {
+                vars.insert("SHELL".into(), shell);
             }
             let mut vars = super::restored_environment(vars, std::env::vars_os(), false);
             // Profiles must not hide the SSH origin from systemd's session filtering.

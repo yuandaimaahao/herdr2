@@ -121,7 +121,7 @@ impl CallError {
             Self::Closed => format!("{context}: agent closed stdio before replying"),
         };
         let tail = stderr.trim();
-        let include_stderr = !tail.is_empty() && !(is_auth && is_redundant_sdk_auth_stderr(tail));
+        let include_stderr = !(tail.is_empty() || (is_auth && is_redundant_sdk_auth_stderr(tail)));
         let message = if include_stderr { format!("{base}\nstderr:\n{tail}") } else { base };
         RpcError::new("spawn_failed", message, hint)
     }
@@ -219,7 +219,7 @@ impl Transport {
         let inner = Arc::new(Inner {
             pid,
             guard,
-            write_tx: write_tx.clone(),
+            write_tx,
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             stderr_tail: Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)),
@@ -429,10 +429,10 @@ fn handle_message(inner: &Inner, inbound_tx: &mpsc::UnboundedSender<Inbound>, ms
             if m == "session/update" {
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let _ = inbound_tx.send(Inbound::Update(params));
-            } else if m == "$/cancel_request" || m == "$/cancelRequest" {
-                if let Some(req_id) = msg.pointer("/params/requestId").or_else(|| msg.pointer("/params/id")).cloned() {
-                    let _ = inbound_tx.send(Inbound::CancelRequest(req_id));
-                }
+            } else if (m == "$/cancel_request" || m == "$/cancelRequest")
+                && let Some(req_id) = msg.pointer("/params/requestId").or_else(|| msg.pointer("/params/id")).cloned()
+            {
+                let _ = inbound_tx.send(Inbound::CancelRequest(req_id));
             }
         }
         (None, None) => {}

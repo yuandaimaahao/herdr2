@@ -1086,7 +1086,7 @@ Never suggest paths outside the remote home directory or containing '..'.";
         }
     }
 
-    if targets.is_empty() && !(used_ai && !user_hint.is_empty()) {
+    if targets.is_empty() && (!used_ai || user_hint.is_empty()) {
         for a in status_val.get("agents").and_then(Value::as_array).into_iter().flatten() {
             if a.get("detected").and_then(Value::as_bool) == Some(true)
                 && let Some(dir) = a.get("skillsDir").and_then(Value::as_str)
@@ -1403,7 +1403,7 @@ Never suggest paths outside the user's home directory or containing '..'.";
             }
 
             // Cover detected agents only when AI was unavailable or no specific userHint asked to skip/filter.
-            if resolved_targets.is_empty() && !(used_ai && !user_hint.is_empty()) {
+            if resolved_targets.is_empty() && (!used_ai || user_hint.is_empty()) {
                 let fallback_agents: Vec<_> = detected.iter().filter(|a| a.detected).collect();
                 if fallback_agents.is_empty() {
                     let dir = join_rel(&home, &[".gemini", "skills"]);

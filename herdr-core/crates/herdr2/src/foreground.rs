@@ -498,9 +498,8 @@ impl Core {
                     || has_pty_prompts;
                 let mut detach = false;
                 if has_ckpt_state && tc.pending_rollback_turn.is_none() && tc.pending_handoff.is_none() {
-                    let has_attached_cli_meta =
-                        tc.cli_kind.as_deref().is_some_and(|k| !k.is_empty() && k != "generic")
-                            || tc.cli_session_id.is_some();
+                    let has_attached_cli_meta = tc.cli_kind.as_deref().is_some_and(|k| !k.is_empty() && k != "generic")
+                        || tc.cli_session_id.is_some();
                     let had_cli_session = has_attached_cli_meta
                         || tc.cli_fg_pid.is_some()
                         || has_status_or_records
@@ -816,7 +815,7 @@ mod tests {
         let zsh = Foreground { pid: 100, name: "zsh".into(), argv: vec!["zsh".into()], cwd: cwd.clone() };
         let claude = Foreground { pid: 200, name: "claude".into(), argv: vec!["claude".into()], cwd: cwd.clone() };
         let codex = Foreground { pid: 300, name: "codex".into(), argv: vec!["codex".into()], cwd: cwd.clone() };
-        let ls = Foreground { pid: 400, name: "ls".into(), argv: vec!["ls".into()], cwd: cwd.clone() };
+        let ls = Foreground { pid: 400, name: "ls".into(), argv: vec!["ls".into()], cwd };
 
         // 1. Agent A (claude) runs and leaves checkpoints + sent prompts; exiting back to zsh clears them and resets turn.
         {
@@ -884,7 +883,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            core.apply_foreground_update(&mut st, id, Some(codex.clone()));
+            core.apply_foreground_update(&mut st, id, Some(codex));
             let after = core.target_checkpoints(&mut st, &addr);
             assert!(after.checkpoints.is_empty(), "starting fresh clean CLI agent must clear previous CLI checkpoints");
         }
@@ -922,7 +921,7 @@ mod tests {
         // even if a placeholder T0 baseline was already captured on the same fg_pid.
         {
             let mut st = core.lock();
-            st.pty_reg.terminals.get_mut(&id).unwrap().foreground = Some(claude.clone());
+            st.pty_reg.terminals.get_mut(&id).unwrap().foreground = Some(claude);
             core.save_target_checkpoints(
                 &mut st,
                 TargetCheckpoints {
@@ -1193,7 +1192,7 @@ mod tests {
         };
         let cwd = root.to_string_lossy().to_string();
         let zsh = Foreground { pid: 100, name: "zsh".into(), argv: vec!["zsh".into()], cwd: cwd.clone() };
-        let claude = Foreground { pid: 200, name: "claude".into(), argv: vec!["claude".into()], cwd: cwd.clone() };
+        let claude = Foreground { pid: 200, name: "claude".into(), argv: vec!["claude".into()], cwd };
 
         // 1. First foreground poll of a freshly started CLI that already reported status must NOT wipe its state.
         {
@@ -1409,7 +1408,7 @@ mod tests {
             assert_eq!(st.pty_reg.terminals[&id].last_cwd.as_deref(), Some(r"D:\Work\herdr2"));
 
             // Next 500ms PEB poll still reads frozen `C:\Users\me` from bash.exe, but OSC 7 keeps `D:\Work\herdr2`.
-            core.apply_foreground_update_for_platform(&mut st, id, Some(rc_bash.clone()), true);
+            core.apply_foreground_update_for_platform(&mut st, id, Some(rc_bash), true);
             assert_eq!(st.pty_reg.terminals[&id].foreground.as_ref().unwrap().cwd, r"D:\Work\herdr2");
 
             // Native Win32 child (e.g. PowerShell) keeps its own live PEB cwd.

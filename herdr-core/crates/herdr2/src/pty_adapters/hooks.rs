@@ -24,10 +24,10 @@ pub(super) fn reset_if_new_cli_session(
         return;
     }
     let kind_changed = tc.cli_kind.as_deref().is_some_and(|old| !old.is_empty() && old != "generic" && old != new_kind);
-    let sid_changed = match (tc.cli_session_id.as_deref(), new_sid) {
-        (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() && old != new => true,
-        _ => false,
-    };
+    let sid_changed = matches!(
+        (tc.cli_session_id.as_deref(), new_sid),
+        (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() && old != new
+    );
     if !kind_changed && !sid_changed {
         // If current target has no checkpoints yet but the incoming hook belongs to an archived CLI session, restore it.
         if tc.checkpoints.is_empty()
@@ -809,6 +809,3 @@ pub async fn handle_checkpoint_hook(
         _ => json!({}),
     }
 }
-
-/// Dispatches PTY checkpoint capture/discovery to `Core::jobs` on Tokio so calls from
-/// `read_holder` OS threads work reliably.

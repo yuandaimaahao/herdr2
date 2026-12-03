@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { notify } from "herdr";
-import { IM_ENABLED_PLATFORMS, DROVE_EFFORTS } from "../catalog.js";
+import { IM_ENABLED_PLATFORMS, DROVE_EFFORTS, DROVE_FALLBACK_AGENTS } from "../catalog.js";
 
 export const imViewMethods = {
   im(t, cx) {

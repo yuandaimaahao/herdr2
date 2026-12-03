@@ -226,11 +226,9 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
     }
     if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
         match cli_kind {
-            PtyCliKind::Claude => {
-                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
-                    argv.push("--effort".into());
-                    argv.push(eff.to_string());
-                }
+            PtyCliKind::Claude if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) => {
+                argv.push("--effort".into());
+                argv.push(eff.to_string());
             }
             PtyCliKind::Agy => {
                 let embeds = model.is_some_and(crate::acp::model_has_embedded_effort);
@@ -239,11 +237,9 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
                     argv.push(eff.to_string());
                 }
             }
-            PtyCliKind::Codex => {
-                if !argv.iter().any(|a| a.contains("model_reasoning_effort")) {
-                    argv.push("-c".into());
-                    argv.push(format!("model_reasoning_effort={eff}"));
-                }
+            PtyCliKind::Codex if !argv.iter().any(|a| a.contains("model_reasoning_effort")) => {
+                argv.push("-c".into());
+                argv.push(format!("model_reasoning_effort={eff}"));
             }
             _ => {}
         }
@@ -964,10 +960,7 @@ mod tests {
             resolve_cli_preset_argv_with_permissions("ubuntu-wsl/codex", PermissionMode::Ask),
             vec!["codex".to_string(), "--no-daemon".to_string()]
         );
-        assert_eq!(
-            resolve_cli_preset_argv("/usr/local/bin/my-agent"),
-            vec!["/usr/local/bin/my-agent".to_string()]
-        );
+        assert_eq!(resolve_cli_preset_argv("/usr/local/bin/my-agent"), vec!["/usr/local/bin/my-agent".to_string()]);
     }
 
     #[test]

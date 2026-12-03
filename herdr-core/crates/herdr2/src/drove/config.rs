@@ -605,10 +605,7 @@ pub fn mask_key(key: &str) -> String {
 }
 
 /// Resolves role access & allowed path globs (merging built-in defaults with overrides).
-pub fn role_spec_for<'a>(
-    cfg: &'a DroveConfig,
-    role_id: Option<&str>,
-) -> (String, RoleConfig, RoleAccessMode, Vec<String>) {
+pub fn role_spec_for(cfg: &DroveConfig, role_id: Option<&str>) -> (String, RoleConfig, RoleAccessMode, Vec<String>) {
     let id = role_id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("coder").to_string();
     let builtins = default_roles();
     let role = cfg
@@ -1110,9 +1107,10 @@ mod tests {
 
     #[test]
     fn normalizes_global_and_candidate_routing_notes() {
-        let mut cfg = DroveConfig::default();
-        cfg.note =
-            Some("  GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。  ".into());
+        let mut cfg = DroveConfig {
+            note: Some("  GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。  ".into()),
+            ..Default::default()
+        };
         cfg.roles.get_mut("coder").unwrap().primary.note = Some("  首选主力  ".into());
         cfg.roles.get_mut("coder").unwrap().fallbacks[0].note = Some("   ".into());
         validate_config(&mut cfg).unwrap();

@@ -1229,7 +1229,7 @@ fn is_polish_ui_chrome_line(line: &str) -> bool {
 }
 
 fn leading_slash_command(text: &str) -> Option<&str> {
-    let first = text.trim().split_whitespace().next()?;
+    let first = text.split_whitespace().next()?;
     let rest = first.strip_prefix('/')?;
     if rest.is_empty() || rest.contains('/') {
         return None;
@@ -1289,7 +1289,7 @@ fn clean_polish_screen_tail(raw_screen: &str, draft_prompt: &str, has_transcript
             && ((!draft_probe.is_empty()
                 && draft_probe.chars().count() >= 4
                 && (stripped == draft_first_line || stripped.contains(&draft_probe)))
-                || draft_lines.iter().any(|dl| stripped == *dl));
+                || draft_lines.contains(&stripped));
         if is_draft_echo {
             lines.pop();
         } else {
@@ -1736,6 +1736,7 @@ fn parse_predicted_suggestions(
 
 /// Predicts up to 3 contextual follow-up prompts (`next_turn`) or inline draft completions (`complete`)
 /// for an ACP or CLI coding agent using Core AI.
+#[allow(clippy::too_many_arguments)]
 pub async fn predict_prompt(
     ai: &AiRuntime,
     draft: Option<&str>,
@@ -2364,8 +2365,8 @@ mod tests {
         let ctx = build_polish_session_context(PolishContextInput {
             caller_context: Some("cwd=/repo/herdr2"),
             program_tag: Some("agent=claude".into()),
-            semantic_title: Some("侧边栏拖拽排序".into()),
-            progress_summary: Some("正在修复 agents.test.ts 断言".into()),
+            semantic_title: Some("侧边栏拖拽排序"),
+            progress_summary: Some("正在修复 agents.test.ts 断言"),
             cwd: Some("/repo/herdr2"),
             pending_permission: Some(&perm),
             entries: &entries,
@@ -2898,8 +2899,7 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         let cli = parse_predicted_suggestions(&payload, draft, "complete", "cli", true, 3);
         assert_eq!(cli.len(), 1);
         assert!(
-            cli[0].text.contains("需求说明.md\"\n并补充关键验收项清单")
-                && !cli[0].text.contains("\n\n"),
+            cli[0].text.contains("需求说明.md\"\n并补充关键验收项清单") && !cli[0].text.contains("\n\n"),
             "CLI prediction should still collapse double blank lines while keeping single newlines: {:?}",
             cli[0].text
         );
@@ -2913,9 +2913,6 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
             first_meaningful_line("<pasted_content id=\"6f35\">\nImplement RateLimiter\nDetails"),
             Some("Implement RateLimiter".into())
         );
-        assert_eq!(
-            clean_bounded(Some("<pasted_content id=\"a1\"> Fix steer race"), 24),
-            Some("Fix steer race".into())
-        );
+        assert_eq!(clean_bounded(Some("<pasted_content id=\"a1\"> Fix steer race"), 24), Some("Fix steer race".into()));
     }
 }

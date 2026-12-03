@@ -1005,11 +1005,11 @@ fn fetch_registry_index(
             Ok(parsed) => {
                 let _ = std::fs::create_dir_all(adapters_dir);
                 let _ = crate::paths::write_atomic(&cache_path, &bytes);
-                return (Some(parsed), true, None);
+                (Some(parsed), true, None)
             }
             Err(e) => {
                 let err = format!("invalid ACP registry JSON from {registry_url}: {e}");
-                return (read_cached_registry(adapters_dir), false, Some(err));
+                (read_cached_registry(adapters_dir), false, Some(err))
             }
         },
         Err(err) => {

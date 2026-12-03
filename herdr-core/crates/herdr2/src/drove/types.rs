@@ -153,18 +153,14 @@ pub fn parse_iso_ms(iso: &str) -> Option<u64> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum Effort {
     Low,
+    #[default]
     Medium,
     High,
     Xhigh,
     Max,
-}
-
-impl Default for Effort {
-    fn default() -> Self {
-        Self::Medium
-    }
 }
 
 impl Effort {
@@ -267,29 +263,21 @@ pub enum RunStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum Isolation {
+    #[default]
     None,
     Worktree,
 }
 
-impl Default for Isolation {
-    fn default() -> Self {
-        Self::None
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum RoleAccessMode {
     Readonly,
     ScopedWrite,
+    #[default]
     Writable,
-}
-
-impl Default for RoleAccessMode {
-    fn default() -> Self {
-        Self::Writable
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

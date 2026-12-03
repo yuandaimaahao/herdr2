@@ -649,7 +649,7 @@ async fn agent_kill(core: Ctx<'_>, p: AgentParams) -> Result<Public, RpcError> {
         core.lock().killing.insert(id);
         core.kill(&[id]).await;
     }
-    core.pair.on_session_closed(&core.core, &addr);
+    core.pair.on_session_closed(core.core, &addr);
     core.saw(p.caller.as_deref(), id);
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -689,7 +689,7 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                 .await;
             }
             let addr = crate::agents::address(id);
-            core.pair.on_session_closed(&core.core, &addr);
+            core.pair.on_session_closed(core.core, &addr);
             core.flush_saved().await?;
             Ok(RemoveResult { removed: addr })
         }
@@ -755,7 +755,7 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
     if trashed {
         core.park_trashed_if_unused(id);
         let addr = crate::agents::address(id);
-        core.pair.on_session_closed(&core.core, &addr);
+        core.pair.on_session_closed(core.core, &addr);
         let target = TargetKey::Agent(id);
         let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
         {
@@ -1168,24 +1168,25 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
     }
     if let Ok(tid) = pty::resolve_pty(core, &p.agent) {
         let addr = crate::terminals::address(tid);
-        let (req_id, key_to_send) = {
-            let mut st = core.lock();
-            let t = st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
-                RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
-            })?;
-            let perm = t.pending_permission.take().ok_or_else(|| {
-                RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), "")
-            })?;
-            let keys = t.pending_perm_keys.take().unwrap_or((None, None));
-            let chosen = p
-                .option
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| if approve { keys.0 } else { keys.1 });
-            (perm.request_id, chosen)
-        };
+        let (req_id, key_to_send) =
+            {
+                let mut st = core.lock();
+                let t =
+                    st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
+                        RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
+                    })?;
+                let perm = t.pending_permission.take().ok_or_else(|| {
+                    RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), "")
+                })?;
+                let keys = t.pending_perm_keys.take().unwrap_or((None, None));
+                let chosen =
+                    p.option.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(if approve {
+                        keys.0
+                    } else {
+                        keys.1
+                    });
+                (perm.request_id, chosen)
+            };
         let Some(key_tok) = key_to_send else {
             return Err(RpcError::new(
                 "unavailable",
@@ -1201,12 +1202,8 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
                 let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
             }
             seq if seq.contains(',') => {
-                let keys: Vec<String> = seq
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
+                let keys: Vec<String> =
+                    seq.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
                 if !keys.is_empty() {
                     let _ = core.keys(tid, &keys).await?;
                 }
@@ -1239,9 +1236,11 @@ async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, Rp
         let addr = crate::terminals::address(tid);
         let req_id = {
             let mut st = core.lock();
-            let t = st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
-                RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
-            })?;
+            let t = st
+                .pty_reg
+                .terminals
+                .get_mut(&tid)
+                .ok_or_else(|| RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`"))?;
             t.pending_question.take().map_or_else(|| "pty-question".into(), |q| q.request_id)
         };
         let outcome = if p.cancel {
@@ -2157,7 +2156,7 @@ async fn ai_summarize_agent(
                     .unwrap_or_else(|| "idle".into());
                 let raw_turn = t.turn;
                 let turn = raw_turn.max(1);
-                let existing = t.semantic_title.clone();
+                let existing = t.semantic_title;
                 let has_sent_prompts = !snap.sent_prompts.is_empty();
                 (
                     addr,
@@ -2342,7 +2341,7 @@ async fn resolve_prompt_session_context(
                             None
                         } else {
                             let mut s = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
-                            let addr = t.address.clone();
+                            let addr = t.address;
                             crate::pty_transcript::populate_session_affinity(&mut s, &addr, core, &mut st);
                             Some(s)
                         };
@@ -2353,7 +2352,7 @@ async fn resolve_prompt_session_context(
                             .filter(|s| !s.is_empty())
                             .map(|s| format!("cli={s}"));
                         let progress = t.micro_summary.clone();
-                        (program_tag, t.semantic_title.clone(), progress, t.cwd.clone(), screen_text, snap)
+                        (program_tag, t.semantic_title.clone(), progress, t.cwd, screen_text, snap)
                     })
                 };
                 if let Some((program_tag, semantic_title, progress, cwd, screen_text, snap)) = term_info {
@@ -2731,10 +2730,9 @@ async fn adapter_config_set(
     Ok(core.adapters.status(core).await)
 }
 
-fn resolve_terminal_session_context(
-    core: &Core,
-    target: Option<&str>,
-) -> Result<(Option<String>, Option<String>, Option<String>), RpcError> {
+type TerminalSessionContext = (Option<String>, Option<String>, Option<String>);
+
+fn resolve_terminal_session_context(core: &Core, target: Option<&str>) -> Result<TerminalSessionContext, RpcError> {
     let Some(raw) = target.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok((None, None, None));
     };

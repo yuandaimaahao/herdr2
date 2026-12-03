@@ -132,13 +132,7 @@ fn resolve_lexical(raw: &str, base_norm: &str) -> String {
     let s = raw.trim().replace('\\', "/");
     let is_win_abs =
         s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/';
-    let full = if s.starts_with('/') || is_win_abs {
-        s
-    } else if base_norm.is_empty() {
-        s
-    } else {
-        format!("{base_norm}/{s}")
-    };
+    let full = if s.starts_with('/') || is_win_abs || base_norm.is_empty() { s } else { format!("{base_norm}/{s}") };
     let (prefix, rest) = if full.len() >= 3
         && full.as_bytes()[0].is_ascii_alphabetic()
         && full.as_bytes()[1] == b':'

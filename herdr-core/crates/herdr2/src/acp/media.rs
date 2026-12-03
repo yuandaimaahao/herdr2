@@ -571,7 +571,8 @@ pub fn cli_files_to_content_blocks(
             file_uri_from_path(&abs.display().to_string())
         };
         let name = name_from_uri(&uri).unwrap_or_else(|| trimmed.to_string());
-        let mime = if is_dir { Some("inode/directory".to_string()) } else { detect_mime_type(&name, &[]).map(String::from) };
+        let mime =
+            if is_dir { Some("inode/directory".to_string()) } else { detect_mime_type(&name, &[]).map(String::from) };
         blocks.push(ContentBlock::ResourceLink {
             uri,
             name,

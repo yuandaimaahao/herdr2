@@ -2,19 +2,18 @@
 //! dual-plane (ACP `a*` + PTY `t*`) session control, real-time Core event bridging,
 //! streaming delivery, interactive approval & `ask_user_question` handling, and turn diffs.
 
-
 mod commands;
 mod events;
 mod pty_watch;
 mod sessions;
-mod types;
 #[cfg(test)]
 mod tests;
+mod types;
 
 pub use types::{BridgeHost, ConversationBridge, help_text};
 
 #[allow(unused_imports)]
-pub(self) use self::{commands::*, events::*, pty_watch::*, sessions::*, types::*};
+use self::{commands::*, events::*, pty_watch::*, sessions::*, types::*};
 #[allow(unused_imports)]
 use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};
@@ -37,7 +36,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 
 impl ConversationBridge {
     pub fn new(core: Arc<Core>, host: Arc<dyn BridgeHost>) -> Arc<Self> {
@@ -411,7 +409,8 @@ impl ConversationBridge {
                     let mut staged_notes: Vec<String> = Vec::new();
                     for att in &msg.attachments {
                         if let Ok(bytes) = std::fs::read(&att.local_path)
-                            && let Ok(staged) = crate::put::stage_terminal(&self.core.paths.state, tid, &att.name, &bytes)
+                            && let Ok(staged) =
+                                crate::put::stage_terminal(&self.core.paths.state, tid, &att.name, &bytes)
                         {
                             staged_notes.push(format!("[附件: {}]", staged.display()));
                         }
@@ -503,5 +502,4 @@ impl ConversationBridge {
             }
         }
     }
-
 }

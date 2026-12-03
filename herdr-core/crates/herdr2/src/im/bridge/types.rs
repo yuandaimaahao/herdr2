@@ -165,7 +165,6 @@ pub(super) struct PtyWatchProgress {
     pub(super) since_non_working: Option<Duration>,
 }
 
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum NewAgentPath {
     WorkspaceIndex(usize),
@@ -325,7 +324,6 @@ pub(super) fn parse_new_agent_args(raw: &str) -> ParsedNewAgentArgs {
     out
 }
 
-
 pub(super) fn entry_fingerprint(entry: &Entry) -> Option<u64> {
     let mut h = DefaultHasher::new();
     match entry {
@@ -410,7 +408,6 @@ impl TranscriptCursor {
     }
 }
 
-
 pub(super) fn resolve_im_cli_argv(
     core: &Core,
     preset: &str,
@@ -441,17 +438,15 @@ pub(super) fn append_im_cli_model_effort(argv: &mut Vec<String>, model: Option<&
         && let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
     {
         match cli_kind {
-            crate::pty_adapters::PtyCliKind::Claude | crate::pty_adapters::PtyCliKind::Agy => {
-                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) {
-                    argv.push("--effort".into());
-                    argv.push(eff.to_string());
-                }
+            crate::pty_adapters::PtyCliKind::Claude | crate::pty_adapters::PtyCliKind::Agy
+                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) =>
+            {
+                argv.push("--effort".into());
+                argv.push(eff.to_string());
             }
-            crate::pty_adapters::PtyCliKind::Codex => {
-                if !argv.iter().any(|a| a.contains("model_reasoning_effort")) {
-                    argv.push("-c".into());
-                    argv.push(format!("model_reasoning_effort={eff}"));
-                }
+            crate::pty_adapters::PtyCliKind::Codex if !argv.iter().any(|a| a.contains("model_reasoning_effort")) => {
+                argv.push("-c".into());
+                argv.push(format!("model_reasoning_effort={eff}"));
             }
             _ => {}
         }
@@ -511,7 +506,6 @@ pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-
 pub fn help_text() -> String {
     [
         "## 🤖 Herdr2 IM 机器人指令速查",
@@ -539,4 +533,3 @@ pub fn help_text() -> String {
     ]
     .join("\n")
 }
-

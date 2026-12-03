@@ -420,11 +420,9 @@ impl Transcript {
                         let d_trim = d.trim();
                         if !d_trim.is_empty() {
                             match old_detail {
-                                Some(prev) if !prev.contains(d_trim) => {
-                                    if prev.len() < 4000 {
-                                        prev.push_str("\n\n");
-                                        prev.push_str(d_trim);
-                                    }
+                                Some(prev) if !prev.contains(d_trim) && prev.len() < 4000 => {
+                                    prev.push_str("\n\n");
+                                    prev.push_str(d_trim);
                                 }
                                 None => *old_detail = Some(d_trim.to_string()),
                                 _ => {}

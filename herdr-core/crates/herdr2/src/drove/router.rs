@@ -837,7 +837,8 @@ fn pick_candidate(
         build_candidate_pool(role_cfg, workers, probed, quotas, explicit_model.as_deref());
 
     if !pool.is_empty() {
-        let mut ranked: Vec<(usize, &RoleTarget, u32, Vec<String>, Option<String>)> = pool
+        type RankedCandidate<'a> = (usize, &'a RoleTarget, u32, Vec<String>, Option<String>);
+        let mut ranked: Vec<RankedCandidate<'_>> = pool
             .into_iter()
             .map(|(idx, cand)| {
                 let (score, matched) = score_candidate_strengths(cand, task);

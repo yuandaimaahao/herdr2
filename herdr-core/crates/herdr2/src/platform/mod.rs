@@ -411,9 +411,9 @@ pub(crate) fn suppress_windows_console_flash_env(env: &mut std::collections::BTr
 
 const PROGRAM_ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
-static PROGRAM_ENV_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(std::time::Instant, std::collections::BTreeMap<String, String>)>>,
-> = std::sync::OnceLock::new();
+type ProgramEnvSnapshot = Option<(std::time::Instant, std::collections::BTreeMap<String, String>)>;
+
+static PROGRAM_ENV_CACHE: std::sync::OnceLock<std::sync::Mutex<ProgramEnvSnapshot>> = std::sync::OnceLock::new();
 
 /// The core's environment as programs get it: never an ssh login's marks,
 /// and on Linux the login session as the user manager has it now.
@@ -468,7 +468,7 @@ async fn compute_program_env() -> std::collections::BTreeMap<String, String> {
     drop_unreachable_displays(&mut env);
     #[cfg(unix)]
     {
-        if !env.get("SHELL").is_some_and(|s| !s.is_empty()) {
+        if env.get("SHELL").is_none_or(|s| s.is_empty()) {
             env.insert("SHELL".into(), unix::user_shell());
         }
         augment_user_path_env(&mut env);
@@ -655,11 +655,11 @@ fn resolve_nvm_node_bin(home: &std::path::Path) -> Option<std::path::PathBuf> {
             break;
         }
         let normalized = if target.starts_with('v') {
-            target.clone()
+            target
         } else if target.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             format!("v{target}")
         } else {
-            target.clone()
+            target
         };
         if let Some((_, bin)) = vers.iter().rev().find(|(name, _)| {
             name == &normalized || name.strip_prefix(&normalized).is_some_and(|rest| rest.starts_with('.'))

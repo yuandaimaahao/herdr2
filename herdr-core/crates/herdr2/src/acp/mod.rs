@@ -604,8 +604,8 @@ pub fn split_model_variant_for_options(model: &str, options: &[AcpConfigOption])
         }
     }
 
-    let mut matched_base =
-        if has_brackets { find_model_choice(raw_slug, model_opt) } else { find_model_choice(raw_slug, model_opt) };
+    let _ = has_brackets;
+    let mut matched_base = find_model_choice(raw_slug, model_opt);
     let mut peeled_fast: Option<bool> = None;
     let mut peeled_effort: Option<String> = None;
 
@@ -1258,7 +1258,7 @@ async fn load_session(
 pub fn spawn_actor(core: Arc<Core>, id: u32, started: StartedSession) -> SessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let token = NEXT_SESSION_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let handle = SessionHandle { cmd_tx: cmd_tx.clone(), transport: started.transport.clone(), token };
+    let handle = SessionHandle { cmd_tx, transport: started.transport.clone(), token };
     tokio::spawn(run_actor(core, id, token, started, cmd_rx));
     handle
 }
@@ -1536,11 +1536,7 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
     let (addr, acp_sid, is_pair_sub, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
         let Some((addr, acp_sid, is_pair_sub)) = st.reg.agents.get(&id).map(|a| {
-            (
-                a.address.clone(),
-                a.acp_session_id.clone(),
-                a.labels.get("pair.role").is_some_and(|v| v == "sub"),
-            )
+            (a.address.clone(), a.acp_session_id.clone(), a.labels.get("pair.role").is_some_and(|v| v == "sub"))
         }) else {
             return raw_prompt.to_string();
         };
@@ -1603,7 +1599,7 @@ fn finish_exit(core: &Arc<Core>, id: u32, token: u64, exited: Option<std::io::Re
         Some(Err(_)) | None => Exit { code: None, signal: None },
     };
     let mut st = core.lock();
-    if !st.sessions.get(&id).is_some_and(|h| h.token == token) {
+    if st.sessions.get(&id).is_none_or(|h| h.token != token) {
         return;
     }
     core.finish(&mut st, id, exit);
@@ -1807,7 +1803,7 @@ pub async fn rollback_acp_agent(
         let agent_info = started.agent_info.clone();
         let config_options = started.config_options.clone();
         let available_commands = started.available_commands.clone();
-        let context_usage = started.context_usage.clone();
+        let context_usage = started.context_usage;
 
         let new_handle = spawn_actor(Arc::clone(core), id, started);
         let new_pid = new_handle.transport.pid();
@@ -2140,7 +2136,7 @@ fn finish_turn(
                 turn_num,
                 error: turn_err,
                 usage: a.context_usage,
-                detail: turn_usage_detail.clone(),
+                detail: turn_usage_detail,
             });
         }
         if a.labels.get("pair.role").is_some_and(|v| v == "sub") {
@@ -2196,13 +2192,13 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
         }
         ParsedUpdate::AvailableCommands(cmds) => {
             let mut st = core.lock();
-            if let Some(a) = st.reg.agents.get_mut(&id) {
-                if a.available_commands != cmds {
-                    a.available_commands = cmds;
-                    let data = json!({ "available_commands": a.available_commands });
-                    core.emit(&mut st, "commands", id, data);
-                    core.save_soon();
-                }
+            if let Some(a) = st.reg.agents.get_mut(&id)
+                && a.available_commands != cmds
+            {
+                a.available_commands = cmds;
+                let data = json!({ "available_commands": a.available_commands });
+                core.emit(&mut st, "commands", id, data);
+                core.save_soon();
             }
             return;
         }
@@ -2252,7 +2248,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                 d.context = Some(effective_usage);
             }
             if is_pair_sub {
-                core.pair.record_sub_turn_usage(id, turn_num, Some(effective_usage), detail.clone());
+                core.pair.record_sub_turn_usage(id, turn_num, Some(effective_usage), detail);
             }
             if let Some(worker_id) = drove_wid {
                 let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
@@ -2275,7 +2271,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                     )
                 };
                 if is_pair_sub {
-                    core.pair.record_sub_turn_usage(id, turn_num, detail.context, Some(detail.clone()));
+                    core.pair.record_sub_turn_usage(id, turn_num, detail.context, Some(detail));
                 }
                 if let Some(worker_id) = drove_wid {
                     let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
@@ -2905,10 +2901,7 @@ mod tests {
             split_model_variant_for_options("gpt-5.5-extra-high", &cursor_initial),
             SplitModelVariant { model: "gpt-5.5".into(), effort: Some("xhigh".into()), fast: None, context: None }
         );
-        assert_eq!(
-            find_model_choice("cursor-grok-4.7", &cursor_initial[0]).as_deref(),
-            Some("grok-4.7")
-        );
+        assert_eq!(find_model_choice("cursor-grok-4.7", &cursor_initial[0]).as_deref(), Some("grok-4.7"));
         assert_eq!(
             split_model_variant_for_options("claude-opus-5-5[context=300k,effort=medium,fast=false]", &cursor_initial),
             SplitModelVariant {

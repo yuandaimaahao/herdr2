@@ -56,21 +56,22 @@ async fn status_changed_updates_turn_and_emits_news_to_parent() {
     };
     paths.create_dirs().unwrap();
     let core = Core::start(paths, CoreInfo { id: "c1".into(), name: "box".into() }).unwrap();
-    let mut st = core.lock();
-    let parent = st.reg.create(NewAgent { argv: vec!["a".into()], ..Default::default() }, 1).unwrap();
-    let child = st
-        .reg
-        .create(
-            NewAgent { argv: vec!["b".into()], parent: Some(address(parent)), notify: true, ..Default::default() },
-            2,
-        )
-        .unwrap();
-    core.apply_status(&mut st, child, &StatusReport::root("working"));
-    assert_eq!(st.reg.agents[&child].turn, 0);
-    core.apply_status(&mut st, child, &StatusReport::root("idle"));
-    assert_eq!(st.reg.agents[&child].turn, 1);
-    assert_eq!(st.reg.agents[&child].news, 1);
-    drop(st);
+    {
+        let mut st = core.lock();
+        let parent = st.reg.create(NewAgent { argv: vec!["a".into()], ..Default::default() }, 1).unwrap();
+        let child = st
+            .reg
+            .create(
+                NewAgent { argv: vec!["b".into()], parent: Some(address(parent)), notify: true, ..Default::default() },
+                2,
+            )
+            .unwrap();
+        core.apply_status(&mut st, child, &StatusReport::root("working"));
+        assert_eq!(st.reg.agents[&child].turn, 0);
+        core.apply_status(&mut st, child, &StatusReport::root("idle"));
+        assert_eq!(st.reg.agents[&child].turn, 1);
+        assert_eq!(st.reg.agents[&child].news, 1);
+    }
     core.flush_saved().await.unwrap();
     drop(core);
     std::fs::remove_dir_all(root).unwrap();

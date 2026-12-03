@@ -1,0 +1,91 @@
+pub(super) use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
+pub(super) use gpui::prelude::*;
+
+mod agents_and_worktrees;
+mod assets_and_launch;
+mod layouts_and_overlays;
+mod panes_and_models;
+mod spaces_and_pair;
+mod vm_recovery;
+
+/// Runs `window::tests::<name>` alone in a test process of its own, on a
+/// fresh app home: a window takes process-wide things (the app home, the
+/// mods' request channel) that tests beside it would otherwise share.
+pub(super) fn in_own_process(name: &str) {
+    let slug = name.rsplit("::").next().unwrap_or(name);
+    let home = crate::test_tmp().join(format!("herdr2-window-test-{slug}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
+        .env("HERDR2_APP_HOME", &home)
+        .env("HERDR2_TEST_WINDOW", slug)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && log.contains("1 passed"), "{log}");
+}
+
+/// In the process `in_own_process` started for `name`: whether to go on.
+pub(super) fn running_alone(name: &str) -> bool {
+    std::env::var("HERDR2_TEST_WINDOW").as_deref() == Ok(name)
+}
+
+/// The window on a core that's never there (`hc::offline`), showing
+/// `layout` with `mod_name` (its `main.js`) in the home, past the first-run
+/// welcome (it lists machines through the core). No other mods: the
+/// shipped ones run programs on threads of their own, which the test
+/// executor refuses.
+pub(super) fn open_window<'a>(cx: &'a mut gpui::TestAppContext, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
+    open_window_on(cx, crate::hc::offline(), mod_name, main_js, layout)
+}
+
+pub(super) fn open_window_on<'a>(cx: &'a mut gpui::TestAppContext, core: std::sync::Arc<crate::hc::Core>, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
+    use serde_json::json;
+    let home = crate::mods::app_dir();
+    crate::mods::write_workspace().unwrap();
+    let folder = home.join("mods").join(mod_name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
+    std::fs::write(folder.join("main.js"), main_js).unwrap();
+    std::fs::create_dir_all(home.join("layouts")).unwrap();
+    std::fs::write(home.join("layouts/test.json"), layout.to_string()).unwrap();
+    cx.update(crate::mods::init);
+    let requests = crate::mods::install_policy();
+    crate::mods::set_shared("layout".into(), json!("test"));
+    crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+    let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+    assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
+    (view, cx)
+}
+
+/// A mod whose every version keeps `mib` MiB alive at module scope, in
+/// 1 MiB strings so no single allocation is large.
+pub(super) fn heavy_mod(version: usize, mib: usize) -> String {
+    format!("import {{ View, div }} from \"gpui-kit\";\n\
+        const kept = Array.from({{ length: {mib} }}, (_, i) => \"{version}-\".padEnd(1 << 20, String(i)));\n\
+        export default class Heavy extends View {{ render() {{ return div().child(String(kept.length)); }} }}\n")
+}
+
+/// Saves `heavy`'s main.js as `version` and lets the window apply it, then
+/// returns the mounted copies and their errors.
+pub(super) fn edit_heavy(view: &gpui::Entity<super::AppWindow>, version: usize, mib: usize, cx: &mut gpui::VisualTestContext) -> (usize, Vec<String>) {
+    std::fs::write(crate::mods::app_dir().join("mods/heavy/main.js"), heavy_mod(version, mib)).unwrap();
+    cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec!["mods/heavy/main.js".into()], window, cx)));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    view.update(cx, |this, _| (
+        this.copies.values().filter(|c| c.root.is_some()).count(),
+        this.copies.values().filter_map(|c| c.error.clone()).collect(),
+    ))
+}
+
+pub(super) fn open_heavy(cx: &mut gpui::TestAppContext, mib: usize) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
+    let (view, cx) = open_window(cx, "heavy", &heavy_mod(0, mib), serde_json::json!({ "id": "heavy", "type": "block", "content": { "mod": "heavy" } }));
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |this, _| this.copies.values().filter(|c| c.root.is_some()).count()), 1, "the mod loads");
+    (view, cx)
+}
+
+include!("../pane_size_tests.rs");
+include!("../drag_tests.rs");

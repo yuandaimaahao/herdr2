@@ -2,7 +2,6 @@
 //! Codex CLI, Cursor CLI, Grok CLI, Qwen Code, Pi / oh-my-pi, and Antigravity CLI)
 //! plus optimistic merging of prompts sent via `h2 send`.
 
-
 mod discovery;
 mod parsers;
 mod parsers_ext;
@@ -23,7 +22,7 @@ pub(crate) use parsers_ext::{
 };
 
 #[allow(unused_imports)]
-pub(self) use self::{discovery::*, parsers::*, parsers_ext::*};
+use self::{discovery::*, parsers::*, parsers_ext::*};
 #[allow(unused_imports)]
 use crate::acp::proto::AcpContextUsage;
 use crate::api::ReadSessionMeta;
@@ -42,7 +41,6 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_BYTES: usize = 2 << 20;
 const MTIME_SLACK_MS: u64 = 3_000;
 const START_SLACK_MS: u64 = 2_000;
-
 
 #[derive(Clone, Debug, Default)]
 pub struct PtySnapshot {
@@ -476,10 +474,10 @@ pub(super) fn hint_from_label(raw: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn detect_agent_hint(t: &Terminal) -> Option<String> {
-    if let Some(fg) = &t.foreground {
-        if let Some(h) = hint_from_words(std::iter::once(fg.name.as_str()).chain(fg.argv.iter().map(String::as_str))) {
-            return Some(h.to_string());
-        }
+    if let Some(fg) = &t.foreground
+        && let Some(h) = hint_from_words(std::iter::once(fg.name.as_str()).chain(fg.argv.iter().map(String::as_str)))
+    {
+        return Some(h.to_string());
     }
     if let Some(h) = hint_from_words(t.argv.iter().map(String::as_str)) {
         return Some(h.to_string());
@@ -530,7 +528,6 @@ pub(crate) fn hint_from_words<'a>(words: impl Iterator<Item = &'a str>) -> Optio
     }
     None
 }
-
 
 pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64, u64, String)]) {
     if sent_prompts.is_empty() {
@@ -595,7 +592,6 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
     home_dir()
 }
 
-
 pub(crate) fn discover_cli_transcript(
     kind: &str,
     cwd: &str,
@@ -636,7 +632,7 @@ pub(crate) fn parse_cli_transcript(kind: &str, path: &Path) -> Vec<Entry> {
     }
 }
 
-
+/// Parses RFC3339 / ISO-8601 timestamps or numeric epoch milliseconds into UTC ms.
 pub(crate) fn parse_ts_ms(raw: &str) -> u64 {
     let s = raw.trim();
     if s.is_empty() {

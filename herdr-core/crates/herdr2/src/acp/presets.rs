@@ -1525,7 +1525,7 @@ mod tests {
 
         // Drove worker Codex sessions must inject H2_DROVE_* into CODEX_CONFIG.shell_environment_policy.set
         // so Codex's exec sandbox does not strip H2_DROVE_URL or H2_DROVE_WORKER_TICKET.
-        let mut drove_env = env.clone();
+        let mut drove_env = env;
         drove_env.insert("CODEX_CONFIG".into(), r#"{"existing":true}"#.into());
         drove_env.insert("H2_DROVE_URL".into(), "http://127.0.0.1:7799".into());
         drove_env.insert("H2_DROVE_WORKER_TOKEN".into(), "tok_secret".into());
@@ -1533,7 +1533,10 @@ mod tests {
         drove_env.insert("H2_DROVE_WORKER_ID".into(), "wrk_123".into());
         drove_env.insert("H2_DROVE_RUN_ID".into(), "run_456".into());
         drove_env.insert("H2_DROVE_ATTEMPT_ID".into(), "att_789".into());
-        apply_codex_env_quirks(&["herdr2".into(), "__drove-sandbox".into(), "--".into(), "codex-acp".into()], &mut drove_env);
+        apply_codex_env_quirks(
+            &["herdr2".into(), "__drove-sandbox".into(), "--".into(), "codex-acp".into()],
+            &mut drove_env,
+        );
         let drove_cfg: serde_json::Value =
             serde_json::from_str(drove_env.get("CODEX_CONFIG").expect("drove CODEX_CONFIG set")).unwrap();
         assert_eq!(drove_cfg["existing"], serde_json::json!(true));
@@ -1602,14 +1605,8 @@ mod tests {
         //    while USERPROFILE holds .claude/.credentials.json) still passes.
         let fake_posix_home = root.join("nonexistent-posix-home");
         assert!(
-            check_claude_acp_readiness_in_homes(
-                &argv,
-                &empty_env,
-                &[fake_posix_home.clone(), root.clone()],
-                None,
-                None
-            )
-            .is_ok()
+            check_claude_acp_readiness_in_homes(&argv, &empty_env, &[fake_posix_home, root.clone()], None, None)
+                .is_ok()
         );
 
         // 9. Project-local .claude/settings.local.json with ANTHROPIC_BASE_URL passes.

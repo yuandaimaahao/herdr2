@@ -272,11 +272,7 @@ fn passwd_shell() -> Option<String> {
 
 /// The user's configured shell: `$SHELL`, else their account's login shell from `passwd`, else `/bin/sh`.
 pub(crate) fn user_shell() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(passwd_shell)
-        .unwrap_or_else(|| "/bin/sh".into())
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(passwd_shell).unwrap_or_else(|| "/bin/sh".into())
 }
 
 /// This machine's own shell, as a person here gets it.

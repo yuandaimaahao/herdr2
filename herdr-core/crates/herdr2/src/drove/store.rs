@@ -21,6 +21,7 @@ const DEBOUNCED_STATE_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Event broadcast on every state or item mutation for SSE and long-poll waiters.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum StoreEvent {
     Change(ChangeEvent),
     Item { run_id: Option<String>, item: Item },
@@ -988,6 +989,7 @@ impl Store {
 
     // --- Daemon Events ------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     pub fn publish_contract(
         &self,
         run_id: &str,

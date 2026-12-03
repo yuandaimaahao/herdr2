@@ -11,10 +11,8 @@ pub(super) fn read_bounded_lines(path: &Path) -> Vec<String> {
     let len = meta.len();
     let mut buf = Vec::new();
     let truncated = len > MAX_FILE_BYTES;
-    if truncated {
-        if file.seek(SeekFrom::Start(len - MAX_FILE_BYTES)).is_err() {
-            return Vec::new();
-        }
+    if truncated && file.seek(SeekFrom::Start(len - MAX_FILE_BYTES)).is_err() {
+        return Vec::new();
     }
     if file.read_to_end(&mut buf).is_err() {
         return Vec::new();
@@ -441,12 +439,12 @@ pub(super) fn parse_claude_model_switch_stdout(raw: &str) -> Option<String> {
     if rest.is_empty() {
         return None;
     }
-    if let Some(after_tick) = rest.strip_prefix('`') {
-        if let Some(end_tick) = after_tick.find('`') {
-            let spec = after_tick[..end_tick].trim();
-            if !spec.is_empty() {
-                return Some(spec.to_string());
-            }
+    if let Some(after_tick) = rest.strip_prefix('`')
+        && let Some(end_tick) = after_tick.find('`')
+    {
+        let spec = after_tick[..end_tick].trim();
+        if !spec.is_empty() {
+            return Some(spec.to_string());
         }
     }
     let first_line = rest.lines().next().unwrap_or(rest).trim();
@@ -982,7 +980,7 @@ pub(super) fn codex_output_failed(output: Option<&Value>) -> bool {
         return true;
     }
     if let Some(rest) = text.trim_start().strip_prefix("Exit code:")
-        && let Some(num) = rest.trim_start().split_whitespace().next()
+        && let Some(num) = rest.split_whitespace().next()
         && num.parse::<i64>().is_ok_and(|c| c != 0)
     {
         return true;
@@ -997,4 +995,3 @@ pub(crate) fn is_claude_user_noise(raw: &str) -> bool {
 pub(crate) fn clean_claude_text(raw: &str) -> String {
     strip_system_reminders(raw)
 }
-

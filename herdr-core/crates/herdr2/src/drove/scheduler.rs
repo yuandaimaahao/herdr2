@@ -1243,7 +1243,7 @@ mod tests {
         let d2 = store.create_task(mk_input("dep2", vec![], TaskStatus::Running, None));
         let gate = store.create_task(mk_input(
             "final_gate",
-            vec![d1.key.clone(), d2.key.clone()],
+            vec![d1.key, d2.key.clone()],
             TaskStatus::Pending,
             Some(TriggerRule::AnySuccess),
         ));
@@ -1262,7 +1262,7 @@ mod tests {
         // If all deps are terminal with zero Succeeded, any_success task is Skipped.
         let gate2 = store.create_task(mk_input(
             "all_failed_gate",
-            vec![d2.key.clone()],
+            vec![d2.key],
             TaskStatus::Pending,
             Some(TriggerRule::AnySuccess),
         ));

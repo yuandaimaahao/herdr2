@@ -834,9 +834,7 @@ fn tool_definitions() -> Value {
         cron_tool_definition(),
     ]);
     let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
-    if !is_pair_sub
-        && let Some(arr) = tools.as_array_mut()
-    {
+    if !is_pair_sub && let Some(arr) = tools.as_array_mut() {
         arr.push(pair_tool_definition());
     }
     tools
@@ -994,7 +992,7 @@ mod tests {
     fn drove_worker_profile_exposes_three_tools_with_dynamic_output_schema() {
         let calls = std::cell::RefCell::new(Vec::new());
         let mock_http = |endpoint: &str, body: Value| -> Result<Value, RpcError> {
-            calls.borrow_mut().push((endpoint.to_string(), body.clone()));
+            calls.borrow_mut().push((endpoint.to_string(), body));
             match endpoint {
                 "/api/worker/context" => Ok(json!({
                     "workerId": "wrk_1",

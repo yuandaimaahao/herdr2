@@ -1148,6 +1148,7 @@ fn find_nested_unborn_git_dirs(origin_cwd: &str) -> Vec<String> {
 
 /// Pre-flight check run before starting Drove orchestration whenever tasks require or may trigger
 /// Git worktree isolation. Fails fast with actionable guidance instead of creating failing tasks.
+#[allow(clippy::result_large_err)]
 pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePreflightOk, DroveWorktreeBlocker> {
     if is_aosp_harness(origin_cwd) {
         let bin = Path::new(origin_cwd).join("bin/harness");

@@ -2,18 +2,18 @@
 
 mod argv;
 mod hooks;
+#[cfg(test)]
+mod hooks_tests;
 mod launch;
 mod rollback;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod hooks_tests;
 
 pub use argv::{
     RecoveredCliPlan, build_recovery_argv, build_rollback_argv, build_rollback_argv_for_terminal,
     extract_saved_cli_from_argv, pty_command_offset, terminal_shell_executable, verify_cli_session_exists,
 };
-pub(crate) use argv::{unwrap_shell_cli_argv, wrap_cli_in_shell, wrap_cli_in_shell_with_login};
+pub(crate) use argv::{unwrap_shell_cli_argv, wrap_cli_in_shell};
 pub use hooks::handle_checkpoint_hook;
 pub use launch::{
     PreparedPtyLaunch, discover_and_bind_cli_session, ensure_agy_plugin_at, ensure_agy_plugin_installed,
@@ -25,7 +25,7 @@ pub(crate) use launch::{
 pub use rollback::{fork_claude_jsonl, fork_codex_jsonl, prepare_agy_rollback, rollback_pty_terminal};
 
 #[allow(unused_imports)]
-pub(self) use self::{argv::*, hooks::*, launch::*, rollback::*};
+use self::{argv::*, hooks::*, launch::*, rollback::*};
 #[allow(unused_imports)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,6 @@ use crate::pty_transcript::{
 pub(crate) use crate::pty_transcript::{find_claude_session_file, find_codex_rollout_by_sid};
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::{Entry, build_portable_handoff, strip_h2_envelope};
-
 
 /// First-class interactive CLI backends supported in PTY terminals (`t*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,9 +176,8 @@ pub fn detect_terminal_pair_cli_kind(st: &crate::runtime::State, id: u32) -> Pty
     PtyCliKind::Generic
 }
 
-/// Unwraps npm/JS interpreter shims such as `["node.exe", "C:\\...\\@anthropic-ai\\claude-code\\cli.js", "--flag"]`
-/// into `(PtyCliKind::Claude, ["claude", "--flag"])`.
-
+/// Resolves a live PTY terminal's CLI backend from saved state, `argv` (including wrappers),
+/// foreground process metadata, and OSC 7501 `app` identity.
 pub fn detect_terminal_cli_kind(t: &crate::terminals::Terminal, saved_kind: Option<&str>) -> PtyCliKind {
     if let Some(saved) = saved_kind {
         let parsed = PtyCliKind::from_str_name(saved);
@@ -198,13 +196,9 @@ pub fn detect_terminal_cli_kind(t: &crate::terminals::Terminal, saved_kind: Opti
         }
     }
     if let Some(ref s) = t.status {
-        match s.app.trim().to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claude code" => return PtyCliKind::Claude,
-            "codex" => return PtyCliKind::Codex,
-            "agy" | "antigravity" | "antigravity-cli" => return PtyCliKind::Agy,
-            "zcode" | "zcode-cli" => return PtyCliKind::Zcode,
-            "dsh" | "dsh-tui" | "dst" | "deepseek harness" => return PtyCliKind::Dsh,
-            _ => {}
+        let k = PtyCliKind::from_str_name(&s.app);
+        if k != PtyCliKind::Generic {
+            return k;
         }
     }
     let from_argv = PtyCliKind::detect(&t.argv);
@@ -214,7 +208,8 @@ pub fn detect_terminal_cli_kind(t: &crate::terminals::Terminal, saved_kind: Opti
     PtyCliKind::Generic
 }
 
-
+/// Dispatches PTY checkpoint capture/discovery to `Core::jobs` on Tokio so calls from
+/// `read_holder` OS threads work reliably.
 pub fn on_pty_status_transition(core: &Core, st: &mut crate::runtime::State, id: u32, change: &crate::status::Change) {
     if st.pty_respawning.contains(&id) {
         return;
@@ -249,13 +244,7 @@ pub async fn process_pty_checkpoint_job(
     turn_ended: bool,
     reported_turn: u64,
 ) {
-    if core
-        .lock()
-        .pty_reg
-        .terminals
-        .get(&id)
-        .is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub"))
-    {
+    if core.lock().pty_reg.terminals.get(&id).is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub")) {
         return;
     }
     // If this terminal is running a resumed CLI (`claude -c`, `claude --resume`, `codex resume`)
@@ -412,7 +401,7 @@ pub async fn process_pty_checkpoint_job(
         let unclaimed = !tc.checkpoints.iter().any(|c| c.turn == expected_turn);
         let needs_base = !tc.checkpoints.iter().any(|c| c.turn == 0);
         let tpath = tc.cli_transcript_path.clone();
-        let prompt = tc.active_turn_prompt.clone();
+        let prompt = tc.active_turn_prompt;
         (unclaimed, needs_base, tpath, prompt)
     };
     if !still_unclaimed {

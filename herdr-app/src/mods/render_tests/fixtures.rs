@@ -527,54 +527,70 @@ pub(super) fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Call
                     calls.borrow_mut().interrupted.push("t1".into());
                     Some(json!({"code":0,"stdout":"{\"outcome\":\"stopped\"}","stderr":""}))
                 }
-                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("drove") && arr.get(1).and_then(Value::as_str) == Some("settings")) => {
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("pair")) => {
+                    let sub = first.as_array().and_then(|arr| arr.get(1)).and_then(Value::as_str).unwrap_or("");
+                    let payload = match sub {
+                        "status" => json!({"bound": false, "main": "t1"}),
+                        "config" => json!({"agent": "codex", "kind": "acp", "permission": "approve-all"}),
+                        _ => json!({}),
+                    };
                     Some(json!({
                         "code": 0,
-                        "stdout": serde_json::to_string(&json!({
-                            "agents": {
-                                "agents": [
-                                    {
-                                        "id": "claude",
-                                        "installed": true,
-                                        "models": ["claude-opus-4-7", "claude-sonnet-4-6", "opus", "sonnet"],
-                                        "defaultModel": "claude-opus-4-7",
-                                        "efforts": ["low", "medium", "high", "xhigh", "max"],
-                                        "defaultEffort": "high",
-                                        "modelEfforts": {}
-                                    },
-                                    {
-                                        "id": "codex",
-                                        "installed": true,
-                                        "models": ["gpt-5.4", "gpt-5.3-codex"],
-                                        "defaultModel": "gpt-5.4",
-                                        "efforts": ["low", "medium", "high", "xhigh"],
-                                        "defaultEffort": "high",
-                                        "modelEfforts": {}
-                                    },
-                                    {
-                                        "id": "agy",
-                                        "installed": true,
-                                        "models": [
-                                            "gemini-4-carbon-high",
-                                            "gemini-4-carbon-medium",
-                                            "gemini-4-carbon-low",
-                                            "gemini-4-neon-xhigh",
-                                            "gemini-4-neon-high",
-                                            "gemini-4-neon-medium",
-                                            "gemini-4-neon-low",
-                                            "gemini-pro-orchestrator"
-                                        ],
-                                        "defaultModel": "gemini-4-carbon-high",
-                                        "efforts": ["low", "medium", "high", "xhigh"],
-                                        "defaultEffort": "high",
-                                        "modelEfforts": {
-                                            "gemini-4-carbon": ["low", "medium", "high"],
-                                            "gemini-4-neon": ["low", "medium", "high", "xhigh"]
-                                        }
-                                    }
-                                ]
+                        "stdout": serde_json::to_string(&payload).unwrap(),
+                        "stderr": ""
+                    }))
+                }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("drove") && matches!(arr.get(1).and_then(Value::as_str), Some("settings" | "probe"))) => {
+                    let is_probe = first.as_array().and_then(|arr| arr.get(1)).and_then(Value::as_str) == Some("probe");
+                    let agents_list = json!([
+                        {
+                            "id": "claude",
+                            "installed": true,
+                            "models": ["claude-opus-4-7", "claude-sonnet-4-6", "opus", "sonnet"],
+                            "defaultModel": "claude-opus-4-7",
+                            "efforts": ["low", "medium", "high", "xhigh", "max"],
+                            "defaultEffort": "high",
+                            "modelEfforts": {}
+                        },
+                        {
+                            "id": "codex",
+                            "installed": true,
+                            "models": ["gpt-5.4", "gpt-5.3-codex"],
+                            "defaultModel": "gpt-5.4",
+                            "efforts": ["low", "medium", "high", "xhigh"],
+                            "defaultEffort": "high",
+                            "modelEfforts": {}
+                        },
+                        {
+                            "id": "agy",
+                            "installed": true,
+                            "models": [
+                                "gemini-4-carbon-high",
+                                "gemini-4-carbon-medium",
+                                "gemini-4-carbon-low",
+                                "gemini-4-neon-xhigh",
+                                "gemini-4-neon-high",
+                                "gemini-4-neon-medium",
+                                "gemini-4-neon-low",
+                                "gemini-pro-orchestrator"
+                            ],
+                            "defaultModel": "gemini-4-carbon-high",
+                            "efforts": ["low", "medium", "high", "xhigh"],
+                            "defaultEffort": "high",
+                            "modelEfforts": {
+                                "gemini-4-carbon": ["low", "medium", "high"],
+                                "gemini-4-neon": ["low", "medium", "high", "xhigh"]
                             }
-                        })).unwrap(),
+                        }
+                    ]);
+                    let body = if is_probe {
+                        json!({ "fullProbe": true, "agents": agents_list })
+                    } else {
+                        json!({ "agents": { "agents": agents_list } })
+                    };
+                    Some(json!({
+                        "code": 0,
+                        "stdout": serde_json::to_string(&body).unwrap(),
                         "stderr": ""
                     }))
                 }

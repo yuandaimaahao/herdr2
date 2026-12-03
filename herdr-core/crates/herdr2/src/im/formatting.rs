@@ -1164,9 +1164,9 @@ fn looks_like_markdown_or_prose(text: &str) -> bool {
         .filter(|l| {
             let has_cjk = l.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
             let words = l.split_whitespace().count();
-            let looks_like_sentence = (has_cjk && l.chars().count() >= 6)
-                || (words >= 5 && !l.contains("::") && !l.starts_with('/') && !l.starts_with("./"));
-            looks_like_sentence
+
+            (has_cjk && l.chars().count() >= 6)
+                || (words >= 5 && !l.contains("::") && !l.starts_with('/') && !l.starts_with("./"))
         })
         .count();
     prose_lines * 2 >= non_empty.len()

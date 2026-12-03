@@ -126,12 +126,12 @@ mod tests {
         };
         // Exact and nested paths pick the longest matching workspace prefix.
         assert_eq!(resolve_default_sub(&cfg, "/work/app"), Some(app.clone()));
-        assert_eq!(resolve_default_sub(&cfg, "/work/app/src"), Some(app.clone()));
+        assert_eq!(resolve_default_sub(&cfg, "/work/app/src"), Some(app));
         assert_eq!(resolve_default_sub(&cfg, "/work"), Some(work.clone()));
         // Sibling `/work/app2` must NOT match the `/work/app` prefix (remaining segment lacks leading `/`).
-        assert_eq!(resolve_default_sub(&cfg, "/work/app2/src"), Some(work.clone()));
+        assert_eq!(resolve_default_sub(&cfg, "/work/app2/src"), Some(work));
         // No workspace match falls back to `default_sub`.
-        assert_eq!(resolve_default_sub(&cfg, "/opt/other"), Some(global.clone()));
+        assert_eq!(resolve_default_sub(&cfg, "/opt/other"), Some(global));
     }
 
     #[test]

@@ -294,7 +294,7 @@ pub(super) fn worker_note_http(
         recommend: None,
         why: None,
         raised_by: Some("worker".into()),
-        raised_by_worker: Some(att.worker_id.clone()),
+        raised_by_worker: Some(att.worker_id),
         tag: None,
         ai_draft: None,
         needs_action: false,
@@ -824,9 +824,11 @@ pub(super) async fn add_tasks_http(
         let existing_tasks = core.drove.store.list_tasks(&run.id);
         if tasks_need_worktree_preflight(&cfg, &existing_tasks, &raw_list, Some(run.max_concurrency)) {
             let cwd_check = run.cwd.clone();
-            let check = tokio::task::spawn_blocking(move || super::integrate::check_drove_worktree_ready(&cwd_check))
-                .await
-                .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
+            let check = tokio::task::spawn_blocking(move || {
+                super::integrate::check_drove_worktree_ready(&cwd_check).map_err(Box::new)
+            })
+            .await
+            .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
             match check {
                 Ok(ok) => worktree_warning = ok.dirty_warning,
                 Err(blocker) => {
@@ -1040,10 +1042,8 @@ fn normalize_run_task_deps(core: &Arc<Core>, run_id: &str) {
 
 pub(crate) fn replace_item_in_value(val: &mut Value, item_str: &str) {
     match val {
-        Value::String(s) => {
-            if s.contains("{{item}}") {
-                *s = s.replace("{{item}}", item_str);
-            }
+        Value::String(s) if s.contains("{{item}}") => {
+            *s = s.replace("{{item}}", item_str);
         }
         Value::Array(arr) => {
             for elem in arr {
@@ -2019,9 +2019,11 @@ pub(super) async fn edit_task_http(
         && let Some(run) = core.drove.store.get_run(&task.run_id)
     {
         let cwd_check = run.cwd;
-        let check = tokio::task::spawn_blocking(move || super::integrate::check_drove_worktree_ready(&cwd_check))
-            .await
-            .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
+        let check = tokio::task::spawn_blocking(move || {
+            super::integrate::check_drove_worktree_ready(&cwd_check).map_err(Box::new)
+        })
+        .await
+        .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
         if let Err(blocker) = check {
             return Err(ApiErr::new(
                 422,
@@ -2489,10 +2491,7 @@ mod tests {
             vec!["dep_ok", "dep_run"],
             Some(TriggerRule::AnySuccess),
         );
-        assert_eq!(
-            initial_retried_task_status(&[dep_ok.clone(), dep_run.clone(), gate.clone()], &gate),
-            TaskStatus::Pending
-        );
+        assert_eq!(initial_retried_task_status(&[dep_ok.clone(), dep_run, gate.clone()], &gate), TaskStatus::Pending);
         let gate_ready = mk_task(
             "t_gate2",
             "final_gate",
@@ -2501,7 +2500,7 @@ mod tests {
             Some(TriggerRule::AnySuccess),
         );
         assert_eq!(
-            initial_retried_task_status(&[dep_ok.clone(), dep_fail.clone(), gate_ready.clone()], &gate_ready),
+            initial_retried_task_status(&[dep_ok, dep_fail, gate_ready.clone()], &gate_ready),
             TaskStatus::Ready
         );
 

@@ -139,9 +139,7 @@ fn resolve_probe_command(id: &str, argv: &[String], env: &BTreeMap<String, Strin
     {
         let path_override = env_ignore_case(env, "PATH");
         let pathext_override = env_ignore_case(env, "PATHEXT");
-        if resolve_non_shim_binary_in_path(companion, path_override, pathext_override).is_none() {
-            return None;
-        }
+        resolve_non_shim_binary_in_path(companion, path_override, pathext_override)?;
     }
     resolve_acp_command_in_env(Some(id), argv, env)
 }
@@ -189,12 +187,10 @@ pub async fn refresh_installed_status(core: &Core, snap: &mut ProbeSnapshot) -> 
                     snap.full_probe = false;
                     changed = true;
                 }
-            } else if was_installed && !now_installed {
-                if existing.error.is_some() || !existing.models.is_empty() {
-                    existing.error = None;
-                    existing.models.clear();
-                    changed = true;
-                }
+            } else if was_installed && !now_installed && (existing.error.is_some() || !existing.models.is_empty()) {
+                existing.error = None;
+                existing.models.clear();
+                changed = true;
             }
         } else {
             let (models, default_model) = discover_local_models(&id, now_installed, &base_env);

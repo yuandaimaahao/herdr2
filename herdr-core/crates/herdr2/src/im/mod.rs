@@ -872,7 +872,7 @@ impl BridgeHost for ImRuntime {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let mut out: Vec<(String, String)> = Vec::new();
         for acc in &inner.config.accounts {
-            if !inner.live.get(&acc.id).is_some_and(|l| l.gateway.is_some()) {
+            if inner.live.get(&acc.id).is_none_or(|l| l.gateway.is_none()) {
                 continue;
             }
             let Some(rt) = inner.rt_state.accounts.get(&acc.id) else {

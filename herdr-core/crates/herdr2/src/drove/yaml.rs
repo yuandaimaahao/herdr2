@@ -138,11 +138,10 @@ impl<'a> Parser<'a> {
                     && !next.text.starts_with("- ")
                     && next.text != "-"
                     && split_key_val(&next.text).is_some()
+                    && let Value::Object(more) = self.parse_map(next.indent)?
                 {
-                    if let Value::Object(more) = self.parse_map(next.indent)? {
-                        for (mk, mv) in more {
-                            map.insert(mk, mv);
-                        }
+                    for (mk, mv) in more {
+                        map.insert(mk, mv);
                     }
                 }
                 items.push(Value::Object(map));

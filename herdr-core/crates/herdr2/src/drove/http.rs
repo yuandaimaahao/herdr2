@@ -352,17 +352,17 @@ fn authorize_request(
         return Ok(());
     }
 
-    let is_web_action = match (method, segs.as_slice()) {
-        ("PUT", ["api", "tasks", _, "assign"]) => true,
-        ("PUT", ["api", "ai", "language"]) => true,
-        ("POST", ["api", "ai", "test"]) => true,
-        ("POST", ["api", "workers", _, "stop"]) => true,
-        ("PATCH", ["api", "runs", _]) => true,
-        ("POST", ["api", "runs", "reorder"]) => true,
-        ("POST", ["api", "runs", _, "trash" | "restore" | "pause" | "resume"]) => true,
-        ("DELETE", ["api", "runs", _]) => true,
-        _ => false,
-    };
+    let is_web_action = matches!(
+        (method, segs.as_slice()),
+        ("PUT", ["api", "tasks", _, "assign"])
+            | ("PUT", ["api", "ai", "language"])
+            | ("POST", ["api", "ai", "test"])
+            | ("POST", ["api", "workers", _, "stop"])
+            | ("PATCH", ["api", "runs", _])
+            | ("POST", ["api", "runs", "reorder"])
+            | ("POST", ["api", "runs", _, "trash" | "restore" | "pause" | "resume"])
+            | ("DELETE", ["api", "runs", _])
+    );
     if is_web_action
         && let Some(tok) = header(headers, "x-drove-token", "x-co-token")
         && crypto::secure_eq(tok, &drove.web_token)
@@ -416,8 +416,8 @@ async fn dispatch_http_inner(
         let global_drove_endpoint = (method == "GET" && segs.as_slice() == ["api", "agents"])
             || (method == "GET"
                 && segs.as_slice() == ["api", "daemon", "events"]
-                && query.get("runId").is_none()
-                && query.get("run").is_none());
+                && !query.contains_key("runId")
+                && !query.contains_key("run"));
         let should_proxy_global = (global_drove_endpoint && !core.drove.paths.config_file.exists())
             || (global_ai_endpoint && !core.ai.is_configured() && !core.drove.paths.config_file.exists());
         if should_proxy_global && let Some(m) = connected_machines(core).into_iter().next() {
@@ -518,7 +518,7 @@ async fn dispatch_http_inner(
             Ok(json!({ "runs": summaries }))
         }
         ("POST", ["api", "runs"]) => {
-            let run = create_run_http(&core, &req.headers, &body, internal_admin).await?;
+            let run = create_run_http(core, &req.headers, &body, internal_admin).await?;
             if run["name"].is_null()
                 && let Some(id) = run["id"].as_str()
                 && let Some(obj) = run["objective"].as_str()
@@ -527,7 +527,7 @@ async fn dispatch_http_inner(
             }
             Ok(run)
         }
-        ("GET", ["api", "runs", id]) => build_snapshot(&core, id).await,
+        ("GET", ["api", "runs", id]) => build_snapshot(core, id).await,
         ("PATCH", ["api", "runs", id]) => patch_run_http(&core.drove, &req.headers, id, &body, internal_admin),
         ("POST", ["api", "runs", "reorder"]) => {
             let ids = body["ids"].as_array().ok_or_else(|| ApiErr::new(400, "bad_request", "ids must be an array"))?;
@@ -545,7 +545,7 @@ async fn dispatch_http_inner(
             core.drove.store.reorder_runs(&parsed);
             Ok(json!({ "ok": true }))
         }
-        ("POST", ["api", "runs", id, "trash"]) => trash_run_http(&core, id).await,
+        ("POST", ["api", "runs", id, "trash"]) => trash_run_http(core, id).await,
         ("POST", ["api", "runs", id, "restore"]) => restore_run_http(&core.drove, id),
         ("POST", ["api", "runs", id, "pause"]) => pause_run_http(&core.drove, id),
         ("POST", ["api", "runs", id, "resume"]) => resume_run_http(&core.drove, id),
@@ -558,7 +558,7 @@ async fn dispatch_http_inner(
             if confirm != *id {
                 return Err(ApiErr::new(400, "confirmation_required", "missing confirmation header"));
             }
-            super::pool::stop_run_workers(&core, id).await;
+            super::pool::stop_run_workers(core, id).await;
             core.drove.cleanup_run(id);
             let _ = std::fs::remove_dir_all(core.drove.paths.state_dir.join("worktrees").join(id));
             core.drove.store.delete_run(id);
@@ -571,7 +571,7 @@ async fn dispatch_http_inner(
         }
         ("GET", ["api", "runs", id, "coordinator-transcript"]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-            let (agent, model, pid, entries, available) = resolve_coordinator_meta_and_entries(&core, &run, true).await;
+            let (agent, model, pid, entries, available) = resolve_coordinator_meta_and_entries(core, &run, true).await;
             let run = sync_coordinator_meta(&core.drove, run, agent, model, pid);
             let effective_agent = run.coordinator.agent.clone();
             let models: Vec<String> = run.coordinator.model.clone().into_iter().collect();
@@ -612,11 +612,11 @@ async fn dispatch_http_inner(
             }))
         }
         ("POST", ["api", "runs", id, "tasks"]) => {
-            add_tasks_http(&core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
+            add_tasks_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
         }
-        ("GET", ["api", "runs", id, "wait"]) => wait_run_http(&core, id, &query).await,
-        ("POST", ["api", "runs", id, "complete"]) => complete_run_http(&core, id, &body).await,
-        ("POST", ["api", "runs", id, "cancel"]) => cancel_run_http(&core, id).await,
+        ("GET", ["api", "runs", id, "wait"]) => wait_run_http(core, id, &query).await,
+        ("POST", ["api", "runs", id, "complete"]) => complete_run_http(core, id, &body).await,
+        ("POST", ["api", "runs", id, "cancel"]) => cancel_run_http(core, id).await,
         ("GET", ["api", "runs", id, "verify-log"]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
             let artifact = query.get("artifact").map(String::as_str).unwrap_or("");
@@ -716,13 +716,13 @@ async fn dispatch_http_inner(
             Ok(json!(reply))
         }
         ("POST", ["api", "tasks", id, "retry"]) => {
-            retry_task_http(&core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
+            retry_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
         }
         ("PATCH", ["api", "tasks", id]) => {
-            edit_task_http(&core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
+            edit_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
         }
-        ("POST", ["api", "tasks", id, "cancel"]) => cancel_task_http(&core, id, &body).await,
-        ("POST", ["api", "tasks", id, "send"]) => send_task_http(&core, id, &body).await,
+        ("POST", ["api", "tasks", id, "cancel"]) => cancel_task_http(core, id, &body).await,
+        ("POST", ["api", "tasks", id, "send"]) => send_task_http(core, id, &body).await,
         ("GET", ["api", "tasks", id, "inspect"]) => {
             let tail = query.get("tail").and_then(|s| s.parse::<usize>().ok()).unwrap_or(30).clamp(1, 200);
             let mut diag = super::diagnose::diagnose_task_with_tail(&core.drove.store, id, tail)
@@ -731,7 +731,7 @@ async fn dispatch_http_inner(
             let refresh = query.get("refresh").is_some_and(|v| v == "1" || v == "true");
             let lang = query.get("lang").or_else(|| query.get("language")).map(String::as_str);
             if want_ai {
-                super::ai::generate_task_diagnosis(&core, &mut diag, refresh, lang).await;
+                super::ai::generate_task_diagnosis(core, &mut diag, refresh, lang).await;
             }
             Ok(json!(diag))
         }
@@ -741,11 +741,11 @@ async fn dispatch_http_inner(
             let messages = core.drove.store.drain_worker_inbox(&att.worker_id, &att.id);
             Ok(json!({ "messages": messages }))
         }
-        ("POST", ["api", "worker", "ask"]) => worker_ask_http(&core, &req.headers, &body).await,
+        ("POST", ["api", "worker", "ask"]) => worker_ask_http(core, &req.headers, &body).await,
         ("POST", ["api", "worker", "note"]) => worker_note_http(&core.drove, &req.headers, &body),
         ("POST", ["api", "worker", "read"]) => worker_read_http(&core.drove, &req.headers, &body),
         ("POST", ["api", "worker", "contract"]) => worker_contract_http(&core.drove, &req.headers, &body),
-        ("POST", ["api", "worker", "done"]) => worker_done_http(&core, &req.headers, &body).await,
+        ("POST", ["api", "worker", "done"]) => worker_done_http(core, &req.headers, &body).await,
         ("PUT", ["api", "tasks", id, "assign"]) => {
             let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
             if body["inPlace"].as_bool() == Some(true) && task.status == TaskStatus::Running {
@@ -924,9 +924,10 @@ async fn preflight_worktree_http(core: &Arc<Core>, body: &Value) -> Result<Value
         return Ok(json!({ "ok": true, "checked": false }));
     }
     let cwd_clone = cwd.clone();
-    let check = tokio::task::spawn_blocking(move || super::integrate::check_drove_worktree_ready(&cwd_clone))
-        .await
-        .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
+    let check =
+        tokio::task::spawn_blocking(move || super::integrate::check_drove_worktree_ready(&cwd_clone).map_err(Box::new))
+            .await
+            .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
     match check {
         Ok(ok) => Ok(json!({
             "ok": true,

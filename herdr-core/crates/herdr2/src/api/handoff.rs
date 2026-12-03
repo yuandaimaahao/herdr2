@@ -163,14 +163,16 @@ pub(super) async fn agent_handoff(core: Ctx<'_>, p: HandoffParams) -> Result<Han
             .await?;
             distilled = true;
         }
-    } else if !p.raw && p.into.is_some() && p.kind != LineageKind::SendContext && core.ai.handoff_distill_enabled() {
-        if let Some(merged_md) =
+    } else if !p.raw
+        && p.into.is_some()
+        && p.kind != LineageKind::SendContext
+        && core.ai.handoff_distill_enabled()
+        && let Some(merged_md) =
             crate::ai::distill_merge_back(&core.ai, &src.address, p.kind, &src.entries, pkg.bytes, is_zh).await
-        {
-            pkg.bytes = merged_md.len();
-            pkg.markdown = merged_md;
-            distilled = true;
-        }
+    {
+        pkg.bytes = merged_md.len();
+        pkg.markdown = merged_md;
+        distilled = true;
     }
 
     let turns_label = (!pkg.included_turns.is_empty()).then(|| format_turn_ranges(&pkg.included_turns));

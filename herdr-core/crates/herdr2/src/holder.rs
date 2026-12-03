@@ -371,12 +371,8 @@ impl Holder {
                     },
                 );
                 let (holder, waiter) = (self.clone(), self.clone());
-                let _ = std::thread::Builder::new()
-                    .stack_size(256 * 1024)
-                    .spawn(move || holder.pump(id, reader));
-                let _ = std::thread::Builder::new()
-                    .stack_size(256 * 1024)
-                    .spawn(move || waiter.reap(id, child));
+                let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || holder.pump(id, reader));
+                let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || waiter.reap(id, child));
                 proto::json_frame(proto::SPAWNED, id, &proto::Spawned { pid })
             }
         };

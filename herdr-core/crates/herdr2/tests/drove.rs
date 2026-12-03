@@ -1367,7 +1367,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
     assert_eq!(s2["status"], "succeeded", "step2 should reopen from skipped and succeed: {s2}");
 
     let s1_id = s1["id"].as_str().unwrap();
-    let latest_s1_att = show2["attempts"].as_array().unwrap().iter().filter(|a| a["taskId"] == s1_id).last().unwrap();
+    let latest_s1_att = show2["attempts"].as_array().unwrap().iter().rfind(|a| a["taskId"] == s1_id).unwrap();
     assert_eq!(latest_s1_att["agent"], "codex", "retried attempt should use overridden agent: {latest_s1_att}");
 }
 

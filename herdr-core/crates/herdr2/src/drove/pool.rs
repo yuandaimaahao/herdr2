@@ -202,15 +202,13 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                         )
                     })
                     && let Some(run) = core.drove.store.get_run(&attempt.run_id)
+                    && super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok()
+                    && super::integrate::is_aosp_harness(&run.cwd)
                 {
-                    if super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok()
-                        && super::integrate::is_aosp_harness(&run.cwd)
-                    {
-                        let _ = core.drove.store.update_worker(&worker.id, |w| {
-                            w.worktree = None;
-                            w.cwd = run.cwd.clone();
-                        });
-                    }
+                    let _ = core.drove.store.update_worker(&worker.id, |w| {
+                        w.worktree = None;
+                        w.cwd = run.cwd.clone();
+                    });
                 }
                 return;
             }
@@ -403,8 +401,8 @@ fn apply_worker_usage(
     let Some(worker) = core.drove.store.get_worker(worker_id) else {
         return;
     };
-    let prev_ctx = (worker.context.size > 0)
-        .then_some(AcpContextUsage { used: worker.context.used, size: worker.context.size });
+    let prev_ctx =
+        (worker.context.size > 0).then_some(AcpContextUsage { used: worker.context.used, size: worker.context.size });
     let ctx = raw_ctx.map(|u| AcpContextUsage::merge(prev_ctx, u));
 
     let raw_input = detail.map_or(0, |d| d.input);
@@ -428,8 +426,7 @@ fn apply_worker_usage(
     let mut attempt_changed = false;
     if let Some(att_id) = target_attempt_id
         && (has_explicit_tokens || ctx_delta > 0 || delta_cost.is_some() || est_out_total > 0)
-    {
-        if core
+        && core
             .drove
             .store
             .update_attempt(&att_id, |a| {
@@ -471,9 +468,8 @@ fn apply_worker_usage(
                 }
             })
             .is_some()
-        {
-            attempt_changed = true;
-        }
+    {
+        attempt_changed = true;
     }
 
     let ctx_changed = ctx.is_some_and(|u| u.used != worker.context.used || u.size != worker.context.size);
@@ -576,6 +572,7 @@ async fn finish_unsettled_attempt(
 }
 
 /// Dispatches an agent task onto either an idle warm worker or a fresh `herdr2` headless ACP `a*` session.
+#[allow(clippy::too_many_arguments)]
 pub async fn dispatch_agent_task(
     core: &Arc<Core>,
     run: &Run,
@@ -897,29 +894,30 @@ pub async fn dispatch_agent_task(
         cost: None,
     });
 
-    if let Some(ref fctx) = fork_ctx {
-        if !spawned.resumed_session && !fctx.wrapped_envelope.trim().is_empty() {
-            let mut st = core.lock();
-            let mut tc = core.target_checkpoints(&mut st, &spawned.address);
-            tc.pending_handoff = Some(fctx.wrapped_envelope.clone());
-            core.save_target_checkpoints(&mut st, tc);
-            core.record_transcript(
-                &mut st,
-                spawned.agent_id,
-                Entry::Handoff {
-                    turn: 0,
-                    handoff_kind: "fork".into(),
-                    from_address: fctx.source_address.clone(),
-                    from_provider: fctx.source_provider.clone(),
-                    from_session_id: fctx.source_session_id.clone(),
-                    from_turns: fctx.turns_label.clone(),
-                    artifact_path: None,
-                    context_markdown: (!fctx.markdown.trim().is_empty()).then(|| fctx.markdown.clone()),
-                    ts_ms: crate::runtime::now_ms(),
-                },
-            );
-            core.save(&st);
-        }
+    if let Some(ref fctx) = fork_ctx
+        && !spawned.resumed_session
+        && !fctx.wrapped_envelope.trim().is_empty()
+    {
+        let mut st = core.lock();
+        let mut tc = core.target_checkpoints(&mut st, &spawned.address);
+        tc.pending_handoff = Some(fctx.wrapped_envelope.clone());
+        core.save_target_checkpoints(&mut st, tc);
+        core.record_transcript(
+            &mut st,
+            spawned.agent_id,
+            Entry::Handoff {
+                turn: 0,
+                handoff_kind: "fork".into(),
+                from_address: fctx.source_address.clone(),
+                from_provider: fctx.source_provider.clone(),
+                from_session_id: fctx.source_session_id.clone(),
+                from_turns: fctx.turns_label.clone(),
+                artifact_path: None,
+                context_markdown: (!fctx.markdown.trim().is_empty()).then(|| fctx.markdown.clone()),
+                ts_ms: crate::runtime::now_ms(),
+            },
+        );
+        core.save(&st);
     }
 
     let contracts = load_task_contracts(core, &run.id, task);
@@ -2006,6 +2004,7 @@ async fn build_attempt_handover(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_attempt_record(
     attempt_id: &str,
     run: &Run,

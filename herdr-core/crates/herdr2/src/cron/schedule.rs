@@ -909,7 +909,7 @@ fn parse_en_monthly_to_cron(tokens: &[&str]) -> Option<String> {
         while i < clean.len() && matches!(clean[i], "on" | "the" | "day") {
             i += 1;
         }
-        let dom = parse_ordinal_dom(*clean.get(i)?)?;
+        let dom = parse_ordinal_dom(clean.get(i)?)?;
         i += 1;
         if clean.get(i) == Some(&"at") {
             i += 1;

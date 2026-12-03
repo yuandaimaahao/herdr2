@@ -699,4 +699,3 @@ pub async fn rollback_pty_terminal(
         }
     }
 }
-

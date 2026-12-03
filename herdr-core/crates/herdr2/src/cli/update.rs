@@ -245,30 +245,6 @@ pub(super) fn attach_machine_sync(paths: &Paths, bin: &std::path::Path, out: &mu
     out.json["machines"] = Value::Array(results);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{machine_needs_sync, older, strip_version_prefix};
-
-    #[test]
-    fn older_handles_build_fingerprint_suffixes() {
-        assert!(older("h2 0.1.9", "h2 0.2.0 (a1b2c3d+dirty 2026-11-23T08:15:00Z)"));
-        assert!(!older("h2 0.2.0 (a1b2c3d 2026-11-23T08:15:00Z)", "h2 0.2.0"));
-        assert!(!older("h2 0.2.1 (abc)", "h2 0.2.0 (def)"));
-    }
-
-    #[test]
-    fn machine_needs_sync_handles_versions_states_and_force() {
-        assert_eq!(strip_version_prefix("h2 2.0.11 (abc 2026-11-26)"), "2.0.11");
-        assert!(machine_needs_sync("connected", "2.0.10", "2.0.11", false));
-        assert!(!machine_needs_sync("connected", "2.0.11", "2.0.11", false));
-        assert!(machine_needs_sync("connected", "2.0.11", "2.0.11", true));
-        assert!(machine_needs_sync("needs_update", "2.0.11", "2.0.11", false));
-        assert!(machine_needs_sync("connected", "", "2.0.11", false));
-        assert!(machine_needs_sync("unreachable", "2.0.10", "2.0.11", false));
-        assert!(!machine_needs_sync("unreachable", "2.0.11", "2.0.11", false));
-    }
-}
-
 /// The installed binary can be current while a core started before it was
 /// replaced is still running. Do not start a core just to check its version.
 pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
@@ -340,4 +316,28 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         json: json!({"path": shown, "was": was, "now": now, "restarted": restarted, "pid": status["pid"]}),
         human,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{machine_needs_sync, older, strip_version_prefix};
+
+    #[test]
+    fn older_handles_build_fingerprint_suffixes() {
+        assert!(older("h2 0.1.9", "h2 0.2.0 (a1b2c3d+dirty 2026-11-23T08:15:00Z)"));
+        assert!(!older("h2 0.2.0 (a1b2c3d 2026-11-23T08:15:00Z)", "h2 0.2.0"));
+        assert!(!older("h2 0.2.1 (abc)", "h2 0.2.0 (def)"));
+    }
+
+    #[test]
+    fn machine_needs_sync_handles_versions_states_and_force() {
+        assert_eq!(strip_version_prefix("h2 2.0.11 (abc 2026-11-26)"), "2.0.11");
+        assert!(machine_needs_sync("connected", "2.0.10", "2.0.11", false));
+        assert!(!machine_needs_sync("connected", "2.0.11", "2.0.11", false));
+        assert!(machine_needs_sync("connected", "2.0.11", "2.0.11", true));
+        assert!(machine_needs_sync("needs_update", "2.0.11", "2.0.11", false));
+        assert!(machine_needs_sync("connected", "", "2.0.11", false));
+        assert!(machine_needs_sync("unreachable", "2.0.10", "2.0.11", false));
+        assert!(!machine_needs_sync("unreachable", "2.0.11", "2.0.11", false));
+    }
 }

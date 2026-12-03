@@ -1349,12 +1349,14 @@ pub(crate) fn parse_and_sanitize_ai_roles(
     Ok((roles, rationale))
 }
 
+type SanitizedAiRoles = (BTreeMap<String, RoleConfig>, Option<String>, Option<String>);
+
 pub(crate) fn parse_and_sanitize_ai_roles_with_note(
     raw: &str,
     existing_roles: &BTreeMap<String, RoleConfig>,
     probed: &ProbeSnapshot,
     mode: AiRoleConfigMode,
-) -> Result<(BTreeMap<String, RoleConfig>, Option<String>, Option<String>), String> {
+) -> Result<SanitizedAiRoles, String> {
     let parsed = extract_json_object(raw)
         .ok_or_else(|| format!("AI 未返回有效的 JSON 配置: {}", raw.chars().take(160).collect::<String>()))?;
     let global_note = if matches!(mode, AiRoleConfigMode::All | AiRoleConfigMode::Notes) {
@@ -2051,8 +2053,10 @@ mod tests {
 
     #[test]
     fn route_candidate_payload_includes_local_time_global_note_and_candidate_notes() {
-        let mut cfg = DroveConfig::default();
-        cfg.note = Some("GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。".into());
+        let cfg = DroveConfig {
+            note: Some("GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。".into()),
+            ..Default::default()
+        };
         let task = Task {
             id: "t1".into(),
             run_id: "r1".into(),

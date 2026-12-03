@@ -342,10 +342,8 @@ pub fn detect_acp_turn_needs_user_input(entries: &[crate::transcript::Entry], tu
             continue;
         }
         match e {
-            Entry::Assistant { text, .. } => {
-                if !text.is_empty() {
-                    assistant_chunks.push(text.as_str());
-                }
+            Entry::Assistant { text, .. } if !text.is_empty() => {
+                assistant_chunks.push(text.as_str());
             }
             Entry::ToolCall { title, tool_kind, status, .. } => {
                 let low_title = title.to_ascii_lowercase();
@@ -697,8 +695,8 @@ fn is_explicit_choice_header(line: &str) -> bool {
 }
 
 fn is_option_list_line(line: &str) -> bool {
-    let t = line.trim_start_matches(|c: char| matches!(c, '-' | '*' | '•' | '❯' | '›' | '>' | ' '));
-    let t = t.trim_start_matches(|c: char| matches!(c, '*' | '_' | '`'));
+    let t = line.trim_start_matches(['-', '*', '•', '❯', '›', '>', ' ']);
+    let t = t.trim_start_matches(['*', '_', '`']);
     let low = t.to_ascii_lowercase();
     let bytes = t.as_bytes();
     let numbered = bytes.len() >= 2 && bytes[0].is_ascii_digit() && matches!(bytes[1], b'.' | b')' | b':')
@@ -739,7 +737,7 @@ fn is_short_choice_hint(line: &str) -> bool {
 fn compact_question_summary(raw: &str) -> String {
     let clean: String = raw
         .trim()
-        .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '•' | ' '))
+        .trim_start_matches(['#', '>', '-', '*', '•', ' '])
         .replace("**", "")
         .replace('`', "")
         .split_whitespace()

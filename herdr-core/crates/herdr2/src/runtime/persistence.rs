@@ -101,7 +101,9 @@ impl CheckpointWriter {
             q.latest_by_path.get(path).map(|(_, v)| v.clone())
         };
         match pending {
-            Some(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Some(Some(bytes)) => {
+                serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
             Some(None) => Ok(T::default()),
             None => crate::paths::read_state(path),
         }

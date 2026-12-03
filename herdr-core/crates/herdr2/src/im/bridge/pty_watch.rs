@@ -2,7 +2,12 @@
 use super::*;
 
 impl ConversationBridge {
-    pub(super) async fn capture_local_pty_baseline(&self, tid: u32, sent_prompt: &str, use_transcript: bool) -> PtyReplyBaseline {
+    pub(super) async fn capture_local_pty_baseline(
+        &self,
+        tid: u32,
+        sent_prompt: &str,
+        use_transcript: bool,
+    ) -> PtyReplyBaseline {
         let (before_screen, before_terminal_turn, cwd, snap) = {
             let mut st = self.core.lock();
             let before_screen = self.core.screen_text(&st, tid).unwrap_or_default();
@@ -199,7 +204,13 @@ impl ConversationBridge {
         }
     }
 
-    pub(super) async fn send_pty_log_attachment(&self, gw: &Arc<dyn PlatformGateway>, peer_id: &str, addr: &str, full_log: &str) {
+    pub(super) async fn send_pty_log_attachment(
+        &self,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        full_log: &str,
+    ) {
         if !gw.capabilities().supports_media || full_log.trim().is_empty() {
             return;
         }
@@ -212,6 +223,7 @@ impl ConversationBridge {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn deliver_pty_structured_reply(
         &self,
         cfg: &ImAccountConfig,
@@ -225,10 +237,8 @@ impl ConversationBridge {
     ) -> bool {
         let primary_text = if !delta.assistant_text.trim().is_empty() {
             delta.assistant_text.as_str()
-        } else if let Some(plan) = delta.plan_text.as_deref().filter(|s| !s.trim().is_empty()) {
-            plan
         } else {
-            ""
+            delta.plan_text.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("")
         };
         let (mut body, send_files) = extract_send_file_directives(primary_text);
         if let Some(notice) = blocked_notice.filter(|s| !s.trim().is_empty()) {
@@ -329,11 +339,7 @@ impl ConversationBridge {
                 let _ = gw.send_typing(peer_id, false).await;
                 if let Some(s) = stream {
                     let preview = if latest_delta.has_deliverable() {
-                        latest_delta
-                            .assistant_text
-                            .as_str()
-                            .trim()
-                            .to_string()
+                        latest_delta.assistant_text.as_str().trim().to_string()
                     } else {
                         "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
                     };
@@ -426,9 +432,7 @@ impl ConversationBridge {
             }
 
             // Heartbeat progress digest for long-running CLI tasks (matches ACP mode).
-            if cfg.digest_interval_sec > 0
-                && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
-            {
+            if cfg.digest_interval_sec > 0 && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec) {
                 last_heartbeat = Instant::now();
                 let elapsed = start.elapsed().as_secs();
                 let activity = latest_delta
@@ -551,14 +555,7 @@ impl ConversationBridge {
             } else {
                 None
             };
-            self.commit_pty_cursor(
-                &cfg.id,
-                addr,
-                next_tc,
-                Some(last_seen),
-                Some(last_turn),
-                Some(blocked_sig),
-            );
+            self.commit_pty_cursor(&cfg.id, addr, next_tc, Some(last_seen), Some(last_turn), Some(blocked_sig));
         }
         let _ = last_reported;
         self.unregister_pty_watcher(&cfg.id, addr, watch_id);
@@ -613,17 +610,10 @@ impl ConversationBridge {
             let live = mirror.as_ref().is_none_or(|rec| rec["state"].as_str() == Some("live"));
             let reported = mirror.as_ref().and_then(|rec| rec["reported"].as_bool()).unwrap_or(false);
             let cur_turn = mirror.as_ref().and_then(|rec| rec["turn"].as_u64()).unwrap_or(last_turn);
-            let state_str = mirror
-                .as_ref()
-                .and_then(|rec| rec["status"]["state"].as_str())
-                .unwrap_or("idle")
-                .to_string();
+            let state_str =
+                mirror.as_ref().and_then(|rec| rec["status"]["state"].as_str()).unwrap_or("idle").to_string();
             let status_kind = mirror.as_ref().and_then(|rec| rec["status"]["kind"].as_str()).map(String::from);
-            let status_msg = mirror
-                .as_ref()
-                .and_then(|rec| rec["status"]["msg"].as_str())
-                .unwrap_or("")
-                .to_string();
+            let status_msg = mirror.as_ref().and_then(|rec| rec["status"]["msg"].as_str()).unwrap_or("").to_string();
             last_turn = cur_turn;
 
             if state_str == "working" || cur_turn > baseline.before_terminal_turn {
@@ -696,9 +686,7 @@ impl ConversationBridge {
                 }
             }
 
-            if cfg.digest_interval_sec > 0
-                && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
-            {
+            if cfg.digest_interval_sec > 0 && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec) {
                 last_heartbeat = Instant::now();
                 let elapsed = start.elapsed().as_secs();
                 let activity = latest_delta
@@ -833,7 +821,6 @@ impl ConversationBridge {
         }
         self.unregister_pty_watcher(&cfg.id, addr, watch_id);
     }
-
 }
 
 pub(super) fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
@@ -841,8 +828,7 @@ pub(super) fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
 }
 
 pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCursor) -> PtyTranscriptDelta {
-    let non_user: Vec<(&Entry, u64)> =
-        entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
+    let non_user: Vec<(&Entry, u64)> = entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
 
     let slice: Vec<&Entry> = if cursor.non_user_len == 0 && cursor.disk_turn == 0 && cursor.tail_anchors.is_empty() {
         non_user.iter().map(|(e, _)| *e).collect()
@@ -902,10 +888,8 @@ pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCur
                     last_activity = Some(format!("⚙️ 正在处理：{}", title.trim()));
                 }
             }
-            Entry::Error { message, .. } => {
-                if !message.trim().is_empty() {
-                    error_message = Some(message.trim().to_string());
-                }
+            Entry::Error { message, .. } if !message.trim().is_empty() => {
+                error_message = Some(message.trim().to_string());
             }
             _ => {}
         }
@@ -990,4 +974,3 @@ pub(super) fn format_blocked_notice(addr: &str, kind: Option<&str>, msg: &str) -
         format!("> ⚠️ **`{addr}` 正在等待{kind_label}**：{detail}（可直接回复继续，或发 `/raw` 查看原屏）")
     }
 }
-

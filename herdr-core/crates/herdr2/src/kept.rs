@@ -127,14 +127,10 @@ impl Core {
                 let Some(a) = st.reg.agents.get(&id) else {
                     return;
                 };
-                if !a.is_live() || !a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+                if !a.is_live() || a.labels.get("herdr.trashed").is_none_or(|s| s.is_empty()) {
                     return;
                 }
-                (
-                    a.pid.is_none() && a.reason.as_deref() == Some("parked"),
-                    a.address.clone(),
-                    a.scope.clone(),
-                )
+                (a.pid.is_none() && a.reason.as_deref() == Some("parked"), a.address.clone(), a.scope.clone())
             };
             let cancelled_starting = st.cancel_startup(id, crate::runtime::StartupCancelReason::Parked);
             let was_recovering = st.recovering.remove(&id);
@@ -210,9 +206,7 @@ impl Core {
                     || a.pending_question.is_some()
                     || a.inbox_len > 0
                     || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
-                    || a.status
-                        .as_ref()
-                        .is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "starting"))
+                    || a.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "starting"))
                 {
                     return false;
                 }
@@ -284,12 +278,7 @@ impl Core {
                     .map(|f| f.argv.as_slice())
                     .unwrap_or(&argv_snapshot);
                 let root_shell = crate::pty_adapters::terminal_shell_executable(&argv_snapshot);
-                crate::pty_adapters::extract_saved_cli_from_argv(
-                    candidate_argv,
-                    root_shell.as_deref(),
-                    cli_sid,
-                    cli_tp,
-                )
+                crate::pty_adapters::extract_saved_cli_from_argv(candidate_argv, root_shell.as_deref(), cli_sid, cli_tp)
             } else {
                 None
             };
@@ -369,7 +358,7 @@ impl Core {
             return false;
         };
         t.is_live()
-            && !t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+            && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
             && (t.holder.is_none() || (t.pid.is_none() && t.reason.is_some()) || st.pty_respawning.contains(&id))
             && (t.reason.as_deref() == Some("parked") || t.keep)
     }
@@ -378,15 +367,13 @@ impl Core {
     pub(crate) async fn wake_parked_pty(self: Arc<Self>, id: u32) -> Result<(), crate::rpc::RpcError> {
         use crate::rpc::RpcError;
         self.ensure_holder().await.map_err(|e| {
-            RpcError::new(
-                "unavailable",
-                format!("no holder: {e}"),
-                "run h2 server restart on this machine, then retry",
-            )
+            RpcError::new("unavailable", format!("no holder: {e}"), "run h2 server restart on this machine, then retry")
         })?;
         let (shell, restore_screen, restore_cli_sessions) =
             crate::config::load(&self.paths.config).and_then(|settings| {
-                settings.shell().map(|sh| (sh, settings.restore_screen.unwrap_or(false), settings.restore_cli_sessions()))
+                settings
+                    .shell()
+                    .map(|sh| (sh, settings.restore_screen.unwrap_or(false), settings.restore_cli_sessions()))
             })?;
         let base_env = crate::platform::program_env().await;
 
@@ -402,7 +389,11 @@ impl Core {
                 return Err(RpcError::new("finished", format!("{} has finished", t.address), ""));
             }
             if t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
-                return Err(RpcError::new("unavailable", format!("{} is in the recycle bin", t.address), "restore it first"));
+                return Err(RpcError::new(
+                    "unavailable",
+                    format!("{} is in the recycle bin", t.address),
+                    "restore it first",
+                ));
             }
             if t.holder.is_some() && t.pid.is_some() && st.screens.contains_key(&id) {
                 return Ok(());
@@ -466,9 +457,9 @@ impl Core {
         let shell_for_plan = shell.clone();
         let cwd_for_plan = cwd.clone();
         let cli_plan = tokio::task::spawn_blocking(move || {
-            saved_cli
-                .as_ref()
-                .and_then(|sc| crate::pty_adapters::build_recovery_argv(sc, &cwd_for_plan, &shell_for_plan, &hooks_dir, &h2_exe))
+            saved_cli.as_ref().and_then(|sc| {
+                crate::pty_adapters::build_recovery_argv(sc, &cwd_for_plan, &shell_for_plan, &hooks_dir, &h2_exe)
+            })
         })
         .await
         .ok()
@@ -509,9 +500,10 @@ impl Core {
             let is_cli_recovery = cli_plan.is_some();
             let spawn = if let Some(plan) = cli_plan {
                 t.argv = plan.argv;
-                let kind_str = t.saved_cli.as_ref().map(|s| s.kind.clone()).unwrap_or_else(|| {
-                    crate::pty_adapters::PtyCliKind::detect(&plan.cli_argv).as_str().to_string()
-                });
+                let kind_str =
+                    t.saved_cli.as_ref().map(|s| s.kind.clone()).unwrap_or_else(|| {
+                        crate::pty_adapters::PtyCliKind::detect(&plan.cli_argv).as_str().to_string()
+                    });
                 let prev_tp = t.saved_cli.as_ref().and_then(|s| s.transcript_path.clone());
                 t.saved_cli = Some(SavedCliResume {
                     kind: kind_str.clone(),
@@ -631,17 +623,12 @@ impl Core {
                     {
                         continue;
                     }
-                    let has_active_viewer = st
-                        .viewers
-                        .get(&id)
-                        .is_some_and(|vs| vs.iter().any(|v| !v.observe));
+                    let has_active_viewer = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
                     if has_active_viewer {
                         continue;
                     }
-                    let recent_output = st
-                        .last_output
-                        .get(&id)
-                        .is_some_and(|at| now_inst.saturating_duration_since(*at) < ttl);
+                    let recent_output =
+                        st.last_output.get(&id).is_some_and(|at| now_inst.saturating_duration_since(*at) < ttl);
                     if recent_output {
                         continue;
                     }
@@ -1045,7 +1032,7 @@ impl Core {
                     a.is_live()
                         && a.keep
                         && a.reason.as_deref() != Some("parked")
-                        && !a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+                        && a.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
                         && !st.sessions.contains_key(&a.id())
                         && !st.recovering.contains(&a.id())
                         && (startup || a.restart_after_ms <= now_ms())
@@ -1316,7 +1303,7 @@ impl Core {
                 && t.keep
                 && t.holder.is_none()
                 && t.reason.as_deref() != Some("parked")
-                && !t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+                && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
         });
         if !pending || crate::platform::host_shutdown_in_progress() {
             return;
@@ -1328,8 +1315,8 @@ impl Core {
             let _ = writeln!(io::stderr(), "core: kept terminals waiting for a holder: {e}");
             return;
         }
-        let (shell, restore_screen, restore_cli_sessions, max_eager_cli) =
-            match crate::config::load(&self.paths.config).and_then(|settings| {
+        let (shell, restore_screen, restore_cli_sessions, max_eager_cli) = match crate::config::load(&self.paths.config)
+            .and_then(|settings| {
                 settings.shell().map(|shell| {
                     (
                         shell,
@@ -1339,12 +1326,12 @@ impl Core {
                     )
                 })
             }) {
-                Ok(settings) => settings,
-                Err(e) => {
-                    let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
-                    return;
-                }
-            };
+            Ok(settings) => settings,
+            Err(e) => {
+                let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
+                return;
+            }
+        };
         let base_env = crate::platform::program_env().await;
 
         struct PendingPty {
@@ -1371,7 +1358,7 @@ impl Core {
                         && t.keep
                         && t.holder.is_none()
                         && t.reason.as_deref() != Some("parked")
-                        && !t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+                        && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
                         && !st.pty_respawning.contains(&t.id())
                         && (startup || t.restart_after_ms <= now_ms())
                 })

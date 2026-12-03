@@ -165,17 +165,17 @@ impl CronRuntime {
         match parse_schedule(raw, now, tz) {
             Ok(sched) => Ok(sched),
             Err(det_err) => {
-                if core.ai.is_configured() && !core.ai.is_circuit_open() {
-                    if let Ok(opt) = crate::ai::optimize_cron_schedule(&core.ai, raw, tz_name, None, now).await
-                        && opt.used_ai
-                        && let Some(mut parsed) = opt.parsed
-                    {
-                        let orig = raw.trim();
-                        if !orig.is_empty() {
-                            parsed.display = orig.to_string();
-                        }
-                        return Ok(parsed);
+                if core.ai.is_configured()
+                    && !core.ai.is_circuit_open()
+                    && let Ok(opt) = crate::ai::optimize_cron_schedule(&core.ai, raw, tz_name, None, now).await
+                    && opt.used_ai
+                    && let Some(mut parsed) = opt.parsed
+                {
+                    let orig = raw.trim();
+                    if !orig.is_empty() {
+                        parsed.display = orig.to_string();
                     }
+                    return Ok(parsed);
                 }
                 Err(det_err)
             }
@@ -198,8 +198,7 @@ impl CronRuntime {
         }
 
         let cwd = validate_cwd(clean_opt(p.cwd))?;
-        let agent =
-            clean_opt(p.agent).map(|a| runner::normalize_agent_preset_in_cwd(&a, cwd.as_deref()).to_string());
+        let agent = clean_opt(p.agent).map(|a| runner::normalize_agent_preset_in_cwd(&a, cwd.as_deref()).to_string());
         let line = clean_opt(p.line);
         let target = clean_opt(p.target).map(|t| runner::strip_machine_prefix(&t).to_string());
 
@@ -325,23 +324,23 @@ impl CronRuntime {
             let mut schedule_changed = false;
             let mut session_config_changed = false;
 
-            if let Some(next_tz) = parsed_tz_override {
-                if next_tz != job.timezone {
-                    job.timezone = next_tz;
-                    schedule_changed = true;
-                }
+            if let Some(next_tz) = parsed_tz_override
+                && next_tz != job.timezone
+            {
+                job.timezone = next_tz;
+                schedule_changed = true;
             }
 
-            if let Some(sched) = resolved_schedule {
-                if sched != job.schedule {
-                    job.schedule = sched;
-                    match job.schedule.kind {
-                        CronScheduleKind::Once => job.repeat_times = Some(1),
-                        CronScheduleKind::Manual => job.repeat_times = None,
-                        _ => {}
-                    }
-                    schedule_changed = true;
+            if let Some(sched) = resolved_schedule
+                && sched != job.schedule
+            {
+                job.schedule = sched;
+                match job.schedule.kind {
+                    CronScheduleKind::Once => job.repeat_times = Some(1),
+                    CronScheduleKind::Manual => job.repeat_times = None,
+                    _ => {}
                 }
+                schedule_changed = true;
             }
             if let Some(prompt) = p.prompt {
                 job.prompt = prompt;
@@ -1111,7 +1110,7 @@ impl CronRuntime {
                     status: CronRunStatus::Completed,
                     kind: job.kind,
                     agent: job.agent.clone().or_else(|| job.argv.first().cloned()),
-                    target: Some(caller_addr.clone()),
+                    target: Some(caller_addr),
                     scheduled_at_ms: None,
                     started_at_ms: now,
                     started_at: iso.clone(),
@@ -1176,7 +1175,7 @@ impl CronRuntime {
             let (run_rec, handle) = self.spawn_execution_locked(
                 &mut inner,
                 core,
-                job.clone(),
+                job,
                 CronTrigger::Manual,
                 None,
                 now,
@@ -1430,7 +1429,7 @@ impl CronRuntime {
         let core_bg = Arc::clone(core);
         let sem = Arc::clone(&self.semaphore);
         let job_id_bg = job.id.clone();
-        let run_id_bg = run_id.clone();
+        let run_id_bg = run_id;
         let mut record_bg = initial_record.clone();
 
         let handle = tokio::spawn(async move {

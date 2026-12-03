@@ -117,10 +117,10 @@ impl DroveRuntime {
             .collect();
         let maybe_tokens = {
             let mut t = self.lock_tracking();
-            if let Some(wt) = t.workers.remove(worker_id) {
-                if let Some(prev) = wt.prev_attempt {
-                    t.attempts.remove(&prev);
-                }
+            if let Some(wt) = t.workers.remove(worker_id)
+                && let Some(prev) = wt.prev_attempt
+            {
+                t.attempts.remove(&prev);
             }
             for aid in settled_attempts {
                 t.attempts.remove(&aid);
@@ -629,10 +629,9 @@ mod tests {
             protocol_gen: Some(1),
             read_only_dir: None,
         });
-        for (aid, outcome, ended) in [
-            ("att_clean_1", Some(Outcome::Failed), Some(now_iso())),
-            ("att_clean_2", None, None),
-        ] {
+        for (aid, outcome, ended) in
+            [("att_clean_1", Some(Outcome::Failed), Some(now_iso())), ("att_clean_2", None, None)]
+        {
             rt.store.insert_attempt(Attempt {
                 id: aid.into(),
                 task_id: task.id.clone(),

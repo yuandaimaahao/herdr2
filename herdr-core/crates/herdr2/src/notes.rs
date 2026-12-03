@@ -102,6 +102,7 @@ pub fn pty_who(t: &Terminal) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_note(
     status: Option<&crate::status::Status>,
     is_blocked: bool,
@@ -137,6 +138,7 @@ fn format_note(
     format!("<h2>{address}{name} {what}{gap}{look}: h2 read {address}</h2>")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_note_with_digest(
     status: Option<&crate::status::Status>,
     is_blocked: bool,
@@ -608,8 +610,7 @@ impl Core {
                         (acp_kids, pty_kids)
                     };
                     let core = self.clone();
-                    let (pair_acp_subs, pair_pty_subs) =
-                        core.pair.on_session_closed_collect(&core, &address, false);
+                    let (pair_acp_subs, pair_pty_subs) = core.pair.on_session_closed_collect(&core, &address, false);
                     for sub_id in pair_acp_subs {
                         if !acp_kids.contains(&sub_id) {
                             acp_kids.push(sub_id);

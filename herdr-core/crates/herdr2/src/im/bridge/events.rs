@@ -75,11 +75,10 @@ impl ConversationBridge {
             Some((None, TargetKey::Terminal(tid))) => {
                 let st = self.core.lock();
                 let turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
-                let cwd = st
-                    .pty_reg
-                    .terminals
-                    .get(&tid)
-                    .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
+                let cwd =
+                    st.pty_reg.terminals.get(&tid).map(|t| {
+                        t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())
+                    });
                 (Some(tid), turn, cwd)
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
@@ -137,8 +136,8 @@ impl ConversationBridge {
                             .unwrap_or_default()
                     };
                     let delta = extract_transcript_delta(&entries, &cur.transcript);
-                    if delta.has_deliverable() {
-                        if self
+                    if delta.has_deliverable()
+                        && self
                             .deliver_pty_structured_reply(
                                 &cfg,
                                 &gw,
@@ -150,23 +149,22 @@ impl ConversationBridge {
                                 None,
                             )
                             .await
-                        {
-                            self.commit_pty_cursor(
-                                &account_id,
-                                term_addr,
-                                Some(TranscriptCursor::from_entries(&entries)),
-                                None,
-                                Some(cur_turn),
-                                Some(Some(sig.clone())),
-                            );
-                            sent_structured = true;
-                        }
+                    {
+                        self.commit_pty_cursor(
+                            &account_id,
+                            term_addr,
+                            Some(TranscriptCursor::from_entries(&entries)),
+                            None,
+                            Some(cur_turn),
+                            Some(Some(sig.clone())),
+                        );
+                        sent_structured = true;
                     }
                 }
-                if !sent_structured {
-                    if self.send_chunked(&cfg, &gw, &peer_id, &notice, SendOpts::default()).await.is_ok() {
-                        self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
-                    }
+                if !sent_structured
+                    && self.send_chunked(&cfg, &gw, &peer_id, &notice, SendOpts::default()).await.is_ok()
+                {
+                    self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
                 }
                 continue;
             }
@@ -181,7 +179,8 @@ impl ConversationBridge {
                 continue;
             };
 
-            let exit_notice = matches!(ev_type, "finished" | "lost").then(|| format!("ℹ️ 终端会话 `{term_addr}` 已退出。"));
+            let exit_notice =
+                matches!(ev_type, "finished" | "lost").then(|| format!("ℹ️ 终端会话 `{term_addr}` 已退出。"));
 
             if try_transcript {
                 let entries = if let Some(tid) = local_tid {
@@ -774,5 +773,4 @@ impl ConversationBridge {
         }
         Ok(())
     }
-
 }

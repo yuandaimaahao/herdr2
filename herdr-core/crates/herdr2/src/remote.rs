@@ -781,7 +781,7 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
     let parent = params[key].as_str().and_then(|a| {
         let local = crate::addr::local(a, &core.info.id, &core.info.name).ok()?;
         let st = core.lock();
-        if let Some(id) = st.reg.resolve(local).ok() {
+        if let Ok(id) = st.reg.resolve(local) {
             return st.reg.agents.get(&id).filter(|a| a.afar.contains(&m.id)).map(|_| TargetKey::Agent(id));
         }
         let id = st.pty_reg.resolve(local).ok()?;
@@ -1424,11 +1424,7 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
             let calls_me = core.lock().peers.get(id).map(|p| p.calls_me.clone()).unwrap_or_default();
             let deadline = deadline_for(core, method, &params);
             let reply = line.call(name, method, params, deadline).await?;
-            Ok(if is_opaque_remote_reply(method) {
-                reply
-            } else {
-                localize(core, name, &[calls_me.as_str()], reply)
-            })
+            Ok(if is_opaque_remote_reply(method) { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
         }
     }
 }

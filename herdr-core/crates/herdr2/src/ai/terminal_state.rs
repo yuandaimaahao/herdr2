@@ -272,7 +272,23 @@ pub fn strip_tui_chrome_fallback(raw: &str, max_lines: usize) -> String {
             l.trim_matches(|c: char| {
                 matches!(
                     c,
-                    '│' | '┃' | '╭' | '╮' | '╯' | '╰' | '┌' | '┐' | '└' | '┘' | '─' | '━' | '═' | '║' | '╔' | '╗' | '╚' | '╝'
+                    '│' | '┃'
+                        | '╭'
+                        | '╮'
+                        | '╯'
+                        | '╰'
+                        | '┌'
+                        | '┐'
+                        | '└'
+                        | '┘'
+                        | '─'
+                        | '━'
+                        | '═'
+                        | '║'
+                        | '╔'
+                        | '╗'
+                        | '╚'
+                        | '╝'
                 ) || c.is_whitespace()
             })
             .trim()
@@ -331,12 +347,8 @@ pub async fn distill_cli_pair_reply(
     let Some(v) = extract_json_object(&resp.content) else {
         return DistillCliPairReplyResult { reply: fallback_reply, ..Default::default() };
     };
-    let reply = v["reply"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or(fallback_reply);
+    let reply =
+        v["reply"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(fallback_reply);
     let tokens_used = v["tokens_used"].as_u64().filter(|&n| n > 0);
     let cost_usd = v["cost_usd"].as_f64().filter(|c| c.is_finite() && *c > 0.0);
     DistillCliPairReplyResult { reply, tokens_used, cost_usd, used_ai: true }

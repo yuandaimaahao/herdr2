@@ -262,14 +262,12 @@ impl ConversationBridge {
             .filter(|n| !n.trim().is_empty())
             .map(|n| format!(" · 名称 `{n}`"))
             .unwrap_or_default();
-        let lines = vec![
-            format!("✓ **已选中 `{}`**（{kind_label} · `{}`{name_part}）", chosen.address, chosen.preset_or_prog),
+        let lines = [format!("✓ **已选中 `{}`**（{kind_label} · `{}`{name_part}）", chosen.address, chosen.preset_or_prog),
             format!("- **当前状态**：{status_badge}"),
             format!("- **工作目录**：`{}`", chosen.cwd),
             format!("- **已完成任务**：{}", format_completed_tasks_inline(chosen)),
             String::new(),
-            "> 现在直接发送消息即可与该 Agent 持续对话；也可发 `/send <id> <消息>` 或 `@<id> <消息>` 向其他 Agent 发消息。".into(),
-        ];
+            "> 现在直接发送消息即可与该 Agent 持续对话；也可发 `/send <id> <消息>` 或 `@<id> <消息>` 向其他 Agent 发消息。".into()];
         let _ = gw.send_text(peer_id, &lines.join("\n"), opts).await;
     }
 
@@ -720,7 +718,13 @@ impl ConversationBridge {
         }
     }
 
-    pub(super) async fn cmd_stop(&self, cfg: &ImAccountConfig, gw: &Arc<dyn PlatformGateway>, peer_id: &str, opts: SendOpts) {
+    pub(super) async fn cmd_stop(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        opts: SendOpts,
+    ) {
         let Some(target) = self.host.active_target(&cfg.id, peer_id) else {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话。", opts).await;
             return;
@@ -898,7 +902,13 @@ impl ConversationBridge {
             .await;
     }
 
-    pub(super) async fn cmd_diff(&self, cfg: &ImAccountConfig, gw: &Arc<dyn PlatformGateway>, peer_id: &str, opts: SendOpts) {
+    pub(super) async fn cmd_diff(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        opts: SendOpts,
+    ) {
         let cwd = self.active_target_cwd(cfg, peer_id);
         let Some(cwd) = cwd else {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话，无法获取工作区改动。", opts).await;
@@ -1024,6 +1034,4 @@ impl ConversationBridge {
             }
         }
     }
-
 }
-

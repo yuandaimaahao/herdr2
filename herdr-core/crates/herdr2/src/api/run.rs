@@ -404,7 +404,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     }
 
     let ckpt0_task = initial_prompt.is_some().then(|| {
-        let core_ckpt = Arc::clone(&core.core);
+        let core_ckpt = Arc::clone(core.core);
         tokio::spawn(async move {
             let _ = crate::checkpoint::capture_target_checkpoint(
                 &core_ckpt,
@@ -419,7 +419,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         })
     });
     let (started, claimed_scope) =
-        match spawn_or_claim_session(&core.core, clear_probe_agent.as_deref(), spec, has_custom_env).await {
+        match spawn_or_claim_session(core.core, clear_probe_agent.as_deref(), spec, has_custom_env).await {
             Ok(res) => {
                 if let Some(ref preset) = clear_probe_agent {
                     core.drove.clear_probe_error_for_agent(preset);
@@ -520,7 +520,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
             }
         }
         None => {
-            let core_bg = Arc::clone(&core.core);
+            let core_bg = Arc::clone(core.core);
             tokio::spawn(async move {
                 let _ = crate::checkpoint::capture_target_checkpoint(
                     &core_bg,
@@ -1031,16 +1031,15 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         handshake_timeout: None,
     };
 
-    let (started, warm_scope) =
-        match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, false).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                let mut st = core.lock();
-                st.recovering.remove(&id);
-                core.remove(&mut st, id);
-                return Err(err);
-            }
-        };
+    let (started, warm_scope) = match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, false).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let mut st = core.lock();
+            st.recovering.remove(&id);
+            core.remove(&mut st, id);
+            return Err(err);
+        }
+    };
 
     {
         let mut st = core.lock();
@@ -1139,7 +1138,7 @@ pub(crate) async fn spawn_pair_cli_terminal(
     crate::cron::runner::append_cli_model_effort(&mut argv, req.model.as_deref(), req.effort.as_deref());
     let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv);
     let quiet_from_tpl = template_opt.as_ref().map(|t| t.ready_when_quiet);
-    let use_quiet = quiet_from_tpl.unwrap_or_else(|| {
+    let use_quiet = quiet_from_tpl.unwrap_or({
         !matches!(
             cli_kind,
             crate::pty_adapters::PtyCliKind::Claude

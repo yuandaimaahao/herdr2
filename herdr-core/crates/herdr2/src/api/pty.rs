@@ -150,7 +150,7 @@ pub(super) async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Te
         core.lock().pty_killing.insert(id);
         core.pty_kill(&[id]).await;
     }
-    core.pair.on_session_closed(&core.core, &addr);
+    core.pair.on_session_closed(core.core, &addr);
     core.pty_saw(p.caller.as_deref(), id);
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -186,7 +186,7 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
         .await;
     }
     let addr = crate::terminals::address(id);
-    core.pair.on_session_closed(&core.core, &addr);
+    core.pair.on_session_closed(core.core, &addr);
     core.flush_saved().await?;
     Ok(RemoveResult { removed: addr })
 }
@@ -229,8 +229,7 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
     let (trashed, wake_restored) = {
         let mut st = core.lock();
         let was = st.pty_reg.terminals.get(&id).cloned();
-        let was_trashed =
-            was.as_ref().is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
+        let was_trashed = was.as_ref().is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
         st.pty_reg.label(id, &labels(&p.labels))?;
         core.save_pty(&st);
         let labels = serde_json::to_value(&st.pty_reg.terminals[&id].labels).unwrap_or_default();
@@ -249,17 +248,14 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
     if trashed {
         core.park_pty(id);
         let addr = crate::terminals::address(id);
-        core.pair.on_session_closed(&core.core, &addr);
+        core.pair.on_session_closed(core.core, &addr);
         let target = TargetKey::Terminal(id);
         let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
         {
             let mut st = core.lock();
             crate::remote::orphaned_afar(core, &mut st, target);
         }
-        let _ = core
-            .drove
-            .pool_tx
-            .send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
+        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     } else if wake_restored {
         let _ = core.core.clone().wake_parked_pty(id).await;
     }
@@ -734,6 +730,7 @@ pub(crate) fn pty_child_env(
 }
 
 /// Spawns a headless background PTY terminal (`t*`) bound 1-to-1 to a Pair Mode main session.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_pair_cli_pty(
     core: &Arc<Core>,
     mut argv: Vec<String>,

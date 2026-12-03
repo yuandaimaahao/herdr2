@@ -544,7 +544,7 @@ while :; do sleep 1; done\n",
     std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let base_path = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
-    s.env.extend([("SHELL".into(), "/bin/bash".into()), ("PATH".into(), base_path.clone())]);
+    s.env.extend([("SHELL".into(), "/bin/bash".into()), ("PATH".into(), base_path)]);
 
     assert!(s.h2(&["--json", "server", "start"]).status.success());
 

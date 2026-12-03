@@ -595,7 +595,11 @@ pub(super) fn compact_task_line(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-pub(super) fn extract_completed_tasks_from_entries(entries: &[Entry], completed_turns: u64, status: &str) -> Vec<String> {
+pub(super) fn extract_completed_tasks_from_entries(
+    entries: &[Entry],
+    completed_turns: u64,
+    status: &str,
+) -> Vec<String> {
     let mut tasks: Vec<String> = Vec::new();
     let active_working = status == "working";
     let max_turn = entries.iter().filter_map(Entry::turn).max().unwrap_or(0);
@@ -607,10 +611,10 @@ pub(super) fn extract_completed_tasks_from_entries(entries: &[Entry], completed_
             if completed_turns > 0 && *turn > completed_turns {
                 continue;
             }
-            if let Some(line) = compact_task_line(text, 44) {
-                if tasks.last().is_none_or(|prev| prev != &line) {
-                    tasks.push(line);
-                }
+            if let Some(line) = compact_task_line(text, 44)
+                && tasks.last().is_none_or(|prev| prev != &line)
+            {
+                tasks.push(line);
             }
         }
     }
@@ -630,10 +634,10 @@ pub(super) fn extract_completed_tasks_from_pty_prompts(
         if active_working && idx == last_idx && *turn >= completed_turns {
             continue;
         }
-        if let Some(line) = compact_task_line(text, 44) {
-            if tasks.last().is_none_or(|prev| prev != &line) {
-                tasks.push(line);
-            }
+        if let Some(line) = compact_task_line(text, 44)
+            && tasks.last().is_none_or(|prev| prev != &line)
+        {
+            tasks.push(line);
         }
     }
     const MAX_SHOW: usize = 3;
@@ -676,7 +680,11 @@ pub(super) fn format_completed_tasks_inline(s: &SessionEntry) -> String {
     }
 }
 
-pub(super) fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&str>, include_finished: bool) -> String {
+pub(super) fn render_agents_markdown(
+    sessions: &[SessionEntry],
+    active: Option<&str>,
+    include_finished: bool,
+) -> String {
     if sessions.is_empty() {
         return "## 🤖 Agent 列表\n\n> 当前没有运行中的 Agent。\n> 发送 `/new /你的/项目路径 [提示词]` 新建一个 Agent！".into();
     }
@@ -714,4 +722,3 @@ pub(super) fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&
     }
     lines.join("\n")
 }
-

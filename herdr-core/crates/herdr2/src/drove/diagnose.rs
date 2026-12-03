@@ -21,7 +21,7 @@ pub fn diagnose_task_with_tail(store: &Store, id_or_attempt: &str, tail: usize) 
     let latest = attempts.last().cloned();
     let attempt = selected.or_else(|| {
         if latest.as_ref().is_some_and(|a| a.failure.is_some()) || task.status != TaskStatus::Failed {
-            latest.clone()
+            latest
         } else {
             attempts.iter().rev().find(|a| a.failure.is_some()).cloned().or(latest)
         }
@@ -86,7 +86,7 @@ pub fn diagnose_task_with_tail(store: &Store, id_or_attempt: &str, tail: usize) 
 
     Some(Diagnosis {
         task,
-        attempts: attempts.clone(),
+        attempts,
         route_reason: attempt.as_ref().map(|a| a.route_reason.clone()),
         ai: attempt.as_ref().and_then(|a| a.ai_diagnosis.clone()),
         attempt,
@@ -306,7 +306,7 @@ mod tests {
             goal: None,
         });
         let task = store.create_task(super::super::store::CreateTaskInput {
-            run_id: run.id.clone(),
+            run_id: run.id,
             key: "review-gate".into(),
             title: "Review Gate".into(),
             phase: None,

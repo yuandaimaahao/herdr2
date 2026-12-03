@@ -57,7 +57,7 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         key: "dsh",
         display_name: "DSH",
-        aliases: &["dsh", "dsh-tui", "dst"],
+        aliases: &["dsh", "dsh-tui", "dst", "deepseek harness"],
         supports_pair: true,
         transcript_provider: None,
     },

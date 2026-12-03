@@ -382,15 +382,15 @@ fn git_status_paths(cwd: &str) -> Vec<String> {
         }
         let code = &rec[..2];
         let rel = String::from_utf8_lossy(&rec[3..]).replace('\\', "/");
-        if !rel.is_empty() && !(code == b"??" && is_ephemeral_cache_path(&rel)) {
+        if !(rel.is_empty() || (code == b"??" && is_ephemeral_cache_path(&rel))) {
             paths.push(rel);
         }
-        if code[0] == b'R' || code[0] == b'C' {
-            if let Some(orig) = it.next() {
-                let o = String::from_utf8_lossy(orig).replace('\\', "/");
-                if !o.is_empty() {
-                    paths.push(o);
-                }
+        if (code[0] == b'R' || code[0] == b'C')
+            && let Some(orig) = it.next()
+        {
+            let o = String::from_utf8_lossy(orig).replace('\\', "/");
+            if !o.is_empty() {
+                paths.push(o);
             }
         }
     }

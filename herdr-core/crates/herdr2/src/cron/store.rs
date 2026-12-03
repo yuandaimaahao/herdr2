@@ -413,11 +413,7 @@ impl CronStore {
 
 pub fn make_preview(text: &str) -> Option<String> {
     let cleaned = crate::im::formatting::clean_terminal_output(text);
-    let source = if !cleaned.trim().is_empty() {
-        cleaned
-    } else {
-        crate::im::formatting::sanitize_terminal_text(text)
-    };
+    let source = if !cleaned.trim().is_empty() { cleaned } else { crate::im::formatting::sanitize_terminal_text(text) };
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;

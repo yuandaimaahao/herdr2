@@ -78,7 +78,7 @@ pub fn serve() -> io::Result<()> {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 kept.clone().recover_kept(false).await;
                 ticks = ticks.wrapping_add(1);
-                if ticks % 30 == 0 {
+                if ticks.is_multiple_of(30) {
                     kept.sweep_idle_sessions();
                 }
             }

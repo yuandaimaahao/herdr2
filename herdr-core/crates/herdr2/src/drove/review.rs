@@ -1065,7 +1065,7 @@ pub(super) async fn run_adversarial_review_gate(
             let worker_stop_msg = format!(
                 "{reject_msg}\n\n[DROVE CIRCUIT BREAKER TRIPPED — ATTEMPT CLOSED] Maximum review rounds reached; this task has been handed off to the Coordinator and {sync_phrase}. STOP IMMEDIATELY: do NOT edit any more files, do NOT run further commands, and do NOT call `drove_finish` again. End your turn now."
             );
-            return Err(ApiErr::new(422, err_code, worker_stop_msg));
+            Err(ApiErr::new(422, err_code, worker_stop_msg))
         }
         ReviewCircuitOutcome::ContinueNormal => Err(ApiErr::new(422, "review_changes_requested", reject_msg)),
     }
@@ -1156,6 +1156,7 @@ fn is_breaker_broken_claim(verdict: &str) -> bool {
 /// - The Breaker writes edge-case/concurrency tests and runs `verify_cmd`.
 /// - Candidate rejection occurs ONLY if the Breaker claims a defect AND the daemon independently
 ///   reproduces a non-zero exit from `verify_cmd` without any out-of-scope file modifications.
+///
 /// Returns `Ok(true)` if the Breaker pass ran and candidate survived, `Ok(false)` if skipped/fallback,
 /// or `Err(422)` if empirically falsified.
 #[allow(clippy::too_many_arguments)]
@@ -2309,7 +2310,7 @@ mod tests {
             goal: None,
         });
         let task = store.create_task(super::super::store::CreateTaskInput {
-            run_id: run.id.clone(),
+            run_id: run.id,
             key: "final-review".into(),
             title: "Final Review".into(),
             phase: None,

@@ -35,10 +35,8 @@ impl TargetKey {
     pub fn parse(address: &str) -> Option<Self> {
         if let Some(id) = crate::agents::parse_id(address) {
             Some(Self::Agent(id))
-        } else if let Some(id) = crate::terminals::parse_id(address) {
-            Some(Self::Terminal(id))
         } else {
-            None
+            crate::terminals::parse_id(address).map(Self::Terminal)
         }
     }
 
@@ -793,10 +791,8 @@ impl Core {
                         );
                     }
                 }
-                "done" | "idle" => {
-                    if cur_state == "blocked" {
-                        core.apply_status(&mut st, id, &crate::status::StatusReport::root("idle"));
-                    }
+                "done" | "idle" if cur_state == "blocked" => {
+                    core.apply_status(&mut st, id, &crate::status::StatusReport::root("idle"));
                 }
                 "error" => {
                     let msg = verdict.summary.unwrap_or_default();
@@ -899,7 +895,7 @@ impl Core {
         let status = t.status.as_ref().map(|s| s.state.clone()).unwrap_or_else(|| "idle".into());
         let raw_turn = t.turn;
         let turn = raw_turn.max(1);
-        let existing = t.semantic_title.clone();
+        let existing = t.semantic_title;
         let has_sent_prompts = !snap.sent_prompts.is_empty();
 
         rt_handle.spawn(async move {
@@ -1214,10 +1210,7 @@ impl Core {
             let target = TargetKey::Agent(id);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(target));
             crate::remote::orphaned_afar(self, st, target);
-            let _ = self
-                .drove
-                .pool_tx
-                .send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
+            let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
         }
         if let Some(wid) = st.reg.agents.get(&id).and_then(|a| a.labels.get("drove.worker")) {
             let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::AgentExited {
@@ -1294,7 +1287,8 @@ impl Core {
     ) -> &'a crate::checkpoint::TargetCheckpoints {
         if !st.checkpoints.contains_key(addr) {
             let path = self.checkpoint_path(addr);
-            let mut tc: crate::checkpoint::TargetCheckpoints = self.checkpoint_writer.read_state(&path).unwrap_or_default();
+            let mut tc: crate::checkpoint::TargetCheckpoints =
+                self.checkpoint_writer.read_state(&path).unwrap_or_default();
             if tc.addr.is_empty() {
                 tc.addr = addr.to_string();
             }
@@ -1508,10 +1502,7 @@ impl Core {
     /// while pruning Git refs for anonymous/non-CLI checkpoints.
     pub fn detach_target_checkpoints(&self, st: &mut State, addr: &str, fallback_cwd: &str) {
         let path = self.checkpoint_path(addr);
-        let loaded = st
-            .checkpoints
-            .remove(addr)
-            .or_else(|| self.checkpoint_writer.read_existing(&path));
+        let loaded = st.checkpoints.remove(addr).or_else(|| self.checkpoint_writer.read_existing(&path));
         let mut file_ops = vec![CheckpointFileOp::Remove(path)];
         let archived = if let Some(ref tc) = loaded
             && let Some((archive_path, archive_bytes)) = self.prepare_cli_session_archive(tc)

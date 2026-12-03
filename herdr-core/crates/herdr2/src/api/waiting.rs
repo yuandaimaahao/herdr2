@@ -17,6 +17,7 @@ pub(super) async fn agent_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitResul
     wait_impl(core, p.agent, p.children, p.output, p.timeout, p.no_timeout, p.caller, false).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn wait_impl(
     core: Ctx<'_>,
     target_name: Option<String>,
@@ -250,6 +251,7 @@ pub(super) fn children_of(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn wait_children_everywhere(
     core: &Arc<Core>,
     target_name: Option<String>,

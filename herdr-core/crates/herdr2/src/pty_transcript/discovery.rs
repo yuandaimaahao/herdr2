@@ -97,7 +97,7 @@ pub(super) fn pick_best_candidate(
         });
         after_start.into_iter().next()
     } else if allow_older_fallback {
-        older.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+        older.sort_by_key(|c| std::cmp::Reverse(c.mtime_ms));
         older.into_iter().next()
     } else {
         None
@@ -143,7 +143,7 @@ pub(super) fn discover_claude(home: &Path, override_dir: Option<&Path>, cwd: &st
         .map(|p| (mtime_ms(&p), p))
         .filter(|(m, _)| *m == 0 || *m >= min_mtime)
         .collect();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     for (_, dir) in dirs.into_iter().take(12) {
         collect_claude_dir(&dir, cwd, min_mtime, true, &mut out);
     }
@@ -645,7 +645,7 @@ pub(crate) fn find_codex_rollout_by_sid(cwd: &str, sid: &str) -> Option<PathBuf>
             matches.push(c);
         }
     }
-    matches.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+    matches.sort_by_key(|c| std::cmp::Reverse(c.mtime_ms));
     matches.into_iter().next().map(|c| c.path)
 }
 
