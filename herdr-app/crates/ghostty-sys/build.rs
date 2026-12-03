@@ -20,7 +20,7 @@ fn zig_target(target: &str) -> &'static str {
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
-        .join("../../vendor/ghostty")
+        .join("../../../vendor/ghostty")
         .canonicalize()
         .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.

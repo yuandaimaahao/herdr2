@@ -14,7 +14,7 @@ import {
   writeScopeDrafts,
   formatLineTag,
   withAlpha,
-} from "./review_model.js";
+} from "@herdr/shared/review_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);

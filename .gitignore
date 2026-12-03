@@ -1,4 +1,6 @@
 qa/reports/
+/~
+/~/
 
 # Rust / Cargo build artifacts (including vendored crates such as gpui-kit)
 **/target/

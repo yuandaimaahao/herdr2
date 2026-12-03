@@ -158,6 +158,7 @@ fn watched(rel: &Path) -> bool {
     let first = parts.next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default();
     match first {
         "mods" | "frame" => mod_file_counts(parts),
+        "shared" => gpui_shell::application_file_counts(parts.as_path()),
         "layouts" | "themes" | "icons" => true,
         "settings.json" | "keys.json" | "programs.json" => parts.next().is_none(),
         _ => false,
@@ -170,6 +171,7 @@ fn watched_dev(rel: &Path) -> bool {
     let first = parts.next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default();
     match first {
         "mods" | "frame" => mod_file_counts(parts),
+        "shared" => gpui_shell::application_file_counts(parts.as_path()),
         "layouts" | "themes" | "icons" => true,
         _ => false,
     }

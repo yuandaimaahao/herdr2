@@ -27,8 +27,8 @@ import {
   parseMathBlock,
   serializeMathBlock,
 } from "../defaults/mods/files/markdown_blocks.js";
-import { renderMermaidSvg, detectMermaidKind } from "../defaults/mods/files/mermaid_svg.js";
-import { renderMathSvg, findInlineMathSpans, rewriteInlineMathInMarkdown } from "../defaults/mods/files/math_svg.js";
+import { renderMermaidSvg, detectMermaidKind } from "@herdr/shared/mermaid_svg.js";
+import { renderMathSvg, findInlineMathSpans, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 
 const source = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const directorySource = source.slice(source.indexOf("async function directory("), source.indexOf("\nexport default class"));
@@ -433,7 +433,7 @@ import {
   matchFileCommentRowIndex,
   buildFileDisplayItems,
   ROW_HEIGHT,
-} from "../defaults/mods/files/review_model.js";
+} from "@herdr/shared/review_model.js";
 
 test("Files review_model maps editor UTF-16 selections and Markdown blocks to exact 1-based lines", () => {
   const src = "line 1\nline 2\nline 3\nline 4\nline 5";
@@ -717,9 +717,9 @@ test("Files Mermaid SVG renderer supports all major diagram types across light a
 });
 
 test("Files unifies code editing with gutter annotations and provides left-code/right-preview Markdown split", async () => {
-  const { shiftCommentsForTextEdit } = await import("../defaults/mods/files/review_model.js");
+  const { shiftCommentsForTextEdit } = await import("@herdr/shared/review_model.js");
 
-  expect(source).toContain("softWrap() {\n    return true;\n  }");
+  expect(source).toContain('softWrap() {\n    return readBool("files.softWrap", true);\n  }');
   expect(source).not.toContain("files-review-lines");
   expect(source).not.toContain("files-edit-mode");
   expect(source).not.toContain("files-add-comment");

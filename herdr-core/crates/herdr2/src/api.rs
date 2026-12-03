@@ -1379,8 +1379,12 @@ async fn apply_permissions_config(core: Ctx<'_>, id: u32, val: &serde_json::Valu
 }
 
 async fn apply_acp_config(core: Ctx<'_>, id: u32, config_id: &str, val: serde_json::Value) -> Result<bool, RpcError> {
-    let default_permissions =
-        crate::config::load(&core.paths.config).ok().and_then(|c| c.default_permissions).unwrap_or_default();
+    let config_dir = core.paths.config.clone();
+    let default_permissions = tokio::task::spawn_blocking(move || {
+        crate::config::load(&config_dir).ok().and_then(|c| c.default_permissions).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
     let (session_id, effective_id, source, transport, is_claude, mode_choices, opts_snapshot) = {
         let st = core.lock();
         let a = st.reg.agents.get(&id).ok_or_else(|| {
@@ -2506,10 +2510,16 @@ async fn checkpoint_list(core: Ctx<'_>, p: CheckpointListParams) -> Result<Check
         let live_snapshot = crate::checkpoint_safety::snapshot_live_targets(&st);
         (addr, cwd, tc, live_snapshot)
     };
-    let repo = crate::checkpoint::probe_repo(std::path::Path::new(&cwd));
-    let isolation = repo.as_ref().map(|r| crate::checkpoint_safety::evaluate_isolation(&addr, r, &live_snapshot));
+    let cwd_probe = cwd.clone();
+    let (repo, isolation) = tokio::task::spawn_blocking(move || {
+        let repo = crate::checkpoint::probe_repo(std::path::Path::new(&cwd_probe));
+        let isolation = repo.as_ref().map(|r| crate::checkpoint_safety::evaluate_isolation(&addr, r, &live_snapshot));
+        (repo, isolation)
+    })
+    .await
+    .map_err(|e| RpcError::internal(format!("checkpoint probe panicked: {e}")))?;
     Ok(CheckpointListResult {
-        target: addr,
+        target: tk.address(),
         cwd: (!cwd.is_empty()).then_some(cwd),
         repo_root: tc.repo_root.or_else(|| repo.map(|r| r.toplevel.to_string_lossy().to_string())),
         cli_kind: tc.cli_kind,
@@ -2592,9 +2602,14 @@ async fn checkpoint_diff(
         .ok_or_else(|| RpcError::invalid_params(format!("no checkpoint at turn {to_turn} for {addr}")))?
         .clone();
     let pre_ref = if p.from.is_none() { tc.pre_turn_refs.get(&to_turn).cloned() } else { None };
-    let repo_dir = tc.repo_root.as_deref().unwrap_or(&cwd);
-    let repo = crate::checkpoint::probe_repo(std::path::Path::new(repo_dir))
-        .ok_or_else(|| RpcError::invalid_params(format!("workspace `{repo_dir}` is not a Git repository")))?;
+    let repo_dir = tc.repo_root.clone().unwrap_or_else(|| cwd.clone());
+    let repo = {
+        let probe_dir = repo_dir.clone();
+        tokio::task::spawn_blocking(move || crate::checkpoint::probe_repo(std::path::Path::new(&probe_dir)))
+            .await
+            .map_err(|e| RpcError::internal(format!("probe task panicked: {e}")))?
+            .ok_or_else(|| RpcError::invalid_params(format!("workspace `{repo_dir}` is not a Git repository")))?
+    };
     let _guard = core.repo_ckpt_lock(&repo.toplevel).lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let effective_from =
@@ -2650,9 +2665,14 @@ async fn checkpoint_bisect(
         let tc = core.target_checkpoints(&mut st, &addr);
         (addr, cwd, tc)
     };
-    let repo_dir = tc.repo_root.as_deref().unwrap_or(&cwd);
-    let repo = crate::checkpoint::probe_repo(std::path::Path::new(repo_dir))
-        .ok_or_else(|| RpcError::invalid_params(format!("workspace `{repo_dir}` is not a Git repository")))?;
+    let repo_dir = tc.repo_root.clone().unwrap_or_else(|| cwd.clone());
+    let repo = {
+        let probe_dir = repo_dir.clone();
+        tokio::task::spawn_blocking(move || crate::checkpoint::probe_repo(std::path::Path::new(&probe_dir)))
+            .await
+            .map_err(|e| RpcError::internal(format!("probe task panicked: {e}")))?
+            .ok_or_else(|| RpcError::invalid_params(format!("workspace `{repo_dir}` is not a Git repository")))?
+    };
     let _guard = core.repo_ckpt_lock(&repo.toplevel).lock_owned().await;
     crate::ai::bisect::bisect_checkpoints(&core.ai, repo, &addr, &tc.checkpoints, &p.query, p.language.as_deref()).await
 }

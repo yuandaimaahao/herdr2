@@ -9,13 +9,18 @@ license = "Apache-2.0"
 publish = false
 
 [package]
-name = "herdr2"
+name = "herdr2-app"
 version = "2.0.38"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "herdr2"
+path = "src/main.rs"
+
 [dependencies]
+herdr-proto = { path = "../crates/herdr-proto" }
 ghostty-sys = { path = "crates/ghostty-sys" }
 gpui = { package = "gpui-pre", version = "=0.3.8", features = ["render-to-image"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.8", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }

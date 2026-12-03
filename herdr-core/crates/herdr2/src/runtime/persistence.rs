@@ -1,10 +1,155 @@
-//! Ordered registry persistence, without disk IO on the core state lock.
+//! Ordered registry and checkpoint persistence, without disk IO on the core state lock.
 use crate::paths::write_atomic;
+use serde::de::DeserializeOwned;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use tokio::sync::watch;
+
+pub(super) enum CheckpointFileOp {
+    Write(PathBuf, Vec<u8>),
+    Remove(PathBuf),
+}
+
+#[derive(Default)]
+struct CheckpointPending {
+    ops: VecDeque<(u64, CheckpointFileOp)>,
+    latest_by_path: HashMap<PathBuf, (u64, Option<Vec<u8>>)>,
+    submitted: u64,
+    written: u64,
+    closed: bool,
+}
+
+pub(crate) struct CheckpointWriter {
+    queue: Arc<(Mutex<CheckpointPending>, Condvar)>,
+    completed: watch::Receiver<u64>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl CheckpointWriter {
+    pub fn new() -> io::Result<Self> {
+        let queue = Arc::new((Mutex::new(CheckpointPending::default()), Condvar::new()));
+        let (done, completed) = watch::channel(0);
+        let work = queue.clone();
+        let worker = std::thread::Builder::new().name("checkpoint-writer".into()).spawn(move || {
+            let (mutex, changed) = &*work;
+            let mut q = mutex.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if let Some((seq, op)) = q.ops.pop_front() {
+                    drop(q);
+                    let path = match op {
+                        CheckpointFileOp::Write(path, bytes) => {
+                            if let Some(parent) = path.parent() {
+                                let _ = crate::platform::private_dir(parent);
+                            }
+                            if let Err(e) = write_atomic(&path, &bytes) {
+                                let _ = writeln!(io::stderr(), "core: cannot save checkpoint {}: {e}", path.display());
+                            }
+                            path
+                        }
+                        CheckpointFileOp::Remove(path) => {
+                            let _ = std::fs::remove_file(&path);
+                            path
+                        }
+                    };
+                    q = mutex.lock().unwrap_or_else(|p| p.into_inner());
+                    if q.latest_by_path.get(&path).is_some_and(|(s, _)| *s == seq) {
+                        q.latest_by_path.remove(&path);
+                    }
+                    q.written = seq;
+                    done.send_replace(seq);
+                    changed.notify_all();
+                } else if q.closed {
+                    break;
+                } else {
+                    q = changed.wait(q).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        })?;
+        Ok(Self { queue, completed, worker: Some(worker) })
+    }
+
+    pub(super) fn enqueue(&self, batch: Vec<CheckpointFileOp>) {
+        if batch.is_empty() {
+            return;
+        }
+        let (mutex, changed) = &*self.queue;
+        let mut q = mutex.lock().unwrap_or_else(|p| p.into_inner());
+        for op in batch {
+            q.submitted += 1;
+            let seq = q.submitted;
+            match &op {
+                CheckpointFileOp::Write(path, bytes) => {
+                    q.latest_by_path.insert(path.clone(), (seq, Some(bytes.clone())));
+                }
+                CheckpointFileOp::Remove(path) => {
+                    q.latest_by_path.insert(path.clone(), (seq, None));
+                }
+            }
+            q.ops.push_back((seq, op));
+        }
+        changed.notify_all();
+    }
+
+    /// Reads state for `path`, serving any un-flushed write/delete directly from memory so callers
+    /// see linearizable state without holding `Mutex<State>` across disk I/O.
+    pub fn read_state<T: DeserializeOwned + Default>(&self, path: &Path) -> io::Result<T> {
+        let pending = {
+            let q = self.queue.0.lock().unwrap_or_else(|p| p.into_inner());
+            q.latest_by_path.get(path).map(|(_, v)| v.clone())
+        };
+        match pending {
+            Some(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Some(None) => Ok(T::default()),
+            None => crate::paths::read_state(path),
+        }
+    }
+
+    /// Reads an existing checkpoint file (returning `None` if missing or queued for deletion).
+    pub fn read_existing<T: DeserializeOwned>(&self, path: &Path) -> Option<T> {
+        let pending = {
+            let q = self.queue.0.lock().unwrap_or_else(|p| p.into_inner());
+            q.latest_by_path.get(path).map(|(_, v)| v.clone())
+        };
+        match pending {
+            Some(Some(bytes)) => serde_json::from_slice(&bytes).ok(),
+            Some(None) => None,
+            None => std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+        }
+    }
+
+    pub fn flush_sync(&self) {
+        let (mutex, changed) = &*self.queue;
+        let mut q = mutex.lock().unwrap_or_else(|p| p.into_inner());
+        let target = q.submitted;
+        while q.written < target && !q.closed {
+            q = changed.wait(q).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    pub async fn flush(&self) -> io::Result<()> {
+        let version = self.queue.0.lock().unwrap_or_else(|p| p.into_inner()).submitted;
+        let mut completed = self.completed.clone();
+        completed
+            .wait_for(|written| *written >= version)
+            .await
+            .map_err(|_| io::Error::other("checkpoint writer stopped"))?;
+        Ok(())
+    }
+}
+
+impl Drop for CheckpointWriter {
+    fn drop(&mut self) {
+        let (mutex, changed) = &*self.queue;
+        mutex.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
+        changed.notify_all();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 pub(super) struct RegistryWriter {
     queue: Arc<(Mutex<Pending>, Condvar)>,

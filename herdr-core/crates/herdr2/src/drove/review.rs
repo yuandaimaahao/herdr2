@@ -889,6 +889,7 @@ pub(super) async fn run_adversarial_review_gate(
                 output_file_hashes: None,
             });
         });
+        core.drove.cleanup_attempt(&rev_att_id);
 
         mark_worker_idle(core, &rev_worker_id);
         chosen_eval = Some((rev_worker_id, rev_att_id, Some(parsed), assistant_text));
@@ -1539,6 +1540,7 @@ async fn run_adversarial_breaker_pass(
                 output_file_hashes: None,
             });
         });
+        core.drove.cleanup_attempt(&brk_att_id);
         chosen = Some((brk_worker_id, brk_att_id, parsed, touched));
         break;
     }
@@ -1852,6 +1854,8 @@ fn mark_reviewer_attempt_failed(
         a.ended_at = Some(now_iso());
         a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: err_msg.to_string() });
     });
+    core.drove.cleanup_attempt(rev_att_id);
+    core.drove.cleanup_worker(rev_worker_id);
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(run.id.clone()),
         task_id: Some(task.id.clone()),

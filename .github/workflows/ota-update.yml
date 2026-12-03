@@ -91,8 +91,35 @@ jobs:
           echo "core=$CORE" >> "$GITHUB_OUTPUT"
           echo "app=$APP" >> "$GITHUB_OUTPUT"
 
-  publish-ui-ota:
+  verify:
+    name: Pre-OTA Verification Gate
     needs: detect
+    if: needs.detect.outputs.ui == 'true' || needs.detect.outputs.core == 'true' || needs.detect.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+      - name: Install PyYAML
+        run: python3 -m pip install --user --break-system-packages pyyaml || sudo apt-get install -y python3-yaml
+      - name: Verify Architecture Guardrails & QA Contracts
+        run: |
+          python3 scripts/arch_guard.py
+          python3 -m unittest discover -s scripts -p "test_*.py"
+      - name: Verify Shipped JS Mods (Bun)
+        working-directory: herdr-app
+        run: bun scripts/run-mod-tests.ts
+      - name: Verify Drove Web Build & Contracts
+        working-directory: drove-web
+        run: |
+          npm ci
+          npm run build
+          bun test
+
+  publish-ui-ota:
+    needs: [detect, verify]
     if: needs.detect.outputs.ui == 'true'
     runs-on: ubuntu-latest
     concurrency:
@@ -129,7 +156,7 @@ jobs:
           gh release upload "$OTA_TAG" dist/ota-ui/ui-latest.json --clobber
 
   build-core-ota:
-    needs: detect
+    needs: [detect, verify]
     if: needs.detect.outputs.core == 'true'
     strategy:
       fail-fast: false
@@ -242,7 +269,7 @@ jobs:
           gh release upload "$OTA_TAG" dist/ota-core/core-*-manifest.json dist/ota-core/core-latest.json --clobber
 
   build-app-ota:
-    needs: detect
+    needs: [detect, verify]
     if: needs.detect.outputs.app == 'true'
     strategy:
       fail-fast: false

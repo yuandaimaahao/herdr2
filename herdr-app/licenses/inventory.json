@@ -34,21 +34,21 @@
     "licenses/inventory.json",
     "licenses/README.md",
     "crates/ghostty-sys/build.rs",
-    "vendor/ghostty/build.zig.zon",
-    "vendor/ghostty/src/build/GhosttyZig.zig",
-    "vendor/ghostty/src/build/GhosttyLibVt.zig",
-    "vendor/ghostty/pkg/highway/build.zig.zon",
-    "vendor/ghostty/pkg/wuffs/build.zig.zon",
-    "vendor/ghostty/pkg/wuffs/build.zig",
-    "vendor/ghostty/pkg/simdutf/vendor/simdutf.h",
-    "vendor/ghostty/pkg/simdutf/vendor/simdutf.cpp"
+    "../vendor/ghostty/build.zig.zon",
+    "../vendor/ghostty/src/build/GhosttyZig.zig",
+    "../vendor/ghostty/src/build/GhosttyLibVt.zig",
+    "../vendor/ghostty/pkg/highway/build.zig.zon",
+    "../vendor/ghostty/pkg/wuffs/build.zig.zon",
+    "../vendor/ghostty/pkg/wuffs/build.zig",
+    "../vendor/ghostty/pkg/simdutf/vendor/simdutf.h",
+    "../vendor/ghostty/pkg/simdutf/vendor/simdutf.cpp"
   ],
   "components": [
     {
       "name": "Ghostty (libghostty-vt)",
       "source": "https://github.com/ghostty-org/ghostty/tree/291fd050b9e9c293c8adb6a140742649b7e42d3a",
       "files": [
-        "vendor/ghostty/LICENSE"
+        "../vendor/ghostty/LICENSE"
       ]
     },
     {

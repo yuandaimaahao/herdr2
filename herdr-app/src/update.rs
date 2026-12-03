@@ -49,19 +49,7 @@ fn root() -> Option<PathBuf> {
     ROOT.get_or_init(find_root).clone()
 }
 
-/// Strips Win32 verbatim prefixes (`\\?\` and `\\?\UNC\`) returned by `Path::canonicalize()`
-/// on Windows. Windows Shell APIs (Taskbar, `Start-Process`, `SHChangeNotify`, shortcut
-/// matching) do not normalize `\\?\` paths and fall back to blank/generic icons when given one.
-fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
+use herdr_proto::paths::strip_windows_verbatim_prefix;
 
 fn find_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;

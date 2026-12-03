@@ -6023,7 +6023,7 @@ mod tests {
         let system = TextSystem::new(platform.clone());
         system.add_fonts(vec![
             Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-            Cow::Borrowed(include_bytes!("../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf")),
         ]).unwrap();
         let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
         let original = crate::settings::get();

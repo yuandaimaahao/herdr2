@@ -14,12 +14,13 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 ghostty-vt = { path = "../ghostty-vt" }
+herdr-proto = { path = "../../../crates/herdr-proto" }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset", "json", "multipart"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "net", "io-util", "process", "sync", "time", "macros", "signal"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "process", "sync", "time", "macros", "signal"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 url = "2"

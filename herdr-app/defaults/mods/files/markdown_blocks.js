@@ -1,6 +1,6 @@
 // Lossless Markdown block parser, serializer, task toggling, and remote image rewriting for live Preview editing.
 import { resolveRelativeAssetPath } from "./themes.js";
-import { rewriteInlineMathInMarkdown } from "./math_svg.js";
+import { rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 
 const ALERT_LABELS = {
   NOTE: "ⓘ Note",

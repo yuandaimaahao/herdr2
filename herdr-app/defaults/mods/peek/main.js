@@ -6,9 +6,9 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
 import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
-import { renderMermaidSvg } from "./mermaid_svg.js";
-import { renderMathSvg, rewriteInlineMathInMarkdown } from "./math_svg.js";
-import { escapeXml } from "./svg_utils.js";
+import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
+import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
+import { escapeXml } from "@herdr/shared/svg_utils.js";
 
 const MAX_MERMAID_SVG_CACHE = 64;
 const MAX_MATH_SVG_CACHE = 128;

@@ -45,6 +45,64 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("frame/settings/main.js", names)
             self.assertNotIn("mods/pane/jsconfig.json", names)
 
+    def test_pack_and_sync_ui_bundle_validates_and_includes_shared_modules(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            defaults = root / "defaults"
+            app_dir = root / "app"
+            (defaults / "mods" / "files").mkdir(parents=True)
+            (defaults / "shared").mkdir(parents=True)
+            (defaults / "mods" / "files" / "main.js").write_text(
+                'import { escapeXml } from "@herdr/shared/svg_utils.js";\nexport default { escapeXml };\n',
+                encoding="utf-8",
+            )
+            (defaults / "shared" / "svg_utils.js").write_text(
+                "export function escapeXml(s) { return String(s); }\n",
+                encoding="utf-8",
+            )
+
+            out = root / "releases"
+            release.pack_ui_bundle(
+                defaults_dir=defaults,
+                out_root=out,
+                version="2.0.38-ui.1",
+                base_url="http://127.0.0.1:8787/",
+                app_version_min="2.0.38",
+                app_version_max=None,
+                host_api_generation=1,
+            )
+            archive = out / "ui" / "2.0.38-ui.1" / "herdr2-ui-bundle.tar.gz"
+            with tarfile.open(archive, "r:gz") as tar:
+                names = set(tar.getnames())
+            self.assertIn("shared/svg_utils.js", names)
+            self.assertIn("mods/files/main.js", names)
+
+            # sync_ui_defaults mirrors shared/ and prunes stale shared files.
+            (app_dir / "shared").mkdir(parents=True)
+            (app_dir / "shared" / "stale_helper.js").write_text("// stale\n", encoding="utf-8")
+            release.sync_ui_defaults(defaults, app_dir, app_version="2.0.38")
+            self.assertTrue((app_dir / "shared" / "svg_utils.js").is_file())
+            self.assertFalse((app_dir / "shared" / "stale_helper.js").exists())
+
+            if shutil.which("node"):
+                (defaults / "shared" / "svg_utils.js").write_text(
+                    "export function escapeXml() {}\nexport function escapeXml() {}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    release.pack_ui_bundle(
+                        defaults_dir=defaults,
+                        out_root=out,
+                        version="2.0.38-ui.2",
+                        base_url="http://127.0.0.1:8787/",
+                        app_version_min="2.0.38",
+                        app_version_max=None,
+                        host_api_generation=1,
+                    )
+                self.assertIn("shared/svg_utils.js", str(ctx.exception))
+
     def test_pack_ui_bundle_rejects_duplicate_js_declarations(self):
         import shutil
 

@@ -323,7 +323,7 @@ test("pane header maximize button breaks out split pane into a standalone tab vi
   };
   const Pane = new Function(
     ...Object.keys(paneValues),
-    paneSource.replace(/^import .*;\n/gm, "").replace("export default class Pane", "return class Pane"),
+    paneSource.replace(/^import .*;\n/gm, "").replace(/^export function /gm, "function ").replace("export default class Pane", "return class Pane"),
   )(...Object.values(paneValues));
 
   const findNodeById = (node: Element | null | undefined, id: string): Element | null => {
@@ -470,7 +470,7 @@ test("tabs and pane headers show agent type (ACP / Terminal) and live/paused exe
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),
-    paneSource.replace(/^import .*;\n/gm, "").replace("export default class Pane", "return class Pane"),
+    paneSource.replace(/^import .*;\n/gm, "").replace(/^export function /gm, "function ").replace("export default class Pane", "return class Pane"),
   )(...Object.values(paneValues));
   const paneView = new PaneCtor();
   let paneTimerCb: ((cx: any) => void) | null = null;
@@ -623,7 +623,7 @@ test("pane header shows agent ID for manual terminal agents and clickable upstre
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),
-    paneSource.replace(/^import .*;\n/gm, "").replace("export default class Pane", "return class Pane"),
+    paneSource.replace(/^import .*;\n/gm, "").replace(/^export function /gm, "function ").replace("export default class Pane", "return class Pane"),
   )(...Object.values(paneValues));
   const paneView = new PaneCtor();
   paneView.init({}, { timer: { every() {} } });

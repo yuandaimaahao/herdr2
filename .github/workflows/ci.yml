@@ -1,0 +1,109 @@
+name: Herdr2 CI
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main]
+
+concurrency:
+  group: herdr2-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guardrails-and-web:
+    name: Architecture Guard, QA Contracts & Drove Web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install PyYAML for QA sync checker
+        run: python3 -m pip install --user --break-system-packages pyyaml || sudo apt-get install -y python3-yaml
+
+      - name: Run Architecture & Maintainability Guardrails
+        run: python3 scripts/arch_guard.py
+
+      - name: Run Release & Guardrail Python Unit Tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py"
+
+      - name: Run Herdr2 App Mod Unit Tests (Bun)
+        working-directory: herdr-app
+        run: bun scripts/run-mod-tests.ts
+
+      - name: Build & Test Drove Web (TypeScript + Contract Parity)
+        working-directory: drove-web
+        run: |
+          npm ci
+          npm run build
+          bun test
+
+  core:
+    name: herdr-core (fmt, deny, clippy, tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: herdr-core/Cargo.toml
+
+      - name: Build drove-web bundle
+        working-directory: drove-web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Format, Clippy & Test herdr-core
+        working-directory: herdr-core
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  app:
+    name: herdr-app (Rust host & headless tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig1-dev libfreetype-dev libclang-dev libx11-dev pkg-config
+
+      - name: Run herdr-app Cargo & Docs Tests
+        working-directory: herdr-app
+        run: |
+          cargo test --locked
+          cargo build --locked
+          bun test scripts/docs.test.ts
+          bun scripts/docs.ts check

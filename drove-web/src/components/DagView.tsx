@@ -60,7 +60,7 @@ import {
   workerNodeId,
   type AttemptMark,
 } from "../relate";
-import type { LayoutKind, Message, MessageType, Run, RunSnapshot, TalkHop, TalkPlay, Task, TaskStatus, Worker } from "../types";
+import type { DisplayMessageType, LayoutKind, Message, Run, RunSnapshot, TalkHop, TalkPlay, Task, TaskStatus, Worker } from "../types";
 import { DagRoleLensBar, DagZoneBackdrop, type WorkerCategoryGroup, type ZoneInput } from "./DagZoneBackdrop";
 import { ExecEdge, ForkEdge, RoutedEdge, type ExecEdgeData, type ForkEdgeData, type RoutedEdgeData } from "./RoutedEdge";
 import { TalkOverlay } from "./TalkOverlay";
@@ -68,7 +68,7 @@ import { TalkOverlay } from "./TalkOverlay";
 export { COORD_ID, workerNodeId };
 
 const HOP_MS = 1800;
-const HOP_TYPE_KEY: Record<MessageType, string> = {
+const HOP_TYPE_KEY: Record<DisplayMessageType, string> = {
   dispatch: "hop.dispatch",
   question: "hop.question",
   escalation: "hop.escalation",

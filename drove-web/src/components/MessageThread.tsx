@@ -5,12 +5,12 @@ import { answeredQuestionIds, messageHop, messageParty, openQuestions } from "..
 import { authorWorkers } from "../review";
 import { workerNumbers } from "../format";
 import { clockTime, relTime } from "../time";
-import type { Message, MessageParty, MessageType, RunSnapshot, TalkPlay } from "../types";
+import type { DisplayMessageType, Message, MessageParty, RunSnapshot, TalkPlay } from "../types";
 
 const ALL = "__all__";
 const NEEDS = "__needs__";
 
-export const MSG_LABEL: Record<MessageType, string> = {
+export const MSG_LABEL: Record<DisplayMessageType, string> = {
   dispatch: "任务派发",
   question: "提问",
   escalation: "升级",

@@ -756,6 +756,7 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
                         message: format!("Killed after {elapsed_sec}s wall-clock timeout (limit {timeout_sec}s)"),
                     });
                 });
+                core.drove.cleanup_attempt(&att.id);
                 let _ = super::pool::stop_worker(core, &worker.id).await;
                 super::fail_or_retry_task(
                     core,
@@ -791,6 +792,7 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
                     message: format!("Killed after {idle_sec}s inactivity"),
                 });
             });
+            core.drove.cleanup_attempt(&att.id);
             let _ = super::pool::stop_worker(core, &worker.id).await;
             super::fail_or_retry_task(
                 core,

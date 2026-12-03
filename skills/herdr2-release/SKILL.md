@@ -93,7 +93,7 @@ bash scripts/release-local.sh build
 
 This bakes `HERDR2_DEFAULT_RELEASES_URL=https://github.com/<owner>/herdr2/releases/download/ota-latest` into both binaries (compile-time `option_env!`, same as CI), builds drove-web, then produces `dist/installers/` (deb + universal tar.gz) and `dist/ota/` (app/core archives for linux-x86_64 + windows-x86_64). Windows cross-compiles go through cargo-xwin + `scripts/zig-xwin.sh` (auto-installed on first run).
 
-**Windows MSVC / Zig flags**: both `herdr-core/vendor/ghostty` and `herdr-app/vendor/ghostty` must keep MSVC 14.52 / Zig 0.16 flags (`-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, `-Wno-unused-command-line-argument`, `-Wno-pragma-clang-attribute`, `-Wno-array-bounds`) in `pkg/simdutf/build.zig` and `src/build/SharedDeps.zig`.
+**Windows MSVC / Zig flags**: the shared root `vendor/ghostty` must keep MSVC 14.52 / Zig 0.16 flags (`-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, `-Wno-unused-command-line-argument`, `-Wno-pragma-clang-attribute`, `-Wno-array-bounds`) in `pkg/simdutf/build.zig` and `src/build/SharedDeps.zig`.
 
 ### Step 4: Commit, Push `main`, Tag `vX.Y.Z`, Push Tag
 

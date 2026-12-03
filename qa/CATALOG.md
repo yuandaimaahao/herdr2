@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 20
-- **Test Cases**: 98
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 63, `L2-app-sandbox`: 25, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 22, `scripted`: 74
-- **By Priority**: `P0`: 58, `P1`: 32, `P2`: 8
+- **Features**: 22
+- **Test Cases**: 110
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 71, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 83
+- **By Priority**: `P0`: 65, `P1`: 37, `P2`: 8
 
 ## Feature Coverage
 
@@ -17,7 +17,7 @@
 | `F01` | `herdr-core` | 守护进程、双平面与协议隔离 | L0-static, L1-core-isolated | 8 | 7 / 0 / 0 / 0 |
 | `F02` | `herdr-core` | 无头 ACP 会话生命周期与能力协商 | L1-core-isolated, L4-live-llm | 9 | 16 / 0 / 0 / 0 |
 | `F03` | `herdr-core` | ACP 串行收件箱、抢占与等待机制 | L1-core-isolated, L4-live-llm | 3 | 12 / 0 / 0 / 0 |
-| `F04` | `herdr-core` | ACP 权限仲裁与结构化 Transcript | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
+| `F04` | `herdr-core` | ACP 权限仲裁、交互提问应答与结构化 Transcript | L1-core-isolated | 4 | 7 / 0 / 0 / 0 |
 | `F05` | `herdr-core` | 内置 stdio MCP 与混合父子编排 | L1-core-isolated | 2 | 5 / 0 / 0 / 0 |
 | `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 8 | 16 / 0 / 0 / 0 |
 | `F07` | `herdr-core` | 上下文 Handoff、Fork、侧聊与代码评审交付 | L1-core-isolated | 4 | 8 / 0 / 0 / 0 |
@@ -25,15 +25,17 @@
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 7 | 16 / 0 / 0 / 0 |
 | `F10` | `herdr-core` | Drove 单守护进程多智能体 DAG 编排与 Worker 协议 | L1-core-isolated, L4-live-llm | 4 | 1 / 0 / 0 / 0 |
 | `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 4 | 0 / 0 / 0 / 0 |
-| `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 4 | 18 / 0 / 0 / 0 |
+| `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 19 / 0 / 0 / 0 |
 | `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 36 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
-| `F15` | `herdr-app` | 双通道 Agents 侧栏、非 7501 状态推断与回收站闭环 | L2-app-sandbox, L4-live-llm | 4 | 6 / 16 / 5 / 0 |
-| `F16` | `herdr-app` | 26 个内置 JS Mods、3 个 Frame 屏幕与热重载沙盒 | L0-static, L2-app-sandbox | 7 | 4 / 9 / 26 / 3 |
+| `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
+| `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 15 / 29 / 3 |
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 21 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 5 | 11 / 0 / 1 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 6 | 12 / 0 / 2 / 0 |
+| `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
+| `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 15 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -41,7 +43,7 @@
 
 Single-daemon `herdr2` (`h2`) lifecycle (`server.status`, `server.stop`, `server.restart`), session/socket/env isolation (`H2_*` vs legacy `HC_*`), plain NDJSON -> 9-byte binary framed multiplexing (`hello` with `framed: true`), channel 0 control vs channel N event/viewer streams with 256 KiB sliding credit window (`events.subscribe`), and OpenRPC discovery (`rpc.discover`).
 
-**Source globs**: `herdr-core/crates/herdr2/src/server.rs`, `herdr-core/crates/herdr2/src/wire.rs`, `herdr-core/crates/herdr2/src/events.rs`, `herdr-core/crates/herdr2/src/api.rs`, `herdr-core/crates/herdr2/src/rpc.rs`
+**Source globs**: `crates/herdr-proto/**`, `herdr-core/crates/herdr2/src/server.rs`, `herdr-core/crates/herdr2/src/wire.rs`, `herdr-core/crates/herdr2/src/events.rs`, `herdr-core/crates/herdr2/src/api.rs`, `herdr-core/crates/herdr2/src/api/**`, `herdr-core/crates/herdr2/src/rpc.rs`, `herdr-core/crates/herdr2/src/platform/**`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,7 +60,7 @@ Single-daemon `herdr2` (`h2`) lifecycle (`server.status`, `server.stop`, `server
 
 Headless ACP agent lifecycle (`agent.run`, `templates.list`, `agent.list`, `agent.get`, `agent.kill`, `agent.rm`, `agent.keep`, `agent.label`, `agent.config`). Enforces zero-PTY environment stripping (`TERMINAL_VARS`, `H2_TERMINAL_*`), `ClientCapabilities::headless()` (`fs: false`, `terminal: false`), live config negotiation (`session/set_config_option` with `session/set_model` fallback), and `session/load` recovery across planned restarts.
 
-**Source globs**: `herdr-core/crates/herdr2/src/api/run.rs`, `herdr-core/crates/herdr2/src/acp/mod.rs`, `herdr-core/crates/herdr2/src/acp/proto.rs`, `herdr-core/crates/herdr2/src/acp/transport.rs`, `herdr-core/crates/herdr2/src/acp/presets.rs`, `herdr-core/crates/herdr2/src/agents.rs`, `herdr-core/crates/herdr2/src/templates.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/api/run.rs`, `herdr-core/crates/herdr2/src/acp/**`, `herdr-core/crates/herdr2/src/providers/**`, `herdr-core/crates/herdr2/src/agents.rs`, `herdr-core/crates/herdr2/src/templates.rs`, `herdr-core/crates/herdr2/src/cli/adapter.rs`, `herdr-core/crates/herdr2/src/cli/run.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -84,9 +86,9 @@ Single-actor serial prompt inbox per ACP agent (`agent.send`), preemptive `--ste
 | `TC-CORE-018` | 重启后暂停收件箱恢复与清空 (agent.inbox_resume & agent.inbox_clear_paused across restart) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:4 |
 | `TC-CORE-019` | agent.interrupt 干净取消当前回合与 agent.wait 超时/状态唤醒 (agent.interrupt & agent.wait) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |
 
-### F04: ACP 权限仲裁与结构化 Transcript
+### F04: ACP 权限仲裁、交互提问应答与结构化 Transcript
 
-ACP `session/request_permission` state machine (`ApproveAll`, `ApproveReads` auto-allowing read/search/fetch tools and blocking writes/execs, `DenyAll`, `Ask`), resolution via `agent.approve` / `agent.deny`, and 8-variant typed JSONL transcript persistence (`User`, `Thought`, `Assistant`, `ToolCall`, `Plan`, `Permission`, `Error`, `Stderr`) bounded by `MAX_ENTRIES = 2000` / `MAX_BYTES = 2 MiB`.
+ACP `session/request_permission` state machine (`ApproveAll`, `ApproveReads` auto-allowing read/search/fetch tools and blocking writes/execs, `DenyAll`, `Ask`), resolution via `agent.approve` / `agent.deny`, interactive question elicitation resolution via `agent.answer` (`content`, `answer`, `cancel`) across ACP and PTY sessions, and 8-variant typed JSONL transcript persistence (`User`, `Thought`, `Assistant`, `ToolCall`, `Plan`, `Permission`, `Error`, `Stderr`) bounded by `MAX_ENTRIES = 2000` / `MAX_BYTES = 2 MiB`.
 
 **Source globs**: `herdr-core/crates/herdr2/src/permissions.rs`, `herdr-core/crates/herdr2/src/transcript.rs`, `herdr-core/crates/herdr2/src/acp/media.rs`, `herdr-core/crates/herdr2/src/status.rs`
 
@@ -95,6 +97,7 @@ ACP `session/request_permission` state machine (`ApproveAll`, `ApproveReads` aut
 | `TC-CORE-020` | ACP 权限仲裁：ApproveReads 自动放行只读与阻断写操作审批 (ApproveReads, agent.approve & agent.deny) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:5 |
 | `TC-CORE-021` | ACP 权限模式 ApproveAll / DenyAll / Ask 与阻塞态 Send 拒绝 (Permission modes & blocked send guard) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:4 |
 | `TC-CORE-022` | 8 类强类型 Transcript 持久化、多模态附件与 2000 条/2 MiB 裁剪 (Typed JSONL transcript & bounds) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2 |
+| `TC-CORE-060` | ACP 与 PTY 交互式提问应答与取消闭环 (agent.answer for ACP elicitations & PTY questions) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 
 ### F05: 内置 stdio MCP 与混合父子编排
 
@@ -111,7 +114,7 @@ Built-in `h2 mcp` stdio server auto-injected into ACP sessions (with `-32602` le
 
 Interactive workspace PTYs via persistent `holder` process (Unix PTY / Windows ConPTY), server-side `ghostty-vt` screen mirror (`screens`), strict cross-registry name uniqueness against live `a*` agents, all 14 `terminal.*` RPCs, multi-viewer foreground resize arbitration (`foreground.rs`, `viewers.rs`), full-screen scrollback stitching (`stitch.rs`), and Kitty graphics reply correlation (`relay/graphics.rs`).
 
-**Source globs**: `herdr-core/crates/herdr2/src/api/pty.rs`, `herdr-core/crates/herdr2/src/runtime/pty.rs`, `herdr-core/crates/herdr2/src/holder.rs`, `herdr-core/crates/herdr2/src/terminals.rs`, `herdr-core/crates/herdr2/src/foreground.rs`, `herdr-core/crates/herdr2/src/viewers.rs`, `herdr-core/crates/herdr2/src/stitch.rs`, `herdr-core/crates/herdr2/src/relay/graphics.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/api/pty.rs`, `herdr-core/crates/herdr2/src/runtime/pty.rs`, `herdr-core/crates/herdr2/src/holder.rs`, `herdr-core/crates/herdr2/src/holder_proto.rs`, `herdr-core/crates/herdr2/src/terminals.rs`, `herdr-core/crates/herdr2/src/pty_adapters*`, `herdr-core/crates/herdr2/src/pty_adapters/**`, `herdr-core/crates/herdr2/src/foreground.rs`, `herdr-core/crates/herdr2/src/viewers*`, `herdr-core/crates/herdr2/src/viewers/**`, `herdr-core/crates/herdr2/src/stitch.rs`, `herdr-core/crates/herdr2/src/relay*`, `herdr-core/crates/herdr2/src/relay/**`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -128,7 +131,7 @@ Interactive workspace PTYs via persistent `holder` process (Unix PTY / Windows C
 
 Cross-provider `agent.handoff` supporting `handoff`, `fork` (including isolated git worktree creation), `side_chat`, and `merge_back` across ACP and PTY sessions, plus `agent.review` deterministic line-anchored diff review compiler and delivery to ACP or PTY targets.
 
-**Source globs**: `herdr-core/crates/herdr2/src/api/handoff.rs`, `herdr-core/crates/herdr2/src/handoff.rs`, `herdr-core/crates/herdr2/src/api/review.rs`, `herdr-core/crates/herdr2/src/review.rs`, `herdr-core/crates/herdr2/src/pty_transcript.rs`, `herdr-core/crates/herdr2/src/cli_sessions.rs`, `herdr-core/crates/herdr2/src/cli/session.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/api/handoff.rs`, `herdr-core/crates/herdr2/src/handoff.rs`, `herdr-core/crates/herdr2/src/api/review.rs`, `herdr-core/crates/herdr2/src/review.rs`, `herdr-core/crates/herdr2/src/pty_transcript*`, `herdr-core/crates/herdr2/src/pty_transcript/**`, `herdr-core/crates/herdr2/src/pty_adapters*`, `herdr-core/crates/herdr2/src/pty_adapters/**`, `herdr-core/crates/herdr2/src/cli_sessions.rs`, `herdr-core/crates/herdr2/src/cli/session.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -153,7 +156,7 @@ Hidden Git ref checkpoints (`checkpoint.list`, `checkpoint.capture`, `checkpoint
 
 Non-agent command execution (`machine.exec`), atomic file operations (`file.read`, `file.write`, `file.edit`), versioned JSON document store (`doc.get`, `doc.set` with 1 MiB limit and optimistic conflict checking), `agent.put` isolated staging, SSH machine federation (`machine.add`, `machine.list`, `machine.connect`, `machine.rename`, `machine.rm`) with automatic remote companion skill sync (`--detected-only`), local & remote `h2 skill` management (`status`/`install`/`ai-install --on`), and release self-update (`releases.rs`).
 
-**Source globs**: `herdr-core/crates/herdr2/src/exec.rs`, `herdr-core/crates/herdr2/src/files.rs`, `herdr-core/crates/herdr2/src/api/doc.rs`, `herdr-core/crates/herdr2/src/put.rs`, `herdr-core/crates/herdr2/src/machines.rs`, `herdr-core/crates/herdr2/src/remote.rs`, `herdr-core/crates/herdr2/src/releases.rs`, `herdr-core/crates/herdr2/src/cli/skill.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/exec.rs`, `herdr-core/crates/herdr2/src/files.rs`, `herdr-core/crates/herdr2/src/api/doc.rs`, `herdr-core/crates/herdr2/src/put.rs`, `herdr-core/crates/herdr2/src/machines.rs`, `herdr-core/crates/herdr2/src/remote*`, `herdr-core/crates/herdr2/src/remote/**`, `herdr-core/crates/herdr2/src/releases.rs`, `herdr-core/crates/herdr2/src/cli/file.rs`, `herdr-core/crates/herdr2/src/cli/machine.rs`, `herdr-core/crates/herdr2/src/cli/skill.rs`, `herdr-core/crates/herdr2/src/cli/update.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -191,11 +194,11 @@ Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `
 | `TC-CORE-052` | Verify Gate 门禁、Stagnant 输出哈希与并行 Worktree 合并互斥锁 (Verify gate, stagnant hash & worktree merge mutex) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CORE-053` | 对抗式多轮 Review 与三段式熔断接管协议 (Adversarial review R1/R2+, circuit breaker & --user-override) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
 
-### F12: 共享 Core AI 运行时、KV-Cache 复用与 Drove 智能配置
+### F12: 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置
 
-Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache, input compaction, circuit breaker, all 12 `ai.*` RPCs (`ai.status`, `ai.settings.set`, `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`, `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`, `ai.polish_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`, `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
+Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache, input compaction, circuit breaker, all 13 `ai.*` RPCs (`ai.status`, `ai.settings.set`, `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`, `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`, `ai.polish_prompt`, `ai.predict_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`, `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
 
-**Source globs**: `herdr-core/crates/herdr2/src/ai/*.rs`, `herdr-core/crates/herdr2/src/drove/ai.rs`, `herdr-core/crates/herdr2/src/drove/config.rs`, `herdr-core/crates/herdr2/src/drove/probe.rs`, `herdr-core/crates/herdr2/src/drove/magpie.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/ai/**`, `herdr-core/crates/herdr2/src/drove/ai.rs`, `herdr-core/crates/herdr2/src/drove/config.rs`, `herdr-core/crates/herdr2/src/drove/probe.rs`, `herdr-core/crates/herdr2/src/drove/magpie.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -203,6 +206,7 @@ Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL
 | `TC-CORE-055` | Core AI 运行时配置、KV-Cache >1024 Prefix 与熔断器 (ai.status, ai.settings.set, ai.test, ai.probe_prompt_mode, ai.complete) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:6 |
 | `TC-CORE-056` | Core AI 与 Drove 智能辅助 RPC 全集验证 (classify_terminal_state, handoff_recommend, briefing, summarize, commit_message, polish, roles.ai_configure) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:7 |
 | `TC-CORE-057` | L4 实模验证：Drove Quick 与 AI Briefing 真实模型链路 (Live LLM Drove quick + ai.briefing) | `L4-live-llm` | `ai-exploratory` | `P2` | linux, macos, windows | rpc:2 |
+| `TC-CORE-061` | Core AI 上下文提示词预测与草稿补全 (ai.predict_prompt next_turn & inline draft completion) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
 
 ### F13: 桌面工作区模型、布局引擎与 Core 文档同步
 
@@ -222,7 +226,7 @@ Desktop workspace tree (`space.*`, `tab.*`, `pane.*`) and layout engine (`layout
 
 GPU-accelerated terminal panes via `ghostty-sys` + GPUI (`vt.rs`, `terminal.rs`), all desktop `terminal.*` commands (open, keep, park, right_click, view, pin, kill, peek, show, select_all, select, adjust_selection, clear_selection, copy, scroll, paste, paste_image, search), `programs.json` full-permission CLI launch & shell exit recovery, and `keys.json` / `win32_keys.rs` key dispatch.
 
-**Source globs**: `herdr-app/crates/ghostty-sys/src/lib.rs`, `herdr-app/src/vt.rs`, `herdr-app/src/terminal.rs`, `herdr-app/src/programs.rs`, `herdr-app/src/keys.rs`, `herdr-app/defaults/programs.json`, `herdr-app/defaults/keys*.json`
+**Source globs**: `herdr-app/crates/ghostty-sys/src/lib.rs`, `herdr-app/src/vt.rs`, `herdr-app/src/terminal*`, `herdr-app/src/terminal/**`, `herdr-app/src/programs.rs`, `herdr-app/src/keys*`, `herdr-app/src/keys/**`, `herdr-app/src/win32_keys.rs`, `herdr-app/defaults/programs.json`, `herdr-app/defaults/keys*.json`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -231,11 +235,11 @@ GPU-accelerated terminal panes via `ghostty-sys` + GPUI (`vt.rs`, `terminal.rs`)
 | `TC-APP-008` | 后台终端 Peek/Keep/Park/Show、Peek 视图切换与置顶 (terminal.peek/keep/park/show/view/pin/kill) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:3, app:7, mods:1 |
 | `TC-APP-009` | New 菜单、右键菜单与 programs.json 程序探测启动 (new-menu & menu mods, programs.json) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:2, mods:2 |
 
-### F15: 双通道 Agents 侧栏、非 7501 状态推断与回收站闭环
+### F15: 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测
 
-Unified `agents` sidebar consuming both `terminals` and `agents` event streams (`hc.rs`), non-OSC-7501 state inference (`raw_title` + output + `Vt::tail_lines`), headless ACP `peek` dialog & tab keeping (`terminal.keep`/`park`), agent recycle bin (`agent.trash`, `agent.restore`, `agent.purge`, `agent.empty_trash`), `agent.focus`/`rename`/`status`/ `briefing`/`handoff`/`send`/`send_review`/`next`/`prev`, and `prompt.polish*` with `polish-progress` overlay.
+Unified `agents` sidebar consuming both `terminals` and `agents` event streams (`hc.rs`), non-OSC-7501 state inference (`raw_title` + output + `Vt::tail_lines`), headless ACP `peek` dialog & tab keeping (`terminal.keep`/`park`), agent recycle bin (`agent.trash`, `agent.restore`, `agent.purge`, `agent.empty_trash`), `agent.focus`/`rename`/`status`/ `briefing`/`handoff`/`send`/`approve`/`deny`/`interrupt`/`send_review`/`next`/`prev`, `prompt.polish*` with `polish-progress` overlay, and `prompt.predict*` (`prompt-predict` mod).
 
-**Source globs**: `herdr-app/src/hc.rs`, `herdr-app/src/window.rs`, `herdr-app/defaults/mods/agents/*.js`, `herdr-app/defaults/mods/peek/*.js`, `herdr-app/defaults/mods/handoff/*.js`, `herdr-app/defaults/mods/changes/*.js`, `herdr-app/defaults/mods/polish-progress/*.js`
+**Source globs**: `herdr-app/src/hc.rs`, `herdr-app/src/window*`, `herdr-app/src/window/**`, `herdr-app/defaults/shared/**`, `herdr-app/defaults/mods/agents/**`, `herdr-app/defaults/mods/peek/**`, `herdr-app/defaults/mods/handoff/**`, `herdr-app/defaults/mods/changes/**`, `herdr-app/defaults/mods/polish-progress/**`, `herdr-app/defaults/mods/prompt-predict/**`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -243,22 +247,25 @@ Unified `agents` sidebar consuming both `terminals` and `agents` event streams (
 | `TC-APP-011` | Agent 回收站闭环：Trash、Restore、Purge 与 Empty Trash (Agent recycle bin lifecycle) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:1, app:4, mods:2 |
 | `TC-APP-012` | 桌面 Briefing 简报、Handoff 对话框与 Changes Diff Review 交付 (agent.briefing, agent.handoff, agent.send, agent.send_review) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:3, app:4, mods:2 |
 | `TC-APP-013` | 原位 Prompt 润色、撤销与取消及 Polish Progress 浮卡 (prompt.polish/undo/cancel & polish-progress) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:3, mods:1 |
+| `TC-APP-026` | 桌面端 Agent 权限审批、拒绝与当前回合中断直达命令 (agent.approve, agent.deny & agent.interrupt) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:4, app:3, mods:2 |
+| `TC-APP-027` | CLI 与 ACP 上下文提示词预测、候选切换、应用与取消 (prompt.predict/select/apply/cancel & prompt-predict mod) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:4, mods:2 |
 
-### F16: 26 个内置 JS Mods、3 个 Frame 屏幕与热重载沙盒
+### F16: 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒
 
-QuickJS `gpui-kit` mod VM (`mods.rs`, `mod_files.rs`), live hot-reload (`app.reload_mods`) with `.error` rollback preservation, `mod.open`, `mod.clone`, `files.open`, `overlay.close`, `herdr2 check <mod>` static verification, `shared.json` atomic persistence, and complete functional coverage of remaining mods (`checkpoints`, `confirm`, `files`, `flash-note`, `help`, `machine-add`, `prompt`, `sessions`, `toast`) and frame screens (`palette`, `settings`, `welcome`).
+QuickJS `gpui-kit` mod VM (`mods.rs`, `mods/**`, `mod_files.rs`), live hot-reload (`app.reload_mods`) with `.error` rollback preservation, `mod.open`, `mod.clone`, full workspace file management (`files.open`, `files.open_external`, `files.reveal`, `files.new_file`, `files.new_folder`, `files.rename`, `files.delete`), `overlay.close`, `herdr2 check <mod>` static verification, `shared.json` atomic persistence, and complete functional coverage of all 29 shipped mods and 3 frame screens (`palette`, `settings`, `welcome`).
 
-**Source globs**: `herdr-app/src/mods.rs`, `herdr-app/src/mod_files.rs`, `herdr-app/src/files.rs`, `herdr-app/defaults/mods/*/*`, `herdr-app/defaults/frame/*/*`
+**Source globs**: `herdr-app/src/mods*`, `herdr-app/src/mods/**`, `herdr-app/src/mod_files.rs`, `herdr-app/src/files.rs`, `herdr-app/defaults/gpui-kit.d.ts`, `herdr-app/defaults/shared/**`, `herdr-app/defaults/mods/**`, `herdr-app/defaults/frame/**`, `herdr-app/scripts/**/*.ts`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-APP-014` | 全量 26 Mods 与 3 Frames 静态加载校验 (herdr2 check across all 26 mods & 3 frames) | `L0-static` | `scripted` | `P0` | linux, macos, windows | app:2, mods:26, frames:3 |
+| `TC-APP-014` | 全量 29 Mods 与 3 Frames 静态加载校验 (herdr2 check across all 29 mods & 3 frames) | `L0-static` | `scripted` | `P0` | linux, macos, windows | app:2, mods:29, frames:3 |
 | `TC-APP-015` | QuickJS 热重载、mod.clone、.error 回滚与 shared.json 损坏自愈 (app.reload_mods, mod.clone & shared.json) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:4, mods:1 |
 | `TC-APP-016` | Files 面板打开工作区与外部文件及行号跳转 (files.open & files mod) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:1, mods:1 |
 | `TC-APP-017` | Checkpoints、Confirm、Prompt 与 Toast 浮层生命周期 (checkpoints, confirm, prompt, toast mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:2, mods:4 |
 | `TC-APP-018` | Flash Note 闪念浮窗、底部列表与回收站持久化 (flash-note mod) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:2, mods:1 |
 | `TC-APP-019` | 快捷键帮助列表与添加远程机器向导 (help & machine-add mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:3, mods:2 |
 | `TC-APP-025` | CLI Agent 会话面板历史浏览与右键复制 Full-Access 恢复命令 (sessions, tabs & menu mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:2, app:4, mods:3 |
+| `TC-APP-028` | Files 面板文件树新建、重命名、删除、外部应用打开与系统目录定位 (files.new_file/new_folder/rename/delete/open_external/reveal) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:6, mods:3 |
 
 ### F17: 桌面控制套接字、自检截图、设置与热更新链路
 
@@ -278,7 +285,7 @@ Local control socket `$HERDR2_APP_HOME/herdr2-app.sock` (`control.rs`: `commands
 
 Localhost HTTP/1.1 + SSE server (`127.0.0.1:7799` / `H2_DROVE_PORT`) and React workbench (`drove-web/src/`): 7 pages (`dag`, `coordinator`, `tasks`, `workers`, `reviews`, `daemon`, `agents`), `Host` header & `window.__DROVE_TOKEN__` auth, `405 configured_in_app` enforcement on `PUT /api/agents` & `PUT /api/ai/config`, real-time SSE `/api/events`, `?on=<machine>` / `<machine>/<id>` SSH proxy (`drove.http_proxy`, `drove.web.open`), DAG `normalizeSnapshot` edge resolution, and `?mock=1` deterministic fallback.
 
-**Source globs**: `drove-web/src/**/*.ts`, `drove-web/src/**/*.tsx`, `drove-web/src/styles/*.css`, `herdr-core/crates/herdr2/src/drove/http.rs`, `herdr-core/crates/herdr2/src/drove/remote.rs`
+**Source globs**: `drove-web/src/**/*.ts`, `drove-web/src/**/*.tsx`, `drove-web/src/styles/*.css`, `drove-web/tests/**/*.ts`, `herdr-core/crates/herdr2/src/drove/http.rs`, `herdr-core/crates/herdr2/src/drove/remote.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -291,13 +298,13 @@ Localhost HTTP/1.1 + SSE server (`127.0.0.1:7799` / `H2_DROVE_PORT`) and React w
 
 ### F19: 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离
 
-Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (87 methods) in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (94 commands) in sync with `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 26 `defaults/mods/*` and 3 `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; `drove-web/src/types.ts` aligned with `drove/types.rs`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
+Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (130 methods) in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (108 commands) in sync with `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3 `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; `drove-web/src/types.ts` aligned with `drove/types.rs` via `drove-web/tests/contracts_and_storage.test.ts`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
 
-**Source globs**: `herdr-core/schema/h2.openrpc.json`, `herdr-app/src/commands.rs`, `herdr-app/defaults/AGENTS.md`, `herdr-app/defaults/herdr.d.ts`, `drove-web/src/types.ts`, `herdr-core/crates/herdr2/src/drove/types.rs`
+**Source globs**: `crates/herdr-proto/**`, `herdr-core/schema/h2.openrpc.json`, `herdr-app/src/commands.rs`, `herdr-app/defaults/AGENTS.md`, `herdr-app/defaults/herdr.d.ts`, `drove-web/src/types.ts`, `drove-web/tests/contracts_and_storage.test.ts`, `herdr-core/crates/herdr2/src/drove/types.rs`, `scripts/arch_guard.py`, `scripts/qa/sync_check.py`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-CONTRACT-001` | 跨仓契约静态校验：OpenRPC 87 方法与 App Commands 94 命令一致性 (h2.openrpc.json <-> api.rs; commands.rs <-> AGENTS.md) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
+| `TC-CONTRACT-001` | 跨仓契约静态校验：OpenRPC 130 方法与 App Commands 108 命令一致性 (h2.openrpc.json <-> api.rs; commands.rs <-> AGENTS.md) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
 | `TC-CONTRACT-002` | 跨仓类型与布局静态契约：Layouts <-> Mods 与 Drove Web Types <-> Rust Types (Layouts/Mods & TS/Rust type alignment) | `L0-static` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CONTRACT-003` | 双版本彻底隔离静态与运行时扫描 (Strict herdr2/H2_*/HERDR2_* vs legacy herdr/HC_*/HERDR_* isolation) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 
@@ -314,3 +321,28 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 | `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |
 | `TC-PAIR-005` | 桌面端 `/pair` 斜杠校验与补全、侧边栏 `pair-pending` 渲染与 `PairDialog` 交互 | `L2-app-sandbox` | `scripted` | `P1` | linux, macos, windows | mods:1 |
+| `TC-PAIR-006` | 后台 CLI 副手（`kind=cli`、`t*` 静默终端）、活性无上限守护与 P1–P6 稳健性保证 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4, mods:2 |
+
+### F21: 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板
+
+Native daemon `CronRuntime` scheduler (`herdr-core/crates/herdr2/src/cron/**`, `cli/cron.rs`) and desktop `defaults/mods/cron` panel: cron/interval/one-shot schedule parsing & timezone evaluation, AI schedule optimization (`cron.optimize_schedule`), headless ACP (`a*`) / PTY (`t*`) / command (`argv`) execution modes with session reuse, continuity, `context_from` handoff, and missed-window `grace_minutes` catch-up, all 18 `cron.*` RPCs (`cron.create`, `cron.edit`, `cron.get`, `cron.list`, `cron.rm`, `cron.pause`, `cron.resume`, `cron.run`, `cron.cancel`, `cron.output`, `cron.runs`, `cron.run_trash`, `cron.run_restore`, `cron.run_purge`, `cron.runs_empty_trash`, `cron.status`, `cron.tick`, `cron.optimize_schedule`), `--on <machine>` SSH federation, and `cron` desktop mod UI.
+
+**Source globs**: `herdr-core/crates/herdr2/src/cron/**`, `herdr-core/crates/herdr2/src/cli/cron.rs`, `herdr-app/defaults/mods/cron/**`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-CRON-001` | Cron 定时任务 CRUD、暂停恢复、AI 表达式优化与调度 Tick (cron.create/edit/get/list/pause/resume/rm/status/tick/optimize_schedule) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:10 |
+| `TC-CRON-002` | Cron 立即触发运行、在途取消、输出读取与会话延续 (cron.run, cron.cancel, cron.output & session continuity) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:5 |
+| `TC-CRON-003` | Cron 运行记录回收站闭环：Trash、Restore、Purge 与 Empty Trash (cron.runs, run_trash, run_restore, run_purge, runs_empty_trash) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:5 |
+| `TC-CRON-004` | 桌面端 Cron 面板编排、远端机器地址限定与输出净化展示 (cron mod UI & remote machine qualification) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:4, app:3, mods:1 |
+
+### F22: 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ）
+
+Native multi-platform IM Bot Bridge (`herdr-core/crates/herdr2/src/im/**`, `api/im.rs`, `cli/im.rs`) connecting Feishu, Telegram, WeChat (QR login), and QQ accounts to local or remote ACP/CLI sessions: encrypted credential storage (`crypto.rs`), sender allowlist access control (`im.account.allowlist`), interactive QR/OAuth login state machine (`im.account.login`, `im.account.login.status`, `im.account.login.cancel`), account lifecycle (`im.account.add`, `im.account.update`, `im.account.remove`, `im.account.start`, `im.account.stop`, `im.account.test`), streaming/digest replies, permission & question card forwarding (`alwaysNotifyAsk`, `approvalTimeoutSec`, `agent.approve`/`agent.deny`/`agent.answer`), and runtime status/log diagnostics (`im.status`, `im.logs`).
+
+**Source globs**: `herdr-core/crates/herdr2/src/im/**`, `herdr-core/crates/herdr2/src/api/im.rs`, `herdr-core/crates/herdr2/src/cli/im.rs`, `herdr-app/defaults/frame/settings/**`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-IM-001` | IM 机器人账号生命周期、凭据加密保护与发送者白名单门禁 (im.account.add/update/remove/allowlist/start/stop/test & im.status) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:8 |
+| `TC-IM-002` | IM 扫码授权登录状态机、远端权限/提问卡片回传与日志审计 (im.account.login/status/cancel, im.logs & approval forwarding) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:8 |

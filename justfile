@@ -73,11 +73,21 @@ release-local-build:
 release-local-publish:
     bash scripts/release-local.sh publish
 
-# Run tests across release scripts, herdr-core, and herdr-app.
+# Run architectural guardrails, QA contract checks, and fast script/mod/web tests.
+arch-guard *args:
+    python3 scripts/arch_guard.py {{args}}
+
+# Refresh architectural ratchet baseline after splitting/shrinking legacy files.
+arch-baseline:
+    python3 scripts/arch_guard.py --update-baseline
+
+# Run tests across guardrails, release scripts, drove-web, herdr-core, and herdr-app.
 test:
+    python3 scripts/arch_guard.py
     python3 -m unittest discover -s scripts -p "test_*.py"
+    cd drove-web && npm run build && bun test
     cd herdr-core && cargo test --locked
-    cd herdr-app && cargo test --locked
+    cd herdr-app && bun scripts/run-mod-tests.ts && cargo test --locked
 
 # Render qa/CATALOG.md from qa/features.yaml and qa/cases/*.yaml.
 qa-catalog:

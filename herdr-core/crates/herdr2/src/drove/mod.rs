@@ -19,6 +19,7 @@ pub mod routes;
 pub mod sandbox;
 pub mod scheduler;
 pub mod store;
+pub(crate) mod tracking;
 pub mod types;
 pub mod verify;
 pub mod yaml;
@@ -37,11 +38,11 @@ use crate::rpc::RpcError;
 use crate::runtime::Core;
 use crate::wire::Conn;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc};
 
 pub const MAX_AUTO_RETRIES: u32 = 2;
@@ -90,31 +91,7 @@ pub struct DroveRuntime {
     full_probe_inflight: Mutex<Option<Arc<Notify>>>,
     agent_models_cache: Mutex<BTreeMap<String, CachedAgentModels>>,
     subs: Mutex<Vec<FramedSub>>,
-    worker_tokens: Mutex<HashMap<String, String>>,
-    reserved_tasks: Mutex<HashSet<String>>,
-    task_hints: Mutex<HashMap<String, String>>,
-    attempt_baselines: Mutex<HashMap<String, roles::DirtyBaseline>>,
-    active_asks: Mutex<HashSet<String>>,
-    active_dones: Mutex<HashSet<String>>,
-    reminded_attempts: Mutex<HashSet<String>>,
-    stall_warned: Mutex<HashSet<String>>,
-    budget_warned: Mutex<HashSet<String>>,
-    budget_ack_watermark: Mutex<HashMap<String, (u64, u64)>>,
-    reviewer_semaphores: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
-    loop_audit_watermark: Mutex<HashMap<String, u64>>,
-    loop_audit_last_at: Mutex<HashMap<String, Instant>>,
-    loop_audit_count: Mutex<HashMap<String, u32>>,
-    attempt_min_turn: Mutex<HashMap<String, u64>>,
-    worker_last_attempt: Mutex<HashMap<String, String>>,
-    worker_prev_attempt: Mutex<HashMap<String, String>>,
-    worker_usage_watermark: Mutex<HashMap<String, u64>>,
-    worker_explicit_usage_watermark: Mutex<HashMap<String, (u64, u64, u64)>>,
-    attempt_estimated_output: Mutex<HashMap<String, u64>>,
-    conflict_cache: Mutex<HashMap<String, (bool, String)>>,
-    run_merge_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    narrator_last_at: Mutex<HashMap<String, Instant>>,
-    narrator_inflight: Mutex<HashSet<String>>,
-    narrator_dirty: Mutex<HashSet<String>>,
+    pub(crate) tracking: Mutex<tracking::DroveTracking>,
 }
 
 impl DroveRuntime {
@@ -189,64 +166,8 @@ impl DroveRuntime {
             full_probe_inflight: Mutex::new(None),
             agent_models_cache: Mutex::new(agent_models_cache),
             subs: Mutex::new(Vec::new()),
-            worker_tokens: Mutex::new(persisted_worker_tokens),
-            reserved_tasks: Mutex::new(HashSet::new()),
-            task_hints: Mutex::new(HashMap::new()),
-            attempt_baselines: Mutex::new(HashMap::new()),
-            active_asks: Mutex::new(HashSet::new()),
-            active_dones: Mutex::new(HashSet::new()),
-            reminded_attempts: Mutex::new(HashSet::new()),
-            stall_warned: Mutex::new(HashSet::new()),
-            budget_warned: Mutex::new(HashSet::new()),
-            budget_ack_watermark: Mutex::new(HashMap::new()),
-            reviewer_semaphores: Mutex::new(HashMap::new()),
-            loop_audit_watermark: Mutex::new(HashMap::new()),
-            loop_audit_last_at: Mutex::new(HashMap::new()),
-            loop_audit_count: Mutex::new(HashMap::new()),
-            attempt_min_turn: Mutex::new(HashMap::new()),
-            worker_last_attempt: Mutex::new(HashMap::new()),
-            worker_prev_attempt: Mutex::new(HashMap::new()),
-            worker_usage_watermark: Mutex::new(HashMap::new()),
-            worker_explicit_usage_watermark: Mutex::new(HashMap::new()),
-            attempt_estimated_output: Mutex::new(HashMap::new()),
-            conflict_cache: Mutex::new(HashMap::new()),
-            run_merge_locks: Mutex::new(HashMap::new()),
-            narrator_last_at: Mutex::new(HashMap::new()),
-            narrator_inflight: Mutex::new(HashSet::new()),
-            narrator_dirty: Mutex::new(HashSet::new()),
+            tracking: Mutex::new(tracking::DroveTracking::with_worker_tokens(persisted_worker_tokens)),
         }))
-    }
-
-    /// Acquires single-flight Run narrator slot; returns remaining debounce sleep before snapshotting.
-    /// If a narrator pass is already in flight for `run_id`, marks it dirty so one trailing pass runs on exit.
-    pub fn enter_narrator(&self, run_id: &str, min_interval: Duration) -> Option<Duration> {
-        {
-            let mut inflight = self.narrator_inflight.lock().unwrap_or_else(|p| p.into_inner());
-            if !inflight.insert(run_id.to_string()) {
-                self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).insert(run_id.to_string());
-                return None;
-            }
-        }
-        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
-        let last = self.narrator_last_at.lock().unwrap_or_else(|p| p.into_inner()).get(run_id).copied();
-        let delay = match last {
-            Some(ts) => min_interval.saturating_sub(ts.elapsed()),
-            None => Duration::ZERO,
-        };
-        Some(delay)
-    }
-
-    /// Clears any pending dirty mark right before snapshotting state so only changes arriving
-    /// *during* the LLM call trigger a trailing pass.
-    pub fn clear_narrator_dirty(&self, run_id: &str) {
-        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
-    }
-
-    /// Releases the single-flight narrator slot and returns `true` if a trailing refresh was requested while inflight.
-    pub fn leave_narrator(&self, run_id: &str) -> bool {
-        self.narrator_last_at.lock().unwrap_or_else(|p| p.into_inner()).insert(run_id.to_string(), Instant::now());
-        self.narrator_inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
-        self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id)
     }
 
     /// Refreshes mirrored AI connection fields in `DroveConfig` after `ai.settings.set`.
@@ -260,140 +181,6 @@ impl DroveRuntime {
         cfg.ai.context_window = core_ai.context_window;
         cfg.ai.max_tokens = core_ai.max_tokens;
         cfg.ai.language = core_ai.language;
-    }
-
-    pub fn get_loop_watermark(&self, attempt_id: &str) -> u64 {
-        self.loop_audit_watermark.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied().unwrap_or(0)
-    }
-
-    pub fn set_loop_watermark(&self, attempt_id: &str, item_id: u64) {
-        self.loop_audit_watermark.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string(), item_id);
-    }
-
-    pub fn clear_loop_watermark(&self, attempt_id: &str) {
-        self.loop_audit_watermark.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-        self.loop_audit_last_at.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-        self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-        self.attempt_estimated_output.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-    }
-
-    pub fn can_run_loop_audit(&self, attempt_id: &str, cooldown: Duration, max_checks: u32) -> bool {
-        let count =
-            self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied().unwrap_or(0);
-        if count >= max_checks {
-            return false;
-        }
-        let last = self.loop_audit_last_at.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied();
-        last.is_none_or(|t| t.elapsed() >= cooldown)
-    }
-
-    pub fn record_loop_audit_run(&self, attempt_id: &str) {
-        self.loop_audit_last_at
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(attempt_id.to_string(), Instant::now());
-        let mut counts = self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner());
-        *counts.entry(attempt_id.to_string()).or_insert(0) += 1;
-    }
-
-    pub fn set_attempt_min_turn(&self, attempt_id: &str, min_turn: u64) {
-        self.attempt_min_turn.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string(), min_turn);
-    }
-
-    pub fn get_attempt_min_turn(&self, attempt_id: &str) -> u64 {
-        self.attempt_min_turn.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied().unwrap_or(0)
-    }
-
-    pub fn set_worker_last_attempt(&self, worker_id: &str, attempt_id: &str) {
-        let mut last = self.worker_last_attempt.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(prev) = last.get(worker_id)
-            && prev != attempt_id
-        {
-            self.worker_prev_attempt
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(worker_id.to_string(), prev.clone());
-        }
-        last.insert(worker_id.to_string(), attempt_id.to_string());
-    }
-
-    pub fn get_worker_last_attempt(&self, worker_id: &str) -> Option<String> {
-        self.worker_last_attempt.lock().unwrap_or_else(|p| p.into_inner()).get(worker_id).cloned()
-    }
-
-    pub fn get_worker_prev_attempt(&self, worker_id: &str) -> Option<String> {
-        self.worker_prev_attempt.lock().unwrap_or_else(|p| p.into_inner()).get(worker_id).cloned()
-    }
-
-    /// Advances the per-worker cumulative context-usage watermark and returns the positive delta.
-    pub fn advance_worker_usage_watermark(&self, worker_id: &str, new_used: u64) -> u64 {
-        if new_used == 0 {
-            return 0;
-        }
-        let mut map = self.worker_usage_watermark.lock().unwrap_or_else(|p| p.into_inner());
-        let prev = map.get(worker_id).copied().unwrap_or(0);
-        let delta = if new_used >= prev { new_used - prev } else { new_used };
-        map.insert(worker_id.to_string(), new_used);
-        delta
-    }
-
-    /// Advances per-worker cumulative explicit `(input, output, cache_read)` watermark and returns
-    /// only the incremental delta since the last update (so reused workers never attribute prior-task
-    /// cumulative session totals to a new attempt).
-    pub fn advance_worker_explicit_usage_watermark(
-        &self,
-        worker_id: &str,
-        new_in: u64,
-        new_out: u64,
-        new_cache: u64,
-    ) -> (u64, u64, u64) {
-        let mut map = self.worker_explicit_usage_watermark.lock().unwrap_or_else(|p| p.into_inner());
-        let (prev_in, prev_out, prev_cache) = map.get(worker_id).copied().unwrap_or((0, 0, 0));
-        let d_in = if new_in >= prev_in { new_in - prev_in } else { new_in };
-        let d_out = if new_out >= prev_out { new_out - prev_out } else { new_out };
-        let d_cache = if new_cache >= prev_cache { new_cache - prev_cache } else { new_cache };
-        map.insert(worker_id.to_string(), (new_in, new_out, new_cache));
-        (d_in, d_out, d_cache)
-    }
-
-    /// Accumulates estimated streamed output tokens (`bytes / 4`) for an attempt while an adapter
-    /// (such as `agy`) only emits coarse context-window totals without split `output` tokens.
-    pub fn add_attempt_estimated_output(&self, attempt_id: &str, delta_tokens: u64) -> u64 {
-        let mut map = self.attempt_estimated_output.lock().unwrap_or_else(|p| p.into_inner());
-        if delta_tokens == 0 {
-            return map.get(attempt_id).copied().unwrap_or(0);
-        }
-        let entry = map.entry(attempt_id.to_string()).or_insert(0);
-        *entry = entry.saturating_add(delta_tokens);
-        *entry
-    }
-
-    pub fn clear_attempt_estimated_output(&self, attempt_id: &str) {
-        self.attempt_estimated_output.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-    }
-
-    pub fn clear_worker_runtime_state(&self, worker_id: &str) {
-        self.worker_last_attempt.lock().unwrap_or_else(|p| p.into_inner()).remove(worker_id);
-        self.worker_prev_attempt.lock().unwrap_or_else(|p| p.into_inner()).remove(worker_id);
-        self.worker_usage_watermark.lock().unwrap_or_else(|p| p.into_inner()).remove(worker_id);
-        self.worker_explicit_usage_watermark.lock().unwrap_or_else(|p| p.into_inner()).remove(worker_id);
-    }
-
-    pub fn get_conflict_cached(&self, key: &str) -> Option<(bool, String)> {
-        self.conflict_cache.lock().unwrap_or_else(|p| p.into_inner()).get(key).cloned()
-    }
-
-    pub fn put_conflict_cached(&self, key: String, verdict: (bool, String)) {
-        let mut map = self.conflict_cache.lock().unwrap_or_else(|p| p.into_inner());
-        if map.len() >= 256 {
-            map.clear();
-        }
-        map.insert(key, verdict);
-    }
-
-    pub fn run_merge_lock(&self, run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.run_merge_locks.lock().unwrap_or_else(|p| p.into_inner());
-        locks.entry(run_id.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
     pub fn take_pool_rx(&self) -> Option<mpsc::UnboundedReceiver<pool::PoolSignal>> {
@@ -516,138 +303,6 @@ impl DroveRuntime {
             self.persist_models_cache();
         }
         snap
-    }
-
-    pub fn register_worker_token(&self, worker_id: &str) -> String {
-        let tok = crypto::rand_secret();
-        let snap = {
-            let mut map = self.worker_tokens.lock().unwrap_or_else(|p| p.into_inner());
-            map.insert(worker_id.to_string(), tok.clone());
-            map.clone()
-        };
-        config::save_worker_tokens(&self.paths, &snap);
-        tok
-    }
-
-    pub fn verify_worker_token(&self, worker_id: &str, token: &str) -> bool {
-        let map = self.worker_tokens.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(worker_id).is_some_and(|expected| crypto::secure_eq(expected, token))
-    }
-
-    pub fn has_worker_token(&self, worker_id: &str) -> bool {
-        self.worker_tokens.lock().unwrap_or_else(|p| p.into_inner()).contains_key(worker_id)
-    }
-
-    pub fn remove_worker_token(&self, worker_id: &str) {
-        let maybe_snap = {
-            let mut map = self.worker_tokens.lock().unwrap_or_else(|p| p.into_inner());
-            map.remove(worker_id).map(|_| map.clone())
-        };
-        if let Some(snap) = maybe_snap {
-            config::save_worker_tokens(&self.paths, &snap);
-        }
-    }
-
-    pub fn try_reserve_task(&self, task_id: &str) -> bool {
-        self.reserved_tasks.lock().unwrap_or_else(|p| p.into_inner()).insert(task_id.to_string())
-    }
-
-    pub fn release_task_reservation(&self, task_id: &str) {
-        self.reserved_tasks.lock().unwrap_or_else(|p| p.into_inner()).remove(task_id);
-    }
-
-    pub fn set_task_hint(&self, task_id: &str, hint: String) {
-        self.task_hints.lock().unwrap_or_else(|p| p.into_inner()).insert(task_id.to_string(), hint);
-    }
-
-    pub fn take_task_hint(&self, task_id: &str) -> Option<String> {
-        self.task_hints.lock().unwrap_or_else(|p| p.into_inner()).remove(task_id)
-    }
-
-    pub fn record_attempt_baseline(&self, attempt_id: &str, baseline: roles::DirtyBaseline) {
-        self.attempt_baselines.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string(), baseline);
-    }
-
-    pub fn get_attempt_baseline(&self, attempt_id: &str) -> Option<roles::DirtyBaseline> {
-        self.attempt_baselines.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).cloned()
-    }
-
-    pub fn enter_ask(&self, attempt_id: &str) {
-        self.active_asks.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string());
-    }
-
-    pub fn leave_ask(&self, attempt_id: &str) {
-        self.active_asks.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-    }
-
-    pub fn has_active_ask(&self, attempt_id: &str) -> bool {
-        self.active_asks.lock().unwrap_or_else(|p| p.into_inner()).contains(attempt_id)
-    }
-
-    /// Marks `attempt_id` as actively executing `worker done` gates (`verify` / `review` / `merge`).
-    /// Returns `false` when another `worker done` call for the same attempt is already in flight.
-    pub fn enter_done(&self, attempt_id: &str) -> bool {
-        self.active_dones.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string())
-    }
-
-    pub fn leave_done(&self, attempt_id: &str) {
-        self.active_dones.lock().unwrap_or_else(|p| p.into_inner()).remove(attempt_id);
-    }
-
-    pub fn has_active_done(&self, attempt_id: &str) -> bool {
-        self.active_dones.lock().unwrap_or_else(|p| p.into_inner()).contains(attempt_id)
-    }
-
-    /// Returns `true` the first time this Run crosses its soft (80%) budget warning threshold.
-    pub fn mark_budget_warned(&self, run_id: &str) -> bool {
-        self.budget_warned.lock().unwrap_or_else(|p| p.into_inner()).insert(run_id.to_string())
-    }
-
-    pub fn clear_budget_state(&self, run_id: &str) {
-        self.budget_warned.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
-        self.budget_ack_watermark.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
-    }
-
-    /// Records the current `(tokens, cost)` watermark when a user explicitly resumes a `budget_exceeded` Run
-    /// without raising the cap, preventing an immediate re-pause until additional tokens/cost are spent.
-    pub fn ack_budget_pause(&self, run_id: &str, used_tokens: u64, used_cost: f64) {
-        let micros = (used_cost.max(0.0) * 1_000_000.0).round() as u64;
-        self.budget_ack_watermark
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(run_id.to_string(), (used_tokens, micros));
-    }
-
-    pub fn is_budget_already_acked(&self, run_id: &str, used_tokens: u64, used_cost: f64) -> bool {
-        let micros = (used_cost.max(0.0) * 1_000_000.0).round() as u64;
-        self.budget_ack_watermark
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(run_id)
-            .is_some_and(|&(ack_tok, ack_cost)| used_tokens <= ack_tok && micros <= ack_cost)
-    }
-
-    /// Returns a per-Run semaphore capping concurrent adversarial reviewer spawns to `limit.clamp(1, 4)`.
-    pub fn reviewer_semaphore(&self, run_id: &str, limit: usize) -> Arc<tokio::sync::Semaphore> {
-        let permits = limit.clamp(1, 4);
-        let mut map = self.reviewer_semaphores.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(run_id.to_string()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(permits))).clone()
-    }
-
-    /// Returns `true` if already reminded before, else records reminder and returns `false`.
-    pub fn mark_attempt_reminded(&self, attempt_id: &str) -> bool {
-        let mut set = self.reminded_attempts.lock().unwrap_or_else(|p| p.into_inner());
-        if set.contains(attempt_id) {
-            true
-        } else {
-            set.insert(attempt_id.to_string());
-            false
-        }
-    }
-
-    /// Returns `true` the first time this attempt crosses its silence warning threshold.
-    pub fn mark_stall_warned(&self, attempt_id: &str) -> bool {
-        self.stall_warned.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string())
     }
 
     pub fn is_ai_circuit_open(&self) -> bool {

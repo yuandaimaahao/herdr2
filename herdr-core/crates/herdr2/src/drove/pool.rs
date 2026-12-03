@@ -296,7 +296,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
             {
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
             }
-            core.drove.remove_worker_token(&worker_id);
+            core.drove.cleanup_worker(&worker_id);
             if let Some(att) = open_att
                 && att.kind.as_deref() != Some("review")
             {
@@ -310,6 +310,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                             message: format!("Coordinator closed ({reason})"),
                         });
                     });
+                    core.drove.cleanup_attempt(&att.id);
                     let _ = core.drove.store.update_task(&att.task_id, |t| {
                         if t.status == TaskStatus::Running {
                             t.status = TaskStatus::Cancelled;
@@ -538,9 +539,9 @@ async fn finish_unsettled_attempt(
         }
     });
     fail_or_retry_task(core, &attempt.run_id, &attempt.task_id, &attempt.id, kind, &message, MAX_AUTO_RETRIES).await;
+    core.drove.cleanup_attempt(&attempt.id);
+    core.ai.evict_session(&format!("drove:loop:{}", attempt.id));
     if keep_worker_idle {
-        core.drove.clear_loop_watermark(&attempt.id);
-        core.ai.evict_session(&format!("drove:loop:{}", attempt.id));
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let run_opt = core.drove.store.get_run(&attempt.run_id);
             let is_aosp = run_opt.as_ref().is_some_and(|r| super::integrate::is_aosp_harness(&r.cwd));
@@ -721,6 +722,7 @@ pub async fn dispatch_agent_task(
                 a.ended_at = Some(now_iso());
                 a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: err_msg.clone() });
             });
+            core.drove.cleanup_attempt(&attempt_id);
             return Err(err_msg);
         }
         super::ai::spawn_run_narrator(core.clone(), run.id.clone());
@@ -867,6 +869,8 @@ pub async fn dispatch_agent_task(
                 a.ended_at = Some(now_iso());
                 a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: err_msg.clone() });
             });
+            core.drove.cleanup_attempt(&attempt_id);
+            core.drove.cleanup_worker(&worker_id);
             return Err(err_msg);
         }
     };
@@ -941,6 +945,7 @@ pub async fn dispatch_agent_task(
             a.ended_at = Some(now_iso());
             a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: err_msg.clone() });
         });
+        core.drove.cleanup_attempt(&attempt_id);
         return Err(err_msg);
     }
 
@@ -998,8 +1003,7 @@ pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
     {
         core.kill(&[aid]).await;
     }
-    core.drove.remove_worker_token(worker_id);
-    core.drove.clear_worker_runtime_state(worker_id);
+    core.drove.cleanup_worker(worker_id);
 
     if let Some(att) = open_att {
         let ended = now_iso();
@@ -1008,6 +1012,7 @@ pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
             a.ended_at = Some(ended);
             a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Worker stopped".into() });
         });
+        core.drove.cleanup_attempt(&att.id);
         let _ = core.drove.store.update_task(&att.task_id, |t| {
             if t.status == TaskStatus::Running {
                 t.status = TaskStatus::Cancelled;
@@ -1071,7 +1076,7 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
                     upd.pid = None;
                 });
             }
-            core.drove.remove_worker_token(&w.id);
+            core.drove.cleanup_worker(&w.id);
         }
     }
     for att in core.drove.store.list_attempts(None, None, None) {
@@ -1087,6 +1092,7 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
                     message: "Daemon restarted before attempt finished".into(),
                 });
             });
+            core.drove.cleanup_attempt(&att.id);
         }
     }
 
@@ -1246,7 +1252,7 @@ pub async fn close_run_for_coordinator(core: &Arc<Core>, run: &Run) {
     let workers = core.drove.store.list_workers(Some(&run.id));
     stop_run_workers(core, &run.id).await;
     for w in workers {
-        core.drove.remove_worker_token(&w.id);
+        core.drove.cleanup_worker(&w.id);
     }
     if let Some(cur) = core.drove.store.get_run(&run.id)
         && cur.status == RunStatus::Active
@@ -1700,7 +1706,8 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
             });
         }
     });
-    core.drove.clear_loop_watermark(&attempt.id);
+    let orig_base = core.drove.get_attempt_baseline(&attempt.id);
+    core.drove.cleanup_attempt(&attempt.id);
 
     // 2. Switch model + reasoning effort in-place on the live ACP session.
     apply_warm_config(core, aid, "model", json!(&next_model)).await;
@@ -1714,7 +1721,7 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
     // 3. Create successor attempt inheriting the original attempt's dirty baseline so all touched
     //    files from before + after the switch are validated and merged together on `drove_finish`.
     let next_att_id = super::crypto::rand_id("att");
-    if let Some(orig_base) = core.drove.get_attempt_baseline(&attempt.id) {
+    if let Some(orig_base) = orig_base {
         core.drove.record_attempt_baseline(&next_att_id, orig_base);
     }
     let min_turn = {

@@ -1448,6 +1448,7 @@ pub struct ShellRuntime {
     context: JsContext,
     /// Resolver leases for evaluated code versions, shared across copies.
     app_modules: AppModules,
+    shared_modules: RefCell<BTreeMap<String, std::path::PathBuf>>,
     dependency_store: GitDependencyStore,
     next_application_generation: Cell<u64>,
     /// Held so the context stays alive, and so the module loader can be scoped
@@ -1533,6 +1534,21 @@ impl ShellRuntime {
     /// Loaded source files are always re-stated, even if watcher events are lost.
     pub fn set_source_revision_provider(&self, provider: impl Fn(&Path) -> Option<u64> + 'static) {
         *self.source_revision.borrow_mut() = Some(Box::new(provider));
+    }
+
+    /// Registers a host-owned shared ES module directory prefix (for example
+    /// `"@herdr/shared"` -> `<app_dir>/shared`). Resolved files are recorded in
+    /// `application.sources` so hot-reload tracks edits to shared files too, and
+    /// path resolution is strictly confined inside `root`.
+    pub fn set_shared_module_root(
+        &self,
+        prefix: impl Into<String>,
+        root: impl Into<std::path::PathBuf>,
+    ) {
+        let prefix = prefix.into().trim_end_matches('/').to_owned();
+        if !prefix.is_empty() {
+            self.shared_modules.borrow_mut().insert(prefix, root.into());
+        }
     }
 
     /// Loads an application's JavaScript entry without exposing engine values.
@@ -1757,6 +1773,7 @@ impl ShellRuntime {
             test_http_client: RefCell::new(None),
             context,
             app_modules,
+            shared_modules: RefCell::new(BTreeMap::new()),
             dependency_store,
             next_application_generation: Cell::new(1),
             js_runtime,
@@ -2221,8 +2238,17 @@ impl ShellRuntime {
             BTreeMap::new()
         };
 
+        let mut shared_roots = self.shared_modules.borrow().clone();
+        for (prefix, dir) in scope::policy().shared_modules() {
+            shared_roots.insert(prefix, dir);
+        }
+        let shared_roots: BTreeMap<String, std::path::PathBuf> = shared_roots
+            .into_iter()
+            .map(|(prefix, dir)| (prefix, dir.canonicalize().unwrap_or(dir)))
+            .collect();
+
         let revision = self.source_revision.borrow().as_ref().and_then(|provider| provider(&root));
-        let fingerprint = code_cache::fingerprint(&root, entry, &dependencies, revision);
+        let fingerprint = code_cache::fingerprint(&root, entry, &dependencies, &shared_roots, revision);
         let cached = self.code_cache.borrow().get(&fingerprint)
             .and_then(|versions| versions.last())
             .filter(|code| code.sources.current()).cloned();
@@ -2239,7 +2265,11 @@ impl ShellRuntime {
                 if let Err(error) = self.dependency_store.link_for_editor(&root, &dependencies) {
                     tracing::debug!("could not link editor dependencies in {}: {error:#}", root.display());
                 }
-                let lease = self.app_modules.register_with_dependencies(root.clone(), dependencies);
+                let lease = self.app_modules.register_with_dependencies_and_shared(
+                    root.clone(),
+                    dependencies,
+                    shared_roots,
+                );
                 let sources = lease.0.sources.clone();
                 let entry = root.join(entry);
                 sources.record(&entry);
@@ -5511,6 +5541,7 @@ struct ApplicationModules {
     root: std::path::PathBuf,
     generation: u32,
     dependencies: BTreeMap<String, MaterializedDependency>,
+    shared_roots: BTreeMap<String, std::path::PathBuf>,
     sources: Rc<code_cache::SourceFiles>,
 }
 
@@ -5541,13 +5572,23 @@ impl Drop for ApplicationModuleRegistration {
 impl AppModules {
     #[cfg(test)]
     fn register(&self, root: std::path::PathBuf) -> ApplicationModuleLease {
-        self.register_with_dependencies(root, BTreeMap::new())
+        self.register_with_dependencies_and_shared(root, BTreeMap::new(), BTreeMap::new())
     }
 
+    #[cfg(test)]
     fn register_with_dependencies(
         &self,
         root: std::path::PathBuf,
         dependencies: BTreeMap<String, MaterializedDependency>,
+    ) -> ApplicationModuleLease {
+        self.register_with_dependencies_and_shared(root, dependencies, BTreeMap::new())
+    }
+
+    fn register_with_dependencies_and_shared(
+        &self,
+        root: std::path::PathBuf,
+        dependencies: BTreeMap<String, MaterializedDependency>,
+        shared_roots: BTreeMap<String, std::path::PathBuf>,
     ) -> ApplicationModuleLease {
         let generation = self.next_generation.get().wrapping_add(1);
         self.next_generation.set(generation);
@@ -5556,6 +5597,7 @@ impl AppModules {
             root: root.clone(),
             generation,
             dependencies,
+            shared_roots,
             sources: sources.clone(),
         });
         ApplicationModuleLease(Rc::new(ApplicationModuleRegistration {
@@ -5583,7 +5625,11 @@ impl AppModules {
                         || application
                             .dependencies
                             .values()
-                            .any(|dependency| base.starts_with(&dependency.root)))
+                            .any(|dependency| base.starts_with(&dependency.root))
+                        || application
+                            .shared_roots
+                            .values()
+                            .any(|shared_root| base.starts_with(shared_root)))
             })
             .max_by_key(|application| application.root.components().count())
             .cloned()
@@ -5605,15 +5651,43 @@ impl AppModules {
         name: &str,
     ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
         let base_path = Path::new(Self::untag(base));
+        let importing_shared = application
+            .shared_roots
+            .values()
+            .find(|shared_root| base_path.starts_with(shared_root));
         let importing_dependency = application
             .dependencies
             .values()
             .find(|dependency| base_path.starts_with(&dependency.root));
         let (joined, boundary) = if name.starts_with('.') {
-            let boundary = importing_dependency
-                .map(|dependency| dependency.root.clone())
+            let boundary = importing_shared
+                .cloned()
+                .or_else(|| importing_dependency.map(|dependency| dependency.root.clone()))
                 .unwrap_or_else(|| application.root.clone());
             (base_path.parent()?.join(name), boundary)
+        } else if let Some((prefix, shared_root)) = application
+            .shared_roots
+            .iter()
+            .filter(|(prefix, _)| {
+                name.strip_prefix(prefix.as_str())
+                    .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|(prefix, _)| prefix.len())
+        {
+            let subpath = name.strip_prefix(prefix)?.strip_prefix('/')?;
+            if subpath.is_empty()
+                || Path::new(subpath).components().any(|c| {
+                    !matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+            {
+                return None;
+            }
+            (shared_root.join(subpath), shared_root.clone())
+        } else if importing_shared.is_some() {
+            return None;
         } else if let Some((dependency_name, dependency)) = application
             .dependencies
             .iter()
@@ -11026,6 +11100,74 @@ export default class Panel extends View { render() { return div(); } }
             .expect_err("dependency traversal must be refused");
 
         assert!(error.to_string().contains("outside"), "{error:#}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_module_roots_resolve_nested_imports_track_edits_and_confine_traversal() {
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let root = std::env::temp_dir().join(format!(
+            "gpui-shell-shared-root-{}",
+            std::process::id()
+        ));
+        let mod_dir = root.join("mods/my-files");
+        let shared_dir = root.join("shared");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&mod_dir).expect("mod dir");
+        std::fs::create_dir_all(&shared_dir).expect("shared dir");
+        std::fs::write(root.join("secret.js"), "export const secret = 'leak';")
+            .expect("outside secret");
+        std::fs::write(
+            shared_dir.join("svg_utils.js"),
+            "export const tag = 'v1';",
+        )
+        .expect("shared util");
+        std::fs::write(
+            shared_dir.join("mermaid_svg.js"),
+            "import { tag } from './svg_utils.js'; export const render = () => `svg:${tag}`;",
+        )
+        .expect("shared mermaid");
+        std::fs::write(
+            mod_dir.join("main.js"),
+            "import { render } from '@herdr/shared/mermaid_svg.js'; export default class Panel { static out = render(); }",
+        )
+        .expect("mod main");
+
+        runtime.set_shared_module_root("@herdr/shared", &shared_dir);
+        let read_out = |rt: &Rc<ShellRuntime>, dir: &Path| -> String {
+            let class = rt.load_app(dir, "main.js").expect("load mod");
+            rt.with_js(|ctx| class.value.clone().restore(ctx)?.get("out"))
+                .expect("static out")
+        };
+        assert_eq!(read_out(&runtime, &mod_dir), "svg:v1");
+
+        // Edits inside `<app_dir>/shared/` invalidate `application.sources` for hot-reload.
+        std::fs::write(shared_dir.join("svg_utils.js"), "export const tag = 'v2-updated';")
+            .expect("edit shared util");
+        assert_eq!(read_out(&runtime, &mod_dir), "svg:v2-updated");
+
+        // Specifier traversal (`@herdr/shared/../../secret.js`) is refused.
+        std::fs::write(
+            mod_dir.join("main.js"),
+            "import '@herdr/shared/../secret.js'; export default class Panel {}",
+        )
+        .expect("escape specifier");
+        assert!(runtime.load_app(&mod_dir, "main.js").is_err());
+
+        // Relative traversal from inside a shared file (`../secret.js`) is also refused.
+        std::fs::write(
+            shared_dir.join("escape.js"),
+            "export { secret } from '../secret.js';",
+        )
+        .expect("shared escape");
+        std::fs::write(
+            mod_dir.join("main.js"),
+            "import '@herdr/shared/escape.js'; export default class Panel {}",
+        )
+        .expect("mod importing shared escape");
+        let err = runtime.load_app(&mod_dir, "main.js").err().expect("shared escape must fail");
+        assert!(err.to_string().contains("outside"), "{err:#}");
+
         let _ = std::fs::remove_dir_all(root);
     }
 

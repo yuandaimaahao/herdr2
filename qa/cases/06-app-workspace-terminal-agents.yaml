@@ -318,3 +318,53 @@ cases:
       - "`prompt.polish_cancel` aborts in-flight request and dismisses `polish-progress` card without corrupting terminal input."
     ai_probe_hints:
       - "Verify `polish-progress` hot-reloads cleanly via `app.reload_mods`."
+
+  - id: TC-APP-026
+    feature: F15
+    title: 桌面端 Agent 权限审批、拒绝与当前回合中断直达命令 (agent.approve, agent.deny & agent.interrupt)
+    tier: L2-app-sandbox
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [agent.approve, agent.deny, agent.interrupt, terminal.interrupt]
+      cli: ["herdr2 do", "herdr2 ls"]
+      app_commands: [agent.approve, agent.deny, agent.interrupt]
+      mods: [agents, peek]
+      frames: []
+    preconditions:
+      - "Running isolated Herdr2 window with a live fake ACP agent `a1` capable of requesting tool permissions and running long turns, plus a CLI terminal `t1`."
+    steps:
+      - "Trigger a mutating permission request on `a1` (`blocked` state) and resolve via `herdr2 do agent.approve --agent a1` (and with explicit `--option`)."
+      - "Trigger a second permission request on focused `a1` and reject via `herdr2 do agent.deny` (verifying default focused-session target resolution)."
+      - "Start a long turn on `a1` and active command on `t1`, then invoke `herdr2 do agent.interrupt --agent a1` and `herdr2 do agent.interrupt --terminal t1`."
+    oracles:
+      - "`agent.approve` and `agent.deny` resolve pending ACP permission gates immediately and update `agents` sidebar and `peek` status."
+      - "`agent.interrupt` cleanly cancels the active ACP turn or interrupts the waiting CLI terminal without killing the session."
+    ai_probe_hints:
+      - "Verify unknown argument names on `agent.approve`/`agent.deny`/`agent.interrupt` are rejected before falling back to focused session."
+
+  - id: TC-APP-027
+    feature: F15
+    title: CLI 与 ACP 上下文提示词预测、候选切换、应用与取消 (prompt.predict/select/apply/cancel & prompt-predict mod)
+    tier: L2-app-sandbox
+    mode: hybrid
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [ai.predict_prompt]
+      cli: ["herdr2 do", "herdr2 shot"]
+      app_commands: [prompt.predict, prompt.predict_select, prompt.predict_apply, prompt.predict_cancel]
+      mods: [prompt-predict, peek]
+      frames: []
+    preconditions:
+      - "Running isolated Herdr2 window with mock Core AI configured and focused CLI agent terminal `t1` (plus ACP `peek` tab `a1`)."
+    steps:
+      - "Invoke `herdr2 do prompt.predict` (and `--bypass_cache true`) on `t1` and capture `herdr2 shot` of the `prompt-predict` bottom popup (`shared('predict.state')`)."
+      - "Cycle candidate highlight via `herdr2 do prompt.predict_select --index 1` and insert into the active CLI input box via `herdr2 do prompt.predict_apply --index 1`."
+      - "Trigger a new prediction and dismiss via `herdr2 do prompt.predict_cancel`."
+    oracles:
+      - "`prompt-predict` renders `next_turn` and `complete` mode badges cleanly while window-level key capture prevents navigation keys (`Up`/`Down`/`Tab`/`Enter`/`Esc`) from leaking into the PTY."
+      - "`prompt.predict_apply` inserts the chosen candidate cleanly into the CLI input box; `prompt.predict_cancel` aborts/dismisses `predict.state` immediately."
+    ai_probe_hints:
+      - "Verify `herdr2 check herdr-app/defaults/mods/prompt-predict` passes with zero errors."

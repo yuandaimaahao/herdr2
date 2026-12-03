@@ -4,49 +4,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub const HEADER: usize = 9;
-pub const MAX_PAYLOAD: usize = 16 << 20;
-
-/// Payload bytes: JSON-RPC on channel 0, event lines on channels.
-pub const DATA: u8 = 0;
-/// u32 LE: the receiver consumed this many bytes; the sender may send more.
-pub const CREDIT: u8 = 1;
-/// The channel is over (JSON reason from the core, empty from a client).
-pub const CLOSE: u8 = 2;
-/// u16 LE cols, u16 LE rows: viewer -> core, core -> observer.
-pub const RESIZE: u8 = 3;
-/// Viewer -> core: 1 = gained focus, 0 = lost it.
-pub const FOCUS: u8 = 4;
-/// Viewer -> core: JSON display facts (colors, cell size).
-pub const FACTS: u8 = 5;
-/// Viewer -> core: terminal-generated replies, not human activity.
-pub const AUTOMATIC_INPUT: u8 = 6;
-
-/// Credit a stream starts with before the subscriber acknowledges anything.
-pub const WINDOW: usize = 256 * 1024;
-/// Output kept for a subscriber that stopped reading; past it, it gets a `missed` snapshot instead.
-pub const MAX_PENDING: usize = 4 << 20;
-/// Replies kept for a client that stopped reading; past it, it is dropped.
-pub const MAX_CONTROL: usize = 64 << 20;
-const CHUNK: usize = 16 * 1024;
-
-pub fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER + payload.len());
-    out.extend_from_slice(&channel.to_le_bytes());
-    out.push(kind);
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(payload);
-    out
-}
-
-pub fn decode_header(h: &[u8; HEADER]) -> Result<(u32, u8, usize), String> {
-    let channel = u32::from_le_bytes(h[0..4].try_into().unwrap());
-    let len = u32::from_le_bytes(h[5..9].try_into().unwrap()) as usize;
-    if len > MAX_PAYLOAD {
-        return Err(format!("frame of {len} bytes exceeds {MAX_PAYLOAD}"));
-    }
-    Ok((channel, h[4], len))
-}
+pub use herdr_proto::wire::{
+    AUTOMATIC_INPUT, CHUNK, CLOSE, CREDIT, DATA, FACTS, FOCUS, HEADER, MAX_CONTROL, MAX_PAYLOAD, MAX_PENDING, RESIZE,
+    WINDOW, decode_header, encode,
+};
 
 /// Reads one frame; `Ok(None)` on a clean end of stream between frames.
 pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<(u32, u8, Vec<u8>)>> {

@@ -5,7 +5,7 @@ import {
   buildSelectionRange,
   buildDisplayItems,
   resolveTargetCandidates,
-} from "../defaults/mods/checkpoints/review_model.js";
+} from "@herdr/shared/review_model.js";
 
 const source = await readFile(new URL("../defaults/mods/checkpoints/main.js", import.meta.url), "utf8");
 const helpersSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));

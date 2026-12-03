@@ -19,7 +19,7 @@ import {
   writeScopeDrafts,
   formatLineTag,
   withAlpha,
-} from "./review_model.js";
+} from "@herdr/shared/review_model.js";
 import {
   parseMarkdownBlocks,
   serializeMarkdownBlocks,
@@ -37,9 +37,9 @@ import {
   createSplitScrollSyncState,
   stepSplitScrollSync,
 } from "./markdown_blocks.js";
-import { renderMermaidSvg } from "./mermaid_svg.js";
-import { renderMathSvg } from "./math_svg.js";
-import { escapeXml } from "./svg_utils.js";
+import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
+import { renderMathSvg } from "@herdr/shared/math_svg.js";
+import { escapeXml } from "@herdr/shared/svg_utils.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);

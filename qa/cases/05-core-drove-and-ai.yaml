@@ -298,3 +298,28 @@ cases:
       - "Real LLM worker calls `h2 drove worker done`, passes verification, and `ai.briefing` summarizes accurately."
     ai_probe_hints:
       - "Skip automatically if live AI key or ACP credentials are unavailable."
+
+  - id: TC-CORE-061
+    feature: F12
+    title: Core AI 上下文提示词预测与草稿补全 (ai.predict_prompt next_turn & inline draft completion)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [ai.predict_prompt]
+      cli: ["h2 ai predict-prompt"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with mock OpenAI-compatible HTTP endpoint returning deterministic suggestion arrays, plus live ACP agent `a1` and PTY CLI session `t1`."
+    steps:
+      - "Call `ai.predict_prompt` with empty `draft` on `target: 'a1'` (`agentKind: 'acp'`) and `target: 't1'` (`agentKind: 'cli'`) to test `next_turn` prediction (`maxSuggestions: 3`, `language: 'zh-CN'` and `'en'`)."
+      - "Call `ai.predict_prompt` with non-empty `draft: 'run cargo test and '` to test inline `complete` mode."
+      - "Repeat identical call with `bypassCache: false` vs `bypassCache: true` to verify TTL cache hit and explicit refresh."
+    oracles:
+      - "`ai.predict_prompt` returns schema-valid suggestions (`verify`/`fix`/`commit`/`complete` kinds) grounded in recent session context."
+      - "`bypassCache: false` deduplicates repeated requests via TTL cache, whereas `bypassCache: true` forces a fresh upstream completion."
+    ai_probe_hints:
+      - "Verify `ai.predict_prompt` degrades cleanly with structured error when Core AI is unconfigured or circuit-broken."

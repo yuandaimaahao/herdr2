@@ -10,11 +10,14 @@ features:
       with 256 KiB sliding credit window (`events.subscribe`), and OpenRPC discovery (`rpc.discover`).
     tiers: [L0-static, L1-core-isolated]
     source_globs:
+      - "crates/herdr-proto/**"
       - "herdr-core/crates/herdr2/src/server.rs"
       - "herdr-core/crates/herdr2/src/wire.rs"
       - "herdr-core/crates/herdr2/src/events.rs"
       - "herdr-core/crates/herdr2/src/api.rs"
+      - "herdr-core/crates/herdr2/src/api/**"
       - "herdr-core/crates/herdr2/src/rpc.rs"
+      - "herdr-core/crates/herdr2/src/platform/**"
     covers:
       rpc:
         - hello
@@ -39,12 +42,12 @@ features:
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
       - "herdr-core/crates/herdr2/src/api/run.rs"
-      - "herdr-core/crates/herdr2/src/acp/mod.rs"
-      - "herdr-core/crates/herdr2/src/acp/proto.rs"
-      - "herdr-core/crates/herdr2/src/acp/transport.rs"
-      - "herdr-core/crates/herdr2/src/acp/presets.rs"
+      - "herdr-core/crates/herdr2/src/acp/**"
+      - "herdr-core/crates/herdr2/src/providers/**"
       - "herdr-core/crates/herdr2/src/agents.rs"
       - "herdr-core/crates/herdr2/src/templates.rs"
+      - "herdr-core/crates/herdr2/src/cli/adapter.rs"
+      - "herdr-core/crates/herdr2/src/cli/run.rs"
     covers:
       rpc:
         - agent.run
@@ -56,6 +59,10 @@ features:
         - agent.keep
         - agent.label
         - agent.config
+        - adapter.status
+        - adapter.install
+        - adapter.update
+        - adapter.config.set
       app_commands: []
       mods: []
       frames: []
@@ -93,13 +100,14 @@ features:
 
   - id: F04
     subsystem: herdr-core
-    name: ACP 权限仲裁与结构化 Transcript
+    name: ACP 权限仲裁、交互提问应答与结构化 Transcript
     description: >
       ACP `session/request_permission` state machine (`ApproveAll`, `ApproveReads` auto-allowing
       read/search/fetch tools and blocking writes/execs, `DenyAll`, `Ask`), resolution via
-      `agent.approve` / `agent.deny`, and 8-variant typed JSONL transcript persistence
-      (`User`, `Thought`, `Assistant`, `ToolCall`, `Plan`, `Permission`, `Error`, `Stderr`)
-      bounded by `MAX_ENTRIES = 2000` / `MAX_BYTES = 2 MiB`.
+      `agent.approve` / `agent.deny`, interactive question elicitation resolution via
+      `agent.answer` (`content`, `answer`, `cancel`) across ACP and PTY sessions, and 8-variant
+      typed JSONL transcript persistence (`User`, `Thought`, `Assistant`, `ToolCall`, `Plan`,
+      `Permission`, `Error`, `Stderr`) bounded by `MAX_ENTRIES = 2000` / `MAX_BYTES = 2 MiB`.
     tiers: [L1-core-isolated]
     source_globs:
       - "herdr-core/crates/herdr2/src/permissions.rs"
@@ -110,6 +118,7 @@ features:
       rpc:
         - agent.approve
         - agent.deny
+        - agent.answer
       app_commands: []
       mods: []
       frames: []
@@ -152,11 +161,16 @@ features:
       - "herdr-core/crates/herdr2/src/api/pty.rs"
       - "herdr-core/crates/herdr2/src/runtime/pty.rs"
       - "herdr-core/crates/herdr2/src/holder.rs"
+      - "herdr-core/crates/herdr2/src/holder_proto.rs"
       - "herdr-core/crates/herdr2/src/terminals.rs"
+      - "herdr-core/crates/herdr2/src/pty_adapters*"
+      - "herdr-core/crates/herdr2/src/pty_adapters/**"
       - "herdr-core/crates/herdr2/src/foreground.rs"
-      - "herdr-core/crates/herdr2/src/viewers.rs"
+      - "herdr-core/crates/herdr2/src/viewers*"
+      - "herdr-core/crates/herdr2/src/viewers/**"
       - "herdr-core/crates/herdr2/src/stitch.rs"
-      - "herdr-core/crates/herdr2/src/relay/graphics.rs"
+      - "herdr-core/crates/herdr2/src/relay*"
+      - "herdr-core/crates/herdr2/src/relay/**"
     covers:
       rpc:
         - terminal.run
@@ -190,7 +204,10 @@ features:
       - "herdr-core/crates/herdr2/src/handoff.rs"
       - "herdr-core/crates/herdr2/src/api/review.rs"
       - "herdr-core/crates/herdr2/src/review.rs"
-      - "herdr-core/crates/herdr2/src/pty_transcript.rs"
+      - "herdr-core/crates/herdr2/src/pty_transcript*"
+      - "herdr-core/crates/herdr2/src/pty_transcript/**"
+      - "herdr-core/crates/herdr2/src/pty_adapters*"
+      - "herdr-core/crates/herdr2/src/pty_adapters/**"
       - "herdr-core/crates/herdr2/src/cli_sessions.rs"
       - "herdr-core/crates/herdr2/src/cli/session.rs"
     covers:
@@ -246,9 +263,13 @@ features:
       - "herdr-core/crates/herdr2/src/api/doc.rs"
       - "herdr-core/crates/herdr2/src/put.rs"
       - "herdr-core/crates/herdr2/src/machines.rs"
-      - "herdr-core/crates/herdr2/src/remote.rs"
+      - "herdr-core/crates/herdr2/src/remote*"
+      - "herdr-core/crates/herdr2/src/remote/**"
       - "herdr-core/crates/herdr2/src/releases.rs"
+      - "herdr-core/crates/herdr2/src/cli/file.rs"
+      - "herdr-core/crates/herdr2/src/cli/machine.rs"
       - "herdr-core/crates/herdr2/src/cli/skill.rs"
+      - "herdr-core/crates/herdr2/src/cli/update.rs"
     covers:
       rpc:
         - machine.exec
@@ -320,17 +341,17 @@ features:
 
   - id: F12
     subsystem: herdr-core
-    name: 共享 Core AI 运行时、KV-Cache 复用与 Drove 智能配置
+    name: 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置
     description: >
       Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache,
-      input compaction, circuit breaker, all 12 `ai.*` RPCs (`ai.status`, `ai.settings.set`,
+      input compaction, circuit breaker, all 13 `ai.*` RPCs (`ai.status`, `ai.settings.set`,
       `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`,
       `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`,
-      `ai.polish_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`, `drove.probe`,
-      `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
+      `ai.polish_prompt`, `ai.predict_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`,
+      `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
-      - "herdr-core/crates/herdr2/src/ai/*.rs"
+      - "herdr-core/crates/herdr2/src/ai/**"
       - "herdr-core/crates/herdr2/src/drove/ai.rs"
       - "herdr-core/crates/herdr2/src/drove/config.rs"
       - "herdr-core/crates/herdr2/src/drove/probe.rs"
@@ -355,6 +376,7 @@ features:
         - ai.summarize_agent
         - ai.commit_message
         - ai.polish_prompt
+        - ai.predict_prompt
       app_commands: []
       mods: []
       frames: []
@@ -440,9 +462,12 @@ features:
     source_globs:
       - "herdr-app/crates/ghostty-sys/src/lib.rs"
       - "herdr-app/src/vt.rs"
-      - "herdr-app/src/terminal.rs"
+      - "herdr-app/src/terminal*"
+      - "herdr-app/src/terminal/**"
       - "herdr-app/src/programs.rs"
-      - "herdr-app/src/keys.rs"
+      - "herdr-app/src/keys*"
+      - "herdr-app/src/keys/**"
+      - "herdr-app/src/win32_keys.rs"
       - "herdr-app/defaults/programs.json"
       - "herdr-app/defaults/keys*.json"
     covers:
@@ -473,23 +498,26 @@ features:
 
   - id: F15
     subsystem: herdr-app
-    name: 双通道 Agents 侧栏、非 7501 状态推断与回收站闭环
+    name: 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测
     description: >
       Unified `agents` sidebar consuming both `terminals` and `agents` event streams (`hc.rs`),
       non-OSC-7501 state inference (`raw_title` + output + `Vt::tail_lines`), headless ACP `peek`
       dialog & tab keeping (`terminal.keep`/`park`), agent recycle bin (`agent.trash`,
       `agent.restore`, `agent.purge`, `agent.empty_trash`), `agent.focus`/`rename`/`status`/
-      `briefing`/`handoff`/`send`/`send_review`/`next`/`prev`, and `prompt.polish*` with
-      `polish-progress` overlay.
+      `briefing`/`handoff`/`send`/`approve`/`deny`/`interrupt`/`send_review`/`next`/`prev`,
+      `prompt.polish*` with `polish-progress` overlay, and `prompt.predict*` (`prompt-predict` mod).
     tiers: [L2-app-sandbox, L4-live-llm]
     source_globs:
       - "herdr-app/src/hc.rs"
-      - "herdr-app/src/window.rs"
-      - "herdr-app/defaults/mods/agents/*.js"
-      - "herdr-app/defaults/mods/peek/*.js"
-      - "herdr-app/defaults/mods/handoff/*.js"
-      - "herdr-app/defaults/mods/changes/*.js"
-      - "herdr-app/defaults/mods/polish-progress/*.js"
+      - "herdr-app/src/window*"
+      - "herdr-app/src/window/**"
+      - "herdr-app/defaults/shared/**"
+      - "herdr-app/defaults/mods/agents/**"
+      - "herdr-app/defaults/mods/peek/**"
+      - "herdr-app/defaults/mods/handoff/**"
+      - "herdr-app/defaults/mods/changes/**"
+      - "herdr-app/defaults/mods/polish-progress/**"
+      - "herdr-app/defaults/mods/prompt-predict/**"
     covers:
       rpc: []
       app_commands:
@@ -503,42 +531,61 @@ features:
         - agent.briefing
         - agent.handoff
         - agent.send
+        - agent.approve
+        - agent.deny
+        - agent.interrupt
         - agent.send_review
         - agent.next
         - agent.prev
         - prompt.polish
         - prompt.polish_undo
         - prompt.polish_cancel
+        - prompt.predict
+        - prompt.predict_select
+        - prompt.predict_apply
+        - prompt.predict_cancel
       mods:
         - agents
         - peek
         - handoff
         - changes
         - polish-progress
+        - prompt-predict
       frames: []
 
   - id: F16
     subsystem: herdr-app
-    name: 26 个内置 JS Mods、3 个 Frame 屏幕与热重载沙盒
+    name: 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒
     description: >
-      QuickJS `gpui-kit` mod VM (`mods.rs`, `mod_files.rs`), live hot-reload (`app.reload_mods`)
-      with `.error` rollback preservation, `mod.open`, `mod.clone`, `files.open`, `overlay.close`,
+      QuickJS `gpui-kit` mod VM (`mods.rs`, `mods/**`, `mod_files.rs`), live hot-reload
+      (`app.reload_mods`) with `.error` rollback preservation, `mod.open`, `mod.clone`,
+      full workspace file management (`files.open`, `files.open_external`, `files.reveal`,
+      `files.new_file`, `files.new_folder`, `files.rename`, `files.delete`), `overlay.close`,
       `herdr2 check <mod>` static verification, `shared.json` atomic persistence, and complete
-      functional coverage of remaining mods (`checkpoints`, `confirm`, `files`, `flash-note`,
-      `help`, `machine-add`, `prompt`, `sessions`, `toast`) and frame screens (`palette`, `settings`, `welcome`).
+      functional coverage of all 29 shipped mods and 3 frame screens (`palette`, `settings`, `welcome`).
     tiers: [L0-static, L2-app-sandbox]
     source_globs:
-      - "herdr-app/src/mods.rs"
+      - "herdr-app/src/mods*"
+      - "herdr-app/src/mods/**"
       - "herdr-app/src/mod_files.rs"
       - "herdr-app/src/files.rs"
-      - "herdr-app/defaults/mods/*/*"
-      - "herdr-app/defaults/frame/*/*"
+      - "herdr-app/defaults/gpui-kit.d.ts"
+      - "herdr-app/defaults/shared/**"
+      - "herdr-app/defaults/mods/**"
+      - "herdr-app/defaults/frame/**"
+      - "herdr-app/scripts/**/*.ts"
     covers:
       rpc: []
       app_commands:
         - mod.clone
         - mod.open
         - files.open
+        - files.open_external
+        - files.reveal
+        - files.new_file
+        - files.new_folder
+        - files.rename
+        - files.delete
         - overlay.close
         - app.reload_mods
       mods:
@@ -619,6 +666,7 @@ features:
       - "drove-web/src/**/*.ts"
       - "drove-web/src/**/*.tsx"
       - "drove-web/src/styles/*.css"
+      - "drove-web/tests/**/*.ts"
       - "herdr-core/crates/herdr2/src/drove/http.rs"
       - "herdr-core/crates/herdr2/src/drove/remote.rs"
     covers:
@@ -633,20 +681,24 @@ features:
     subsystem: cross-cutting
     name: 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离
     description: >
-      Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (87 methods)
-      in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (94 commands) in sync with
-      `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 26 `defaults/mods/*` and 3
+      Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (130 methods)
+      in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (108 commands) in sync with
+      `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3
       `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; `drove-web/src/types.ts`
-      aligned with `drove/types.rs`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from
-      legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
+      aligned with `drove/types.rs` via `drove-web/tests/contracts_and_storage.test.ts`; and strict
+      `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
     tiers: [L0-static]
     source_globs:
+      - "crates/herdr-proto/**"
       - "herdr-core/schema/h2.openrpc.json"
       - "herdr-app/src/commands.rs"
       - "herdr-app/defaults/AGENTS.md"
       - "herdr-app/defaults/herdr.d.ts"
       - "drove-web/src/types.ts"
+      - "drove-web/tests/contracts_and_storage.test.ts"
       - "herdr-core/crates/herdr2/src/drove/types.rs"
+      - "scripts/arch_guard.py"
+      - "scripts/qa/sync_check.py"
     covers:
       rpc:
         - rpc.discover
@@ -687,4 +739,84 @@ features:
       app_commands: []
       mods:
         - pair
+      frames: []
+
+  - id: F21
+    subsystem: cross-cutting
+    name: 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板
+    description: >
+      Native daemon `CronRuntime` scheduler (`herdr-core/crates/herdr2/src/cron/**`, `cli/cron.rs`)
+      and desktop `defaults/mods/cron` panel: cron/interval/one-shot schedule parsing & timezone
+      evaluation, AI schedule optimization (`cron.optimize_schedule`), headless ACP (`a*`) / PTY
+      (`t*`) / command (`argv`) execution modes with session reuse, continuity, `context_from`
+      handoff, and missed-window `grace_minutes` catch-up, all 18 `cron.*` RPCs (`cron.create`,
+      `cron.edit`, `cron.get`, `cron.list`, `cron.rm`, `cron.pause`, `cron.resume`, `cron.run`,
+      `cron.cancel`, `cron.output`, `cron.runs`, `cron.run_trash`, `cron.run_restore`,
+      `cron.run_purge`, `cron.runs_empty_trash`, `cron.status`, `cron.tick`,
+      `cron.optimize_schedule`), `--on <machine>` SSH federation, and `cron` desktop mod UI.
+    tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/cron/**"
+      - "herdr-core/crates/herdr2/src/cli/cron.rs"
+      - "herdr-app/defaults/mods/cron/**"
+    covers:
+      rpc:
+        - cron.cancel
+        - cron.create
+        - cron.edit
+        - cron.get
+        - cron.list
+        - cron.optimize_schedule
+        - cron.output
+        - cron.pause
+        - cron.resume
+        - cron.rm
+        - cron.run
+        - cron.run_purge
+        - cron.run_restore
+        - cron.run_trash
+        - cron.runs
+        - cron.runs_empty_trash
+        - cron.status
+        - cron.tick
+      app_commands: []
+      mods:
+        - cron
+      frames: []
+
+  - id: F22
+    subsystem: herdr-core
+    name: 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ）
+    description: >
+      Native multi-platform IM Bot Bridge (`herdr-core/crates/herdr2/src/im/**`, `api/im.rs`,
+      `cli/im.rs`) connecting Feishu, Telegram, WeChat (QR login), and QQ accounts to local or
+      remote ACP/CLI sessions: encrypted credential storage (`crypto.rs`), sender allowlist access
+      control (`im.account.allowlist`), interactive QR/OAuth login state machine (`im.account.login`,
+      `im.account.login.status`, `im.account.login.cancel`), account lifecycle (`im.account.add`,
+      `im.account.update`, `im.account.remove`, `im.account.start`, `im.account.stop`,
+      `im.account.test`), streaming/digest replies, permission & question card forwarding
+      (`alwaysNotifyAsk`, `approvalTimeoutSec`, `agent.approve`/`agent.deny`/`agent.answer`),
+      and runtime status/log diagnostics (`im.status`, `im.logs`).
+    tiers: [L1-core-isolated, L2-app-sandbox]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/im/**"
+      - "herdr-core/crates/herdr2/src/api/im.rs"
+      - "herdr-core/crates/herdr2/src/cli/im.rs"
+      - "herdr-app/defaults/frame/settings/**"
+    covers:
+      rpc:
+        - im.account.add
+        - im.account.allowlist
+        - im.account.login
+        - im.account.login.cancel
+        - im.account.login.status
+        - im.account.remove
+        - im.account.start
+        - im.account.stop
+        - im.account.test
+        - im.account.update
+        - im.logs
+        - im.status
+      app_commands: []
+      mods: []
       frames: []

@@ -20,7 +20,7 @@ use tokio::sync::{Notify, oneshot};
 
 mod persistence;
 mod pty;
-use persistence::RegistryWriter;
+use persistence::{CheckpointFileOp, CheckpointWriter, RegistryWriter};
 pub use pty::Link;
 
 /// Identifies either an ACP agent (`a*`) or a PTY terminal (`t*`) in shared
@@ -70,6 +70,7 @@ pub struct Core {
     pub jobs: tokio::sync::mpsc::UnboundedSender<crate::notes::Job>,
     pub jobs_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<crate::notes::Job>>>,
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) sweep_done: Arc<Notify>,
     pub(crate) holder_start: Mutex<()>,
     dirty: std::sync::atomic::AtomicBool,
     pty_dirty: std::sync::atomic::AtomicBool,
@@ -84,6 +85,7 @@ pub struct Core {
     pub warm_pool: Arc<crate::acp::warm_pool::WarmPool>,
     registry_writer: RegistryWriter,
     pty_registry_writer: RegistryWriter,
+    pub(crate) checkpoint_writer: CheckpointWriter,
     self_ref: std::sync::OnceLock<std::sync::Weak<Core>>,
 }
 
@@ -257,12 +259,14 @@ impl Core {
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("agents.json"))?,
             pty_registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
+            checkpoint_writer: CheckpointWriter::new()?,
             paths,
             state: Mutex::new(State { reg, pty_reg, docs, machines, peers, ..Default::default() }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),
             sweeps: Default::default(),
+            sweep_done: Arc::new(Notify::new()),
             holder_start: Default::default(),
             dirty: Default::default(),
             pty_dirty: Default::default(),
@@ -353,7 +357,11 @@ impl Core {
         tokio::time::timeout(Duration::from_secs(10), self.pty_registry_writer.flush())
             .await
             .map_err(timeout_err)?
-            .map_err(|e| RpcError::internal(format!("cannot save terminals: {e}")))
+            .map_err(|e| RpcError::internal(format!("cannot save terminals: {e}")))?;
+        tokio::time::timeout(Duration::from_secs(10), self.checkpoint_writer.flush())
+            .await
+            .map_err(timeout_err)?
+            .map_err(|e| RpcError::internal(format!("cannot save checkpoints: {e}")))
     }
 
     pub fn save_soon(&self) {
@@ -1286,7 +1294,7 @@ impl Core {
     ) -> &'a crate::checkpoint::TargetCheckpoints {
         if !st.checkpoints.contains_key(addr) {
             let path = self.checkpoint_path(addr);
-            let mut tc: crate::checkpoint::TargetCheckpoints = crate::paths::read_state(&path).unwrap_or_default();
+            let mut tc: crate::checkpoint::TargetCheckpoints = self.checkpoint_writer.read_state(&path).unwrap_or_default();
             if tc.addr.is_empty() {
                 tc.addr = addr.to_string();
             }
@@ -1307,24 +1315,20 @@ impl Core {
         self.session_checkpoints_dir(cli_kind).join(format!("{}.json", sanitize_ckpt_key(session_id)))
     }
 
-    /// Mirrors a CLI session's checkpoints into `<state>/checkpoints/sessions/<cli_kind>/<sid>.json`
-    /// so later `claude -c` / `claude --resume <id>` / `codex resume` can automatically re-attach them.
-    pub fn archive_cli_session_checkpoints(&self, tc: &crate::checkpoint::TargetCheckpoints) -> bool {
+    fn prepare_cli_session_archive(
+        &self,
+        tc: &crate::checkpoint::TargetCheckpoints,
+    ) -> Option<(std::path::PathBuf, Vec<u8>)> {
         if tc.checkpoints.is_empty() {
-            return false;
+            return None;
         }
-        let Some(kind) = tc.cli_kind.as_deref().map(str::trim).filter(|k| !k.is_empty() && *k != "generic") else {
-            return false;
-        };
+        let kind = tc.cli_kind.as_deref().map(str::trim).filter(|k| !k.is_empty() && *k != "generic")?;
         let sid =
             tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from).or_else(|| {
                 tc.cli_transcript_path
                     .as_deref()
                     .and_then(|p| crate::pty_adapters::session_id_from_transcript(kind, std::path::Path::new(p)))
-            });
-        let Some(sid) = sid else {
-            return false;
-        };
+            })?;
         let mut archived = tc.clone();
         archived.cli_session_id = Some(sid.clone());
         archived.cli_fg_pid = None;
@@ -1332,11 +1336,16 @@ impl Core {
         archived.pending_rollback_turn = None;
         archived.active_turn_num = None;
         archived.active_turn_prompt = None;
-        let dir = self.session_checkpoints_dir(kind);
-        let _ = crate::platform::private_dir(&dir);
         let path = self.session_checkpoint_path(kind, &sid);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&archived) {
-            let _ = crate::paths::write_atomic(&path, &bytes);
+        let bytes = serde_json::to_vec_pretty(&archived).ok()?;
+        Some((path, bytes))
+    }
+
+    /// Mirrors a CLI session's checkpoints into `<state>/checkpoints/sessions/<cli_kind>/<sid>.json`
+    /// so later `claude -c` / `claude --resume <id>` / `codex resume` can automatically re-attach them.
+    pub fn archive_cli_session_checkpoints(&self, tc: &crate::checkpoint::TargetCheckpoints) -> bool {
+        if let Some((path, bytes)) = self.prepare_cli_session_archive(tc) {
+            self.checkpoint_writer.enqueue(vec![CheckpointFileOp::Write(path, bytes)]);
             return true;
         }
         false
@@ -1356,11 +1365,12 @@ impl Core {
         }
         if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
             let direct = self.session_checkpoint_path(kind, sid);
-            if let Ok(tc) = crate::paths::read_state::<crate::checkpoint::TargetCheckpoints>(&direct)
+            if let Some(tc) = self.checkpoint_writer.read_existing::<crate::checkpoint::TargetCheckpoints>(&direct)
                 && !tc.checkpoints.is_empty()
             {
                 return Some(tc);
             }
+            self.checkpoint_writer.flush_sync();
             // Legacy fallback: scan `<state>/checkpoints/*.json` for matching session_id or transcript stem.
             if let Ok(entries) = std::fs::read_dir(self.checkpoints_dir()) {
                 let mut best: Option<(u64, crate::checkpoint::TargetCheckpoints)> = None;
@@ -1396,6 +1406,7 @@ impl Core {
             return None;
         }
 
+        self.checkpoint_writer.flush_sync();
         // Fallback when only `-c` / `--continue` is known and transcript path hasn't been resolved yet:
         // match the most recent archived session for `(cli_kind, repo_root/cwd)`.
         let norm_hint = cwd_hint
@@ -1444,12 +1455,15 @@ impl Core {
             return;
         }
         let addr = tc.addr.clone();
-        let _ = crate::platform::private_dir(&self.checkpoints_dir());
         let path = self.checkpoint_path(&addr);
+        let mut file_ops = Vec::with_capacity(2);
         if let Ok(bytes) = serde_json::to_vec_pretty(&tc) {
-            let _ = crate::paths::write_atomic(&path, &bytes);
+            file_ops.push(CheckpointFileOp::Write(path, bytes));
         }
-        let _ = self.archive_cli_session_checkpoints(&tc);
+        if let Some((archive_path, archive_bytes)) = self.prepare_cli_session_archive(&tc) {
+            file_ops.push(CheckpointFileOp::Write(archive_path, archive_bytes));
+        }
+        self.checkpoint_writer.enqueue(file_ops);
         if let Some(TargetKey::Terminal(id)) = TargetKey::parse(&addr)
             && let Some(kind_str) = tc.cli_kind.as_deref().filter(|k| !k.is_empty() && *k != "generic")
             && let Some(t) = st.pty_reg.terminals.get_mut(&id)
@@ -1493,11 +1507,22 @@ impl Core {
     /// Archives identifiable CLI sessions (preserving their Git refs for later `-c`/`--resume`),
     /// while pruning Git refs for anonymous/non-CLI checkpoints.
     pub fn detach_target_checkpoints(&self, st: &mut State, addr: &str, fallback_cwd: &str) {
-        let loaded = st.checkpoints.remove(addr).or_else(|| crate::paths::read_state(&self.checkpoint_path(addr)).ok());
-        let _ = std::fs::remove_file(self.checkpoint_path(addr));
-        if let Some(ref tc) = loaded
-            && self.archive_cli_session_checkpoints(tc)
+        let path = self.checkpoint_path(addr);
+        let loaded = st
+            .checkpoints
+            .remove(addr)
+            .or_else(|| self.checkpoint_writer.read_existing(&path));
+        let mut file_ops = vec![CheckpointFileOp::Remove(path)];
+        let archived = if let Some(ref tc) = loaded
+            && let Some((archive_path, archive_bytes)) = self.prepare_cli_session_archive(tc)
         {
+            file_ops.push(CheckpointFileOp::Write(archive_path, archive_bytes));
+            true
+        } else {
+            false
+        };
+        self.checkpoint_writer.enqueue(file_ops);
+        if archived {
             return;
         }
         let ref_owner = loaded.as_ref().and_then(|tc| tc.ref_namespace.clone()).filter(|s| !s.is_empty());
@@ -1619,16 +1644,27 @@ impl Core {
         }
         self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let sweeps = self.sweeps.clone();
+        let sweep_done = self.sweep_done.clone();
         std::thread::spawn(move || {
             crate::sweep::sweep(&scopes);
-            sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            if sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                sweep_done.notify_waiters();
+            }
         });
     }
 
-    fn wait_for_sweeps(&self) {
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while self.sweeps.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
+    async fn wait_for_sweeps(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            let notified = self.sweep_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.sweeps.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
         }
     }
 
@@ -1643,9 +1679,9 @@ impl Core {
         self.changed.notify_waiters();
         self.kill(&live).await;
         crate::exec::wait_all().await;
-        self.wait_for_sweeps();
+        self.wait_for_sweeps().await;
         self.goodbye(crate::holder_proto::Goodbye::Handover);
-        self.wait_for_sweeps();
+        self.wait_for_sweeps().await;
         {
             let mut st = self.lock();
             for id in live {
@@ -1655,7 +1691,8 @@ impl Core {
             self.save_pty_handover_state(&mut st);
         }
         self.registry_writer.flush().await?;
-        self.pty_registry_writer.flush().await
+        self.pty_registry_writer.flush().await?;
+        self.checkpoint_writer.flush().await
     }
 
     /// Server stop: terminate all live agents and PTY terminals, then flush registry state.
@@ -1673,9 +1710,9 @@ impl Core {
         self.kill(&live_agents).await;
         self.pty_kill(&live_terminals).await;
         crate::exec::wait_all().await;
-        self.wait_for_sweeps();
+        self.wait_for_sweeps().await;
         self.goodbye(crate::holder_proto::Goodbye::Shutdown);
-        self.wait_for_sweeps();
+        self.wait_for_sweeps().await;
         {
             let mut st = self.lock();
             for id in live_agents {

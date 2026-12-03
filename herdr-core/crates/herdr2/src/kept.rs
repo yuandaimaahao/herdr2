@@ -271,7 +271,7 @@ impl Core {
                     (tc.cli_session_id.clone(), tc.cli_transcript_path.clone())
                 } else {
                     let loaded: crate::checkpoint::TargetCheckpoints =
-                        crate::paths::read_state(&self.checkpoint_path(&addr)).unwrap_or_default();
+                        self.checkpoint_writer.read_state(&self.checkpoint_path(&addr)).unwrap_or_default();
                     (loaded.cli_session_id, loaded.cli_transcript_path)
                 }
             } else {

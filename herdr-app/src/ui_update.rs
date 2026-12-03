@@ -460,7 +460,7 @@ fn validate_unpacked_tree(root: &Path) -> Result<(), String> {
                 return Err(format!("invalid path in UI bundle: {}", rel.display()));
             };
             let first = first.to_string_lossy();
-            if !matches!(first.as_ref(), "bundle.json" | "mods" | "frame" | "layouts" | "themes" | "icons") {
+            if !matches!(first.as_ref(), "bundle.json" | "mods" | "frame" | "shared" | "layouts" | "themes" | "icons") {
                 return Err(format!("unexpected entry in UI bundle: {first}"));
             }
             if comps.any(|c| !matches!(c, Component::Normal(_))) {
@@ -469,7 +469,7 @@ fn validate_unpacked_tree(root: &Path) -> Result<(), String> {
             if meta.is_dir() {
                 walk(root, &path, has_content)?;
             } else if meta.is_file() {
-                if matches!(first.as_ref(), "mods" | "frame" | "layouts" | "themes" | "icons") {
+                if matches!(first.as_ref(), "mods" | "frame" | "shared" | "layouts" | "themes" | "icons") {
                     *has_content = true;
                 }
             }
@@ -494,7 +494,7 @@ pub fn apply_staged(app_dir: &Path) -> Result<AppliedUi, String> {
     let prev = app_dir.join(PREV_DIR);
     let _ = std::fs::remove_dir_all(&prev);
     std::fs::create_dir_all(&prev).map_err(|e| e.to_string())?;
-    for sub in ["mods", "frame", "layouts", "themes", "icons"] {
+    for sub in ["mods", "frame", "shared", "layouts", "themes", "icons"] {
         let src = app_dir.join(sub);
         if src.is_dir() {
             copy_dir_all(&src, &prev.join(sub)).map_err(|e| format!("backup {sub}: {e}"))?;
@@ -517,11 +517,13 @@ pub fn apply_staged(app_dir: &Path) -> Result<AppliedUi, String> {
                 .map_err(|e| format!("sync mods: {e}"))?;
         }
 
-        // 2. Frame mods: app-owned, replaced safely (handles open directory watchers on Windows).
-        let frame_src = content.join("frame");
-        if frame_src.is_dir() {
-            replace_dir_safe(&frame_src, &app_dir.join("frame"))
-                .map_err(|e| format!("replace frame: {e}"))?;
+        // 2. Frame & shared helper modules: app-owned, replaced safely (handles open directory watchers on Windows).
+        for sub in ["frame", "shared"] {
+            let sub_src = content.join(sub);
+            if sub_src.is_dir() {
+                replace_dir_safe(&sub_src, &app_dir.join(sub))
+                    .map_err(|e| format!("replace {sub}: {e}"))?;
+            }
         }
 
         // 3. Layouts: preserve user edits via sync_layouts.
@@ -606,7 +608,7 @@ pub fn rollback(app_dir: &Path, failed_version: &str, reason: &str) -> Result<()
         set_error(Some(format!("UI update {failed_version} failed ({reason}); no backup available")));
         return Err("no previous UI backup found".into());
     }
-    for sub in ["mods", "frame", "layouts", "themes", "icons"] {
+    for sub in ["mods", "frame", "shared", "layouts", "themes", "icons"] {
         let backup = prev.join(sub);
         let dst = app_dir.join(sub);
         if backup.is_dir() {

@@ -5,27 +5,20 @@ import { fmtCost, fmtTokens, jsonPreview } from "../format";
 import { useT } from "../i18n";
 import { type ReviewRoundView } from "../review";
 import { clockTime, relTime } from "../time";
+import { STORAGE_KEYS, readFlag, resolveStorageKeys, writeFlag } from "../storage";
 import type { Attempt, Item, Task, Worker } from "../types";
 import { filterStreamItems, isDialogueItem } from "../workbench";
 
 const PAGE = 200;
-const STREAM_FULL_DETAILS_KEY = "co-web:stream-full-details";
+const STREAM_FULL_KEYS = resolveStorageKeys(STORAGE_KEYS.streamFullDetails);
 const streamFullListeners = new Set<(value: boolean) => void>();
 
 function readStreamFullDetails(): boolean {
-  try {
-    return localStorage.getItem(STREAM_FULL_DETAILS_KEY) === "1";
-  } catch {
-    return false;
-  }
+  return readFlag(STORAGE_KEYS.streamFullDetails, false);
 }
 
 function writeStreamFullDetails(next: boolean): void {
-  try {
-    localStorage.setItem(STREAM_FULL_DETAILS_KEY, next ? "1" : "0");
-  } catch {
-    /* per session */
-  }
+  writeFlag(STORAGE_KEYS.streamFullDetails, next);
   for (const listener of streamFullListeners) {
     listener(next);
   }
@@ -38,7 +31,7 @@ export function useStreamFullDetails(): [boolean, (next: boolean) => void] {
     const sync = (next: boolean) => setShowFull(next);
     streamFullListeners.add(sync);
     const onStorage = (event: StorageEvent) => {
-      if (event.key === STREAM_FULL_DETAILS_KEY) {
+      if (event.key === STREAM_FULL_KEYS.primary || event.key === STREAM_FULL_KEYS.legacy) {
         setShowFull(event.newValue === "1");
       }
     };

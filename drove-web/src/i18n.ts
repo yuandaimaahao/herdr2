@@ -1,6 +1,7 @@
 // UI copy. Codes and JSON fields stay in English. `en` covers every `zh` key.
 
 import { useSyncExternalStore } from "react";
+import { STORAGE_KEYS, readStorageItem, writeStorageItem } from "./storage";
 
 const zh: Record<string, string> = {
   "app.title": "Drove 编排",
@@ -1457,14 +1458,9 @@ const en: Record<string, string> = {
 };
 
 export type Lang = "zh" | "en";
-const LANG_KEY = "co-web:lang";
 
 function readLang(): Lang {
-  try {
-    return localStorage.getItem(LANG_KEY) === "en" ? "en" : "zh";
-  } catch {
-    return "zh";
-  }
+  return readStorageItem(STORAGE_KEYS.lang) === "en" ? "en" : "zh";
 }
 
 let currentLang: Lang = readLang();
@@ -1478,11 +1474,7 @@ export function setLang(next: Lang): void {
   if (next !== "zh" && next !== "en") return;
   if (next === currentLang) return;
   currentLang = next;
-  try {
-    localStorage.setItem(LANG_KEY, next);
-  } catch {
-    /* ignore */
-  }
+  writeStorageItem(STORAGE_KEYS.lang, next);
   for (const listener of langListeners) listener();
 }
 

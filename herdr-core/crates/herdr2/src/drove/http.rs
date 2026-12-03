@@ -558,11 +558,8 @@ async fn dispatch_http_inner(
             if confirm != *id {
                 return Err(ApiErr::new(400, "confirmation_required", "missing confirmation header"));
             }
-            let wids: Vec<String> = core.drove.store.list_workers(Some(id)).into_iter().map(|w| w.id).collect();
             super::pool::stop_run_workers(&core, id).await;
-            for wid in wids {
-                core.drove.remove_worker_token(&wid);
-            }
+            core.drove.cleanup_run(id);
             let _ = std::fs::remove_dir_all(core.drove.paths.state_dir.join("worktrees").join(id));
             core.drove.store.delete_run(id);
             Ok(json!({ "ok": true }))
@@ -956,12 +953,9 @@ async fn trash_run_http(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
     {
         return Err(ApiErr::new(409, "invalid_state", "stop active tasks before trashing"));
     }
-    let wids: Vec<String> = drove.store.list_workers(Some(id)).into_iter().map(|w| w.id).collect();
     super::pool::stop_run_workers(core, id).await;
     core.ai.evict_session_prefix(&format!("drove:run:{id}"));
-    for wid in wids {
-        drove.remove_worker_token(&wid);
-    }
+    drove.cleanup_run(id);
     let _ = std::fs::remove_dir_all(drove.paths.state_dir.join("worktrees").join(id));
     let prev = run.status;
     let updated = drove.store.update_run(id, |r| {

@@ -165,19 +165,26 @@ def discover_dir_names(base: pathlib.Path) -> list[str]:
 def check_justfile_bun_tests() -> dict[str, Any]:
     actual = sorted(p.name for p in APP_SCRIPTS_DIR.glob("*.test.ts")) if APP_SCRIPTS_DIR.is_dir() else []
     listed: set[str] = set()
+    auto_discovered = False
     if APP_JUSTFILE.is_file():
         text = APP_JUSTFILE.read_text(encoding="utf-8")
         for line in text.splitlines():
             stripped = line.strip()
-            if stripped.startswith("bun test "):
+            if stripped == "bun scripts/run-mod-tests.ts" and (APP_SCRIPTS_DIR / "run-mod-tests.ts").is_file():
+                auto_discovered = True
+                for name in actual:
+                    if name != "docs.test.ts":
+                        listed.add(name)
+            elif stripped.startswith("bun test "):
                 for tok in stripped.split()[2:]:
                     if tok.endswith(".test.ts"):
                         listed.add(pathlib.Path(tok).name)
     missing = sorted(set(actual) - listed)
-    stale = sorted(listed - set(actual))
+    stale = [] if auto_discovered else sorted(listed - set(actual))
     return {
         "actual_count": len(actual),
         "listed_count": len(listed),
+        "auto_discovered": auto_discovered,
         "missing_from_justfile": missing,
         "stale_in_justfile": stale,
     }

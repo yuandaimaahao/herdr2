@@ -21,7 +21,7 @@ import {
   resolvePathAgainstProject,
   parseToolPatchLines,
   resolveChangesLocation,
-} from "../defaults/mods/changes/review_model.js";
+} from "@herdr/shared/review_model.js";
 import {
   GIT_LOG_FORMAT,
   parseGitStatusV2,

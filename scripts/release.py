@@ -39,7 +39,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "herdr-app"
 CORE_DIR = REPO_ROOT / "herdr-core"
 
-UI_SUBDIRS = ("mods", "frame", "layouts", "themes", "icons")
+UI_SUBDIRS = ("mods", "frame", "shared", "layouts", "themes", "icons")
 SKIP_NAMES = {"node_modules", "gpui-kit.d.ts", "jsconfig.json"}
 
 
@@ -205,31 +205,32 @@ def sync_ui_defaults(
                         shutil.rmtree(cand, ignore_errors=True)
                         pruned_edited.append(cand.name)
 
-        # `frame/` is 100% app-owned; prune any stale files no longer in defaults/frame.
-        frame_src = defaults_dir / "frame"
-        frame_dst = target_app_dir / "frame"
-        if frame_src.is_dir():
-            frame_dst.mkdir(parents=True, exist_ok=True)
-            keep_frame: set[str] = set()
-            for src_file in sorted(p for p in frame_src.rglob("*") if p.is_file()):
-                rel = src_file.relative_to(frame_src)
-                if any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
-                    continue
-                rel_posix = rel.as_posix()
-                keep_frame.add(rel_posix)
-                data = src_file.read_bytes()
-                digest_hasher.update(f"frame/{rel_posix}\0".encode("utf-8"))
-                digest_hasher.update(data)
-                if _write_if_changed(frame_dst / rel, data):
-                    updated_files += 1
-            for existing in sorted(p for p in frame_dst.rglob("*") if p.is_file()):
-                rel = existing.relative_to(frame_dst)
-                if any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
-                    continue
-                if rel.as_posix() not in keep_frame:
-                    existing.unlink(missing_ok=True)
-                    removed_files += 1
-            _prune_empty_dirs(frame_dst)
+        # `frame/` and `shared/` are 100% app-owned; prune any stale files no longer in defaults.
+        for app_owned in ("frame", "shared"):
+            owned_src = defaults_dir / app_owned
+            owned_dst = target_app_dir / app_owned
+            if owned_src.is_dir():
+                owned_dst.mkdir(parents=True, exist_ok=True)
+                keep_owned: set[str] = set()
+                for src_file in sorted(p for p in owned_src.rglob("*") if p.is_file()):
+                    rel = src_file.relative_to(owned_src)
+                    if any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
+                        continue
+                    rel_posix = rel.as_posix()
+                    keep_owned.add(rel_posix)
+                    data = src_file.read_bytes()
+                    digest_hasher.update(f"{app_owned}/{rel_posix}\0".encode("utf-8"))
+                    digest_hasher.update(data)
+                    if _write_if_changed(owned_dst / rel, data):
+                        updated_files += 1
+                for existing in sorted(p for p in owned_dst.rglob("*") if p.is_file()):
+                    rel = existing.relative_to(owned_dst)
+                    if any(part.startswith(".") or part in SKIP_NAMES for part in rel.parts):
+                        continue
+                    if rel.as_posix() not in keep_owned:
+                        existing.unlink(missing_ok=True)
+                        removed_files += 1
+                _prune_empty_dirs(owned_dst)
 
         # For `layouts/`, `themes/`, and `icons/`, users may keep custom files alongside
         # shipped defaults. Track shipped paths in `.hot-sync-assets.json` so only previously

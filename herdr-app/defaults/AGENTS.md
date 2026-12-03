@@ -82,6 +82,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Herdr2 (put your own elsewhere) |
 | `frame/` | the app's own screens (`welcome`, `settings`) | rewritten by Herdr2 on every start: don't edit, it won't stick |
+| `shared/` | shared ES helper modules (`@herdr/shared/*`) imported by mods | rewritten by Herdr2 on every start |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr2 |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr2 |
 

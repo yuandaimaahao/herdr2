@@ -127,7 +127,7 @@ impl Staged {
         ));
         std::fs::create_dir_all(&path).unwrap();
         let staged = Self(path);
-        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
+        for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS), ("shared", SHARED_MODS)] {
             for (name, bytes) in files {
                 let path = staged.0.join(folder).join(name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -135,6 +135,14 @@ impl Staged {
             }
         }
         staged
+    }
+    fn try_runtime(&self) -> anyhow::Result<Rc<ShellRuntime>> {
+        let runtime = ShellRuntime::new_isolated()?;
+        runtime.set_shared_module_root("@herdr/shared", self.0.join("shared"));
+        Ok(runtime)
+    }
+    fn runtime(&self) -> Rc<ShellRuntime> {
+        self.try_runtime().unwrap()
     }
     fn entries(&self) -> Vec<String> {
         let mut entries = Vec::new();
@@ -987,7 +995,7 @@ export default class Panel extends View {
             )
             .unwrap()
     };
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window = cx.add_window(|_, _| Empty);
     let (first, mut second) = window
         .update(cx, |_, window, cx| {
@@ -1065,7 +1073,7 @@ export default class Panel extends View { render() { return div().child('version
             }))
             .unwrap()
     };
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window = cx.add_window(|_, _| Empty);
     window.update(cx, |_, window, cx| {
         let mut old = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
@@ -1114,7 +1122,7 @@ export default class Panel extends View {
 "#,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window = cx.add_window(|_, _| Empty);
     window
         .update(cx, |_, window, cx| {
@@ -1202,7 +1210,7 @@ fn describe_with_values(
                 .read_roots([staged.0.clone()]),
         )
         .with_host_module(module(values, calls.clone()))?;
-    let runtime = ShellRuntime::new_isolated()?;
+    let runtime = staged.try_runtime()?;
     let root = setup
         .map(|s| staged.wrapper(entry, s))
         .unwrap_or_else(|| staged.0.join(entry));
@@ -1402,7 +1410,7 @@ fn cron_panel_optimizes_schedule_and_prompt_and_submits_model_and_effort(cx: &mu
             .with_host_module(module(values, calls.clone()))
             .unwrap(),
     );
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper(
         "mods/cron",
         "this.formOpen = true; \
@@ -1558,7 +1566,7 @@ fn cron_panel_run_history_delete_and_recycle_bin_lifecycle(cx: &mut TestAppConte
             .with_host_module(module(values, calls.clone()))
             .unwrap(),
     );
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper(
         "mods/cron",
         "this.selectedJobId = 'c1234567'; \
@@ -1831,7 +1839,7 @@ export default class Demo extends View {
   }
 }
 "#).unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window =
         cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
@@ -2100,7 +2108,7 @@ fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppConte
         std::fs::write(staged.0.join("main.js"), format!(
             "import {{ View, div }} from 'gpui-kit'; import {{ v_flex, v_virtual_list }} from 'gpui-base'; export default class Demo extends View {{ render() {{ return {body}; }} }}"
         )).unwrap();
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let window = cx.add_window(|_, _| Empty);
         let description = window
             .update(cx, |_, window, cx| runtime.check(&staged.0, window, cx))
@@ -2335,7 +2343,7 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     let mut session = window
         .update(cx, |_, window, cx| {
             DescriptionSession::load(
-                ShellRuntime::new_isolated().unwrap(),
+                staged.runtime(),
                 root,
                 policy,
                 window,
@@ -2525,7 +2533,7 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
     cx.update(|cx| cx.set_http_client(client));
     let staged = Staged::new();
     for explicit in [false, true] {
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let url = format!("https://images.example/animation-{explicit}.gif");
         let source = format!(
             "import {{ View, image }} from 'gpui-kit'; export default class Demo extends View {{ render() {{ return image('{url}'){}.size(20); }} }}",
@@ -3041,7 +3049,7 @@ fn acp_peek_renders_t3_conversation_and_permission_card(cx: &mut TestAppContext)
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.0.join("mods/peek");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window
@@ -3191,7 +3199,7 @@ fn acp_peek_renders_multimodal_attachments_and_composer_drafts(cx: &mut TestAppC
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper(
         "mods/peek",
         "this.handleDropFiles(['/tmp/dropped.png', '/tmp/report.md'], cx);",
@@ -3276,7 +3284,7 @@ fn acp_peek_tab_mode_renders_background_action_without_dialog_close(cx: &mut Tes
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.0.join("mods/peek");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window
@@ -3619,7 +3627,7 @@ export default class Sibling extends View {
         .with_host_module(module(sibling_values, calls.clone()))
         .unwrap();
 
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window = cx.add_window(|_, _| Empty);
 
     let (mut sibling, mut peek) = window
@@ -3749,7 +3757,7 @@ fn brand_and_panel_buttons_render_by_default(cx: &mut TestAppContext) {
             calls.clone(),
         ))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper("frame/welcome", "this.page = 2;");
     let window = cx.add_window(|_, _| Empty);
     let welcome = window
@@ -3771,7 +3779,7 @@ fn brand_and_panel_buttons_render_by_default(cx: &mut TestAppContext) {
         "this.page = 4; this.aiSkipped = true; this.knownAgentsList = [{ key: 'claude', name: 'Claude Code', installed: true }, { key: 'codex', name: 'Codex', installed: true }]; this.adapterStatus = { autoInstall: true, defaultPermissions: 'approve-reads', injectMcp: true, adapters: [{ preset_id: 'claude', binary_name: 'claude-agent-acp', companion_cli: 'claude', companion_installed: true, installed: true, source: 'managed', state: 'ready', version: '0.9.0' }, { preset_id: 'codex', binary_name: 'codex-acp', companion_cli: 'codex', companion_installed: true, installed: false, source: 'missing', state: 'missing' }] }; this.agentProbe = { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-opus-4-6'] }] };",
     );
     let welcome_agents_window = cx.add_window(|_, _| Empty);
-    let welcome_agents_runtime = ShellRuntime::new_isolated().unwrap();
+    let welcome_agents_runtime = staged.runtime();
     let welcome_agents_policy = Policy::new()
         .with_host_module(module(
             fixture(true, props(), updates("current", "current")),
@@ -4170,7 +4178,7 @@ fn tab_menu_structured_view_toggle_and_pty_peek_render_cleanly(cx: &mut TestAppC
         )
         .with_host_module(module(peek_values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.0.join("mods/peek");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window
@@ -4279,7 +4287,7 @@ fn tab_menu_structured_view_toggle_and_pty_peek_render_cleanly(cx: &mut TestAppC
             )
             .with_host_module(module(pv, c.clone()))
             .unwrap();
-        let rt = ShellRuntime::new_isolated().unwrap();
+        let rt = staged.runtime();
         let w = cx.add_window(|_, _| Empty);
         let mut s = w
             .update(cx, |_, window, cx| {
@@ -4371,7 +4379,7 @@ fn escape_interrupts_working_acp_and_structured_pty_peek(cx: &mut TestAppContext
             .with_host_module(module(acp_values, calls.clone()))
             .unwrap(),
     );
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let window = cx.add_window(|window, cx| {
         RootedView(
             runtime
@@ -4426,7 +4434,7 @@ fn escape_interrupts_working_acp_and_structured_pty_peek(cx: &mut TestAppContext
             .with_host_module(module(pty_values, calls.clone()))
             .unwrap(),
     );
-    let pty_runtime = ShellRuntime::new_isolated().unwrap();
+    let pty_runtime = staged.runtime();
     let pty_window = cx.add_window(|window, cx| {
         RootedView(
             pty_runtime
@@ -4701,7 +4709,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         "mods/new-menu",
         "this.launchAgent({ key: 'claude', name: 'Claude Code', icon: 'icons/claude.svg', tint: false, installed: true, run: ['claude'] }, { id: 's1', folder: '/fixture/project' }, true);",
     );
-    let nm_runtime = ShellRuntime::new_isolated().unwrap();
+    let nm_runtime = staged.runtime();
     let nm_win = cx.add_window(|_, _| Empty);
     let nm_tree = nm_win
         .update(cx, |_, window, cx| {
@@ -4830,7 +4838,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         ),
     )
     .unwrap();
-    let agy_runtime = ShellRuntime::new_isolated().unwrap();
+    let agy_runtime = staged.runtime();
     let agy_win = cx.add_window(|_, _| Empty);
     let agy_tree = agy_win
         .update(cx, |_, window, cx| {
@@ -5566,7 +5574,7 @@ fn text_view_markdown_renders_local_data_and_http_images(cx: &mut TestAppContext
     .unwrap();
 
     gpui_shell::policy::set_default(Policy::new().with_capabilities(Capabilities::new()));
-    let runtime_denied = ShellRuntime::new_isolated().unwrap();
+    let runtime_denied = staged.runtime();
     let win_denied = cx.add_window(|window, cx| {
         RootedView(runtime_denied.try_load(&denied_dir, window, cx).unwrap())
     });
@@ -5606,7 +5614,7 @@ fn text_view_markdown_renders_local_data_and_http_images(cx: &mut TestAppContext
                 )]),
         ),
     );
-    let runtime_allowed = ShellRuntime::new_isolated().unwrap();
+    let runtime_allowed = staged.runtime();
     let win_allowed = cx.add_window(|window, cx| {
         RootedView(runtime_allowed.try_load(&allowed_dir, window, cx).unwrap())
     });
@@ -5671,7 +5679,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             calls_open.clone(),
         ))
         .unwrap();
-    let runtime_open = ShellRuntime::new_isolated().unwrap();
+    let runtime_open = staged.runtime();
     let win_open = cx.add_window(|_, _| Empty);
     let mut sess_open = win_open
         .update(cx, |_, window, cx| {
@@ -5770,7 +5778,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
         ))
         .unwrap();
     let split_dir = staged.wrapper("mods/files", "this.setMdMode('split', cx);");
-    let runtime_split = ShellRuntime::new_isolated().unwrap();
+    let runtime_split = staged.runtime();
     let win_split = cx.add_window(|_, _| Empty);
     let mut sess_split = win_split
         .update(cx, |_, window, cx| {
@@ -5833,7 +5841,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
         ))
         .unwrap();
     let collapsed_dir = staged.wrapper("mods/files", "this.setTreeOpen(false, cx);");
-    let runtime_collapsed = ShellRuntime::new_isolated().unwrap();
+    let runtime_collapsed = staged.runtime();
     let win_collapsed = cx.add_window(|_, _| Empty);
     let mut sess_collapsed = win_collapsed
         .update(cx, |_, window, cx| {
@@ -5910,7 +5918,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             ))
             .unwrap(),
     );
-    let runtime_edit = ShellRuntime::new_isolated().unwrap();
+    let runtime_edit = staged.runtime();
     let win_edit = cx.add_window(|window, cx| {
         RootedView(
             runtime_edit
@@ -6073,7 +6081,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             .with_host_module(module(remote_values, calls_remote.clone()))
             .unwrap(),
     );
-    let runtime_remote = ShellRuntime::new_isolated().unwrap();
+    let runtime_remote = staged.runtime();
     let win_remote = cx.add_window(|window, cx| {
         RootedView(
             runtime_remote
@@ -6164,7 +6172,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             ))
             .unwrap(),
     );
-    let runtime_code = ShellRuntime::new_isolated().unwrap();
+    let runtime_code = staged.runtime();
     let win_code = cx.add_window(|window, cx| {
         RootedView(
             runtime_code
@@ -6260,7 +6268,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             calls_img.clone(),
         ))
         .unwrap();
-    let runtime_img = ShellRuntime::new_isolated().unwrap();
+    let runtime_img = staged.runtime();
     let win_img = cx.add_window(|_, _| Empty);
     let mut sess_img = win_img
         .update(cx, |_, window, cx| {
@@ -6327,7 +6335,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             calls_svg.clone(),
         ))
         .unwrap();
-    let runtime_svg = ShellRuntime::new_isolated().unwrap();
+    let runtime_svg = staged.runtime();
     let win_svg = cx.add_window(|_, _| Empty);
     let mut sess_svg = win_svg
         .update(cx, |_, window, cx| {
@@ -6408,7 +6416,7 @@ fn files_mod_shows_collapsible_tree_and_edits_markdown_in_preview(cx: &mut TestA
             ))
             .unwrap(),
     );
-    let runtime_typora = ShellRuntime::new_isolated().unwrap();
+    let runtime_typora = staged.runtime();
     let win_typora = cx.add_window(|window, cx| {
         RootedView(
             runtime_typora
@@ -6591,7 +6599,7 @@ export default class SwitchTest extends Real {
             ))
             .unwrap(),
     );
-    let runtime_switch = ShellRuntime::new_isolated().unwrap();
+    let runtime_switch = staged.runtime();
     let win_switch = cx.add_window(|window, cx| {
         RootedView(runtime_switch.try_load(&switch_dir, window, cx).unwrap())
     });
@@ -6767,7 +6775,7 @@ fn files_mod_renders_mermaid_diagrams_and_math_formulas_as_valid_svgs(cx: &mut T
             ))
             .unwrap(),
     );
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let win = cx.add_window(|window, cx| {
         RootedView(
             runtime
@@ -6919,7 +6927,7 @@ fn files_mod_scrolls_and_drag_pans_wide_mermaid_diagrams(cx: &mut TestAppContext
         }
     }
 
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let win = cx.add_window(|window, cx| {
         let root = runtime
             .try_load(&staged.0.join("mods/files"), window, cx)
@@ -7420,7 +7428,7 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
             ))
             .unwrap(),
     );
-    let rt_changes = ShellRuntime::new_isolated().unwrap();
+    let rt_changes = staged.runtime();
     let changes_wrapped = staged.wrapper("mods/changes", changes_setup);
     let win = cx.add_window(|window, cx| {
         RootedView(rt_changes.try_load(&changes_wrapped, window, cx).unwrap())
@@ -7474,7 +7482,7 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
         "checkpoints review bar must render: {ckpt_tree}"
     );
 
-    let rt_ckpt = ShellRuntime::new_isolated().unwrap();
+    let rt_ckpt = staged.runtime();
     let ckpt_wrapped = staged.wrapper("mods/checkpoints", ckpt_setup);
     let win2 = cx
         .add_window(|window, cx| RootedView(rt_ckpt.try_load(&ckpt_wrapped, window, cx).unwrap()));
@@ -7587,7 +7595,7 @@ fn changes_and_checkpoints_render_diff_lines_and_inline_review_without_errors(
         "expected review bar in unified code editor: {files_review_tree}"
     );
 
-    let rt_files_rev = ShellRuntime::new_isolated().unwrap();
+    let rt_files_rev = staged.runtime();
     let files_rev_wrapped = staged.wrapper("mods/files", files_review_setup);
     let win3 = cx.add_window(|window, cx| {
         RootedView(
@@ -7679,7 +7687,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
             ))
             .unwrap(),
     );
-    let rt_chg = ShellRuntime::new_isolated().unwrap();
+    let rt_chg = staged.runtime();
     let chg_wrapped = staged.wrapper("mods/changes", &changes_setup);
     let win_chg =
         cx.add_window(|window, cx| SplitRoot(rt_chg.try_load(&chg_wrapped, window, cx).unwrap()));
@@ -7748,7 +7756,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
         this.setLines(['@@ -1,1 +1,2 @@', '-let old_s = "{long_token}";', '+let new_s = "{long_token}";', '+let short_line = 2;']);
     "#
     );
-    let rt_split = ShellRuntime::new_isolated().unwrap();
+    let rt_split = staged.runtime();
     let split_wrapped = staged.wrapper("mods/changes", &changes_split_setup);
     let win_split = cx
         .add_window(|window, cx| SplitRoot(rt_split.try_load(&split_wrapped, window, cx).unwrap()));
@@ -7820,7 +7828,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
         this.setLines(['File: src/long.rs', '@@ -1,0 +1,2 @@', '+let s = "{long_token}";', '+let short_line = 2;']);
     "#
     );
-    let rt_ckpt = ShellRuntime::new_isolated().unwrap();
+    let rt_ckpt = staged.runtime();
     let ckpt_wrapped = staged.wrapper("mods/checkpoints", &ckpt_setup);
     let win_ckpt = cx
         .add_window(|window, cx| NarrowRoot(rt_ckpt.try_load(&ckpt_wrapped, window, cx).unwrap()));
@@ -7885,7 +7893,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
             ))
             .unwrap(),
     );
-    let rt_frev = ShellRuntime::new_isolated().unwrap();
+    let rt_frev = staged.runtime();
     let frev_wrapped = staged.wrapper("mods/files", &files_rev_setup);
     let win_frev = cx
         .add_window(|window, cx| NarrowRoot(rt_frev.try_load(&frev_wrapped, window, cx).unwrap()));
@@ -7946,7 +7954,7 @@ fn files_changes_and_checkpoints_wrap_long_lines_to_narrow_panel_width(cx: &mut 
             ))
             .unwrap(),
     );
-    let rt_code = ShellRuntime::new_isolated().unwrap();
+    let rt_code = staged.runtime();
     let win_code = cx.add_window(|window, cx| {
         NarrowRoot(
             rt_code
@@ -8049,7 +8057,7 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
             list_calls.clone(),
         ))
         .unwrap();
-    let list_rt = ShellRuntime::new_isolated().unwrap();
+    let list_rt = staged.runtime();
     let list_win = cx.add_window(|_, _| Empty);
     let list_populated = list_win
         .update(cx, |_, window, cx| {
@@ -8116,7 +8124,7 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
             ops_calls.clone(),
         ))
         .unwrap();
-    let ops_rt = ShellRuntime::new_isolated().unwrap();
+    let ops_rt = staged.runtime();
     let ops_root = staged.wrapper(
         "mods/flash-note",
         r#"
@@ -8188,7 +8196,7 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
             trash_calls.clone(),
         ))
         .unwrap();
-    let trash_rt = ShellRuntime::new_isolated().unwrap();
+    let trash_rt = staged.runtime();
     let trash_win = cx.add_window(|_, _| Empty);
     let trash_tree = trash_win
         .update(cx, |_, window, cx| {
@@ -8310,7 +8318,7 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper(
         "mods/flash-note",
         r#"
@@ -8418,7 +8426,7 @@ fn flash_note_group_supports_multiple_inputs_selective_send_and_group_send(
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.wrapper(
         "mods/flash-note",
         r#"
@@ -8536,7 +8544,7 @@ fn flash_note_group_supports_multiple_inputs_selective_send_and_group_send(
             list_calls.clone(),
         ))
         .unwrap();
-    let list_rt = ShellRuntime::new_isolated().unwrap();
+    let list_rt = staged.runtime();
     let list_win = cx.add_window(|_, _| Empty);
     let list_tree = list_win
         .update(cx, |_, window, cx| {
@@ -8590,7 +8598,7 @@ fn flash_note_group_supports_multiple_inputs_selective_send_and_group_send(
             full_calls.clone(),
         ))
         .unwrap();
-    let full_rt = ShellRuntime::new_isolated().unwrap();
+    let full_rt = staged.runtime();
     let full_root = staged.wrapper(
         "mods/flash-note",
         r#"
@@ -8669,7 +8677,7 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
         )
         .with_host_module(module(files_values, calls_files.clone()))
         .unwrap();
-    let files_rt = ShellRuntime::new_isolated().unwrap();
+    let files_rt = staged.runtime();
     let files_root = staged.wrapper("mods/files", "");
     let w1 = cx.add_window(|_, _| Empty);
     let mut tree = String::new();
@@ -8711,7 +8719,7 @@ fn files_open_request_loads_external_path_and_peek_ctrl_clicks_files(cx: &mut Te
         )
         .with_host_module(module(peek_values, calls_peek.clone()))
         .unwrap();
-    let peek_rt = ShellRuntime::new_isolated().unwrap();
+    let peek_rt = staged.runtime();
     let peek_root = staged.wrapper(
         "mods/peek",
         r#"
@@ -8781,7 +8789,7 @@ fn file_link_right_click_opens_file_menu_and_local_files_offer_external_actions(
         )
         .with_host_module(module(peek_values, calls_peek.clone()))
         .unwrap();
-    let peek_rt = ShellRuntime::new_isolated().unwrap();
+    let peek_rt = staged.runtime();
     let peek_root = staged.wrapper(
         "mods/peek",
         r#"
@@ -8884,7 +8892,7 @@ fn file_link_right_click_opens_file_menu_and_local_files_offer_external_actions(
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(module(files_values, files_calls))
         .unwrap();
-    let files_rt = ShellRuntime::new_isolated().unwrap();
+    let files_rt = staged.runtime();
     let files_root = staged.wrapper(
         "mods/files",
         r##"
@@ -8982,7 +8990,7 @@ fn files_switching_between_cached_code_and_markdown_via_open_request_never_error
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.wrapper("mods/files", "");
     let w = cx.add_window(|_, _| Empty);
 
@@ -9122,7 +9130,7 @@ fn files_wakes_via_next_command_open_request_without_refresh(cx: &mut TestAppCon
         )
         .with_host_module(host_mod)
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.wrapper("mods/files", "");
     let w = cx.add_window(|_, _| Empty);
 
@@ -9257,7 +9265,7 @@ fn files_switching_agent_a_to_b_and_back_to_a_restores_open_file_without_hanging
         )
         .with_host_module(make_dyn_module())
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     // Open `src/app.rs` in Agent A during init.
     let root = staged.wrapper(
         "mods/files",
@@ -9475,7 +9483,7 @@ fn working_cli_peek_renders_large_transcript_within_quickjs_budget(cx: &mut Test
         )
         .with_host_module(module(pty_values, calls.clone()))
         .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let root = staged.0.join("mods/peek");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window
@@ -9584,7 +9592,7 @@ fn handoff_model_dropdown_scrolls_long_model_lists(cx: &mut TestAppContext) {
             .with_host_module(module(vals, calls.clone()))
             .unwrap(),
     );
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     struct FitDialog(gpui::Entity<gpui_shell::ShellRoot>);
     impl gpui::Render for FitDialog {
         fn render(
@@ -10097,7 +10105,7 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
             ))
             .unwrap(),
     );
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let wrapped = staged.wrapper("mods/changes", preview_setup);
     let win = cx.add_window(|window, cx| RootedView(rt.try_load(&wrapped, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(win.into(), cx);
@@ -10160,7 +10168,7 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
         "external path must be visible: {ext_tree}"
     );
 
-    let rt_ext = ShellRuntime::new_isolated().unwrap();
+    let rt_ext = staged.runtime();
     let ext_wrapped = staged.wrapper("mods/changes", ext_setup);
     let win_ext =
         cx.add_window(|window, cx| RootedView(rt_ext.try_load(&ext_wrapped, window, cx).unwrap()));
@@ -11310,7 +11318,7 @@ fn agents_sidebar_scrolls_when_vertically_narrow(cx: &mut TestAppContext) {
                 .with_host_module(module(vals, calls.clone()))
                 .unwrap(),
         );
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let mod_dir = staged.0.join("mods/agents");
 
         struct NarrowAgentsBox {
@@ -11608,7 +11616,7 @@ fn peek_composer_up_down_recalls_prompt_history_in_acp_and_pty_chat(cx: &mut Tes
                 .unwrap(),
         );
         let wrapper = staged.wrapper("mods/peek", "this.input?.focus?.();");
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let window =
             cx.add_window(|window, cx| RootedView(runtime.try_load(&wrapper, window, cx).unwrap()));
         let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -11879,7 +11887,7 @@ fn ai_polish_button_stops_spinning_after_result_arrives(cx: &mut TestAppContext)
                 .with_host_module(module(values, calls.clone()))
                 .unwrap(),
         );
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let root = staged.wrapper(entry, setup);
         let win =
             cx.add_window(|window, cx| RootedView(runtime.try_load(&root, window, cx).unwrap()));
@@ -12033,7 +12041,7 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
                 .with_host_module(module(make_values(), calls.clone()))
                 .unwrap(),
         );
-        let runtime = ShellRuntime::new_isolated().unwrap();
+        let runtime = staged.runtime();
         let dir = staged.0.clone();
         // Wrap Peek so we also render the exact live textarea value and focus flag
         // into a probe node for assertions without bypassing real GPUI keystroke dispatch.
@@ -12261,7 +12269,7 @@ fn drove_strength_picker_popup_and_trigger_stay_stationary_across_multi_select(
             .unwrap(),
     );
 
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let dir = staged.0.clone();
     std::fs::write(
         dir.join("main.js"),
@@ -12630,7 +12638,7 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
             ))
             .unwrap(),
     );
-    let rt_src = ShellRuntime::new_isolated().unwrap();
+    let rt_src = staged.runtime();
     let src_wrapped = staged.wrapper("mods/files", src_setup);
     let win_src =
         cx.add_window(|window, cx| RootedView(rt_src.try_load(&src_wrapped, window, cx).unwrap()));
@@ -12703,7 +12711,7 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
         this.reviewComposer = null;
         this.rebuildEditor();
     "#;
-    let rt_inline = ShellRuntime::new_isolated().unwrap();
+    let rt_inline = staged.runtime();
     let inline_wrapped = staged.wrapper("mods/files", inline_setup);
     let win_inline = cx.add_window(|window, cx| {
         RootedView(rt_inline.try_load(&inline_wrapped, window, cx).unwrap())
@@ -12832,7 +12840,7 @@ fn files_unified_editor_annotations_and_markdown_split_sync(cx: &mut TestAppCont
         this.code.replace('# Updated Title');
     "#,
     );
-    let rt_split_sync = ShellRuntime::new_isolated().unwrap();
+    let rt_split_sync = staged.runtime();
     let win_split_sync = cx.add_window(|_, _| Empty);
     let mut sess_split_sync = win_split_sync
         .update(cx, |_, window, cx| {
@@ -12923,7 +12931,7 @@ fn cli_agent_peek_renders_chinese_paths_and_latex_math_formulas(cx: &mut TestApp
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.wrapper(
         "mods/peek",
         r#"
@@ -13040,7 +13048,7 @@ fn acp_peek_windows_table_links_open_on_direct_and_ctrl_click_and_copy_original_
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.wrapper(
         "mods/peek",
         r#"
@@ -13138,7 +13146,7 @@ fn acp_peek_windows_table_links_open_on_direct_and_ctrl_click_and_copy_original_
         )
         .with_host_module(module(menu_values, menu_calls.clone()))
         .unwrap();
-    let menu_rt = ShellRuntime::new_isolated().unwrap();
+    let menu_rt = staged.runtime();
     let menu_root = staged.wrapper("mods/menu", "");
     let mut menu_tree = String::new();
     let menu_win = cx.add_window(|_, _| Empty);
@@ -13182,7 +13190,7 @@ fn files_create_and_file_manager_reveal_actions_and_context_menu(cx: &mut TestAp
         )
         .with_host_module(module(local_values, local_calls.clone()))
         .unwrap();
-    let local_rt = ShellRuntime::new_isolated().unwrap();
+    let local_rt = staged.runtime();
     let local_root = staged.wrapper(
         "mods/files",
         r##"
@@ -13267,7 +13275,7 @@ fn files_create_and_file_manager_reveal_actions_and_context_menu(cx: &mut TestAp
         )
         .with_host_module(module(create_values, create_calls.clone()))
         .unwrap();
-    let create_rt = ShellRuntime::new_isolated().unwrap();
+    let create_rt = staged.runtime();
     let create_root = staged.wrapper(
         "mods/files",
         r##"
@@ -13325,7 +13333,7 @@ fn files_create_and_file_manager_reveal_actions_and_context_menu(cx: &mut TestAp
         )
         .with_host_module(module(remote_values, remote_calls))
         .unwrap();
-    let remote_rt = ShellRuntime::new_isolated().unwrap();
+    let remote_rt = staged.runtime();
     let remote_root = staged.wrapper(
         "mods/files",
         r##"
@@ -13448,7 +13456,7 @@ fn files_vscode_rename_delete_find_replace_autosave_and_statusbar(cx: &mut TestA
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.wrapper(
         "mods/files",
         r##"
@@ -13556,7 +13564,7 @@ fn files_vscode_rename_delete_find_replace_autosave_and_statusbar(cx: &mut TestA
         )
         .with_host_module(module(ops_values, ops_calls.clone()))
         .unwrap();
-    let ops_rt = ShellRuntime::new_isolated().unwrap();
+    let ops_rt = staged.runtime();
     let ops_root = staged.wrapper(
         "mods/files",
         r##"
@@ -13756,7 +13764,7 @@ fn files_open_markdown_with_line_anchor_stays_in_preview_and_loads_remote_abs_im
         )
         .with_host_module(module(values, calls.clone()))
         .unwrap();
-    let rt = ShellRuntime::new_isolated().unwrap();
+    let rt = staged.runtime();
     let root = staged.0.join("mods/files/main.js");
     let mut tree = String::new();
     let w = cx.add_window(|_, _| Empty);
@@ -13820,7 +13828,7 @@ export default class QrPreview extends View {{
 
     // `runtime.check` evaluates the QuickJS view and materializes the GPUI element tree
     // through `materialize::resolve_image_source`.
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let w = cx.add_window(|_, _| Empty);
     let tree = w
         .update(cx, |_, window, cx| runtime.check(&qr_dir, window, cx))
@@ -13991,7 +13999,7 @@ export default class SplitScrollProbe extends Real {
             .unwrap(),
     );
 
-    let runtime = ShellRuntime::new_isolated().unwrap();
+    let runtime = staged.runtime();
     let win = cx.add_window(|window, cx| {
         RootedView(runtime.try_load(&wrapper_dir, window, cx).unwrap())
     });

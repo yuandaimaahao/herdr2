@@ -39,6 +39,7 @@ pub(super) fn fingerprint(
     root: &Path,
     entry: &str,
     dependencies: &BTreeMap<String, MaterializedDependency>,
+    shared_roots: &BTreeMap<String, std::path::PathBuf>,
     revision: Option<u64>,
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
@@ -62,6 +63,10 @@ pub(super) fn fingerprint(
         field(&mut hash, name.as_bytes());
         field(&mut hash, dependency.root.as_os_str().as_encoded_bytes());
         field(&mut hash, dependency.entry.as_os_str().as_encoded_bytes());
+    }
+    for (prefix, shared_root) in shared_roots {
+        field(&mut hash, prefix.as_bytes());
+        field(&mut hash, shared_root.as_os_str().as_encoded_bytes());
     }
     hash.finalize().into()
 }

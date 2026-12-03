@@ -1899,8 +1899,11 @@ impl AppWindow {
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
-        if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
-            runtime.set_source_revision_provider(events.revision_provider());
+        if let Some(runtime) = &runtime {
+            runtime.set_shared_module_root("@herdr/shared", mods::shared_dir());
+            if let Some(events) = &file_events {
+                runtime.set_source_revision_provider(events.revision_provider());
+            }
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -13863,14 +13866,9 @@ impl AppWindow {
         } else {
             trimmed
         };
-        let expanded = if trimmed == "~" {
-            std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from(trimmed))
-        } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
-            std::env::home_dir()
-                .map(|h| h.join(rest))
-                .unwrap_or_else(|| std::path::PathBuf::from(trimmed))
-        } else {
-            std::path::PathBuf::from(trimmed)
+        let expanded = match std::env::home_dir() {
+            Some(home) => herdr_proto::paths::expand_user_path(trimmed, &home),
+            None => std::path::PathBuf::from(trimmed),
         };
         let joined = if expanded.is_absolute() {
             expanded
@@ -14685,13 +14683,17 @@ impl AppWindow {
         if changed.iter().any(|p| p.parent() == Some(std::path::Path::new("layouts"))) {
             crate::macos::refresh_menus(cx);
         }
+        let shared_edited = changed.iter().any(|p| top(p) == "shared");
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
+        let mut edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
             let Some(folder) = self.folders.get(name) else { return true };
             let stamp = crate::files::mod_stamp(&folder.dir);
             // An incomplete scan cannot prove that the source is unchanged.
             stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
         }).collect();
+        if shared_edited {
+            edited.extend(self.copies.values().map(|c| c.inst.name.clone()));
+        }
         if edited.is_empty() {
             return;
         }
@@ -14766,6 +14768,7 @@ impl AppWindow {
             }
         };
         tracing::warn!("mod memory was nearly used up; restarting this window's mods");
+        fresh.set_shared_module_root("@herdr/shared", mods::shared_dir());
         if let Some(events) = &self.file_events {
             fresh.set_source_revision_provider(events.revision_provider());
         }

@@ -100,6 +100,68 @@ export function buildWorkbenchHref(currentHref: string, patch: WorkbenchHrefPatc
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+export type CoHist = { coSel: true; coSeq: number };
+
+export function isCoHist(v: unknown): v is CoHist {
+  return !!v && typeof v === "object" && (v as CoHist).coSel === true && typeof (v as CoHist).coSeq === "number";
+}
+
+export function readSel(search?: string): string | null {
+  try {
+    const raw = search ?? (typeof window !== "undefined" ? window.location.search : "");
+    return new URLSearchParams(raw).get("sel");
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocation(
+  patch: WorkbenchHrefPatch,
+  mode: "push" | "replace" = "push",
+): void {
+  if (typeof window === "undefined") return;
+  const next = buildWorkbenchHref(window.location.href, patch);
+  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next !== cur) {
+    // Always write null state for cross-page routes so DAG Esc never pops into another workbench.
+    if (mode === "push") window.history.pushState(null, "", next);
+    else window.history.replaceState(null, "", next);
+  }
+}
+
+export function writeRun(id: string, clearSelection = false): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set("run", id);
+  else url.searchParams.delete("run");
+  if (clearSelection) {
+    url.searchParams.delete("sel");
+    url.searchParams.delete("task");
+    url.searchParams.delete("worker");
+    url.searchParams.delete("tab");
+  }
+  window.history.replaceState(
+    clearSelection ? null : window.history.state,
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+}
+
+/** Push or replace `?sel=`. Returns false when the URL is already that value, unless `force`. */
+export function writeSel(id: string | null, mode: "push" | "replace", state?: unknown, force = false): boolean {
+  if (typeof window === "undefined") return false;
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set("sel", id);
+  else url.searchParams.delete("sel");
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next === cur && !force) return false;
+  const hist = state === undefined ? window.history.state : state;
+  if (mode === "push") window.history.pushState(hist, "", next);
+  else window.history.replaceState(hist, "", next);
+  return true;
+}
+
 export function selectionToDetailTarget(selectionId: string | null | undefined): DetailTarget | null {
   if (!selectionId) return null;
   if (selectionId === COORD_ID) {

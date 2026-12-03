@@ -376,3 +376,29 @@ cases:
       - "`adapter.install` and `adapter.update` verify archive SHA-256 digests and install/update managed adapters cleanly without modifying system PATH."
     ai_probe_hints:
       - "Verify `--on <machine>` routes `adapter.status`, `adapter.install`, and `adapter.update` to the target remote machine."
+
+  - id: TC-CORE-060
+    feature: F04
+    title: ACP 与 PTY 交互式提问应答与取消闭环 (agent.answer for ACP elicitations & PTY questions)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [agent.answer, agent.wait, agent.get, agent.read]
+      cli: ["h2 answer", "h2 wait"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with a fake ACP agent emitting interactive question elicitations and a PTY terminal surfacing a `pending_question` prompt."
+    steps:
+      - "Trigger an ACP interactive question (`blocked` with `pending_question`), verify `agent.wait` surfaces it, and answer via `agent.answer` (`answer` text and structured `content` object)."
+      - "Trigger a second ACP question and cancel it via `agent.answer` (`cancel: true`)."
+      - "Trigger a PTY `pending_question` and resolve via `agent.answer` (`answer: 'yes'`) as well as `cancel: true` (PTY interrupt)."
+      - "Call `agent.answer` on an idle ACP agent with no pending question -> expect `invalid_state`."
+    oracles:
+      - "`agent.answer` resolves ACP `pending_question` cleanly with `answered` or `cancelled` outcome and unblocks the active turn."
+      - "On PTY targets, `agent.answer` delivers the answer text + Enter (or interrupts on `cancel: true`) and clears `pending_question`."
+    ai_probe_hints:
+      - "Verify `caller` parameter updates `core.saw()` observer tracking on `agent.answer`."

@@ -2,7 +2,7 @@ suite: 07-app-mods-and-control
 cases:
   - id: TC-APP-014
     feature: F16
-    title: 全量 26 Mods 与 3 Frames 静态加载校验 (herdr2 check across all 26 mods & 3 frames)
+    title: 全量 29 Mods 与 3 Frames 静态加载校验 (herdr2 check across all 29 mods & 3 frames)
     tier: L0-static
     mode: scripted
     priority: P0
@@ -11,17 +11,17 @@ cases:
       rpc: []
       cli: ["herdr2 check"]
       app_commands: [mod.open, overlay.close]
-      mods: [agents, changes, checkpoints, confirm, files, flash-note, handoff, help, machine-add, menu, new-menu, pane, peek, picker, polish-progress, prompt, sessions, spaces, tabs, terminals-bar, terminals-pane, toast, win98, workspace-chrome, workspace-status, worktree]
+      mods: [agents, changes, checkpoints, confirm, cron, files, flash-note, handoff, help, machine-add, menu, new-menu, pair, pane, peek, picker, polish-progress, prompt, prompt-predict, sessions, spaces, tabs, terminals-bar, terminals-pane, toast, win98, workspace-chrome, workspace-status, worktree]
       frames: [palette, settings, welcome]
     preconditions:
       - "Built `herdr2` desktop binary and `herdr-app/defaults/{mods,frame}` present."
     steps:
-      - "Iterate over all 26 directories in `herdr-app/defaults/mods/` and 3 directories in `herdr-app/defaults/frame/`."
+      - "Iterate over all 29 directories in `herdr-app/defaults/mods/` and 3 directories in `herdr-app/defaults/frame/`."
       - "Run `herdr2 check <dir>` in isolated `HERDR2_APP_HOME` (verifying `shared.json` is left untouched)."
     oracles:
       - "Every single mod and frame passes `herdr2 check` with exit code 0 and zero QuickJS runtime/schema errors."
     ai_probe_hints:
-      - "Notice `polish-progress` has no `mod.json`; verify `herdr2 check` and runtime handle optional `mod.json` gracefully."
+      - "Notice `polish-progress` and `prompt-predict` have optional `mod.json` handling; verify `herdr2 check` and runtime handle them gracefully."
 
   - id: TC-APP-015
     feature: F16
@@ -289,3 +289,29 @@ cases:
       - "Right-click context menu copies the full-access resume command to clipboard and emits a confirmation toast."
     ai_probe_hints:
       - "Confirm `[会话]` stays accessible when a CLI agent exits back to shell (`saved_cli` retained) so the user can paste the resume command."
+
+  - id: TC-APP-028
+    feature: F16
+    title: Files 面板文件树新建、重命名、删除、外部应用打开与系统目录定位 (files.new_file/new_folder/rename/delete/open_external/reveal)
+    tier: L2-app-sandbox
+    mode: hybrid
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["herdr2 do", "herdr2 shot"]
+      app_commands: [files.new_file, files.new_folder, files.rename, files.delete, files.open_external, files.reveal]
+      mods: [files, confirm, prompt]
+      frames: []
+    preconditions:
+      - "Running isolated Herdr2 window open on a temp workspace directory `/tmp/qa-files-ws` with `files` panel visible and mock OS opener shim in PATH."
+    steps:
+      - "Create a subfolder via `herdr2 do files.new_folder --parent /tmp/qa-files-ws --name notes` and a file via `files.new_file --parent /tmp/qa-files-ws/notes --name todo.md` (plus inline prompt mode when `name` is omitted)."
+      - "Rename `todo.md` -> `plan.md` via `files.rename --path /tmp/qa-files-ws/notes/todo.md --name plan.md`."
+      - "Test `files.open_external --path /tmp/qa-files-ws/notes/plan.md` and `files.reveal --path /tmp/qa-files-ws/notes/plan.md`."
+      - "Call `files.delete --path /tmp/qa-files-ws/notes/plan.md` without `confirmed` (verifying confirmation prompt) and then with `--confirmed true`, followed by directory delete `--dir true --confirmed true`."
+    oracles:
+      - "`files.new_folder`, `files.new_file`, `files.rename`, and `files.delete` mutate the target filesystem (local or `--on <machine>`) atomically and refresh the `files` tree immediately."
+      - "`files.delete` never deletes unconfirmed targets silently; `files.open_external` and `files.reveal` dispatch cleanly on local paths and guard remote-only paths gracefully."
+    ai_probe_hints:
+      - "Verify path traversal or empty `name` inputs (`..`, `/`) are rejected cleanly during `files.new_file`/`files.rename`."

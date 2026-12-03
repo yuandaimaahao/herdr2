@@ -1,0 +1,224 @@
+suite: 10-core-cron-and-im
+cases:
+  - id: TC-CRON-001
+    feature: F21
+    title: Cron 定时任务 CRUD、暂停恢复、AI 表达式优化与调度 Tick (cron.create/edit/get/list/pause/resume/rm/status/tick/optimize_schedule)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - cron.create
+        - cron.edit
+        - cron.get
+        - cron.list
+        - cron.pause
+        - cron.resume
+        - cron.rm
+        - cron.status
+        - cron.tick
+        - cron.optimize_schedule
+      cli:
+        - "h2 cron create"
+        - "h2 cron edit"
+        - "h2 cron get"
+        - "h2 cron ls"
+        - "h2 cron pause"
+        - "h2 cron resume"
+        - "h2 cron rm"
+        - "h2 cron status"
+        - "h2 cron tick"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with mock Core AI endpoint and fake ACP agent preset."
+    steps:
+      - "Call `cron.optimize_schedule` with natural-language schedule descriptions (`'every weekday at 9:30am'`, `timezone: 'Asia/Shanghai'`) and verify normalized cron rule output."
+      - "Create jobs via `cron.create` covering `kind: 'acp'`, `kind: 'cli'`, and `argv` command mode, testing 5-field cron, interval, and one-shot schedules with `catch_up: true` and `grace_minutes`."
+      - "Inspect `cron.list` (`all: true/false`), `cron.get`, and `cron.status`, then update schedule/prompt/labels via `cron.edit`."
+      - "Pause via `cron.pause` (`reason: 'maintenance'`), verify `cron.tick` skips paused jobs, then resume via `cron.resume` (`run_now: false` and `at` override) and remove via `cron.rm`."
+    oracles:
+      - "`cron.create` and `cron.edit` persist validated schedule definitions atomically and compute deterministic `next_run_at`."
+      - "Paused jobs never fire during `cron.tick`; `cron.resume` restores scheduling (or triggers immediate/deferred run when `run_now`/`at` is set); `cron.rm` cleans up job state cleanly."
+    ai_probe_hints:
+      - "Verify invalid cron expressions or unknown timezones return `invalid_params` without mutating `cron` store."
+
+  - id: TC-CRON-002
+    feature: F21
+    title: Cron 立即触发运行、在途取消、输出读取与会话延续 (cron.run, cron.cancel, cron.output & session continuity)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - cron.run
+        - cron.cancel
+        - cron.output
+        - cron.runs
+        - cron.status
+      cli:
+        - "h2 cron run"
+        - "h2 cron cancel"
+        - "h2 cron output"
+        - "h2 cron runs"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with two Cron jobs: fast echo/ACP job J1 (`reuse_session: true`, `continuity: true`) and long-running job J2."
+    steps:
+      - "Trigger J1 twice via `cron.run` (`wait: true`, with optional `prompt` override) and inspect `cron.runs` and `cron.output` (`run_id`)."
+      - "Trigger J2 via `cron.run` (`wait: false`), verify `cron.status` shows active run, then abort via `cron.cancel` (`reason: 'qa_abort'`)."
+    oracles:
+      - "J1 reuses/continues session context as configured (`reuse_session` / `continuity` / `context_from`) and `cron.output` returns captured stdout/transcript."
+      - "`cron.cancel` terminates the in-flight execution cleanly and records cancelled status and reason in `cron.runs`."
+    ai_probe_hints:
+      - "Verify `timeout_secs` on a hanging Cron run auto-cancels the execution and records timeout failure."
+
+  - id: TC-CRON-003
+    feature: F21
+    title: Cron 运行记录回收站闭环：Trash、Restore、Purge 与 Empty Trash (cron.runs, run_trash, run_restore, run_purge, runs_empty_trash)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - cron.runs
+        - cron.run_trash
+        - cron.run_restore
+        - cron.run_purge
+        - cron.runs_empty_trash
+      cli:
+        - "h2 cron runs"
+        - "h2 cron run-trash"
+        - "h2 cron run-restore"
+        - "h2 cron run-purge"
+        - "h2 cron runs-empty-trash"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with a Cron job that has 4 completed historical runs (`r1..r4`)."
+    steps:
+      - "Move `r1` to trash via `cron.run_trash` (`run_id: r1`), list active (`trash: false`) vs trashed (`trash: true`) via `cron.runs`, and restore `r1` via `cron.run_restore`."
+      - "Trash all runs of the job via `cron.run_trash` (`job`, `all: true`), permanently purge `r2` via `cron.run_purge` (`run_id: r2`, `force: true`), and empty remaining trash via `cron.runs_empty_trash`."
+    oracles:
+      - "Trashed runs disappear from default `cron.runs` and appear under `trash: true` with preserved output until purged."
+      - "`cron.run_purge` and `cron.runs_empty_trash` permanently delete run records and associated output artifacts."
+    ai_probe_hints:
+      - "Verify `cron.run_purge` rejects active in-flight runs unless cancelled or `force: true`."
+
+  - id: TC-CRON-004
+    feature: F21
+    title: 桌面端 Cron 面板编排、远端机器地址限定与输出净化展示 (cron mod UI & remote machine qualification)
+    tier: L2-app-sandbox
+    mode: hybrid
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - cron.list
+        - cron.create
+        - cron.runs
+        - cron.output
+      cli:
+        - "herdr2 do"
+        - "herdr2 shot"
+      app_commands:
+        - mod.open
+        - tab.new
+        - overlay.close
+      mods:
+        - cron
+      frames: []
+    preconditions:
+      - "Running isolated Herdr2 window with local and mocked remote Space (`machine: 'wsl'`), plus seeded Cron jobs and run outputs."
+    steps:
+      - "Open `cron` mod (`mod.open --name cron` or `tab.new --mod cron`) and capture `herdr2 shot`."
+      - "Verify schedule preset switching (`SCHEDULE_PRESETS`), manual cron preview (`previewScheduleInput`), draft persistence (`CRON_DRAFT_KEY`), and remote Space target qualification (`wsl/<addr>`)."
+      - "Select a completed run to inspect sanitized output preview (`sanitizeCronOutputText`) and trash/restore controls."
+    oracles:
+      - "`cron` mod renders job list, form builder, next-run badges, and run output viewer cleanly in both `en` and `zh-CN` without QuickJS errors."
+    ai_probe_hints:
+      - "Run `bun test` on `herdr-app/scripts/cron*.test.ts` (if present) and `herdr2 check herdr-app/defaults/mods/cron`."
+
+  - id: TC-IM-001
+    feature: F22
+    title: IM 机器人账号生命周期、凭据加密保护与发送者白名单门禁 (im.account.add/update/remove/allowlist/start/stop/test & im.status)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - im.account.add
+        - im.account.update
+        - im.account.remove
+        - im.account.allowlist
+        - im.account.start
+        - im.account.stop
+        - im.account.test
+        - im.status
+      cli:
+        - "h2 im add"
+        - "h2 im update"
+        - "h2 im rm"
+        - "h2 im allowlist"
+        - "h2 im start"
+        - "h2 im stop"
+        - "h2 im test"
+        - "h2 im status"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with local mock HTTP/WebSocket IM API endpoints (Telegram / Feishu / QQ)."
+    steps:
+      - "Add an IM bridge account via `im.account.add` (`platform: 'telegram'`, `botToken`, `apiBase` pointing to mock server, `autoStart: false`, `allowFrom: ['u_admin']`)."
+      - "Inspect `im.status` and on-disk config to verify `botToken` / `appSecret` are encrypted at rest (`crypto.rs`) and redacted in RPC responses."
+      - "Manage sender allowlist via `im.account.allowlist` (`action: 'add'`, `'remove'`, `'list'`), update settings via `im.account.update` (`streamReply`, `steerMode`, `changesDigest`, `reconnect`), start/stop via `im.account.start` and `im.account.stop`, probe connectivity via `im.account.test`, and delete via `im.account.remove`."
+    oracles:
+      - "Plaintext secrets never appear in `im.status` or unencrypted JSON config."
+      - "Messages from senders outside `allowFrom` are rejected before touching any ACP/CLI session; `start`/`stop`/`test`/`remove` transition worker tasks cleanly without leaks."
+    ai_probe_hints:
+      - "Verify `requireMentionInGroup` and `groupAutoApprove` enforcement on simulated group chat payloads."
+
+  - id: TC-IM-002
+    feature: F22
+    title: IM 扫码授权登录状态机、远端权限/提问卡片回传与日志审计 (im.account.login/status/cancel, im.logs & approval forwarding)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - im.account.login
+        - im.account.login.status
+        - im.account.login.cancel
+        - im.logs
+        - im.status
+        - agent.approve
+        - agent.deny
+        - agent.answer
+      cli:
+        - "h2 im login"
+        - "h2 im logs"
+        - "h2 im status"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with mocked WeChat QR login server, active IM bridge worker, and fake ACP agent emitting permission and question requests."
+    steps:
+      - "Initiate interactive login via `im.account.login`, poll QR/token state via `im.account.login.status`, and verify clean abort via `im.account.login.cancel` (plus successful login completion flow)."
+      - "Route an inbound IM message to spawn/send to an ACP session; trigger a pending tool permission and pending question, then reply from the mocked IM client to exercise bridge forwarding to `agent.approve`, `agent.deny`, and `agent.answer` (and verify `approvalTimeoutSec` expiry)."
+      - "Query `im.logs` (`lines: 50`) and `im.status`."
+    oracles:
+      - "`im.account.login` / `login.status` / `login.cancel` transition deterministically without leaving orphan polling tasks."
+      - "IM approval/answer callbacks resolve the exact target ACP/CLI request within `approvalTimeoutSec`, and `im.logs` surfaces structured bridge events without leaking secrets."
+    ai_probe_hints:
+      - "Verify `--on <machine>` forwards `im.*` RPCs seamlessly over SSH machine federation."

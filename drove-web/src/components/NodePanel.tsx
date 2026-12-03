@@ -35,6 +35,7 @@ import {
   type Worker,
   type WorkerState,
 } from "../types";
+import { STORAGE_KEYS, readStorageItem, writeStorageItem } from "../storage";
 
 type DetailLinks = {
   onOpenReviews?: (taskId: string) => void;
@@ -42,7 +43,6 @@ type DetailLinks = {
 
 type TalkProps = { playing?: string | null; onPlay?: (play: TalkPlay | null) => void };
 
-const PANEL_WIDTH_KEY = "co-web:panel-width";
 const PANEL_DEFAULT = 400;
 const PANEL_MIN = 300;
 const CANVAS_KEEP = 160;
@@ -50,23 +50,16 @@ const CANVAS_KEEP = 160;
 const STOPPABLE = new Set<WorkerState>(["starting", "idle", "busy"]);
 
 function readPanelWidth(): number {
-  try {
-    const n = Number(localStorage.getItem(PANEL_WIDTH_KEY));
-    return Number.isFinite(n) && n >= PANEL_MIN ? n : PANEL_DEFAULT;
-  } catch {
-    return PANEL_DEFAULT;
-  }
+  const raw = readStorageItem(STORAGE_KEYS.panelWidth);
+  const n = raw === null ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= PANEL_MIN ? n : PANEL_DEFAULT;
 }
 
 let panelWidth = readPanelWidth();
 
 function storePanelWidth(w: number): void {
   panelWidth = w;
-  try {
-    localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(w)));
-  } catch {
-    /* keep it for this page only */
-  }
+  writeStorageItem(STORAGE_KEYS.panelWidth, String(Math.round(w)));
 }
 
 function usePanelWidth() {

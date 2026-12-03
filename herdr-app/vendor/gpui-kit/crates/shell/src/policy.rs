@@ -43,7 +43,7 @@
 //! explicitly, because "under whose authority is this code being loaded" is a
 //! question the caller has to answer rather than inherit.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
 
 use crate::{
     capability::Capabilities,
@@ -99,6 +99,8 @@ pub struct Policy {
     /// process. Shared across copies of a policy for the same reason the other
     /// two are: one application, one storage.
     session: Rc<RefCell<Option<Storage>>>,
+    /// Host-owned shared ES module directory prefixes (e.g. `"@herdr/shared"`).
+    shared_modules: Rc<RefCell<BTreeMap<String, PathBuf>>>,
 }
 
 impl Default for Policy {
@@ -116,6 +118,7 @@ impl Policy {
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
             session: Rc::new(RefCell::new(Some(Storage::in_memory()))),
+            shared_modules: Rc::new(RefCell::new(BTreeMap::new())),
         }
     }
 
@@ -200,6 +203,25 @@ impl Policy {
         self.modules.borrow().clone()
     }
 
+    /// Registers a host-owned shared ES module directory prefix (for example
+    /// `"@herdr/shared"` -> `<app_dir>/shared`) visible to modules loaded under
+    /// this policy.
+    pub fn with_shared_module_root(
+        self,
+        prefix: impl Into<String>,
+        root: impl Into<PathBuf>,
+    ) -> Self {
+        let prefix = prefix.into().trim_end_matches('/').to_owned();
+        if !prefix.is_empty() {
+            self.shared_modules.borrow_mut().insert(prefix, root.into());
+        }
+        self
+    }
+
+    pub(crate) fn shared_modules(&self) -> BTreeMap<String, PathBuf> {
+        self.shared_modules.borrow().clone()
+    }
+
     /// Runs `body` against the settings file, if the host named one.
     pub(crate) fn with_local_storage<R>(&self, body: impl FnOnce(&mut Storage) -> R) -> Option<R> {
         self.store.borrow_mut().as_mut().map(body)
@@ -267,6 +289,7 @@ impl Policy {
             modules: self.modules.clone(),
             store: self.store.clone(),
             session: self.session.clone(),
+            shared_modules: self.shared_modules.clone(),
         }
     }
 }

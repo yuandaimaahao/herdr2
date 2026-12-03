@@ -58,30 +58,20 @@ struct StoreInner {
     items_dir: PathBuf,
     artifacts_dir: PathBuf,
     dirty: bool,
+    mutation_seq: u64,
     last_worker_touch_emit: HashMap<String, Instant>,
 }
 
 impl StoreInner {
-    fn flush_state(&mut self) -> io::Result<()> {
+    fn take_flush_snapshot(&mut self) -> io::Result<Option<(u64, PathBuf, Vec<u8>)>> {
         if !self.dirty {
-            return Ok(());
+            return Ok(None);
         }
-        if let Some(parent) = self.state_file.parent() {
-            crate::platform::private_dir(parent)?;
-        }
+        self.mutation_seq += 1;
+        let seq = self.mutation_seq;
         let bytes = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
-        write_atomic(&self.state_file, &bytes)?;
         self.dirty = false;
-        Ok(())
-    }
-
-    fn append_item_disk(&self, worker_id: &str, item: &Item) -> io::Result<()> {
-        crate::platform::private_dir(&self.items_dir)?;
-        let path = self.items_dir.join(format!("{worker_id}.jsonl"));
-        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-        serde_json::to_writer(&mut f, item).map_err(io::Error::other)?;
-        f.write_all(b"\n")?;
-        Ok(())
+        Ok(Some((seq, self.state_file.clone(), bytes)))
     }
 
     fn touch_items_lru(&mut self, worker_id: &str) {
@@ -103,26 +93,27 @@ impl StoreInner {
             }
         }
     }
+}
 
-    fn load_worker_items(&mut self, worker_id: &str) -> &[Item] {
-        if !self.items.contains_key(worker_id) {
-            let path = self.items_dir.join(format!("{worker_id}.jsonl"));
-            let mut loaded = Vec::new();
-            if let Ok(file) = File::open(path) {
-                for line in BufReader::new(file).lines().map_while(Result::ok) {
-                    if let Ok(item) = serde_json::from_str::<Item>(&line) {
-                        if item.id > self.data.next_item_id {
-                            self.data.next_item_id = item.id;
-                        }
-                        loaded.push(item);
-                    }
-                }
+fn read_worker_items_file(path: &Path) -> Vec<Item> {
+    let mut loaded = Vec::new();
+    if let Ok(file) = File::open(path) {
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if let Ok(item) = serde_json::from_str::<Item>(&line) {
+                loaded.push(item);
             }
-            self.items.insert(worker_id.to_string(), loaded);
         }
-        self.touch_items_lru(worker_id);
-        self.items.get(worker_id).map(Vec::as_slice).unwrap_or(&[])
     }
+    loaded
+}
+
+fn append_item_disk(items_dir: &Path, worker_id: &str, item: &Item) -> io::Result<()> {
+    crate::platform::private_dir(items_dir)?;
+    let path = items_dir.join(format!("{worker_id}.jsonl"));
+    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+    serde_json::to_writer(&mut f, item).map_err(io::Error::other)?;
+    f.write_all(b"\n")?;
+    Ok(())
 }
 
 pub struct CreateRunInput {
@@ -213,6 +204,10 @@ pub struct NewDaemonEvent {
 /// Persistent in-memory + disk state store for one `DroveRuntime`.
 pub struct Store {
     inner: Mutex<StoreInner>,
+    /// Guards ordered `state.json` writes outside `Mutex<StoreInner>`; holds the last flushed `mutation_seq`.
+    flush_lock: Mutex<u64>,
+    /// Serializes per-worker JSONL item reads/appends/deletions outside `Mutex<StoreInner>`.
+    items_lock: Mutex<()>,
     events: broadcast::Sender<StoreEvent>,
     flush_notify: Arc<Notify>,
     pub changed: Arc<Notify>,
@@ -220,29 +215,33 @@ pub struct Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.inner.lock() {
-            let _ = g.flush_state();
-        }
+        let _ = self.flush_now();
     }
 }
 
 /// Coalesces bursty non-structural state updates (streaming token counters, heartbeats, `ok` events)
 /// into bounded atomic `state.json` disk writes without serializing on every streaming delta.
 pub async fn run_flush_loop(store: Arc<Store>, stop: Arc<Notify>) {
+    let flush_blocking = |s: &Arc<Store>| {
+        let s = s.clone();
+        async move {
+            let _ = tokio::task::spawn_blocking(move || s.flush_now()).await;
+        }
+    };
     loop {
         tokio::select! {
             _ = store.flush_notify.notified() => {}
             _ = stop.notified() => {
-                let _ = store.flush_now();
+                flush_blocking(&store).await;
                 break;
             }
         }
         tokio::select! {
             _ = tokio::time::sleep(DEBOUNCED_STATE_FLUSH_INTERVAL) => {
-                let _ = store.flush_now();
+                flush_blocking(&store).await;
             }
             _ = stop.notified() => {
-                let _ = store.flush_now();
+                flush_blocking(&store).await;
                 break;
             }
         }
@@ -263,18 +262,53 @@ impl Store {
                 items_dir: paths.items_dir.clone(),
                 artifacts_dir: paths.artifacts_dir.clone(),
                 dirty: false,
+                mutation_seq: 0,
                 last_worker_touch_emit: HashMap::new(),
             }),
+            flush_lock: Mutex::new(0),
+            items_lock: Mutex::new(()),
             events,
             flush_notify: Arc::new(Notify::new()),
             changed: Arc::new(Notify::new()),
         }))
     }
 
-    /// Synchronously flushes any pending `dirty` state mutations to `state.json`.
+    fn write_snapshot(&self, snapshot: io::Result<Option<(u64, PathBuf, Vec<u8>)>>) -> io::Result<()> {
+        let Some((seq, state_file, bytes)) = snapshot? else {
+            return Ok(());
+        };
+        let mut flushed = self.flush_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if seq <= *flushed {
+            return Ok(());
+        }
+        let res = (|| {
+            if let Some(parent) = state_file.parent() {
+                crate::platform::private_dir(parent)?;
+            }
+            write_atomic(&state_file, &bytes)
+        })();
+        match res {
+            Ok(()) => {
+                *flushed = seq;
+                Ok(())
+            }
+            Err(e) => {
+                let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if g.mutation_seq == seq {
+                    g.dirty = true;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Synchronously flushes any pending `dirty` state mutations to `state.json` after releasing `Mutex<StoreInner>`.
     pub fn flush_now(&self) -> io::Result<()> {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.flush_state()
+        let snapshot = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            g.take_flush_snapshot()
+        };
+        self.write_snapshot(snapshot)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent> {
@@ -332,33 +366,34 @@ impl Store {
             created_at: now.clone(),
             updated_at: now,
         };
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.runs.insert(run.id.clone(), run.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-        }
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("runs", Value::String(run.id.clone()), Some(run.id.clone()));
         run
     }
 
     pub fn update_run(&self, id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
-        let updated = {
+        let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let run = g.data.runs.get_mut(id)?;
             f(run);
             run.updated_at = now_iso();
             let cloned = run.clone();
             g.dirty = true;
-            let _ = g.flush_state();
-            cloned
+            (cloned, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("runs", Value::String(updated.id.clone()), Some(updated.id.clone()));
         Some(updated)
     }
 
     pub fn reorder_runs(&self, ids: &[String]) {
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             for (idx, id) in ids.iter().enumerate() {
                 if let Some(run) = g.data.runs.get_mut(id) {
@@ -367,8 +402,9 @@ impl Store {
                 }
             }
             g.dirty = true;
-            let _ = g.flush_state();
-        }
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
         for id in ids {
             self.emit_change("runs", Value::String(id.clone()), Some(id.clone()));
         }
@@ -376,8 +412,9 @@ impl Store {
 
     pub fn delete_run(&self, id: &str) -> bool {
         let worker_ids: Vec<String>;
+        let items_dir: PathBuf;
         let artifacts_path: PathBuf;
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if g.data.runs.remove(id).is_none() {
                 return false;
@@ -392,11 +429,18 @@ impl Store {
             for wid in &worker_ids {
                 g.items.remove(wid);
                 g.items_lru.retain(|id| id != wid);
-                let _ = std::fs::remove_file(g.items_dir.join(format!("{wid}.jsonl")));
             }
+            items_dir = g.items_dir.clone();
             artifacts_path = g.artifacts_dir.join(id);
             g.dirty = true;
-            let _ = g.flush_state();
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
+        if !worker_ids.is_empty() {
+            let _ig = self.items_lock.lock().unwrap_or_else(|p| p.into_inner());
+            for wid in &worker_ids {
+                let _ = std::fs::remove_file(items_dir.join(format!("{wid}.jsonl")));
+            }
         }
         let _ = std::fs::remove_dir_all(artifacts_path);
         self.emit_change("runs", Value::String(id.to_string()), Some(id.to_string()));
@@ -485,27 +529,28 @@ impl Store {
             fork_mode: input.fork_mode,
             channels: input.channels,
         };
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.tasks.insert(task.id.clone(), task.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-        }
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("tasks", Value::String(task.id.clone()), Some(task.run_id.clone()));
         task
     }
 
     pub fn update_task(&self, id: &str, f: impl FnOnce(&mut Task)) -> Option<Task> {
-        let updated = {
+        let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let task = g.data.tasks.get_mut(id)?;
             f(task);
             task.updated_at = now_iso();
             let cloned = task.clone();
             g.dirty = true;
-            let _ = g.flush_state();
-            cloned
+            (cloned, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("tasks", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
         Some(updated)
     }
@@ -536,18 +581,19 @@ impl Store {
 
     pub fn insert_worker(&self, mut worker: Worker) -> Worker {
         sanitize_worker_forked_from(&mut worker, None);
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.workers.insert(worker.id.clone(), worker.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-        }
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("workers", Value::String(worker.id.clone()), Some(worker.run_id.clone()));
         worker
     }
 
     pub fn update_worker(&self, id: &str, f: impl FnOnce(&mut Worker)) -> Option<Worker> {
-        let (updated, structural) = {
+        let (updated, structural, snap) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let worker = g.data.workers.get_mut(id)?;
             let prev_state = worker.state;
@@ -561,12 +607,12 @@ impl Store {
                 worker.state != prev_state || worker.current_attempt_id != prev_att || worker.worktree != prev_wt;
             let cloned = worker.clone();
             g.dirty = true;
-            if structural {
-                let _ = g.flush_state();
-            }
-            (cloned, structural)
+            let snap = if structural { Some(g.take_flush_snapshot()) } else { None };
+            (cloned, structural, snap)
         };
-        if !structural {
+        if let Some(snap) = snap {
+            let _ = self.write_snapshot(snap);
+        } else if !structural {
             self.flush_notify.notify_one();
         }
         self.emit_change("workers", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
@@ -628,18 +674,19 @@ impl Store {
     }
 
     pub fn insert_attempt(&self, attempt: Attempt) -> Attempt {
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.attempts.insert(attempt.id.clone(), attempt.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-        }
+            g.take_flush_snapshot()
+        };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("attempts", Value::String(attempt.id.clone()), Some(attempt.run_id.clone()));
         attempt
     }
 
     pub fn update_attempt(&self, id: &str, f: impl FnOnce(&mut Attempt)) -> Option<Attempt> {
-        let (updated, structural) = {
+        let (updated, structural, snap) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let attempt = g.data.attempts.get_mut(id)?;
             let prev_outcome = attempt.outcome;
@@ -654,12 +701,12 @@ impl Store {
                 || attempt.ai_diagnosis.is_some();
             let cloned = attempt.clone();
             g.dirty = true;
-            if structural {
-                let _ = g.flush_state();
-            }
-            (cloned, structural)
+            let snap = if structural { Some(g.take_flush_snapshot()) } else { None };
+            (cloned, structural, snap)
         };
-        if !structural {
+        if let Some(snap) = snap {
+            let _ = self.write_snapshot(snap);
+        } else if !structural {
             self.flush_notify.notify_one();
         }
         self.emit_change("attempts", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
@@ -669,7 +716,7 @@ impl Store {
     // --- Messages -----------------------------------------------------------
 
     pub fn post_message(&self, input: PostMessageInput) -> Message {
-        let msg = {
+        let (msg, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.next_msg_seq += 1;
             let seq = g.data.next_msg_seq;
@@ -698,9 +745,9 @@ impl Store {
             };
             g.data.messages.push(msg.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-            msg
+            (msg, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("messages", Value::String(msg.id.clone()), Some(msg.run_id.clone()));
         msg
     }
@@ -745,7 +792,7 @@ impl Store {
     pub fn drain_worker_inbox(&self, worker_id: &str, attempt_id: &str) -> Vec<Message> {
         let to_addr = format!("worker:{worker_id}");
         let mut drained = Vec::new();
-        {
+        let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let now = now_iso();
             for m in &mut g.data.messages {
@@ -760,8 +807,13 @@ impl Store {
             }
             if !drained.is_empty() {
                 g.dirty = true;
-                let _ = g.flush_state();
+                Some(g.take_flush_snapshot())
+            } else {
+                None
             }
+        };
+        if let Some(snap) = snapshot {
+            let _ = self.write_snapshot(snap);
         }
         for m in &drained {
             self.emit_change("messages", Value::String(m.id.clone()), Some(m.run_id.clone()));
@@ -772,7 +824,7 @@ impl Store {
     /// Atomically posts a reply message and marks the parent question/escalation handled in a single
     /// lock + state flush, avoiding double serialization/fsync on the coordinator reply path.
     pub fn post_reply_and_mark_handled(&self, parent_id: &str, input: PostMessageInput) -> Message {
-        let (reply, parent_updated) = {
+        let (reply, parent_updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.next_msg_seq += 1;
             let seq = g.data.next_msg_seq;
@@ -810,9 +862,9 @@ impl Store {
                 None
             };
             g.dirty = true;
-            let _ = g.flush_state();
-            (reply, parent_updated)
+            (reply, parent_updated, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("messages", Value::String(reply.id.clone()), Some(reply.run_id.clone()));
         if let Some((pid, rid)) = parent_updated {
             self.emit_change("messages", Value::String(pid), Some(rid));
@@ -821,7 +873,7 @@ impl Store {
     }
 
     pub fn mark_handled(&self, id: &str) -> Option<Message> {
-        let updated = {
+        let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let m = g.data.messages.iter_mut().find(|m| m.id == id)?;
             if m.handled_at.is_none() {
@@ -829,28 +881,51 @@ impl Store {
             }
             let cloned = m.clone();
             g.dirty = true;
-            let _ = g.flush_state();
-            cloned
+            (cloned, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("messages", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
         Some(updated)
     }
 
     pub fn update_message(&self, id: &str, f: impl FnOnce(&mut Message)) -> Option<Message> {
-        let updated = {
+        let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let m = g.data.messages.iter_mut().find(|m| m.id == id)?;
             f(m);
             let cloned = m.clone();
             g.dirty = true;
-            let _ = g.flush_state();
-            cloned
+            (cloned, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("messages", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
         Some(updated)
     }
 
     // --- Worker Transcript Items --------------------------------------------
+
+    fn ensure_worker_items_cached(&self, worker_id: &str) {
+        let missing_path = {
+            let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            (!g.items.contains_key(worker_id)).then(|| g.items_dir.join(format!("{worker_id}.jsonl")))
+        };
+        if let Some(path) = missing_path {
+            let loaded = {
+                let _ig = self.items_lock.lock().unwrap_or_else(|p| p.into_inner());
+                read_worker_items_file(&path)
+            };
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if !g.items.contains_key(worker_id) {
+                for it in &loaded {
+                    if it.id > g.data.next_item_id {
+                        g.data.next_item_id = it.id;
+                    }
+                }
+                g.items.insert(worker_id.to_string(), loaded);
+            }
+            g.touch_items_lru(worker_id);
+        }
+    }
 
     pub fn append_item(
         &self,
@@ -861,7 +936,8 @@ impl Store {
         tool: Option<ItemTool>,
         usage: Option<ItemUsage>,
     ) -> Item {
-        let (item, run_id) = {
+        self.ensure_worker_items_cached(worker_id);
+        let (item, run_id, items_dir) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.next_item_id += 1;
             let id = g.data.next_item_id;
@@ -876,13 +952,15 @@ impl Store {
                 tool,
                 usage,
             };
-            let _ = g.load_worker_items(worker_id);
             g.items.entry(worker_id.to_string()).or_default().push(item.clone());
             g.touch_items_lru(worker_id);
-            let _ = g.append_item_disk(worker_id, &item);
             g.dirty = true;
-            (item, run_id)
+            (item, run_id, g.items_dir.clone())
         };
+        {
+            let _ig = self.items_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = append_item_disk(&items_dir, worker_id, &item);
+        }
         self.flush_notify.notify_one();
         let _ = self.events.send(StoreEvent::Item { run_id, item: item.clone() });
         item
@@ -895,8 +973,10 @@ impl Store {
         before: Option<u64>,
         limit: usize,
     ) -> Vec<Item> {
+        self.ensure_worker_items_cached(worker_id);
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let all = g.load_worker_items(worker_id);
+        g.touch_items_lru(worker_id);
+        let all = g.items.get(worker_id).map(Vec::as_slice).unwrap_or(&[]);
         let filtered: Vec<Item> = all
             .iter()
             .filter(|it| attempt_id.is_none_or(|aid| it.attempt_id.as_deref() == Some(aid)))
@@ -923,7 +1003,7 @@ impl Store {
             if trimmed.is_empty() { "main".to_string() } else { trimmed.trim_start_matches('#').to_string() }
         };
         let norm_key = key.trim().to_string();
-        let post = {
+        let (post, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let seq = g.data.contracts.iter().filter(|c| c.run_id == run_id).map(|c| c.seq).max().unwrap_or(0) + 1;
             if seq > g.data.next_contract_seq {
@@ -942,9 +1022,9 @@ impl Store {
             };
             g.data.contracts.push(post.clone());
             g.dirty = true;
-            let _ = g.flush_state();
-            post
+            (post, g.take_flush_snapshot())
         };
+        let _ = self.write_snapshot(snapshot);
         self.emit_change("contracts", Value::Number(post.seq.into()), Some(run_id.to_string()));
         post
     }
@@ -991,7 +1071,7 @@ impl Store {
 
     pub fn append_daemon_event(&self, ev: NewDaemonEvent) -> DaemonEvent {
         let immediate = ev.status != "ok";
-        let event = {
+        let (event, snap) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.data.next_event_id += 1;
             let id = g.data.next_event_id;
@@ -1018,12 +1098,12 @@ impl Store {
                 g.data.daemon_events.drain(..excess);
             }
             g.dirty = true;
-            if immediate {
-                let _ = g.flush_state();
-            }
-            event
+            let snap = if immediate { Some(g.take_flush_snapshot()) } else { None };
+            (event, snap)
         };
-        if !immediate {
+        if let Some(snap) = snap {
+            let _ = self.write_snapshot(snap);
+        } else if !immediate {
             self.flush_notify.notify_one();
         }
         let _ = self.events.send(StoreEvent::Change(ChangeEvent {

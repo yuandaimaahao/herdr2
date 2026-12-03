@@ -16,113 +16,36 @@ import { ReviewsView } from "./components/ReviewsView";
 import { TasksView } from "./components/TasksView";
 import { WorkersView } from "./components/WorkersView";
 import { setLang, useT, type Lang } from "./i18n";
+import {
+  SHOW_EXEC_KEY,
+  SHOW_REVIEW_EDGES_KEY,
+  SHOW_REVIEWERS_KEY,
+  SHOW_WORKERS_KEY,
+  SIDEBAR_KEY,
+  applyTheme,
+  readFlag,
+  readLayout,
+  readStoredRun,
+  readTheme,
+  writeFlag,
+  writeLayout,
+  writeStoredRun,
+  writeTheme,
+  type Theme,
+} from "./storage";
 import { LAYOUTS, type Item, type LayoutKind, type ModelAvailability, type Profile, type QuotaCard, type RunSummary, type RunSnapshot, type StatsTable, type TalkPlay } from "./types";
 import {
-  buildWorkbenchHref,
+  isCoHist,
+  readSel,
   readWorkbenchLocation,
   selectionToDetailTarget,
+  writeLocation,
+  writeRun,
+  writeSel,
+  type CoHist,
   type CoordSection,
   type Page,
 } from "./workbench";
-
-const SHOW_WORKERS_KEY = "co-web:show-workers";
-const SHOW_REVIEWERS_KEY = "co-web:show-reviewers";
-const SHOW_EXEC_KEY = "co-web:show-exec";
-const SHOW_REVIEW_EDGES_KEY = "co-web:show-review-edges";
-const SIDEBAR_KEY = "co-web:sidebar-collapsed";
-const LAYOUT_KEY = "co-web:layout";
-const RUN_KEY = "co-web:run";
-const THEME_KEY = "co-web:theme";
-type Theme = "system" | "light" | "dark";
-
-function writeLocation(
-  patch: Parameters<typeof buildWorkbenchHref>[1],
-  mode: "push" | "replace" = "push",
-): void {
-  const next = buildWorkbenchHref(window.location.href, patch);
-  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  if (next !== cur) {
-    // Always write null state for cross-page routes so DAG Esc never pops into another workbench.
-    if (mode === "push") history.pushState(null, "", next);
-    else history.replaceState(null, "", next);
-  }
-}
-
-function readFlag(key: string, fallback: boolean): boolean {
-  try {
-    const v = localStorage.getItem(key);
-    return v === null ? fallback : v === "1";
-  } catch {
-    return fallback;
-  }
-}
-
-function writeFlag(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, value ? "1" : "0");
-  } catch {
-    /* per session */
-  }
-}
-
-function readLayout(): LayoutKind {
-  try {
-    const v = localStorage.getItem(LAYOUT_KEY);
-    return v === "layered-tb" ? "layered-tb" : "layered-lr";
-  } catch {
-    return "layered-lr";
-  }
-}
-
-function readTheme(): Theme {
-  try {
-    const v = localStorage.getItem(THEME_KEY);
-    return v === "light" || v === "dark" ? v : "system";
-  } catch {
-    return "system";
-  }
-}
-
-function readSel(): string | null {
-  try {
-    return new URLSearchParams(window.location.search).get("sel");
-  } catch {
-    return null;
-  }
-}
-
-function writeRun(id: string, clearSelection = false): void {
-  const url = new URL(window.location.href);
-  if (id) url.searchParams.set("run", id);
-  else url.searchParams.delete("run");
-  if (clearSelection) {
-    url.searchParams.delete("sel");
-    url.searchParams.delete("task");
-    url.searchParams.delete("worker");
-    url.searchParams.delete("tab");
-  }
-  history.replaceState(clearSelection ? null : history.state, "", `${url.pathname}${url.search}${url.hash}`);
-}
-
-type CoHist = { coSel: true; coSeq: number };
-
-function isCoHist(v: unknown): v is CoHist {
-  return !!v && typeof v === "object" && (v as CoHist).coSel === true && typeof (v as CoHist).coSeq === "number";
-}
-
-/** Push or replace `?sel=`. Returns false when the URL is already that value, unless `force`. */
-function writeSel(id: string | null, mode: "push" | "replace", state?: unknown, force = false): boolean {
-  const url = new URL(window.location.href);
-  if (id) url.searchParams.set("sel", id);
-  else url.searchParams.delete("sel");
-  const next = `${url.pathname}${url.search}${url.hash}`;
-  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  if (next === cur && !force) return false;
-  const hist = state === undefined ? window.history.state : state;
-  if (mode === "push") history.pushState(hist, "", next);
-  else history.replaceState(hist, "", next);
-  return true;
-}
 
 function typingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -135,11 +58,6 @@ function typingTarget(target: EventTarget | null): boolean {
 /** Menus and dialogs consume Esc themselves. The canvas must not also step back. */
 function escOverlayOpen(): boolean {
   return Boolean(document.querySelector(".run-menu, .run-confirm, .doodle-select__panel, [role='menu'], [role='dialog']"));
-}
-
-function applyTheme(theme: Theme): void {
-  if (theme === "system") document.documentElement.removeAttribute("data-theme");
-  else document.documentElement.dataset.theme = theme;
 }
 
 function sortRunSummaries(list: RunSummary[]): RunSummary[] {
@@ -242,7 +160,7 @@ export default function App() {
   const [liveItems, setLiveItems] = useState<Item[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [runCtrl, setRunCtrl] = useState<"pause" | "resume" | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(readSel);
+  const [selectedId, setSelectedId] = useState<string | null>(() => readSel());
   const [talk, setTalk] = useState<TalkPlay | null>(null);
   const [camera, setCamera] = useState<"frame" | "center" | "restore">(() => (readSel() ? "center" : "frame"));
   const [restore, setRestore] = useState<{ vp: CanvasViewport; token: number } | null>(null);
@@ -260,9 +178,9 @@ export default function App() {
   const [dagLens, setDagLens] = useState<DagLens>({ role: null, phase: null });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readFlag(SIDEBAR_KEY, false));
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [layout, setLayout] = useState<LayoutKind>(readLayout);
+  const [layout, setLayout] = useState<LayoutKind>(() => readLayout());
   const [reorgNonce, setReorgNonce] = useState(0);
-  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [theme, setTheme] = useState<Theme>(() => readTheme());
   const [profile, setProfile] = useState<Profile | null>(null);
   const [stats, setStats] = useState<StatsTable>({});
   const [availability, setAvailability] = useState<Record<string, ModelAvailability>>({});
@@ -338,12 +256,7 @@ export default function App() {
             // `co web` opens /?run=<id>; the bound Run wins over the last one viewed.
             const linked = new URLSearchParams(window.location.search).get("run");
             if (linked && active.some((r) => r.id === linked)) return linked;
-            let stored = "";
-            try {
-              stored = localStorage.getItem(RUN_KEY) ?? "";
-            } catch {
-              stored = "";
-            }
+            const stored = readStoredRun();
             return active.find((r) => r.id === stored)?.id ?? active[0]?.id ?? "";
           });
         })
@@ -378,11 +291,7 @@ export default function App() {
       return;
     }
     writeRun(runId);
-    try {
-      localStorage.setItem(RUN_KEY, runId);
-    } catch {
-      /* ignore */
-    }
+    writeStoredRun(runId);
     let dead = false;
     let inFlight = false;
     let dirty = false;
@@ -794,11 +703,7 @@ export default function App() {
                 aria-pressed={theme === mode}
                 onClick={() => {
                   setTheme(mode);
-                  try {
-                    localStorage.setItem(THEME_KEY, mode);
-                  } catch {
-                    /* ignore */
-                  }
+                  writeTheme(mode);
                 }}
               >
                 {t(`theme.${mode}`)}
@@ -873,11 +778,7 @@ export default function App() {
                         setLayout(item.kind);
                         setRestore(null);
                         setCamera((cur) => (cur === "restore" ? "frame" : cur));
-                        try {
-                          localStorage.setItem(LAYOUT_KEY, item.kind);
-                        } catch {
-                          /* ignore */
-                        }
+                        writeLayout(item.kind);
                       }}
                     >
                       {t(item.label)}

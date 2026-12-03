@@ -478,7 +478,7 @@ fn settle_attempt_done_runtime(core: &Arc<Core>, worker_id: &str, attempt_id: &s
             });
         }
     }
-    core.drove.clear_loop_watermark(attempt_id);
+    core.drove.cleanup_attempt(attempt_id);
     core.ai.evict_session(&format!("drove:loop:{attempt_id}"));
 }
 
@@ -1496,6 +1496,7 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
         });
     });
     stop_run_workers(core, &run.id).await;
+    core.drove.cleanup_run(&run.id);
     let _ = core.drove.store.post_message(PostMessageInput {
         run_id: run.id.clone(),
         kind: MessageType::RunDone,
@@ -1529,6 +1530,7 @@ pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Va
         }
     }
     stop_run_workers(core, &run.id).await;
+    core.drove.cleanup_run(&run.id);
     let updated = core.drove.store.update_run(&run.id, |r| {
         r.status = RunStatus::Done;
         r.pause_reason = Some("cancelled".into());

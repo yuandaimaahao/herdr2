@@ -50,11 +50,11 @@ import {
 import {
   renderMermaidSvg,
   detectMermaidKind,
-} from "../defaults/mods/peek/mermaid_svg.js";
+} from "@herdr/shared/mermaid_svg.js";
 import {
   renderMathSvg,
   rewriteInlineMathInMarkdown,
-} from "../defaults/mods/peek/math_svg.js";
+} from "@herdr/shared/math_svg.js";
 
 describe("parseUserEnvelope", () => {
   test("strips <h2 from=...> wrapper and preserves multi-line UTF-8 body", () => {

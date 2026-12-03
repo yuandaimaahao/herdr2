@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
+include!(concat!(env!("OUT_DIR"), "/shared_mods.rs"));
 
 #[cfg(test)]
 mod render_tests;
@@ -27,6 +28,12 @@ mod lifecycle_tests;
 /// Loaded as `frame-<name>`.
 pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
+}
+
+/// Shared ES helper modules (`@herdr/shared/*`) written from the binary on
+/// every start alongside `frame/`.
+pub fn shared_dir() -> PathBuf {
+    app_dir().join("shared")
 }
 
 pub fn home() -> PathBuf {
@@ -86,11 +93,7 @@ pub fn dev_defaults_dir() -> Option<PathBuf> {
                 .and_then(|p| p.dev_defaults_dir)
                 .filter(|v| !v.trim().is_empty())
         })?;
-    let trimmed = raw.trim();
-    let path = match trimmed.strip_prefix("~/") {
-        Some(rest) => home().join(rest),
-        None => PathBuf::from(trimmed),
-    };
+    let path = herdr_proto::paths::expand_user_path(&raw, &home());
     if path.join("mods").is_dir() {
         Some(path.canonicalize().unwrap_or(path))
     } else {
@@ -132,11 +135,24 @@ pub fn write_workspace() -> std::io::Result<()> {
     let types = gpui_shell::type_declarations(&gpui_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     if crate::ui_update::has_active_override(&dir) {
+        if !shared_dir().is_dir() {
+            for (path, bytes) in SHARED_MODS {
+                let file = shared_dir().join(path);
+                std::fs::create_dir_all(file.parent().unwrap())?;
+                std::fs::write(&file, bytes)?;
+            }
+        }
         return Ok(());
     }
     let _ = std::fs::remove_dir_all(frame_dir());
     for (path, bytes) in FRAME_MODS {
         let file = frame_dir().join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, bytes)?;
+    }
+    let _ = std::fs::remove_dir_all(shared_dir());
+    for (path, bytes) in SHARED_MODS {
+        let file = shared_dir().join(path);
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(&file, bytes)?;
     }
@@ -175,10 +191,10 @@ pub fn sync_dev_path(dev_root: &Path, home: &Path, rel: &Path) -> Option<PathBuf
     Some(rel.to_path_buf())
 }
 
-/// Mirrors `mods/`, `frame/`, `layouts/`, `themes/`, `icons/` from a source
+/// Mirrors `mods/`, `frame/`, `shared/`, `layouts/`, `themes/`, `icons/` from a source
 /// checkout's `defaults/` into `home` without clobbering third-party user mods.
 pub fn sync_dev_defaults(dev_root: &Path, home: &Path) -> std::io::Result<()> {
-    for sub in ["mods", "frame", "layouts", "themes", "icons"] {
+    for sub in ["mods", "frame", "shared", "layouts", "themes", "icons"] {
         let src_sub = dev_root.join(sub);
         if !src_sub.is_dir() {
             continue;
@@ -588,6 +604,23 @@ pub fn finish_shared() {
     });
 }
 
+/// Transient host-to-mod request and status keys that live strictly in memory
+/// (`SharedStore::ephemeral`) and must never be serialized to `shared.json`.
+pub const EPHEMERAL_KEYS: &[&str] = &[
+    "polish.active",
+    "polish.state",
+    "briefing.away",
+];
+
+pub fn is_ephemeral_key(key: &str) -> bool {
+    EPHEMERAL_KEYS.contains(&key)
+        || key.starts_with("ephemeral.")
+        || key.ends_with(".open_request")
+        || key.ends_with(".create_request")
+        || key.ends_with(".rename_request")
+        || key.ends_with(".delete_request")
+}
+
 struct SharedStore {
     values: serde_json::Map<String, Value>,
     ephemeral: serde_json::Map<String, Value>,
@@ -624,13 +657,7 @@ impl SharedStore {
         };
         // Runtime-only request/progress payloads must not survive restarts; stale
         // values from an interrupted session would otherwise linger across launches.
-        values.remove("files.open_request");
-        values.remove("files.create_request");
-        values.remove("files.rename_request");
-        values.remove("files.delete_request");
-        values.remove("polish.active");
-        values.remove("polish.state");
-        values.remove("briefing.away");
+        values.retain(|k, _| !is_ephemeral_key(k));
         Self { values, ephemeral: serde_json::Map::new(), path, writable, writer: None }
     }
 
@@ -644,6 +671,18 @@ impl SharedStore {
     }
 
     fn set(&mut self, key: String, value: Value) -> bool {
+        if is_ephemeral_key(&key) {
+            let removed_persisted = self.values.remove(&key).is_some();
+            let changed = self.ephemeral.get(&key) != Some(&value);
+            self.ephemeral.insert(key, value);
+            if removed_persisted && self.writable {
+                let (writer, _) = self.writer.get_or_insert_with(|| shared_writer(self.path.clone()));
+                if let Err(error) = writer.send(serde_json::to_string(&self.values).expect("shared values encode as JSON")) {
+                    tracing::warn!("shared writer stopped: {error}");
+                }
+            }
+            return changed || removed_persisted;
+        }
         self.ephemeral.remove(&key);
         if self.values.get(&key) == Some(&value) {
             return false;
@@ -1972,6 +2011,41 @@ fn capabilities() -> Capabilities {
         .clipboard_write(true)
 }
 
+fn check_shared_module_root() -> PathBuf {
+    if let Some(arg) = std::env::args().nth(2) {
+        let candidate = Path::new(&arg);
+        let mod_root = if candidate.is_file() {
+            candidate.parent().unwrap_or(candidate)
+        } else {
+            candidate
+        };
+        if let Some(sibling_shared) = mod_root.parent().and_then(Path::parent).map(|p| p.join("shared"))
+            && sibling_shared.is_dir()
+        {
+            return sibling_shared;
+        }
+    }
+    let dir = shared_dir();
+    if dir.is_dir() {
+        return dir;
+    }
+    if let Some(dev) = dev_defaults_dir() {
+        let dev_shared = dev.join("shared");
+        if dev_shared.is_dir() {
+            return dev_shared;
+        }
+    }
+    let scratch = std::env::temp_dir().join(format!("herdr2-check-shared-{}", env!("CARGO_PKG_VERSION")));
+    for (path, bytes) in SHARED_MODS {
+        let file = scratch.join(path);
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = write_if_changed(&file, bytes);
+    }
+    scratch
+}
+
 /// Checks exercise shared state in memory, without reading or writing the person's
 /// file. A check still loads the mod for real, so mods are told (`herdr.checking()`)
 /// and its exec and write side effects warn.
@@ -1986,13 +2060,22 @@ pub fn install_check_policy() {
             writer: None,
         });
     });
-    install_policy();
+    let shared_root = check_shared_module_root();
+    gpui_shell::policy::update_default(|p| {
+        p.with_capabilities(capabilities().read_roots([home(), shared_root.clone()]))
+            .with_shared_module_root("@herdr/shared", shared_root)
+            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
+            .expect("herdr module is valid")
+    });
+    let (tx, _) = async_channel::unbounded();
+    let _ = REQUESTS.set(tx);
 }
 
 /// What mods may touch, and the `herdr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     gpui_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
+            .with_shared_module_root("@herdr/shared", shared_dir())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
             .expect("herdr module is valid")
     });
@@ -2024,6 +2107,7 @@ pub fn prepare_load(inst: &Instance) -> u64 {
     let policy = gpui_shell::policy::Policy::new()
         .with_application(inst.key())
         .with_capabilities(capabilities())
+        .with_shared_module_root("@herdr/shared", shared_dir())
         .with_storage_path(dir.join(file))
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");
@@ -2337,6 +2421,59 @@ mod tests {
         assert_eq!(disk.get("kept"), Some(&json!(true)));
         assert_eq!(disk.get("other"), Some(&json!("ok")));
         assert!(!disk.contains_key("files.open_request"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_store_set_routes_all_transient_keys_to_ephemeral_and_never_writes_to_disk() {
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
+        let dir = root.join(format!("herdr-shared-transient-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shared.json");
+        std::fs::write(
+            &path,
+            r#"{"persisted":1,"changes.open_request":{"seq":9},"polish.active":true,"ephemeral.temp":"old"}"#,
+        )
+        .unwrap();
+
+        let mut store = SharedStore::load(path.clone());
+        assert_eq!(store.get("persisted"), Some(&json!(1)));
+        assert_eq!(store.get("changes.open_request"), None);
+        assert_eq!(store.get("polish.active"), None);
+        assert_eq!(store.get("ephemeral.temp"), None);
+
+        let transient_samples = [
+            ("files.open_request", json!({"seq": 1, "path": "/tmp/a.rs"})),
+            ("changes.open_request", json!({"seq": 2, "path": "/tmp/b.rs"})),
+            ("files.create_request", json!({"seq": 3, "dir": "/tmp"})),
+            ("files.rename_request", json!({"seq": 4, "path": "/tmp/a.rs"})),
+            ("files.delete_request", json!({"seq": 5, "path": "/tmp/a.rs"})),
+            ("polish.active", json!(true)),
+            ("polish.state", json!({"stage": "running"})),
+            ("briefing.away", json!({"minutes": 10})),
+            ("ephemeral.preview", json!({"ok": true})),
+        ];
+        for (key, val) in &transient_samples {
+            assert!(is_ephemeral_key(key), "expected {key} to be ephemeral");
+            assert!(store.set((*key).into(), val.clone()));
+            // Identical re-set reports unchanged (false) while remaining readable in-memory.
+            assert!(!store.set((*key).into(), val.clone()));
+            assert_eq!(store.get(key), Some(val));
+        }
+
+        // Write a real persistent key to flush `shared.json` to disk and verify zero leakage.
+        assert!(!is_ephemeral_key("workspace.panels"));
+        assert!(store.set("workspace.panels".into(), json!(["files"])));
+        store.finish();
+
+        let disk: serde_json::Map<String, Value> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk.get("persisted"), Some(&json!(1)));
+        assert_eq!(disk.get("workspace.panels"), Some(&json!(["files"])));
+        for (key, _) in &transient_samples {
+            assert!(!disk.contains_key(*key), "transient key {key} leaked to shared.json");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
