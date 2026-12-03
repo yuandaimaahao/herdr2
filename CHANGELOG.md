@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.0.38
+
+### 中文
+
+**主从双 Agent 协同（Pair Mode）**
+- **副手后台 CLI 模式与无硬性超时保证**：新增 Pair 后台 CLI 协同支持；只要副手仍在工作中就不设硬性执行时间上限，并修复副手底座 P1–P6 问题。
+- **状态与交互对齐**：对齐 `pair` CLI / `elapsedMs` 墙钟计时与桌面端防抢焦处理，恢复 Cursor 预设与图标。
+
+**桌面端与状态检测**
+- **修复智能体清单闪烁**：定位并修复清单区域高频下移闪动问题。
+- **修复 `trust this folder` 误报**：消除终端/窗口状态识别中的误报问题。
+
+### English
+
+**Pair Mode**
+- **Background CLI mode & unbounded active execution**: Added Pair background CLI mode support, removed hard execution timeouts while sub-agents are actively working, and fixed P1–P6 sub-agent runtime issues.
+- **CLI, timing & focus alignment**: Aligned `pair` CLI behavior, wall-clock `elapsedMs` reporting, and desktop focus-stealing prevention; restored the Cursor preset and icon.
+
+**Desktop & Status Detection**
+- **Agent list flicker fix**: Eliminated high-frequency downward flicker in the agents list.
+- **Trust-folder false positive fix**: Fixed false-positive `trust this folder` detection in terminal/window status tracking.
+
 ## v2.0.37
 
 ### 中文
