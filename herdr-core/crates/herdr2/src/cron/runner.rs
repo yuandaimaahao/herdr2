@@ -879,6 +879,14 @@ async fn read_acp_output(core: &Arc<Core>, addr: &str) -> String {
     String::new()
 }
 
+fn clean_cli_captured_output(raw: &str) -> String {
+    let cleaned = crate::im::formatting::clean_terminal_output(raw);
+    if !cleaned.trim().is_empty() {
+        return cleaned;
+    }
+    crate::im::formatting::sanitize_terminal_text(raw).trim().to_string()
+}
+
 async fn read_cli_output(core: &Arc<Core>, id: u32, addr: &str) -> String {
     // Give PTY reader a brief moment to flush final trailing bytes if the process just exited.
     let just_finished = core.lock().pty_reg.terminals.get(&id).is_some_and(|t| !t.is_live());
@@ -889,13 +897,13 @@ async fn read_cli_output(core: &Arc<Core>, id: u32, addr: &str) -> String {
         && let Some(text) = v["text"].as_str().map(str::trim)
         && !text.is_empty()
     {
-        return text.to_string();
+        return clean_cli_captured_output(text);
     }
     if let Ok(v) = call_api(core, "terminal.read", json!({ "terminal": addr })).await
         && let Some(text) = v["text"].as_str().map(str::trim)
         && !text.is_empty()
     {
-        return text.to_string();
+        return clean_cli_captured_output(text);
     }
     let _ = now_ms();
     String::new()
@@ -960,5 +968,29 @@ mod tests {
             resolve_cli_preset_argv("/usr/local/bin/my-agent"),
             vec!["/usr/local/bin/my-agent".to_string()]
         );
+    }
+
+    #[test]
+    fn clean_cli_captured_output_and_preview_strip_tui_block_art_and_ansi() {
+        let raw = "\
+╭──────────────────────────────────╮
+│ \x1b[32m▐▛███▜▌\x1b[0m   Claude Code v2.1       │
+│ ▝▜█████▛▘  Opus 4.7               │
+│   ▘▘ ▝▝    /repo                  │
+╰──────────────────────────────────╯
+████████████░░
+⠋ Thinking...
+All checks passed cleanly.";
+        let cleaned = clean_cli_captured_output(raw);
+        assert!(cleaned.contains("All checks passed cleanly."), "{cleaned}");
+        assert!(!cleaned.contains('█'), "{cleaned}");
+        assert!(!cleaned.contains('▛'), "{cleaned}");
+        assert!(!cleaned.contains('╭'), "{cleaned}");
+        assert!(!cleaned.contains('\x1b'), "{cleaned}");
+
+        let preview = crate::cron::store::make_preview(raw).unwrap();
+        assert!(preview.contains("All checks passed cleanly."), "{preview}");
+        assert!(!preview.contains('█'), "{preview}");
+        assert!(!preview.contains('▛'), "{preview}");
     }
 }

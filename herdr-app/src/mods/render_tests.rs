@@ -1591,6 +1591,63 @@ fn cron_panel_run_history_delete_and_recycle_bin_lifecycle(cx: &mut TestAppConte
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn cron_panel_run_output_sanitizes_block_artifacts_uses_markdown_and_collapses(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1) Expanded run renders TextView.markdown with block-art/ANSI stripped, has Collapse button, and no duplicate Scrollbar overlay.
+    let expanded_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.selectedJobId = 'c1234567'; \
+             this.runs = [{ run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'manual', \
+             started_at: '2026-12-03T10:00:00+08:00', output_path: '/tmp/r1111111.md', \
+             output_preview: '▐▛███▜▌ ▝▜█████▛▘ Clean preview text' }]; \
+             this.selectedRunId = 'r1111111'; \
+             this.runOutputCollapsed = false; \
+             this.outputContent = '# Task Run\\n\\n▐▛███▜▌ Claude\\n████████\\nAll checks passed';",
+        ),
+    )
+    .unwrap();
+    assert!(expanded_tree.contains("cron-output-viewer"), "{expanded_tree}");
+    assert!(expanded_tree.contains("cron-output-collapse"), "{expanded_tree}");
+    assert!(expanded_tree.contains("cron-output-md-r1111111"), "{expanded_tree}");
+    assert!(expanded_tree.contains("Clean preview text"), "{expanded_tree}");
+    assert!(expanded_tree.contains("All checks passed"), "{expanded_tree}");
+    assert!(!expanded_tree.contains('█'), "block-art glyph must be stripped: {expanded_tree}");
+    assert!(!expanded_tree.contains('▛'), "block-art glyph must be stripped: {expanded_tree}");
+    assert!(!expanded_tree.contains("Scrollbar \"cron-runs-scroll\""), "duplicate Scrollbar must be removed: {expanded_tree}");
+
+    // 2) Calling collapseRunOutput() hides the output viewer cleanly.
+    let collapsed_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.selectedJobId = 'c1234567'; \
+             this.runs = [{ run_id: 'r1111111', job_id: 'c1234567', status: 'completed', trigger: 'manual', \
+             started_at: '2026-12-03T10:00:00+08:00', output_path: '/tmp/r1111111.md', \
+             output_preview: 'Clean preview text' }]; \
+             this.selectedRunId = 'r1111111'; \
+             this.runOutputCollapsed = false; \
+             this.outputContent = '# Task Run\\nAll checks passed'; \
+             this.collapseRunOutput(cx);",
+        ),
+    )
+    .unwrap();
+    assert!(collapsed_tree.contains("cron-run-row-r1111111"), "{collapsed_tree}");
+    assert!(!collapsed_tree.contains("cron-output-viewer"), "output viewer should stay collapsed: {collapsed_tree}");
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

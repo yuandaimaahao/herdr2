@@ -1563,3 +1563,100 @@ export function resolveFormScheduleRule({
     isKeepingExisting: false,
   };
 }
+
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[P^_][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+].|[@-Z\\-_])/g;
+const UNPRINTABLE_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD\uE000-\uF8FF]/g;
+const BLOCK_ELEMENT_RE = /[\u2580-\u259F]/g;
+const BOX_DRAWING_RE = /[\u2500-\u257F]/g;
+const BRAILLE_RE = /[\u2800-\u28FF]/g;
+const SOLID_BLOCK_ARTIFACT_RE = /[■▪◼◾⬛]/g;
+const PURE_TUI_BORDER_LINE_RE = /^[\u2500-\u259F■▪◼◾⬛\s\t]+$/;
+const BOX_SIDE_WRAP_RE = /^[│┃║]\s?(.*?)\s?[│┃║]$/;
+
+function stripAnsiAndControl(raw) {
+  const withoutAnsi = String(raw ?? "").replace(ANSI_ESCAPE_RE, "").replace(/\r\n/g, "\n");
+  const lines = withoutAnsi.split("\n");
+  const normalized = [];
+  for (const rawLine of lines) {
+    if (!rawLine.includes("\r") && !rawLine.includes("\x08")) {
+      normalized.push(rawLine.replace(UNPRINTABLE_RE, ""));
+      continue;
+    }
+    const buf = [];
+    let cursor = 0;
+    for (const ch of rawLine) {
+      if (ch === "\r") {
+        cursor = 0;
+      } else if (ch === "\x08") {
+        cursor = Math.max(0, cursor - 1);
+      } else {
+        if (cursor < buf.length) buf[cursor] = ch;
+        else buf.push(ch);
+        cursor += 1;
+      }
+    }
+    normalized.push(buf.join("").replace(UNPRINTABLE_RE, ""));
+  }
+  return normalized.join("\n");
+}
+
+/**
+ * Cleans archived run Markdown / CLI output for desktop rendering:
+ * removes ANSI escape sequences, non-printable control/PUA/tofu characters,
+ * Unicode block-art banners (e.g. Claude/Codex TUI mascots), and box borders
+ * that otherwise render as black block blobs in proportional UI fonts.
+ */
+export function sanitizeCronOutputText(raw) {
+  const base = stripAnsiAndControl(raw);
+  const lines = base.split("\n");
+  const out = [];
+  let blankRun = 0;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (out.length > 0 && blankRun === 0) {
+        out.push("");
+        blankRun = 1;
+      }
+      continue;
+    }
+    if (PURE_TUI_BORDER_LINE_RE.test(trimmed)) {
+      continue;
+    }
+    let line = rawLine;
+    const boxMatch = trimmed.match(BOX_SIDE_WRAP_RE);
+    if (boxMatch) {
+      line = boxMatch[1];
+    }
+    const hadBlockArt = BLOCK_ELEMENT_RE.test(line);
+    BLOCK_ELEMENT_RE.lastIndex = 0;
+    line = line
+      .replace(BLOCK_ELEMENT_RE, "")
+      .replace(BRAILLE_RE, "")
+      .replace(SOLID_BLOCK_ARTIFACT_RE, "");
+    if (hadBlockArt) {
+      line = line.replace(/^\s+/, "");
+    }
+    const finalTrimmed = line.trim();
+    if (!finalTrimmed || PURE_TUI_BORDER_LINE_RE.test(finalTrimmed)) {
+      continue;
+    }
+    out.push(line.replace(/\s+$/, ""));
+    blankRun = 0;
+  }
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out.join("\n");
+}
+
+/**
+ * Cleans single-line run preview / error text for run history rows.
+ */
+export function sanitizeCronPreviewText(raw) {
+  return stripAnsiAndControl(raw)
+    .replace(BLOCK_ELEMENT_RE, " ")
+    .replace(BOX_DRAWING_RE, " ")
+    .replace(BRAILLE_RE, " ")
+    .replace(SOLID_BLOCK_ARTIFACT_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}

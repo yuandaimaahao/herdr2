@@ -412,13 +412,34 @@ impl CronStore {
 }
 
 pub fn make_preview(text: &str) -> Option<String> {
-    let trimmed = text.trim();
+    let cleaned = crate::im::formatting::clean_terminal_output(text);
+    let source = if !cleaned.trim().is_empty() {
+        cleaned
+    } else {
+        crate::im::formatting::sanitize_terminal_text(text)
+    };
+    let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
     }
     let mut out = String::new();
     let mut count = 0usize;
+    let mut prev_ws = false;
     for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if prev_ws || out.is_empty() {
+                continue;
+            }
+            prev_ws = true;
+            if count >= OUTPUT_PREVIEW_CHARS {
+                out.push_str("...");
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            continue;
+        }
+        prev_ws = false;
         if count >= OUTPUT_PREVIEW_CHARS {
             out.push_str("...");
             break;
@@ -426,7 +447,8 @@ pub fn make_preview(text: &str) -> Option<String> {
         out.push(ch);
         count += 1;
     }
-    Some(out)
+    let final_trimmed = out.trim();
+    (!final_trimmed.is_empty()).then(|| final_trimmed.to_string())
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {

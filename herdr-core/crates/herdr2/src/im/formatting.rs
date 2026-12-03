@@ -654,7 +654,8 @@ pub fn clean_terminal_output(raw: &str) -> String {
         if is_tui_box_or_rule(trimmed) {
             continue;
         }
-        let line = unwrap_box_sides(raw_line);
+        let unwrapped = unwrap_box_sides(raw_line);
+        let line = strip_tui_block_art(unwrapped);
         let t = line.trim();
         if t.is_empty()
             || is_tui_box_or_rule(t)
@@ -942,36 +943,13 @@ fn is_tui_box_or_rule(line: &str) -> bool {
     t.chars().all(|c| {
         matches!(
             c,
-            '─' | '━'
-                | '═'
-                | '│'
-                | '┃'
-                | '║'
-                | '╭'
-                | '╮'
-                | '╰'
-                | '╯'
-                | '┌'
-                | '┐'
-                | '└'
-                | '┘'
-                | '├'
-                | '┤'
-                | '┬'
-                | '┴'
-                | '┼'
-                | '╌'
-                | '╍'
-                | '┄'
-                | '┅'
-                | '┈'
-                | '┉'
-                | '▀'
-                | '▄'
-                | '█'
-                | '▓'
-                | '▒'
-                | '░'
+            '\u{2500}'..='\u{257F}'
+                | '\u{2580}'..='\u{259F}'
+                | '■'
+                | '▪'
+                | '◼'
+                | '◾'
+                | '⬛'
                 | '-'
                 | '='
                 | '_'
@@ -981,6 +959,17 @@ fn is_tui_box_or_rule(line: &str) -> bool {
                 | '\t'
         )
     })
+}
+
+fn strip_tui_block_art(line: &str) -> String {
+    if !line.chars().any(|c| matches!(c, '\u{2580}'..='\u{259F}' | '\u{FFFD}' | '\u{E000}'..='\u{F8FF}')) {
+        return line.to_string();
+    }
+    let cleaned: String = line
+        .chars()
+        .filter(|&c| !matches!(c, '\u{2580}'..='\u{259F}' | '\u{FFFD}' | '\u{E000}'..='\u{F8FF}'))
+        .collect();
+    cleaned.trim().to_string()
 }
 
 fn unwrap_box_sides(line: &str) -> &str {

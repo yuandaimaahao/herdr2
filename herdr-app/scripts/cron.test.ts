@@ -24,6 +24,8 @@ import {
   isManualScheduleInput,
   formatTaskCode,
   stripMachineAgentPreset,
+  sanitizeCronOutputText,
+  sanitizeCronPreviewText,
 } from "../defaults/mods/cron/model.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
@@ -95,6 +97,10 @@ async function loadCronPanel(opts: {
   const v_resizable = (id: string) => makeNode("v_resizable").id(id);
   const resizable_panel = () => makeNode("resizable_panel");
   const Scrollbar = { vertical: (id: string) => makeNode("scrollbar", { id }) };
+  const TextView = {
+    markdown: (id: string, markdown: string, options?: any) =>
+      makeNode("text_view", { id, markdown, options }).id(id).child(markdown),
+  };
   const InputState = {
     new(cfg?: any) {
       let val = "";
@@ -148,22 +154,24 @@ async function loadCronPanel(opts: {
 
   const factory = new Function(
     "View", "div", "svg", "v_flex", "h_flex", "v_resizable", "resizable_panel",
-    "InputState", "Input", "TextareaState", "Textarea", "Scrollbar",
+    "InputState", "Input", "TextareaState", "Textarea", "Scrollbar", "TextView",
     "agents", "terminals", "panes", "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
     "AGENT_CATALOG_KEY", "CRON_DRAFT_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
     "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext", "formatTrashAge",
     "formatDateTime", "formatScheduleRule", "formatJobNextRun",
     "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode", "stripMachineAgentPreset",
+    "sanitizeCronOutputText", "sanitizeCronPreviewText",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
     View, div, svg, v_flex, h_flex, v_resizable, resizable_panel,
-    InputState, Input, TextareaState, Textarea, Scrollbar,
+    InputState, Input, TextareaState, Textarea, Scrollbar, TextView,
     agents, terminals, panes, spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
     AGENT_CATALOG_KEY, CRON_DRAFT_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
     normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext, formatTrashAge,
     formatDateTime, formatScheduleRule, formatJobNextRun,
     extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode, stripMachineAgentPreset,
+    sanitizeCronOutputText, sanitizeCronPreviewText,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
@@ -808,5 +816,120 @@ describe("mods/cron panel", () => {
     const createAgentIdx = createCall.indexOf("--agent");
     expect(createAgentIdx).toBeGreaterThan(-1);
     expect(createCall[createAgentIdx + 1]).toBe("claude");
+  });
+
+  test("sanitizes TUI block-art/ANSI artifacts and supports collapsing and re-expanding run outputs", async () => {
+    const dirtyOutput = [
+      "# Task Run: #1 Daily Check (r1111111)",
+      "",
+      "---",
+      "",
+      "╭──────────────────────────────────╮",
+      "│ \x1b[32m▐▛███▜▌\x1b[0m   Claude Code v2.1       │",
+      "│ ▝▜█████▛▘  Opus 4.7               │",
+      "│   ▘▘ ▝▝    /repo                  │",
+      "╰──────────────────────────────────╯",
+      "████████████░░",
+      "⠋ Thinking\r✅ All checks passed\uFFFD\uE0B0",
+      "■ Item 1",
+    ].join("\n");
+
+    const cleanedOut = sanitizeCronOutputText(dirtyOutput);
+    expect(cleanedOut).toContain("# Task Run: #1 Daily Check (r1111111)");
+    expect(cleanedOut).toContain("Claude Code v2.1");
+    expect(cleanedOut).toContain("✅ All checks passed");
+    expect(cleanedOut).toContain("Item 1");
+    expect(cleanedOut).not.toMatch(/[\u2580-\u259F\u2800-\u28FF\uFFFD\uE000-\uF8FF\x1b■]/);
+    expect(cleanedOut).not.toContain("╭");
+
+    const cleanedPreview = sanitizeCronPreviewText("\x1b[31m▐▛███▜▌ ▝▜█████▛▘ ╭───╮ ⠋\x1b[0m All checks passed");
+    expect(cleanedPreview).toBe("All checks passed");
+
+    const { panel, cx } = await loadCronPanel({
+      lang: "zh-CN",
+      h2Handler: async (args) => {
+        if (args[1] === "runs") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              runs: [
+                {
+                  run_id: "r1111111",
+                  job_id: "c1",
+                  status: "completed",
+                  trigger: "manual",
+                  started_at: "2026-12-03T10:00:00+08:00",
+                  output_path: "/tmp/r1111111.md",
+                  output_preview: "▐▛███▜▌ ▝▜█████▛▘ Build succeeded",
+                },
+                {
+                  run_id: "r2222222",
+                  job_id: "c1",
+                  status: "completed",
+                  trigger: "scheduled",
+                  started_at: "2026-12-02T10:00:00+08:00",
+                  output_path: "/tmp/r2222222.md",
+                  output_preview: "Previous run ok",
+                },
+              ],
+              trashed_count: 0,
+            }),
+            stderr: "",
+          };
+        }
+        if (args[1] === "output") {
+          return { code: 0, stdout: JSON.stringify({ content: dirtyOutput }), stderr: "" };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    });
+
+    // 1) Initial fetch keeps run outputs collapsed by default (does not force-expand).
+    panel.selectedJobId = "c1";
+    await panel.fetchRunsData(true);
+    expect(panel.runs.length).toBe(2);
+    expect(panel.runOutputCollapsed).toBe(true);
+    expect(panel.selectedRunId).toBeNull();
+    const initialTree = panel.render(cx);
+    expect(findById(initialTree, "cron-output-viewer")).toBeNull();
+    // Run preview is sanitized (no block characters).
+    const initialTexts = collectTexts(initialTree);
+    expect(initialTexts).toContain("Build succeeded");
+    expect(initialTexts.some((t) => /[\u2580-\u259F]/.test(t))).toBe(false);
+
+    // 2) Clicking a run row expands its output inline using TextView.markdown with sanitized content.
+    findById(initialTree, "cron-run-row-r1111111").calls.on_click[0]({}, cx);
+    expect(panel.selectedRunId).toBe("r1111111");
+    expect(panel.runOutputCollapsed).toBe(false);
+    await panel.fetchOutputData("r1111111");
+    const expandedTree = panel.render(cx);
+    expect(findById(expandedTree, "cron-output-viewer")).not.toBeNull();
+    expect(findById(expandedTree, "cron-output-collapse")).not.toBeNull();
+    const mdNode = findById(expandedTree, "cron-output-md-r1111111");
+    expect(mdNode).not.toBeNull();
+    expect(mdNode.props.markdown).toContain("✅ All checks passed");
+    expect(mdNode.props.markdown).not.toMatch(/[\u2580-\u259F\x1b]/);
+
+    // 3) Clicking the Collapse button hides the output viewer and stays collapsed across subsequent polls.
+    findById(expandedTree, "cron-output-collapse").calls.on_click[0]({}, cx);
+    expect(panel.runOutputCollapsed).toBe(true);
+    expect(panel.selectedRunId).toBeNull();
+    expect(panel.outputContent).toBe("");
+    await panel.fetchRunsData(true);
+    expect(panel.runOutputCollapsed).toBe(true);
+    expect(panel.selectedRunId).toBeNull();
+    expect(findById(panel.render(cx), "cron-output-viewer")).toBeNull();
+
+    // 4) Expanding via row click and clicking the same row again toggles back to collapsed.
+    const collapsedTree = panel.render(cx);
+    findById(collapsedTree, "cron-run-row-r1111111").calls.on_click[0]({}, cx);
+    expect(panel.selectedRunId).toBe("r1111111");
+    expect(panel.runOutputCollapsed).toBe(false);
+    const reExpandedTree = panel.render(cx);
+    expect(findById(reExpandedTree, "cron-output-viewer")).not.toBeNull();
+    findById(reExpandedTree, "cron-run-row-r1111111").calls.on_click[0]({}, cx);
+    expect(panel.runOutputCollapsed).toBe(true);
+    expect(panel.selectedRunId).toBeNull();
+    expect(findById(panel.render(cx), "cron-output-viewer")).toBeNull();
   });
 });
