@@ -38,12 +38,7 @@ pub trait BridgeHost: Send + Sync {
     fn remember_peer(&self, account_id: &str, peer_id: &str);
     fn workspaces(&self) -> Vec<String>;
     fn add_workspace(&self, path: String) -> Result<Vec<String>, String>;
-    fn update_account_defaults(
-        &self,
-        account_id: &str,
-        preset: Option<Option<String>>,
-        model: Option<Option<String>>,
-    );
+    fn update_account_defaults(&self, account_id: &str, preset: Option<Option<String>>, model: Option<Option<String>>);
     fn gateway(&self, account_id: &str) -> Option<Arc<dyn PlatformGateway>>;
     fn always_notify_account_ids(&self) -> Vec<String>;
     fn paths(&self) -> &ImPaths;
@@ -297,10 +292,8 @@ impl ConversationBridge {
                 .approvals
                 .iter()
                 .filter_map(|(&aid, entry)| {
-                    let timeout = self
-                        .host
-                        .account_config(&entry.account_id)
-                        .map_or(600, |c| c.approval_timeout_sec.max(30));
+                    let timeout =
+                        self.host.account_config(&entry.account_id).map_or(600, |c| c.approval_timeout_sec.max(30));
                     (now.duration_since(entry.created_at) >= Duration::from_secs(timeout)).then_some(aid)
                 })
                 .collect();
@@ -576,11 +569,7 @@ impl ConversationBridge {
         sessions
             .iter()
             .find(|s| s.address.eq_ignore_ascii_case(sel))
-            .or_else(|| {
-                sessions
-                    .iter()
-                    .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel)))
-            })
+            .or_else(|| sessions.iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel))))
             .cloned()
     }
 
@@ -593,11 +582,7 @@ impl ConversationBridge {
         sessions
             .iter()
             .find(|s| s.address.eq_ignore_ascii_case(sel))
-            .or_else(|| {
-                sessions
-                    .iter()
-                    .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel)))
-            })
+            .or_else(|| sessions.iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel))))
             .cloned()
     }
 
@@ -746,7 +731,11 @@ impl ConversationBridge {
                             cwd = Some(dir.clone());
                         } else {
                             let _ = gw
-                                .send_text(&msg.peer_id, &format!("❌ 无效工作区编号 `@{idx}`，请发 `/workspaces` 查看。"), opts)
+                                .send_text(
+                                    &msg.peer_id,
+                                    &format!("❌ 无效工作区编号 `@{idx}`，请发 `/workspaces` 查看。"),
+                                    opts,
+                                )
                                 .await;
                             return;
                         }
@@ -792,10 +781,7 @@ impl ConversationBridge {
             }))
         };
         let cwd_label = target_cwd.as_deref().unwrap_or("默认主目录");
-        let machine_suffix = target_machine
-            .as_deref()
-            .map(|m| format!(" · 主机 `{m}`"))
-            .unwrap_or_default();
+        let machine_suffix = target_machine.as_deref().map(|m| format!(" · 主机 `{m}`")).unwrap_or_default();
 
         if is_cli {
             let spawn_argv = resolve_im_cli_argv(
@@ -834,10 +820,8 @@ impl ConversationBridge {
                         .or_else(|| res["terminal"]["address"].as_str())
                         .unwrap_or("")
                         .to_string();
-                    let actual_cwd = res["cwd"]
-                        .as_str()
-                        .or_else(|| res["terminal"]["cwd"].as_str())
-                        .unwrap_or(cwd_label);
+                    let actual_cwd =
+                        res["cwd"].as_str().or_else(|| res["terminal"]["cwd"].as_str()).unwrap_or(cwd_label);
                     self.host.set_active_target(&cfg.id, &msg.peer_id, Some(addr.clone()), explicit_override);
                     if !prompt.is_empty() && !addr.is_empty() {
                         let bridge = Arc::clone(self);
@@ -857,14 +841,20 @@ impl ConversationBridge {
                                             | crate::pty_adapters::PtyCliKind::Codex
                                             | crate::pty_adapters::PtyCliKind::Agy
                                     );
-                                    let use_transcript = matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
-                                    let baseline = bridge.capture_local_pty_baseline(tid, &prompt_clone, use_transcript).await;
+                                    let use_transcript =
+                                        matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
+                                    let baseline =
+                                        bridge.capture_local_pty_baseline(tid, &prompt_clone, use_transcript).await;
                                     let fm = bridge.core.pty_first_message(tid, use_quiet, &prompt_clone, None).await;
                                     if !fm.sent {
                                         let _ = gw_clone.send_typing(&peer, false).await;
                                         let reason = fm.reason.unwrap_or_else(|| "CLI 未就绪".into());
                                         let _ = gw_clone
-                                            .send_text(&peer, &format!("❌ 向 CLI 会话 `{addr}` 投递首条指令失败：{reason}"), SendOpts::default())
+                                            .send_text(
+                                                &peer,
+                                                &format!("❌ 向 CLI 会话 `{addr}` 投递首条指令失败：{reason}"),
+                                                SendOpts::default(),
+                                            )
                                             .await;
                                         return;
                                     }
@@ -875,19 +865,27 @@ impl ConversationBridge {
                                     let _ = bridge
                                         .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 12.0 }))
                                         .await;
-                                    let use_transcript = matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
-                                    let baseline = bridge.capture_remote_pty_baseline(&addr, &prompt_clone, use_transcript).await;
+                                    let use_transcript =
+                                        matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
+                                    let baseline =
+                                        bridge.capture_remote_pty_baseline(&addr, &prompt_clone, use_transcript).await;
                                     match bridge
                                         .call_rpc("terminal.send", json!({ "terminal": addr, "text": prompt_clone }))
                                         .await
                                     {
                                         Ok(_) => {
-                                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline).await;
+                                            bridge
+                                                .watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline)
+                                                .await;
                                         }
                                         Err(e) => {
                                             let _ = gw_clone.send_typing(&peer, false).await;
                                             let _ = gw_clone
-                                                .send_text(&peer, &format!("❌ 向远程 CLI `{addr}` 发送失败：{}", e.message), SendOpts::default())
+                                                .send_text(
+                                                    &peer,
+                                                    &format!("❌ 向远程 CLI `{addr}` 发送失败：{}", e.message),
+                                                    SendOpts::default(),
+                                                )
                                                 .await;
                                         }
                                     }
@@ -925,7 +923,11 @@ impl ConversationBridge {
                     let _ = gw
                         .send_text(
                             &msg.peer_id,
-                            &format!("❌ 创建 CLI 会话失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> 提示：{}", err.hint) }),
+                            &format!(
+                                "❌ 创建 CLI 会话失败：{}{}",
+                                err.message,
+                                if err.hint.is_empty() { String::new() } else { format!("\n> 提示：{}", err.hint) }
+                            ),
                             opts,
                         )
                         .await;
@@ -974,10 +976,8 @@ impl ConversationBridge {
                 if !prompt.is_empty() && !addr.is_empty() {
                     self.register_active_turn(cfg, gw, &msg.peer_id, &addr, turn).await;
                 } else {
-                    let mut info_lines = vec![
-                        format!("✓ **已创建并切换到会话 `{addr}`**"),
-                        format!("- **Agent**：`{preset_name}`"),
-                    ];
+                    let mut info_lines =
+                        vec![format!("✓ **已创建并切换到会话 `{addr}`**"), format!("- **Agent**：`{preset_name}`")];
                     if let Some(name) = &agent_name {
                         info_lines.push(format!("- **名称**：`{name}`"));
                     }
@@ -1000,7 +1000,11 @@ impl ConversationBridge {
                 let _ = gw
                     .send_text(
                         &msg.peer_id,
-                        &format!("❌ 创建会话失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> 提示：{}", err.hint) }),
+                        &format!(
+                            "❌ 创建会话失败：{}{}",
+                            err.message,
+                            if err.hint.is_empty() { String::new() } else { format!("\n> 提示：{}", err.hint) }
+                        ),
                         opts,
                     )
                     .await;
@@ -1067,9 +1071,7 @@ impl ConversationBridge {
         match self.call_rpc("agent.interrupt", json!({ "agent": target, "timeout": 8.0 })).await {
             Ok(res) => {
                 let outcome = res["outcome"].as_str().unwrap_or("interrupted");
-                let _ = gw
-                    .send_text(peer_id, &format!("⏹ **已请求停止 `{target}`**（{outcome}）"), opts)
-                    .await;
+                let _ = gw.send_text(peer_id, &format!("⏹ **已请求停止 `{target}`**（{outcome}）"), opts).await;
             }
             Err(err) => {
                 let _ = gw.send_text(peer_id, &format!("❌ 停止 `{target}` 失败：{}", err.message), opts).await;
@@ -1105,12 +1107,7 @@ impl ConversationBridge {
                     a.config_options
                         .iter()
                         .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
-                        .map(|o| {
-                            o.options
-                                .iter()
-                                .map(|c| (c.value.clone(), c.name.clone()))
-                                .collect()
-                        })
+                        .map(|o| o.options.iter().map(|c| (c.value.clone(), c.name.clone())).collect())
                         .unwrap_or_default()
                 })
                 .unwrap_or_default()
@@ -1149,7 +1146,10 @@ impl ConversationBridge {
         }
 
         let chosen = if let Ok(idx) = arg.parse::<usize>() {
-            idx.checked_sub(1).and_then(|i| model_choices.get(i)).map(|(v, _)| v.clone()).unwrap_or_else(|| arg.to_string())
+            idx.checked_sub(1)
+                .and_then(|i| model_choices.get(i))
+                .map(|(v, _)| v.clone())
+                .unwrap_or_else(|| arg.to_string())
         } else {
             arg.to_string()
         };
@@ -1169,7 +1169,11 @@ impl ConversationBridge {
             match res {
                 Ok(_) => {
                     let _ = gw
-                        .send_text(peer_id, &format!("✓ 已将 `{addr}` 热切换为模型 `{chosen}`（并保存为账号默认）。"), opts)
+                        .send_text(
+                            peer_id,
+                            &format!("✓ 已将 `{addr}` 热切换为模型 `{chosen}`（并保存为账号默认）。"),
+                            opts,
+                        )
                         .await;
                 }
                 Err(e) => {
@@ -1183,7 +1187,8 @@ impl ConversationBridge {
                 }
             }
         } else {
-            let _ = gw.send_text(peer_id, &format!("✓ 已设置该账号默认模型为 `{chosen}`（对新建会话生效）。"), opts).await;
+            let _ =
+                gw.send_text(peer_id, &format!("✓ 已设置该账号默认模型为 `{chosen}`（对新建会话生效）。"), opts).await;
         }
     }
 
@@ -1214,7 +1219,11 @@ impl ConversationBridge {
         }
         self.host.update_account_defaults(&cfg.id, Some(Some(arg.to_string())), None);
         let _ = gw
-            .send_text(peer_id, &format!("✓ 已切换默认 Agent 预设为 `{arg}`（已解绑旧会话，下条消息将自动切换至 `{arg}`）。"), opts)
+            .send_text(
+                peer_id,
+                &format!("✓ 已切换默认 Agent 预设为 `{arg}`（已解绑旧会话，下条消息将自动切换至 `{arg}`）。"),
+                opts,
+            )
             .await;
     }
 
@@ -1297,15 +1306,8 @@ impl ConversationBridge {
                     let st = self.core.lock();
                     self.core.screen_text(&st, tid).unwrap_or_default()
                 };
-                let tail: Vec<&str> = text
-                    .trim_end()
-                    .lines()
-                    .rev()
-                    .take(lines)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
+                let tail: Vec<&str> =
+                    text.trim_end().lines().rev().take(lines).collect::<Vec<_>>().into_iter().rev().collect();
                 let joined = tail.join("\n");
                 if joined.trim().is_empty() {
                     let _ = gw.send_text(peer_id, &format!("ℹ️ 终端 `{target}` 屏幕暂无内容。"), opts).await;
@@ -1319,9 +1321,7 @@ impl ConversationBridge {
                 }
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
-                if try_transcript
-                    && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": target })).await
-                {
+                if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": target })).await {
                     let entries = parse_entries_from_rpc(&v);
                     if let Some(reply) = extract_latest_assistant_from_entries(&entries) {
                         let _ = self.send_chunked(cfg, gw, peer_id, &reply, opts).await;
@@ -1343,7 +1343,8 @@ impl ConversationBridge {
                         }
                     }
                     Err(e) => {
-                        let _ = gw.send_text(peer_id, &format!("❌ 读取终端 `{target}` 失败：{}", e.message), opts).await;
+                        let _ =
+                            gw.send_text(peer_id, &format!("❌ 读取终端 `{target}` 失败：{}", e.message), opts).await;
                     }
                 }
             }
@@ -1365,8 +1366,8 @@ impl ConversationBridge {
         // Resolve or auto-select active target
         let mut target = self.host.active_target(&cfg.id, &msg.peer_id);
         if let Some(addr) = &target {
-            let stale_mismatch = !self.host.is_peer_target_pinned(&cfg.id, &msg.peer_id)
-                && !self.target_matches_defaults(cfg, addr);
+            let stale_mismatch =
+                !self.host.is_peer_target_pinned(&cfg.id, &msg.peer_id) && !self.target_matches_defaults(cfg, addr);
             if !self.is_target_live(addr) || stale_mismatch {
                 target = None;
                 self.host.set_active_target(&cfg.id, &msg.peer_id, None, false);
@@ -1382,11 +1383,7 @@ impl ConversationBridge {
                 .as_deref()
                 .map(str::trim)
                 .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
-            let desired_preset = cfg
-                .default_preset
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty());
+            let desired_preset = cfg.default_preset.as_deref().map(str::trim).filter(|p| !p.is_empty());
             if let Some(first_match) = sessions.iter().find(|s| {
                 s.is_pty == want_pty
                     && address_matches_machine(&s.address, preferred_machine)
@@ -1446,14 +1443,17 @@ impl ConversationBridge {
                     .await
                 {
                     Ok(sent) => {
-                        self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, prev_turn.max(sent.turn))
-                            .await;
+                        self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, prev_turn.max(sent.turn)).await;
                     }
                     Err(err) => {
                         let _ = gw
                             .send_text(
                                 &msg.peer_id,
-                                &format!("❌ 发送给 `{target_addr}` 失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> {}", err.hint) }),
+                                &format!(
+                                    "❌ 发送给 `{target_addr}` 失败：{}{}",
+                                    err.message,
+                                    if err.hint.is_empty() { String::new() } else { format!("\n> {}", err.hint) }
+                                ),
                                 reply_opts,
                             )
                             .await;
@@ -1487,7 +1487,11 @@ impl ConversationBridge {
                         let _ = gw
                             .send_text(
                                 &msg.peer_id,
-                                &format!("❌ 发送给 `{target_addr}` 失败：{}{}", err.message, if err.hint.is_empty() { String::new() } else { format!("\n> {}", err.hint) }),
+                                &format!(
+                                    "❌ 发送给 `{target_addr}` 失败：{}{}",
+                                    err.message,
+                                    if err.hint.is_empty() { String::new() } else { format!("\n> {}", err.hint) }
+                                ),
                                 reply_opts,
                             )
                             .await;
@@ -1511,7 +1515,11 @@ impl ConversationBridge {
                     }
                     Err(err) => {
                         let _ = gw
-                            .send_text(&msg.peer_id, &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message), reply_opts)
+                            .send_text(
+                                &msg.peer_id,
+                                &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message),
+                                reply_opts,
+                            )
                             .await;
                     }
                 }
@@ -1533,13 +1541,18 @@ impl ConversationBridge {
                     }
                     Err(err) => {
                         let _ = gw
-                            .send_text(&msg.peer_id, &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message), reply_opts)
+                            .send_text(
+                                &msg.peer_id,
+                                &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message),
+                                reply_opts,
+                            )
                             .await;
                     }
                 }
             }
             None => {
-                let _ = gw.send_text(&msg.peer_id, "❌ 当前会话地址无效，请用 `/sessions` 重新选择。", reply_opts).await;
+                let _ =
+                    gw.send_text(&msg.peer_id, "❌ 当前会话地址无效，请用 `/sessions` 重新选择。", reply_opts).await;
             }
         }
     }
@@ -1548,9 +1561,11 @@ impl ConversationBridge {
         let (before_screen, cwd, snap) = {
             let mut st = self.core.lock();
             let before_screen = self.core.screen_text(&st, tid).unwrap_or_default();
-            let cwd = st.pty_reg.terminals.get(&tid).map(|t| {
-                t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())
-            });
+            let cwd = st
+                .pty_reg
+                .terminals
+                .get(&tid)
+                .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
             let snap = if use_transcript {
                 let mut s = st
                     .pty_reg
@@ -1602,12 +1617,15 @@ impl ConversationBridge {
         let Some(s) = snap else {
             return Vec::new();
         };
-        tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0)
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0).await.unwrap_or_default()
     }
 
-    async fn capture_remote_pty_baseline(&self, addr: &str, sent_prompt: &str, use_transcript: bool) -> PtyReplyBaseline {
+    async fn capture_remote_pty_baseline(
+        &self,
+        addr: &str,
+        sent_prompt: &str,
+        use_transcript: bool,
+    ) -> PtyReplyBaseline {
         let mut baseline = PtyReplyBaseline {
             sent_prompt: sent_prompt.to_string(),
             cwd: self.lookup_mirror_terminal(addr).and_then(|v| {
@@ -1619,9 +1637,7 @@ impl ConversationBridge {
             }),
             ..Default::default()
         };
-        if use_transcript
-            && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await
-        {
+        if use_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
             let entries = parse_entries_from_rpc(&v);
             baseline.before_entries_len = entries.len();
             baseline.before_last_turn = max_entry_turn(&entries);
@@ -1643,15 +1659,9 @@ impl ConversationBridge {
             return;
         }
         let _ = self.host.paths().ensure_dirs();
-        let safe_addr: String = addr
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        let path = self
-            .host
-            .paths()
-            .media_dir
-            .join(format!("terminal-{safe_addr}-{}.log", crate::runtime::now_ms()));
+        let safe_addr: String =
+            addr.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let path = self.host.paths().media_dir.join(format!("terminal-{safe_addr}-{}.log", crate::runtime::now_ms()));
         if std::fs::write(&path, full_log.as_bytes()).is_ok() {
             let _ = gw.send_media(peer_id, &path, Some(&format!("{addr} 完整终端输出"))).await;
         }
@@ -1670,11 +1680,7 @@ impl ConversationBridge {
     ) {
         let (mut body, send_files) = extract_send_file_directives(&delta.assistant_text);
         if let Some(notice) = blocked_notice.filter(|s| !s.trim().is_empty()) {
-            body = if body.is_empty() {
-                notice.to_string()
-            } else {
-                format!("{notice}\n\n{body}")
-            };
+            body = if body.is_empty() { notice.to_string() } else { format!("{notice}\n\n{body}") };
         }
         if let Some(err_msg) = delta.error_message.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if !body.is_empty() {
@@ -1810,11 +1816,8 @@ impl ConversationBridge {
         // Final transcript read after settlement so we never miss the last JSONL flush.
         if try_transcript {
             let entries = self.poll_local_pty_transcript(tid).await;
-            let final_delta = extract_transcript_delta_from_entries(
-                &entries,
-                baseline.before_entries_len,
-                baseline.before_last_turn,
-            );
+            let final_delta =
+                extract_transcript_delta_from_entries(&entries, baseline.before_entries_len, baseline.before_last_turn);
             if !final_delta.assistant_text.trim().is_empty() || final_delta.error_message.is_some() {
                 latest_delta = final_delta;
             }
@@ -1848,20 +1851,11 @@ impl ConversationBridge {
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
             let cleaned = clean_terminal_output(&delta);
-            if cleaned.trim().is_empty() {
-                clean_terminal_output(&last_seen)
-            } else {
-                cleaned
-            }
+            if cleaned.trim().is_empty() { clean_terminal_output(&last_seen) } else { cleaned }
         };
 
-        let formatted = format_pty_for_im(
-            &content,
-            addr,
-            cfg.effective_max_chars(),
-            raw_mode,
-            blocked_notice.as_deref(),
-        );
+        let formatted =
+            format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
         if let Some(s) = stream {
             if s.finish(&formatted.body).await.is_err() {
                 let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
@@ -1886,9 +1880,7 @@ impl ConversationBridge {
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
 
-        let _ = self
-            .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 90.0 }))
-            .await;
+        let _ = self.call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 90.0 })).await;
         let _ = gw.send_typing(peer_id, false).await;
 
         let blocked_notice = self.lookup_mirror_terminal(addr).and_then(|rec| {
@@ -1903,15 +1895,10 @@ impl ConversationBridge {
         });
 
         // Layer 1: Try structured transcript via remote `agent.read` (supports `machine/tN`).
-        if try_transcript
-            && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await
-        {
+        if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
             let entries = parse_entries_from_rpc(&v);
-            let delta = extract_transcript_delta_from_entries(
-                &entries,
-                baseline.before_entries_len,
-                baseline.before_last_turn,
-            );
+            let delta =
+                extract_transcript_delta_from_entries(&entries, baseline.before_entries_len, baseline.before_last_turn);
             if !delta.assistant_text.trim().is_empty() {
                 self.deliver_pty_structured_reply(
                     cfg,
@@ -1943,20 +1930,11 @@ impl ConversationBridge {
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &text, Some(&baseline.sent_prompt));
             let cleaned = clean_terminal_output(&delta);
-            if cleaned.trim().is_empty() {
-                clean_terminal_output(&text)
-            } else {
-                cleaned
-            }
+            if cleaned.trim().is_empty() { clean_terminal_output(&text) } else { cleaned }
         };
 
-        let formatted = format_pty_for_im(
-            &content,
-            addr,
-            cfg.effective_max_chars(),
-            raw_mode,
-            blocked_notice.as_deref(),
-        );
+        let formatted =
+            format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
         let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await;
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
@@ -1998,11 +1976,7 @@ impl ConversationBridge {
             "tool_call" => {
                 let title = data["title"].as_str().unwrap_or("执行工具");
                 let status = data["status"].as_str().unwrap_or("");
-                let act = if status == "completed" {
-                    None
-                } else {
-                    Some(format!("⚙️ 正在处理：{title}"))
-                };
+                let act = if status == "completed" { None } else { Some(format!("⚙️ 正在处理：{title}")) };
                 (None, act)
             }
             _ => (None, None),
@@ -2218,12 +2192,7 @@ impl ConversationBridge {
     async fn finalize_turns_for_agent(&self, agent_addr: &str, extra_notice: Option<&str>) {
         let finished: Vec<ActiveTurn> = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let keys: Vec<(String, String)> = st
-                .turns
-                .keys()
-                .filter(|(_, addr)| addr == agent_addr)
-                .cloned()
-                .collect();
+            let keys: Vec<(String, String)> = st.turns.keys().filter(|(_, addr)| addr == agent_addr).cloned().collect();
             keys.into_iter().filter_map(|k| st.turns.remove(&k)).collect()
         };
 
@@ -2248,8 +2217,7 @@ impl ConversationBridge {
         let agent_cwd = if let Some(aid) = local_aid {
             self.core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone())
         } else {
-            self.lookup_mirror_agent(agent_addr)
-                .and_then(|v| v["cwd"].as_str().map(String::from))
+            self.lookup_mirror_agent(agent_addr).and_then(|v| v["cwd"].as_str().map(String::from))
         };
 
         for turn in finished {
@@ -2348,7 +2316,11 @@ impl ConversationBridge {
             }
             Err(err) => {
                 let _ = gw
-                    .send_text(&entry.peer_id, &format!("ℹ️ 审批已过期或已被处理：{}", err.message), SendOpts::default())
+                    .send_text(
+                        &entry.peer_id,
+                        &format!("ℹ️ 审批已过期或已被处理：{}", err.message),
+                        SendOpts::default(),
+                    )
                     .await;
                 false
             }
@@ -2417,10 +2389,7 @@ impl ConversationBridge {
         answer_text: &str,
         actor: &str,
     ) -> bool {
-        match self
-            .call_rpc("agent.answer", json!({ "agent": entry.target_addr, "answer": answer_text }))
-            .await
-        {
+        match self.call_rpc("agent.answer", json!({ "agent": entry.target_addr, "answer": answer_text })).await {
             Ok(_) => {
                 if let Some(card) = &entry.card {
                     gw.resolve_ask_card(&entry.peer_id, card, &entry.prompt, answer_text).await;
@@ -2437,7 +2406,11 @@ impl ConversationBridge {
             }
             Err(err) => {
                 let _ = gw
-                    .send_text(&entry.peer_id, &format!("ℹ️ 问题已失效或已被处理：{}", err.message), SendOpts::default())
+                    .send_text(
+                        &entry.peer_id,
+                        &format!("ℹ️ 问题已失效或已被处理：{}", err.message),
+                        SendOpts::default(),
+                    )
                     .await;
                 false
             }
@@ -2454,7 +2427,8 @@ impl ConversationBridge {
     ) -> Result<(), String> {
         let chunks = split_for_im(text, cfg.effective_max_chars());
         for (i, chunk) in chunks.iter().enumerate() {
-            let chunk_opts = if i == 0 { opts.clone() } else { SendOpts { reply_to: None, thread_id: opts.thread_id.clone() } };
+            let chunk_opts =
+                if i == 0 { opts.clone() } else { SendOpts { reply_to: None, thread_id: opts.thread_id.clone() } };
             gw.send_text(peer_id, chunk, chunk_opts).await?;
             if i + 1 < chunks.len() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
@@ -2470,12 +2444,7 @@ impl ConversationBridge {
     fn collect_sessions_with_options(&self, include_finished: bool) -> Vec<SessionEntry> {
         let st = self.core.lock();
         let mut out = Vec::new();
-        let mut agents: Vec<_> = st
-            .reg
-            .agents
-            .values()
-            .filter(|a| a.is_live() || include_finished)
-            .collect();
+        let mut agents: Vec<_> = st.reg.agents.values().filter(|a| a.is_live() || include_finished).collect();
         agents.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
         let max_finished_per_kind = 10usize;
         let mut finished_agents = 0usize;
@@ -2494,30 +2463,18 @@ impl ConversationBridge {
             };
             let status_detail = if live {
                 a.status.as_ref().and_then(|s| {
-                    if !s.msg.trim().is_empty() {
-                        Some(s.msg.trim().to_string())
-                    } else {
-                        s.kind.clone()
-                    }
+                    if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() }
                 })
             } else {
                 a.reason.clone()
             };
-            let preset = a
-                .agent
-                .clone()
-                .or_else(|| a.argv.first().cloned())
-                .unwrap_or_else(|| "acp".into());
+            let preset = a.agent.clone().or_else(|| a.argv.first().cloned()).unwrap_or_else(|| "acp".into());
             let aid = a.id();
-            let entries = st
-                .transcripts
-                .get(&aid)
-                .map(|t| t.entries().to_vec())
-                .unwrap_or_else(|| {
-                    crate::transcript::load(&self.core.paths.state, &a.address)
-                        .map(|t| t.entries().to_vec())
-                        .unwrap_or_default()
-                });
+            let entries = st.transcripts.get(&aid).map(|t| t.entries().to_vec()).unwrap_or_else(|| {
+                crate::transcript::load(&self.core.paths.state, &a.address)
+                    .map(|t| t.entries().to_vec())
+                    .unwrap_or_default()
+            });
             let completed_tasks = extract_completed_tasks_from_entries(&entries, a.turn, &status);
             let summary = a
                 .micro_summary
@@ -2539,12 +2496,7 @@ impl ConversationBridge {
                 is_live: live,
             });
         }
-        let mut terms: Vec<_> = st
-            .pty_reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() || include_finished)
-            .collect();
+        let mut terms: Vec<_> = st.pty_reg.terminals.values().filter(|t| t.is_live() || include_finished).collect();
         terms.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
         let mut finished_terms = 0usize;
         for t in terms {
@@ -2562,11 +2514,7 @@ impl ConversationBridge {
             };
             let status_detail = if live {
                 t.status.as_ref().and_then(|s| {
-                    if !s.msg.trim().is_empty() {
-                        Some(s.msg.trim().to_string())
-                    } else {
-                        s.kind.clone()
-                    }
+                    if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() }
                 })
             } else {
                 t.reason.clone()
@@ -2787,7 +2735,11 @@ impl ConversationBridge {
                     if let Some(a) = st.reg.agents.get(&aid) {
                         lines.push(String::new());
                         lines.push(format!("### 🤖 当前绑定：`{target}`"));
-                        lines.push(format!("- **状态**：`{}` · 第 {} 轮", a.status.as_ref().map_or("idle", |s| s.state.as_str()), a.turn));
+                        lines.push(format!(
+                            "- **状态**：`{}` · 第 {} 轮",
+                            a.status.as_ref().map_or("idle", |s| s.state.as_str()),
+                            a.turn
+                        ));
                         if let Some(p) = &a.agent {
                             lines.push(format!("- **Preset**：`{p}`"));
                         }
@@ -2883,34 +2835,27 @@ impl ConversationBridge {
         if let Some((None, TargetKey::Agent(aid))) = parse_target_kind(agent_addr) {
             let st = self.core.lock();
             let a = st.reg.agents.get(&aid)?;
-            let label = format!(
-                "{} · {}",
-                Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd),
-                a.address
-            );
+            let label =
+                format!("{} · {}", Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd), a.address);
             return Some((a.address.clone(), label, a.pending_permission.clone(), a.pending_question.clone()));
         }
         let rec = self.lookup_mirror_agent(agent_addr)?;
         let addr = rec["address"].as_str().unwrap_or(agent_addr).to_string();
         let cwd = rec["cwd"].as_str().unwrap_or("");
-        let label = format!(
-            "{} · {}",
-            Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or(cwd),
-            addr
-        );
-        let perm: Option<crate::permissions::PublicPermission> = rec
-            .get("pending_permission")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
-        let q: Option<crate::permissions::PublicQuestion> = rec
-            .get("pending_question")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let label = format!("{} · {}", Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or(cwd), addr);
+        let perm: Option<crate::permissions::PublicPermission> =
+            rec.get("pending_permission").and_then(|v| serde_json::from_value(v.clone()).ok());
+        let q: Option<crate::permissions::PublicQuestion> =
+            rec.get("pending_question").and_then(|v| serde_json::from_value(v.clone()).ok());
         Some((addr, label, perm, q))
     }
 
     fn is_target_live(&self, addr: &str) -> bool {
         match parse_target_kind(addr) {
             Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).is_some_and(|a| a.is_live()),
-            Some((None, TargetKey::Terminal(tid))) => self.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| t.is_live()),
+            Some((None, TargetKey::Terminal(tid))) => {
+                self.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| t.is_live())
+            }
             Some((Some(_), TargetKey::Agent(_))) => {
                 self.lookup_mirror_agent(addr).is_some_and(|v| v["state"].as_str() == Some("live"))
             }
@@ -2923,12 +2868,13 @@ impl ConversationBridge {
 
     fn target_preset_or_prog(&self, addr: &str) -> Option<String> {
         match parse_target_kind(addr) {
-            Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).map(|a| {
-                a.agent
-                    .clone()
-                    .or_else(|| a.argv.first().cloned())
-                    .unwrap_or_else(|| "acp".into())
-            }),
+            Some((None, TargetKey::Agent(aid))) => self
+                .core
+                .lock()
+                .reg
+                .agents
+                .get(&aid)
+                .map(|a| a.agent.clone().or_else(|| a.argv.first().cloned()).unwrap_or_else(|| "acp".into())),
             Some((None, TargetKey::Terminal(tid))) => self
                 .core
                 .lock()
@@ -2944,12 +2890,7 @@ impl ConversationBridge {
                     .to_string()
             }),
             Some((Some(_), TargetKey::Terminal(_))) => self.lookup_mirror_terminal(addr).map(|rec| {
-                rec["argv"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
-                    .unwrap_or("shell")
-                    .to_string()
+                rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("shell").to_string()
             }),
             None => None,
         }
@@ -2957,16 +2898,9 @@ impl ConversationBridge {
 
     fn target_matches_defaults(&self, cfg: &ImAccountConfig, addr: &str) -> bool {
         let want_pty = cfg.is_cli_mode();
-        let preferred_machine = cfg
-            .default_machine
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
-        let desired_preset = cfg
-            .default_preset
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty());
+        let preferred_machine =
+            cfg.default_machine.as_deref().map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
+        let desired_preset = cfg.default_preset.as_deref().map(str::trim).filter(|p| !p.is_empty());
 
         let is_pty = match parse_target_kind(addr) {
             Some((_, TargetKey::Terminal(_))) => true,
@@ -2993,18 +2927,16 @@ impl ConversationBridge {
                 .terminals
                 .get(&tid)
                 .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())),
-            Some((Some(_), TargetKey::Agent(_))) => self
-                .lookup_mirror_agent(&target)
-                .and_then(|v| v["cwd"].as_str().map(String::from)),
-            Some((Some(_), TargetKey::Terminal(_))) => self
-                .lookup_mirror_terminal(&target)
-                .and_then(|v| {
-                    v["reported_cwd"]
-                        .as_str()
-                        .or_else(|| v["last_cwd"].as_str())
-                        .or_else(|| v["cwd"].as_str())
-                        .map(String::from)
-                }),
+            Some((Some(_), TargetKey::Agent(_))) => {
+                self.lookup_mirror_agent(&target).and_then(|v| v["cwd"].as_str().map(String::from))
+            }
+            Some((Some(_), TargetKey::Terminal(_))) => self.lookup_mirror_terminal(&target).and_then(|v| {
+                v["reported_cwd"]
+                    .as_str()
+                    .or_else(|| v["last_cwd"].as_str())
+                    .or_else(|| v["cwd"].as_str())
+                    .map(String::from)
+            }),
             None => None,
         }
     }
@@ -3047,7 +2979,8 @@ impl ConversationBridge {
         };
         if !ckpt_files.is_empty() {
             let preview: Vec<&str> = ckpt_files.iter().take(8).map(String::as_str).collect();
-            let more = if ckpt_files.len() > 8 { format!(" 等共 {} 个文件", ckpt_files.len()) } else { String::new() };
+            let more =
+                if ckpt_files.len() > 8 { format!(" 等共 {} 个文件", ckpt_files.len()) } else { String::new() };
             return Some(format!("> 📝 **本轮改动**：{}{more}（发 `/diff` 导出补丁）", preview.join(" · ")));
         }
         let cwd_owned = cwd.to_string();
@@ -3112,7 +3045,10 @@ fn split_shell_tokens(raw: &str) -> Vec<String> {
             Some(q) => {
                 if ch == q {
                     in_quote = None;
-                } else if ch == '\\' && q == '"' && let Some(&next) = chars.peek() {
+                } else if ch == '\\'
+                    && q == '"'
+                    && let Some(&next) = chars.peek()
+                {
                     if matches!(next, '"' | '\\') {
                         chars.next();
                         cur.push(next);
@@ -3273,11 +3209,7 @@ fn extract_completed_tasks_from_entries(entries: &[Entry], completed_turns: u64,
         }
     }
     const MAX_SHOW: usize = 3;
-    if tasks.len() > MAX_SHOW {
-        tasks.split_off(tasks.len() - MAX_SHOW)
-    } else {
-        tasks
-    }
+    if tasks.len() > MAX_SHOW { tasks.split_off(tasks.len() - MAX_SHOW) } else { tasks }
 }
 
 fn extract_completed_tasks_from_pty_prompts(
@@ -3299,11 +3231,7 @@ fn extract_completed_tasks_from_pty_prompts(
         }
     }
     const MAX_SHOW: usize = 3;
-    if tasks.len() > MAX_SHOW {
-        tasks.split_off(tasks.len() - MAX_SHOW)
-    } else {
-        tasks
-    }
+    if tasks.len() > MAX_SHOW { tasks.split_off(tasks.len() - MAX_SHOW) } else { tasks }
 }
 
 fn format_status_badge(status: &str, detail: Option<&str>, is_live: bool) -> String {
@@ -3326,17 +3254,9 @@ fn format_status_badge(status: &str, detail: Option<&str>, is_live: bool) -> Str
 
 fn format_completed_tasks_inline(s: &SessionEntry) -> String {
     if !s.completed_tasks.is_empty() {
-        let count_prefix = if s.completed_turns > 0 {
-            format!("共 {} 轮 · ", s.completed_turns)
-        } else {
-            String::new()
-        };
-        let joined = s
-            .completed_tasks
-            .iter()
-            .map(|t| format!("「{t}」"))
-            .collect::<Vec<_>>()
-            .join("、");
+        let count_prefix =
+            if s.completed_turns > 0 { format!("共 {} 轮 · ", s.completed_turns) } else { String::new() };
+        let joined = s.completed_tasks.iter().map(|t| format!("「{t}」")).collect::<Vec<_>>().join("、");
         format!("{count_prefix}{joined}")
     } else if s.completed_turns > 0 {
         match s.summary.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -3370,24 +3290,14 @@ fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&str>, inclu
         let mark = if is_active { " · ✅ 当前对话" } else { "" };
         let icon = if s.is_pty { "🖥️" } else { "🤖" };
         let plane = if s.is_pty { "CLI" } else { "ACP" };
-        let name_part = s
-            .name
-            .as_deref()
-            .filter(|n| !n.trim().is_empty())
-            .map(|n| format!(" ({n})"))
-            .unwrap_or_default();
+        let name_part =
+            s.name.as_deref().filter(|n| !n.trim().is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
         let status_badge = format_status_badge(&s.status, s.status_detail.as_deref(), s.is_live);
         let tasks_text = format_completed_tasks_inline(s);
-        let dir_short = Path::new(&s.cwd)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&s.cwd);
+        let dir_short =
+            Path::new(&s.cwd).file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or(&s.cwd);
         lines.push(String::new());
-        lines.push(format!(
-            "### #{num} {icon} `{}`{name_part} · {plane}/`{}`{mark}",
-            s.address, s.preset_or_prog
-        ));
+        lines.push(format!("### #{num} {icon} `{}`{name_part} · {plane}/`{}`{mark}", s.address, s.preset_or_prog));
         lines.push(format!("- **当前状态**：{status_badge}"));
         lines.push(format!("- **已完成任务**：{tasks_text}"));
         lines.push(format!("- **工作路径**：{dir_short} (`{}`)", s.cwd));
@@ -3404,10 +3314,7 @@ fn max_entry_turn(entries: &[Entry]) -> u64 {
 }
 
 fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
-    v.get("entries")
-        .cloned()
-        .and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok())
-        .unwrap_or_default()
+    v.get("entries").cloned().and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok()).unwrap_or_default()
 }
 
 fn extract_transcript_delta_from_entries(
@@ -3449,11 +3356,7 @@ fn extract_transcript_delta_from_entries(
             _ => {}
         }
     }
-    PtyTranscriptDelta {
-        assistant_text: assistant_parts.join("\n\n"),
-        last_activity,
-        error_message,
-    }
+    PtyTranscriptDelta { assistant_text: assistant_parts.join("\n\n"), last_activity, error_message }
 }
 
 fn extract_latest_assistant_from_entries(entries: &[Entry]) -> Option<String> {
@@ -3484,7 +3387,9 @@ fn format_blocked_notice(addr: &str, kind: Option<&str>, msg: &str) -> String {
     };
     let detail = msg.trim();
     if detail.is_empty() {
-        format!("> ⚠️ **`{addr}` 正在等待{kind_label}** — 可直接回复内容继续（如 `y` / `n` / 选项编号），或发 `/raw` 查看原屏。")
+        format!(
+            "> ⚠️ **`{addr}` 正在等待{kind_label}** — 可直接回复内容继续（如 `y` / `n` / 选项编号），或发 `/raw` 查看原屏。"
+        )
     } else {
         format!("> ⚠️ **`{addr}` 正在等待{kind_label}**：{detail}（可直接回复继续，或发 `/raw` 查看原屏）")
     }
@@ -3542,11 +3447,7 @@ fn canonical_im_preset(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let base = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase();
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).to_ascii_lowercase();
     let stem = base
         .strip_suffix(".exe")
         .or_else(|| base.strip_suffix(".cmd"))
@@ -3582,9 +3483,7 @@ fn session_matches_preset(session_preset_or_prog: &str, desired_preset: Option<&
 
 fn parse_target_kind(addr: &str) -> Option<(Option<&str>, TargetKey)> {
     match addr.rsplit_once('/') {
-        Some((machine, local)) if !machine.is_empty() => {
-            TargetKey::parse(local).map(|k| (Some(machine), k))
-        }
+        Some((machine, local)) if !machine.is_empty() => TargetKey::parse(local).map(|k| (Some(machine), k)),
         _ => TargetKey::parse(addr).map(|k| (None, k)),
     }
 }
@@ -3734,10 +3633,7 @@ mod tests {
         let delta = extract_transcript_delta_from_entries(&entries, 2, 1);
         assert_eq!(delta.assistant_text, "## Done\nAll tests pass.");
         assert_eq!(delta.last_activity.as_deref(), Some("⚙️ 正在处理：cargo test"));
-        assert_eq!(
-            extract_latest_assistant_from_entries(&entries).as_deref(),
-            Some("## Done\nAll tests pass.")
-        );
+        assert_eq!(extract_latest_assistant_from_entries(&entries).as_deref(), Some("## Done\nAll tests pass."));
     }
 
     #[test]
@@ -3782,7 +3678,9 @@ mod tests {
             Entry::Assistant { turn: 1, text: "done".into(), attachments: vec![], ts_ms: 2 },
             Entry::User { turn: 2, from: None, text: "修复登录鉴权超时".into(), attachments: vec![], ts_ms: 3 },
             Entry::Assistant { turn: 2, text: "done".into(), attachments: vec![], ts_ms: 4 },
-            Entry::User { turn: 3, from: None, text: "正在运行全量回归测试".into(), attachments: vec![], ts_ms: 5 },
+            Entry::User {
+                turn: 3, from: None, text: "正在运行全量回归测试".into(), attachments: vec![], ts_ms: 5
+            },
         ];
         let tasks = extract_completed_tasks_from_entries(&entries, 2, "working");
         assert_eq!(tasks, vec!["初始化项目骨架", "修复登录鉴权超时"]);

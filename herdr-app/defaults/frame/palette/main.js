@@ -83,6 +83,7 @@ const TITLE_ZH = {
   "Toggle right panel": "切换右侧面板",
   "Toggle chat & terminal view": "切换对话视图 / 原始终端",
   "Context Handoff": "上下文接力",
+  "Pair Mode (ACP Sub-Agent)": "主从协同（ACP 副手）",
   "Catch-up Briefing": "打开待办简报",
 };
 
@@ -132,6 +133,7 @@ const NAMED = [
   ["layout.toggle", { id: "sidebar" }, "Layout", "Toggle left sidebar", "sidebar spaces agents 左侧边栏 侧边栏 隐藏 展开 收起"],
   ["layout.toggle", { id: "panel" }, "Layout", "Toggle right panel", "files changes checkpoints 右侧面板 变更"],
   ["agent.handoff", {}, "Agent", "Context Handoff", "handoff fork side-chat 接力 分叉 旁路"],
+  ["mod.open", { name: "pair" }, "Agent", "Pair Mode (ACP Sub-Agent)", "pair sub-agent sidekick 副手 结对 协同 主从"],
   ["agent.briefing", {}, "Agent", "Catch-up Briefing", "briefing catchup 简报"],
   ["agent.next", {}, "Agent", "Next agent", ""],
   ["agent.prev", {}, "Agent", "Previous agent", ""],

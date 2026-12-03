@@ -414,3 +414,25 @@ os.execvp(argv[0], argv)
     s.json(&["send", "--wait", &a1, "PING"]);
     assert!(text(&s, &a1).contains("echo: PING"), "restored a1 must answer prompts");
 }
+
+#[test]
+fn acp_context_usage_ignores_transient_zero_updates_and_accepts_compaction() {
+    let s = Session::new();
+    let a = run_fake(&s, &[]);
+
+    // Initial 0 / 1M before any real usage is recorded cleanly.
+    s.json(&["send", "--wait", &a, "USAGE:0/1000000"]);
+    assert_eq!(get(&s, &a)["context_usage"], serde_json::json!({ "used": 0, "size": 1_000_000 }));
+
+    // Simulate proxy streaming cadence: real usage followed by transient 0 on message_start / result.
+    s.json(&["send", "--wait", &a, "USAGE:203654/1000000\nUSAGE:0/1000000"]);
+    assert_eq!(get(&s, &a)["context_usage"], serde_json::json!({ "used": 203_654, "size": 1_000_000 }));
+
+    // Subsequent turn that emits only transient 0 (e.g. rate_limit_event / result) keeps prior usage.
+    s.json(&["send", "--wait", &a, "USAGE:0/1000000"]);
+    assert_eq!(get(&s, &a)["context_usage"], serde_json::json!({ "used": 203_654, "size": 1_000_000 }));
+
+    // Real compaction drop (0 < used < previous) updates context_usage normally.
+    s.json(&["send", "--wait", &a, "USAGE:24000/1000000"]);
+    assert_eq!(get(&s, &a)["context_usage"], serde_json::json!({ "used": 24_000, "size": 1_000_000 }));
+}

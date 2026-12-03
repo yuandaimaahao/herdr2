@@ -165,28 +165,105 @@ export function parseGitStatusV2(stdout, { limit = 1000 } = {}) {
   };
 }
 
+export const GIT_LOG_FORMAT = "%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D%x1f%ae%x1f%ai%x1f%B%x1e";
+
+function formatAuthorDate(raw) {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return "";
+  return clean.replace(/\s+[+-]\d{4}$/, "");
+}
+
+function splitCommitMessage(rawMessage, fallbackSubject) {
+  const normalized = String(rawMessage ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/[\s\n]+$/, "");
+  const fallback = String(fallbackSubject ?? "").trim();
+  const message = normalized || fallback;
+  if (!message) {
+    return { message: "", title: "", body: "" };
+  }
+  const nl = message.indexOf("\n");
+  if (nl < 0) {
+    return { message, title: message.trim(), body: "" };
+  }
+  const title = message.slice(0, nl).trim() || fallback;
+  const body = message
+    .slice(nl + 1)
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/\s+$/, "");
+  return { message, title, body };
+}
+
 /**
- * Parse `git log -n N --format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D%x1e`.
+ * Parse `git log --format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D[%x1f%ae%x1f%ai%x1f%B]%x1e`.
  */
 export function parseGitLog(stdout) {
   const out = [];
   for (const raw of String(stdout ?? "").split("\x1e")) {
     const rec = raw.replace(/^[\r\n]+/, "");
     if (!rec.trim()) continue;
-    const [hash = "", shortHash = "", subject = "", author = "", relTime = "", rawRefs = ""] = rec.split("\x1f");
-    if (!hash) continue;
+    const [
+      hash = "",
+      shortHash = "",
+      subject = "",
+      author = "",
+      relTime = "",
+      rawRefs = "",
+      authorEmail = "",
+      rawAuthorDate = "",
+      ...messageRest
+    ] = rec.split("\x1f");
+    const cleanHash = hash.trim();
+    if (!cleanHash) continue;
     const refs = rawRefs
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const cleanSubject = subject.trim();
+    const { message, title, body } = splitCommitMessage(messageRest.join("\x1f"), cleanSubject);
     out.push({
-      hash: hash.trim(),
-      shortHash: (shortHash || hash.slice(0, 7)).trim(),
-      subject: subject.trim(),
+      hash: cleanHash,
+      shortHash: (shortHash || cleanHash.slice(0, 7)).trim(),
+      subject: cleanSubject || title,
+      title: title || cleanSubject,
+      body,
+      message,
       author: author.trim(),
+      authorEmail: authorEmail.trim(),
+      authorDate: formatAuthorDate(rawAuthorDate),
       relTime: relTime.trim(),
       refs,
     });
+  }
+  return out;
+}
+
+/**
+ * Parse `git rev-list --count HEAD` output to total commit count.
+ */
+export function parseCommitCount(stdout) {
+  const n = Number.parseInt(String(stdout ?? "").trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/**
+ * Format all refs on a commit into structured badge items without dropping secondary refs.
+ */
+export function formatCommitRefs(refs) {
+  if (!Array.isArray(refs) || !refs.length) return [];
+  const out = [];
+  for (const raw of refs) {
+    const r = String(raw ?? "").trim();
+    if (!r) continue;
+    if (r.startsWith("HEAD -> ")) {
+      out.push({ label: `HEAD → ${r.slice("HEAD -> ".length).trim()}`, kind: "head" });
+    } else if (r === "HEAD") {
+      out.push({ label: "HEAD", kind: "head" });
+    } else if (r.startsWith("tag: ")) {
+      out.push({ label: r, kind: "tag" });
+    } else {
+      out.push({ label: r, kind: "branch" });
+    }
   }
   return out;
 }

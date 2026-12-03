@@ -22,12 +22,9 @@ export function supportsPairMain(term, paneInfo = null) {
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
   if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
-  const progKey = String(
-    paneInfo?.program?.key
-    || term?.program?.key
-    || term?.report?.app
-    || "",
-  ).trim().toLowerCase();
+  const prog = paneInfo?.program ?? term?.program ?? null;
+  if (typeof prog?.pairCapable === "boolean") return prog.pairCapable;
+  const progKey = String(prog?.key || term?.report?.app || "").trim().toLowerCase();
   return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
 }
 

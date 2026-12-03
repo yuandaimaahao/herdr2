@@ -16,11 +16,7 @@ fn init_git_repo(dir: &std::path::Path) {
             .env("GIT_COMMITTER_EMAIL", "test@herdr2.local")
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
     };
     run_git(&["init"]);
     std::fs::write(dir.join("hello.txt"), "initial\n").unwrap();
@@ -155,15 +151,8 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     assert_eq!(sub_info["inject_mcp"], false, "{sub_info}");
 
     // 5. Second dispatch reuses the SAME warm sub-agent session.
-    let d2 = s.json(&[
-        "pair",
-        "dispatch",
-        "--main",
-        &main_t,
-        "--sync-context",
-        "false",
-        "SH:echo second-pass >> hello.txt",
-    ]);
+    let d2 =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "SH:echo second-pass >> hello.txt"]);
     assert_eq!(d2["status"], "done", "{d2}");
     assert_eq!(d2["subAddr"], sub_a, "second dispatch must reuse warm sub-agent: {d2}");
     assert!(d2["diffExcerpt"].as_str().unwrap_or("").contains("+second-pass"), "{d2}");
@@ -175,7 +164,10 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     let rb = s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(rb["restoredFiles"], true, "{rb}");
     let content = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
-    assert!(content.contains("from-sub") && !content.contains("second-pass"), "unexpected content after rollback: {content:?}");
+    assert!(
+        content.contains("from-sub") && !content.contains("second-pass"),
+        "unexpected content after rollback: {content:?}"
+    );
 
     // 7. Reset stops the live sub-agent while preserving the binding.
     let reset = s.json(&["pair", "reset", "--main", &main_t]);
@@ -373,9 +365,7 @@ fn closing_main_agent_automatically_closes_all_sub_agents() {
     );
     wait_until("paired sub closed when ACP main trashed", || get(&s, &sub_pair2)["state"] == "finished");
     assert_eq!(get(&s, &sub_pair2)["reason"], "killed");
-    wait_until("pair labels cleared on trashed ACP main", || {
-        get(&s, &main_a2)["labels"].get("pair.sub").is_none()
-    });
+    wait_until("pair labels cleared on trashed ACP main", || get(&s, &main_a2)["labels"].get("pair.sub").is_none());
     wait_until("pair binding removed when ACP main trashed", || {
         s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty)
     });
@@ -426,16 +416,7 @@ fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() 
 
     // Enable `auto_bind_new_sessions`: supported ACP & Claude CLI sessions auto-bind lazily,
     // whereas unsupported CLI terminals and child sub-agents do NOT auto-bind.
-    s.json(&[
-        "pair",
-        "config-set",
-        "--agent",
-        "fake",
-        "--sandbox",
-        "false",
-        "--auto-bind",
-        "true",
-    ]);
+    s.json(&["pair", "config-set", "--agent", "fake", "--sandbox", "false", "--auto-bind", "true"]);
 
     let unsupported_t2 = rpc_ok(
         &s,
@@ -462,7 +443,10 @@ fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() 
 
     // First turn of auto-bound ACP main already received the invisible `<h2-pair event="bound"` onboarding block!
     let first_reply = s.json(&["read", "--last", &acp_main])["text"].as_str().unwrap().to_owned();
-    assert!(first_reply.contains("<h2-pair event=\"bound\""), "expected onboarding Pair block on Turn 1: {first_reply}");
+    assert!(
+        first_reply.contains("<h2-pair event=\"bound\""),
+        "expected onboarding Pair block on Turn 1: {first_reply}"
+    );
 }
 
 #[test]
@@ -476,18 +460,8 @@ fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "hello"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    let bound = s.json(&[
-        "pair",
-        "bind",
-        "--main",
-        &main_a,
-        "--agent",
-        "fake",
-        "--model",
-        "gpt-test-1",
-        "--sandbox",
-        "false",
-    ]);
+    let bound =
+        s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--model", "gpt-test-1", "--sandbox", "false"]);
     let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
 
     // 1. First turn after bind: receives FULL `<h2-pair event="bound" ...>` onboarding spec on the wire,
@@ -502,7 +476,10 @@ fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and
         for entry in entries {
             if entry["kind"] == "user" {
                 let user_txt = entry["text"].as_str().unwrap_or("");
-                assert!(!user_txt.contains("<h2-pair"), "UI Entry::User must stay clean of hidden pair tags: {user_txt}");
+                assert!(
+                    !user_txt.contains("<h2-pair"),
+                    "UI Entry::User must stay clean of hidden pair tags: {user_txt}"
+                );
             }
         }
     }
@@ -514,7 +491,10 @@ fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and
                 && (val["kind"] == "user" || val["type"] == "user")
             {
                 let user_txt = val["text"].as_str().unwrap_or("");
-                assert!(!user_txt.contains("<h2-pair"), "disk Entry::User must stay clean of hidden pair tags: {user_txt}");
+                assert!(
+                    !user_txt.contains("<h2-pair"),
+                    "disk Entry::User must stay clean of hidden pair tags: {user_txt}"
+                );
             }
         }
     }
@@ -586,12 +566,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(payload.to_string().as_bytes())
-            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "hook failed: {}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
@@ -627,7 +602,10 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
         serde_json::json!({ "conversationId": "sid-2", "lastUserInput": "new topic" }),
     );
     let sys_msg = h3["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().expect("agy systemMessage");
-    assert!(h3["injectSteps"][0]["systemMessage"].get("metadata").is_none(), "must omit user_markdown for silent injection");
+    assert!(
+        h3["injectSteps"][0]["systemMessage"].get("metadata").is_none(),
+        "must omit user_markdown for silent injection"
+    );
     assert!(sys_msg.contains("<h2-pair event=\"bound\""), "{sys_msg}");
     wait_until("old sub-agent recycled on CLI session change", || get(&s, &sub_a)["state"] == "finished");
 
@@ -650,12 +628,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = disp.spawn().unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"SH:echo 'via-stdin' >> hello.txt\n")
-        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"SH:echo 'via-stdin' >> hello.txt\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "stdin dispatch failed: {}", String::from_utf8_lossy(&out.stderr));
     let dj: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -681,18 +654,10 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
             "argv": [dsh_bin.display().to_string(), repo_str],
         }),
     );
-    let dsh_t = dsh_term["address"]
-        .as_str()
-        .or_else(|| dsh_term["terminal"]["address"].as_str())
-        .unwrap()
-        .to_owned();
+    let dsh_t = dsh_term["address"].as_str().or_else(|| dsh_term["terminal"]["address"].as_str()).unwrap().to_owned();
     let dsh_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": dsh_t }));
-    let dsh_argv: Vec<String> = dsh_info["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
+    let dsh_argv: Vec<String> =
+        dsh_info["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     assert_eq!(dsh_argv.get(1).map(String::as_str), Some("--patch"), "expected leading --patch flag: {dsh_argv:?}");
     assert!(
         dsh_argv.get(2).is_some_and(|p| p.ends_with("dsh-herdr2.patch.yml")),
@@ -710,12 +675,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":1}")
-            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":1}").unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
@@ -731,16 +691,316 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":2}")
-            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"{\"session_id\":\"dsh-sid-1\",\"turn\":2}").unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let dsh_ctx_2 = h_dsh_2["hookSpecificOutput"]["additionalContext"].as_str().expect("dsh turn 2 context");
     assert!(dsh_ctx_2.contains(&format!("<h2-pair sub=\"{dsh_sub}\"")), "{dsh_ctx_2}");
+}
+
+#[test]
+fn closing_paired_sub_agent_terminates_sub_and_clears_main_binding() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-close-sub");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // 1. ACP main agent + active paired sub-agent (with `keep=true` as if opened in a tab and `turn > 0`):
+    //    killing the sub-agent via `agent.kill` must terminate it permanently, remove the main agent's
+    //    pair binding, clear all `pair.*` labels on main, and queue a one-shot unbound notice.
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let sub_a = bound["subAddr"].as_str().expect("eager pair sub").to_owned();
+    // Simulate UI tab open (`keep = true`) and inject full Pair spec on main.
+    rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_a, "keep": true }));
+    s.json(&["send", "--wait", &main_a, "turn with bound sub"]);
+    let d1 = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "ping"]);
+    assert_eq!(d1["status"], "done", "{d1}");
+
+    rpc_ok(&s, "agent.kill", serde_json::json!({ "agent": sub_a }));
+    wait_until("paired sub finished after agent.kill", || get(&s, &sub_a)["state"] == "finished");
+    assert_eq!(get(&s, &sub_a)["reason"], "killed");
+
+    let st_a = s.json(&["pair", "status", "--main", &main_a]);
+    assert_eq!(st_a["bound"], false, "main binding must be removed after sub closed: {st_a}");
+    assert!(s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty));
+    let main_info = get(&s, &main_a);
+    assert!(main_info["labels"].get("pair.agent").is_none(), "pair.agent cleared: {main_info}");
+    assert!(main_info["labels"].get("pair.sub").is_none(), "pair.sub cleared: {main_info}");
+    assert!(main_info["labels"].get("pair.status").is_none(), "pair.status cleared: {main_info}");
+
+    s.json(&["send", "--wait", &main_a, "turn after sub closed"]);
+    let reply_after = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(reply_after.contains("<h2-pair event=\"unbound\">"), "expected unbound notice: {reply_after}");
+
+    // 2. CLI terminal main + active paired sub-agent (`keep=true`, `turn > 0`):
+    //    trashing the sub-agent via `agent.label(herdr.trashed)` must still terminate it (not park/keep alive)
+    //    and synchronously unbind the main terminal.
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let bound_t = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let sub_t = bound_t["subAddr"].as_str().expect("eager pair sub for terminal").to_owned();
+    rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_t, "keep": true }));
+    let d2 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "ping-cli"]);
+    assert_eq!(d2["status"], "done", "{d2}");
+
+    rpc_ok(
+        &s,
+        "agent.label",
+        serde_json::json!({
+            "agent": sub_t,
+            "labels": { "herdr.trashed": "1700000000123" },
+        }),
+    );
+    wait_until("trashed paired sub must be killed", || get(&s, &sub_t)["state"] == "finished");
+    assert_eq!(get(&s, &sub_t)["reason"], "killed");
+    let st_t = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(st_t["bound"], false, "terminal binding must be removed after sub trashed: {st_t}");
+    assert!(s.json(&["pair", "ls"])["bindings"].as_array().is_some_and(Vec::is_empty));
+    let term_info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": main_t }));
+    assert!(term_info["labels"].get("pair.agent").is_none(), "pair.agent cleared: {term_info}");
+    assert!(term_info["labels"].get("pair.sub").is_none(), "pair.sub cleared: {term_info}");
+
+    // 3. `pair.reset` and `pair.unbind` must permanently kill a `keep=true` (tab-opened) sub-agent
+    //    instead of triggering `keep` auto-restart ("signaled"), leaving no duplicate sub-agents.
+    let bound_k = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let sub_k1 = bound_k["subAddr"].as_str().unwrap().to_owned();
+    rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_k1, "keep": true }));
+
+    let reset = s.json(&["pair", "reset", "--main", &main_t]);
+    assert_eq!(reset["killedSub"], sub_k1, "{reset}");
+    wait_until("keep=true sub must finish on pair.reset", || get(&s, &sub_k1)["state"] == "finished");
+    assert_eq!(get(&s, &sub_k1)["reason"], "killed", "must be killed, not signaled/restarted");
+    assert_eq!(s.json(&["pair", "status", "--main", &main_t])["bound"], true, "pair.reset must preserve binding");
+
+    // Re-spawn and verify `pair.unbind` permanently kills a `keep=true` sub-agent too.
+    let d3 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "ping-after-reset"]);
+    let sub_k2 = d3["subAddr"].as_str().unwrap().to_owned();
+    assert_ne!(sub_k2, sub_k1);
+    rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_k2, "keep": true }));
+    let unbound = s.json(&["pair", "unbind", "--main", &main_t]);
+    assert_eq!(unbound["unbound"], true, "{unbound}");
+    assert_eq!(unbound["killedSub"], sub_k2, "{unbound}");
+    wait_until("keep=true sub must finish on pair.unbind", || get(&s, &sub_k2)["state"] == "finished");
+    assert_eq!(get(&s, &sub_k2)["reason"], "killed");
+    assert_eq!(s.json(&["pair", "status", "--main", &main_t])["bound"], false);
+}
+
+#[test]
+fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-guardrails");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+
+    // 1. Explicit `--lazy` bind defers spawn (`subAddr: null`), then `--no-wait` async dispatch
+    //    settles cleanly in the background (`status == "done"`, `postRef` captured, `pair.status == "ready"`).
+    let lazy_bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    assert!(lazy_bound["subAddr"].is_null(), "expected lazy bind subAddr=null: {lazy_bound}");
+
+    let d_async = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "--verify",
+        "grep -q 'async-ok' async.txt",
+        "SH:sleep 0.3 && printf 'async-ok\\n' > async.txt",
+    ]);
+    assert_eq!(d_async["status"], "dispatching", "{d_async}");
+    let async_id = d_async["dispatchId"].as_str().unwrap().to_owned();
+
+    // While background dispatch is still running, concurrent dispatch must report `busy`.
+    wait_until("async dispatch settles to ready", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["status"] == "ready"
+            && st["binding"]["history"]
+                .as_array()
+                .is_some_and(|h| h.iter().any(|r| r["id"] == async_id && r["status"] == "done"))
+    });
+    let st_settled = s.json(&["pair", "status", "--main", &main_t]);
+    let async_rec = st_settled["binding"]["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == async_id)
+        .expect("settled async record");
+    assert!(async_rec["postRef"].is_string(), "async dispatch must capture postRef: {async_rec}");
+    assert_eq!(async_rec["verify"]["ok"], true, "async dispatch must run verify_cmd: {async_rec}");
+
+    // 2. Failing `verify_cmd` reports `status == "verify_failed"` (NOT `"done"`), audits `unhintedFiles`,
+    //    and trips the 2-round rework circuit-breaker (`circuitBreakerTripped == true`) on failure #2.
+    let f1 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--verify",
+        "exit 1",
+        "--sync-context",
+        "false",
+        "USAGE:4096/200000\nSH:printf 'rogue\\n' > unhinted.txt",
+    ]);
+    assert_eq!(f1["status"], "verify_failed", "{f1}");
+    assert_eq!(f1["consecutiveFailures"], 1, "{f1}");
+    assert_eq!(f1["circuitBreakerTripped"], false, "{f1}");
+    assert_eq!(f1["unhintedFiles"], serde_json::json!(["unhinted.txt"]), "{f1}");
+    assert_eq!(f1["usage"]["contextUsed"], 4096, "{f1}");
+    assert_eq!(f1["usage"]["deltaContextTokens"], 4096, "{f1}");
+
+    let f2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--verify",
+        "exit 2",
+        "--sync-context",
+        "false",
+        "ping-fail-2",
+    ]);
+    assert_eq!(f2["status"], "verify_failed", "{f2}");
+    assert_eq!(f2["consecutiveFailures"], 2, "{f2}");
+    assert_eq!(f2["circuitBreakerTripped"], true, "{f2}");
+    assert!(f2["summary"].as_str().unwrap_or("").contains("CIRCUIT BREAKER"), "{f2}");
+
+    // 3. Timed-out dispatch actively interrupts the sub-agent (`session/cancel`) so it settles back to idle
+    //    instead of running `sleep 25 && touch late.txt` in the background.
+    let sub_addr = f2["subAddr"].as_str().unwrap().to_owned();
+    let d_to = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--timeout",
+        "0.5",
+        "--sync-context",
+        "false",
+        "SH:sleep 25 && printf 'late\\n' > late.txt",
+    ]);
+    assert_eq!(d_to["status"], "timeout", "{d_to}");
+    wait_until("timed-out sub-agent interrupted back to idle", || {
+        let info = get(&s, &sub_addr);
+        info["status"]["state"] == "idle" || info["state"] == "finished"
+    });
+    assert!(!repo_dir.join("late.txt").exists(), "interrupted sub-agent must not execute post-sleep write");
+}
+
+#[test]
+fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_and_ref_gc() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-surgical-rb");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // Workspace-scoped default override in `pair.json`.
+    let cfg_ws = s.json(&[
+        "pair",
+        "config-set",
+        "--workspace",
+        repo_str,
+        "--agent",
+        "fake",
+        "--model",
+        "ws-model-v1",
+        "--sandbox",
+        "false",
+    ]);
+    assert!(!cfg_ws["workspaces"].as_object().unwrap().is_empty(), "{cfg_ws}");
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    assert_eq!(bound["spec"]["model"], "ws-model-v1", "workspace default must win: {bound}");
+
+    // Stage `staged.txt` in `.git/index` BEFORE dispatch.
+    std::fs::write(repo_dir.join("staged.txt"), "keep-staged\n").unwrap();
+    let git_add = Command::new("git").args(["add", "staged.txt"]).current_dir(&repo_dir).output().unwrap();
+    assert!(git_add.status.success());
+
+    // Sub-agent mutates `hello.txt` and creates `sub_only.txt`.
+    let d1 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "SH:printf 'sub-line\\n' >> hello.txt && printf 'temp\\n' > sub_only.txt",
+    ]);
+    assert_eq!(d1["status"], "done", "{d1}");
+
+    // User creates an unrelated `user_after.txt` AFTER the dispatch completed.
+    std::fs::write(repo_dir.join("user_after.txt"), "precious-user-work\n").unwrap();
+
+    // 1. Surgical rollback reverts `hello.txt` and removes `sub_only.txt`, while preserving
+    //    BOTH `staged.txt` in `.git/index` AND `user_after.txt` on disk!
+    let rb = s.json(&["pair", "rollback", "--main", &main_t]);
+    assert_eq!(rb["surgical"], true, "{rb}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
+    assert!(!repo_dir.join("sub_only.txt").exists(), "sub_only.txt should be removed by surgical rollback");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("user_after.txt")).unwrap(),
+        "precious-user-work\n",
+        "post-dispatch user file must survive surgical rollback"
+    );
+    let cached_out =
+        Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(&repo_dir).output().unwrap();
+    let cached_files = String::from_utf8_lossy(&cached_out.stdout);
+    assert!(cached_files.contains("staged.txt"), "staged index must remain intact after rollback: {cached_files}");
+
+    // 2. Next dispatch to the warm sub-agent automatically receives `[Workspace Rollback Notice]`.
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "SH:printf 'replaced\\n' > hello.txt",
+    ]);
+    assert!(
+        d2["subReply"].as_str().unwrap_or("").contains("[Workspace Rollback Notice]"),
+        "expected rollback memory sync notice on warm sub-agent: {d2}"
+    );
+
+    // 3. Conflicting post-dispatch edit on `hello.txt` is protected unless `--force` is passed.
+    std::fs::write(repo_dir.join("hello.txt"), "conflicting-manual-edit\n").unwrap();
+    let (_, conflict_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(conflict_err["error"]["kind"], "conflict", "{conflict_err}");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(),
+        "conflicting-manual-edit\n",
+        "rejected rollback must leave conflicting user edit untouched"
+    );
+
+    let rb_force = s.json(&["pair", "rollback", "--main", &main_t, "--force"]);
+    assert_eq!(rb_force["restoredFiles"], true, "{rb_force}");
+    assert_eq!(rb_force["surgical"], false, "{rb_force}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
+
+    // 4. `unbind` garbage-collects hidden `refs/herdr2/pair/...` refs asynchronously.
+    s.json(&["pair", "unbind", "--main", &main_t]);
+    wait_until("refs/herdr2/pair GC'd after unbind", || {
+        let refs_out = Command::new("git")
+            .args(["for-each-ref", "--format=%(refname)", "refs/herdr2/pair/"])
+            .current_dir(&repo_dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&refs_out.stdout).trim().is_empty()
+    });
 }

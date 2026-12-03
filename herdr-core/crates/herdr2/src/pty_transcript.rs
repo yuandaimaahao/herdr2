@@ -201,10 +201,17 @@ fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Option<&str>) 
 }
 
 pub(crate) fn terminal_known_session_id(t: &Terminal, hint: Option<&str>) -> Option<String> {
-    if let Some(fg) = &t.foreground
-        && let Some(sid) = explicit_cli_session_id_from_argv(&fg.argv, hint)
+    // Live process state wins: after an in-process `/clear` the agy conversation lock is released
+    // while the stale `--conversation <old-id>` startup flag stays in `fg.argv`, so probe first
+    // and never fall back to argv while a live agy process holds no lock.
+    if hint == Some("agy")
+        && let Some(pid) = t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok())
     {
-        return Some(sid);
+        match probe_agy_proc(pid) {
+            ProcAgyProbe::Locked(cid) => return Some(cid),
+            ProcAgyProbe::IdleNoLock => return None,
+            ProcAgyProbe::Unavailable => {}
+        }
     }
     if let Some(saved) = &t.saved_cli
         && let Some(sid) = saved.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -212,11 +219,10 @@ pub(crate) fn terminal_known_session_id(t: &Terminal, hint: Option<&str>) -> Opt
     {
         return Some(sid.to_string());
     }
-    if hint == Some("agy")
-        && let Some(pid) = t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok())
-        && let ProcAgyProbe::Locked(cid) = probe_agy_proc(pid)
+    if let Some(fg) = &t.foreground
+        && let Some(sid) = explicit_cli_session_id_from_argv(&fg.argv, hint)
     {
-        return Some(cid);
+        return Some(sid);
     }
     None
 }
@@ -2909,12 +2915,8 @@ pub(crate) fn parse_grok_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(ts) = v
-            .get("ts")
-            .or_else(|| v.get("timestamp"))
-            .and_then(Value::as_str)
-            .map(parse_ts_ms)
-            .filter(|&t| t > 0)
+        if let Some(ts) =
+            v.get("ts").or_else(|| v.get("timestamp")).and_then(Value::as_str).map(parse_ts_ms).filter(|&t| t > 0)
         {
             last_ts_ms = ts;
         }
@@ -3123,6 +3125,72 @@ mod tests {
         assert_eq!(parse_ts_ms("2026-11-17T10:00:00.250Z"), 1_794_909_600_250);
         assert_eq!(parse_ts_ms("2026-11-17T18:00:00+08:00"), 1_794_909_600_000);
         assert_eq!(parse_ts_ms("1700000000123"), 1_700_000_000_123);
+    }
+
+    #[test]
+    fn known_session_id_prefers_live_probe_and_saved_cli_over_stale_argv() {
+        use crate::terminals::SavedCliResume;
+
+        let old = "11111111-2222-3333-4444-555555555555";
+        let new = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let saved = |kind: &str, sid: Option<&str>| {
+            Some(SavedCliResume {
+                kind: kind.into(),
+                session_id: sid.map(str::to_string),
+                transcript_path: None,
+                cli_argv: vec![kind.into()],
+                wrapper_shell: None,
+            })
+        };
+        let terminal = |pid: i32, fg_argv: Vec<String>, saved_cli: Option<SavedCliResume>| {
+            serde_json::from_value::<Terminal>(serde_json::json!({
+                "address": "t1",
+                "labels": {},
+                "argv": ["zsh"],
+                "cwd": "/repo",
+                "state": "live",
+                "created_ms": 0,
+                "screen": "",
+                "cols": 80,
+                "rows": 24,
+                "foreground": { "pid": pid, "name": "agy", "argv": fg_argv, "cwd": "/repo" },
+                "saved_cli": saved_cli,
+            }))
+            .unwrap()
+        };
+
+        // Runtime-updated `saved_cli` wins over the stale `--conversation <old>` startup flag
+        // (probe on a nonexistent pid is `Unavailable` and falls through to `saved_cli`).
+        let t = terminal(2147483000, vec!["agy".into(), "--conversation".into(), old.into()], saved("agy", Some(new)));
+        assert_eq!(terminal_known_session_id(&t, Some("agy")).as_deref(), Some(new));
+
+        // Non-agy CLIs: a hook-updated `saved_cli.session_id` also beats `--resume <old>` argv.
+        let t = terminal(2147483000, vec!["claude".into(), "--resume".into(), old.into()], saved("claude", Some(new)));
+        assert_eq!(terminal_known_session_id(&t, Some("claude")).as_deref(), Some(new));
+
+        // Probe `Unavailable` falls through to the argv fallback when `saved_cli` was cleared.
+        let t = terminal(2147483000, vec!["agy".into(), "--conversation".into(), old.into()], saved("agy", None));
+        assert_eq!(terminal_known_session_id(&t, Some("agy")).as_deref(), Some(old));
+
+        // A live agy process holding no conversation lock (in-process `/clear`) must NOT fall
+        // back to the stale startup `--conversation` flag.
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(mut child) = std::process::Command::new("/bin/bash").arg("-c").arg("exec -a agy sleep 30").spawn()
+            else {
+                return; // no bash on this box: the portable cases above already ran
+            };
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let pid = i32::try_from(child.id()).unwrap();
+            let t = terminal(pid, vec!["agy".into(), "--conversation".into(), old.into()], saved("agy", None));
+            assert_eq!(
+                terminal_known_session_id(&t, Some("agy")),
+                None,
+                "IdleNoLock must not fall back to the stale argv session ID"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     #[test]
@@ -3891,10 +3959,7 @@ mod tests {
 
     #[test]
     fn grok_hint_and_structured_transcript_discovery_and_parsing_work() {
-        assert_eq!(
-            hint_from_words(["grok", "--always-approve", "--model", "grok-4.6"].into_iter()),
-            Some("grok")
-        );
+        assert_eq!(hint_from_words(["grok", "--always-approve", "--model", "grok-4.6"].into_iter()), Some("grok"));
         assert_eq!(grok_project_slug("/home/u/Work/co_agent"), "%2Fhome%2Fu%2FWork%2Fco_agent");
 
         let root = tmp_dir("grok-transcript");

@@ -321,9 +321,9 @@ pub fn normalize_prompt_mode(raw: &str) -> Result<String, RpcError> {
         "" | "auto" | "default" => Ok("auto".into()),
         "shared_prefix" | "shared-prefix" | "shared" | "prefix" | "long" => Ok("shared_prefix".into()),
         "compact" | "short" | "concise" => Ok("compact".into()),
-        _ => Err(RpcError::invalid_params(format!(
-            "ai.promptMode must be auto, shared_prefix, or compact, not {raw:?}"
-        ))),
+        _ => {
+            Err(RpcError::invalid_params(format!("ai.promptMode must be auto, shared_prefix, or compact, not {raw:?}")))
+        }
     }
 }
 

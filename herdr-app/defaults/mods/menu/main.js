@@ -21,12 +21,9 @@ function supportsPairMain(term, paneInfo = null) {
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
   if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
-  const progKey = String(
-    paneInfo?.program?.key
-    || term?.program?.key
-    || term?.report?.app
-    || "",
-  ).trim().toLowerCase();
+  const prog = paneInfo?.program ?? term?.program ?? null;
+  if (typeof prog?.pairCapable === "boolean") return prog.pairCapable;
+  const progKey = String(prog?.key || term?.report?.app || "").trim().toLowerCase();
   return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
 }
 
@@ -186,7 +183,13 @@ function items(p, git) {
           : []),
         ...(term ? [[pinned ? tr("Unpin agent", "取消置顶") : tr("Pin to top", "置顶"), "terminal.pin", { terminal: tg.terminal, pinned: !pinned }]] : []),
         ...(tg.pane && !isSideChat ? [[!isEnded ? tr("Close pane (keep in background)", "关闭窗格（转入后台）") : tr("Close pane", "关闭窗格"), "pane.close", { pane: tg.pane }]] : []),
-        [tr("Move to recycle bin", "移入回收站"), "agent.trash", { terminal: tg.terminal }],
+        [
+          term?.labels?.["pair.role"] === "sub"
+            ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+            : tr("Move to recycle bin", "移入回收站"),
+          "agent.trash",
+          { terminal: tg.terminal },
+        ],
       ];
     }
     case "tab": {

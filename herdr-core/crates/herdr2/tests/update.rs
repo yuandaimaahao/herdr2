@@ -206,12 +206,8 @@ fn update_automatically_syncs_ssh_remotes_and_marks_unreachable_needs_update() {
     });
 
     // When H2_UPDATE_NO_MACHINES=1 is set, h2 update skips remote sync cleanly.
-    let skipped_out = local
-        .cmd()
-        .env("H2_UPDATE_NO_MACHINES", "1")
-        .args(["--json", "update", "--from", BIN])
-        .output()
-        .unwrap();
+    let skipped_out =
+        local.cmd().env("H2_UPDATE_NO_MACHINES", "1").args(["--json", "update", "--from", BIN]).output().unwrap();
     assert!(skipped_out.status.success(), "{}", String::from_utf8_lossy(&skipped_out.stderr));
     let skipped_json: Value = serde_json::from_slice(&skipped_out.stdout).unwrap();
     assert!(skipped_json.get("machines").is_none(), "expected no remote sync when skipped: {skipped_json}");
@@ -285,13 +281,17 @@ fn update_automatically_syncs_already_installed_local_and_remote_skills() {
     assert_eq!(reply["skills"]["updatedCount"], 2, "{reply}");
 
     // Local installed skills were refreshed; uninstalled skills/agents stayed untouched.
-    assert!(std::fs::read_to_string(local.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2"));
+    assert!(
+        std::fs::read_to_string(local.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+    );
     assert!(std::fs::read_to_string(custom_dir.join("drove-add/SKILL.md")).unwrap().contains("name: drove-add"));
     assert!(!local.root.join(".claude/skills/drove-setup/SKILL.md").exists());
     assert!(!local.root.join(".grok/skills").exists());
 
     // Remote installed skill was refreshed; uninstalled remote skills/agents stayed untouched.
-    assert!(std::fs::read_to_string(remote.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2"));
+    assert!(
+        std::fs::read_to_string(remote.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+    );
     assert!(!remote.root.join(".codex/skills/drove/SKILL.md").exists());
     assert!(!remote.root.join(".grok/skills").exists());
 }

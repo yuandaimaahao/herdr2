@@ -60,6 +60,60 @@ impl LineageKind {
     }
 }
 
+/// Internal context-package mode: mirrors [`LineageKind`] plus runtime-only modes (Pair sub-agent
+/// sync) that never surface in the CLI/OpenRPC schema or persisted lineage records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContextMode {
+    Handoff,
+    Fork,
+    SideChat,
+    SendContext,
+    Pair,
+}
+
+impl From<LineageKind> for ContextMode {
+    fn from(kind: LineageKind) -> Self {
+        match kind {
+            LineageKind::Handoff => Self::Handoff,
+            LineageKind::Fork => Self::Fork,
+            LineageKind::SideChat => Self::SideChat,
+            LineageKind::SendContext => Self::SendContext,
+        }
+    }
+}
+
+impl ContextMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Handoff => "handoff",
+            Self::Fork => "fork",
+            Self::SideChat => "side-chat",
+            Self::SendContext => "send-context",
+            Self::Pair => "pair",
+        }
+    }
+
+    fn display_label(self) -> &'static str {
+        match self {
+            Self::Handoff => "Handoff",
+            Self::Fork => "Fork",
+            Self::SideChat => "Side Chat",
+            Self::SendContext => "Shared Context",
+            Self::Pair => "Pair Sync",
+        }
+    }
+
+    fn display_label_zh(self) -> &'static str {
+        match self {
+            Self::Handoff => "上下文接力",
+            Self::Fork => "会话分叉",
+            Self::SideChat => "旁路讨论",
+            Self::SendContext => "发送上下文",
+            Self::Pair => "副手协同",
+        }
+    }
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -128,19 +182,24 @@ struct TurnBucket {
     plan: Option<Vec<String>>,
 }
 
-/// Wraps a Markdown handoff body in `<herdr2-handoff ...>` tags for ACP turn-1 injection
+/// Wraps a Markdown context-package body in `<herdr2-handoff ...>` tags for ACP turn-1 injection
 /// so `strip_h2_envelope` removes it cleanly if re-read or re-forwarded later.
-pub fn wrap_handoff_envelope(kind: LineageKind, source_address: &str, body: &str) -> String {
+pub fn wrap_context_envelope(kind: &str, source_address: &str, body: &str) -> String {
     let body = body.trim();
     if body.is_empty() {
         return String::new();
     }
     format!(
         "<herdr2-handoff kind=\"{}\" from=\"{}\">\n{}\n</herdr2-handoff>",
-        kind.as_str(),
+        kind,
         source_address.replace('"', ""),
         body
     )
+}
+
+/// [`wrap_context_envelope`] for a public [`LineageKind`].
+pub fn wrap_handoff_envelope(kind: LineageKind, source_address: &str, body: &str) -> String {
+    wrap_context_envelope(kind.as_str(), source_address, body)
 }
 
 /// Formats sorted turn numbers into compact range notation (e.g. `1-3, 5, 8-10`).
@@ -256,6 +315,19 @@ pub fn rewrite_origin_paths(text: &str, origin: &str, wt: &str) -> String {
 /// 5. Newest turns packed backwards until budget is full
 /// 6. Omitted turns footer pointing to `h2 read <source> --from-turn X --to-turn Y`
 pub fn build_handoff_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
+    build_context_package(input.kind.into(), input)
+}
+
+/// Builds the Pair Sync context package (`kind="pair"`) injected ahead of `[Pair Dispatch ...]`
+/// prompts: collaborative framing that tells the paired sub-agent to execute the dispatch task
+/// directly instead of the read-only/wait rules used by handoff/fork/side-chat packages.
+pub fn build_pair_context_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
+    build_context_package(ContextMode::Pair, input)
+}
+
+/// Builds a bounded deterministic Markdown context handoff package from transcript entries
+/// and live workspace git status (see [`build_handoff_package`] for the layout priority).
+fn build_context_package(mode: ContextMode, input: &HandoffBuildInput<'_>) -> HandoffPackage {
     let budget = input.max_bytes.max(512);
     let lo = input.from_turn.unwrap_or(1);
     let hi = input.to_turn.unwrap_or(u64::MAX);
@@ -332,13 +404,13 @@ pub fn build_handoff_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
     let mut header = String::new();
     let selected_turns: Vec<u64> = per_turn.keys().copied().collect();
     if input.is_zh {
-        header.push_str(&format!(
-            "# {}上下文交接包（来自 `{}`）\n\n",
-            input.kind.display_label_zh(),
-            input.source_address
-        ));
+        header.push_str(&format!("# {}上下文交接包（来自 `{}`）\n\n", mode.display_label_zh(), input.source_address));
         header.push_str(&format!("- **来源会话：** `{}`\n", input.source_address));
-        header.push_str(&format!("- **交接类型：** `{}`\n", input.kind.display_label_zh()));
+        if mode == ContextMode::Pair {
+            header.push_str(&format!("- **类型：** `{}`\n", mode.as_str()));
+        } else {
+            header.push_str(&format!("- **交接类型：** `{}`\n", mode.display_label_zh()));
+        }
         if let Some(p) = input.source_provider.map(str::trim).filter(|s| !s.is_empty()) {
             header.push_str(&format!("- **来源提供商：** `{p}`\n"));
         }
@@ -358,31 +430,38 @@ pub fn build_handoff_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
             ));
         }
         if let Some(note) = input.note.map(str::trim).filter(|s| !s.is_empty()) {
-            header.push_str(if input.kind == LineageKind::SendContext {
-                "\n## 用户备注\n\n"
-            } else {
-                "\n## 交接备注\n\n"
+            header.push_str(match mode {
+                ContextMode::SendContext => "\n## 用户备注\n\n",
+                ContextMode::Pair => "\n## 主会话备注\n\n",
+                _ => "\n## 交接备注\n\n",
             });
             header.push_str(note);
             header.push('\n');
         }
-        match input.kind {
-            LineageKind::Handoff => {
+        match mode {
+            ContextMode::Handoff => {
                 header.push_str("\n## 会话模式：上下文接力\n\n");
                 header.push_str("你正在从上游会话接手当前任务。**本轮作为交接初始化轮次，请仅读取并消化上述交接上下文，本轮不要修改任何文件、不要执行变更类命令、也不要提前开始改动。** 请简短确认已理解上下文，然后等待用户的下一条指令再开始操作。\n");
             }
-            LineageKind::Fork => {
+            ContextMode::Fork => {
                 header.push_str("\n## 会话模式：会话分叉\n\n");
                 header.push_str("你正在从上游会话分叉出的独立探索分支中工作。**本轮作为分叉初始化轮次，请仅读取并消化上述交接上下文，本轮不要修改任何文件、不要执行变更类命令、也不要提前开始改动。** 请简短确认已理解上下文，然后等待用户的下一条指令。\n");
             }
-            LineageKind::SideChat => {
+            ContextMode::SideChat => {
                 header.push_str("\n## 会话模式：只读旁路讨论\n\n");
                 header.push_str("这是一个位于主智能体旁边的只读旁路讨论窗口。**本轮请仅读取并消化上述交接上下文，不要修改任何文件或执行变更类命令。** 除非用户在本对话中明确要求，否则请始终保持只读分析（不要改动工作区文件、不要执行 git 写操作或破坏性命令），简短确认已理解上下文后等待用户提问。\n");
             }
-            LineageKind::SendContext => {
+            ContextMode::SendContext => {
                 header.push_str("\n## 上下文说明\n\n");
                 header.push_str(&format!(
                     "以下内容由当前另一个活跃会话 `{}` 直接发送过来。请结合本轮附带的用户备注或问题（如有）理解上下文并直接回应或继续协助处理。\n",
+                    input.source_address
+                ));
+            }
+            ContextMode::Pair => {
+                header.push_str("\n## 会话模式：副手协同\n\n");
+                header.push_str(&format!(
+                    "你是主会话 `{}` 绑定的 ACP 副手。以下内容为主会话近期的背景与设计结论摘要，仅供理解上下文；**请直接执行下方 `[Pair Dispatch ...]` 中的具体任务**，不要仅回复确认后等待下一条指令。\n",
                     input.source_address
                 ));
             }
@@ -394,13 +473,9 @@ pub fn build_handoff_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
             ));
         }
     } else {
-        header.push_str(&format!(
-            "# {} Context Package (from `{}`)\n\n",
-            input.kind.display_label(),
-            input.source_address
-        ));
+        header.push_str(&format!("# {} Context Package (from `{}`)\n\n", mode.display_label(), input.source_address));
         header.push_str(&format!("- **Source address:** `{}`\n", input.source_address));
-        header.push_str(&format!("- **Kind:** `{}`\n", input.kind.as_str()));
+        header.push_str(&format!("- **Kind:** `{}`\n", mode.as_str()));
         if let Some(p) = input.source_provider.map(str::trim).filter(|s| !s.is_empty()) {
             header.push_str(&format!("- **Source provider:** `{p}`\n"));
         }
@@ -420,31 +495,38 @@ pub fn build_handoff_package(input: &HandoffBuildInput<'_>) -> HandoffPackage {
             ));
         }
         if let Some(note) = input.note.map(str::trim).filter(|s| !s.is_empty()) {
-            header.push_str(if input.kind == LineageKind::SendContext {
-                "\n## User Note\n\n"
-            } else {
-                "\n## Handoff Note\n\n"
+            header.push_str(match mode {
+                ContextMode::SendContext => "\n## User Note\n\n",
+                ContextMode::Pair => "\n## Main Session Note\n\n",
+                _ => "\n## Handoff Note\n\n",
             });
             header.push_str(note);
             header.push('\n');
         }
-        match input.kind {
-            LineageKind::Handoff => {
+        match mode {
+            ContextMode::Handoff => {
                 header.push_str("\n## Session Mode: Context Handoff\n\n");
                 header.push_str("You are taking over this task from the upstream session. **On this initial handoff turn, ONLY read and absorb the handoff context — do NOT modify any files, run mutating commands, or start making changes.** Briefly acknowledge that you have understood the context and wait for the user's next instruction before making any edits.\n");
             }
-            LineageKind::Fork => {
+            ContextMode::Fork => {
                 header.push_str("\n## Session Mode: Forked Exploration\n\n");
                 header.push_str("You are exploring an independent branch of conversation from the upstream session. **On this initial fork turn, ONLY read and absorb the handoff context — do NOT modify any files, run mutating commands, or start making changes.** Briefly acknowledge the context and wait for the user's next instruction before proceeding.\n");
             }
-            LineageKind::SideChat => {
+            ContextMode::SideChat => {
                 header.push_str("\n## Session Mode: Read-Only Side Chat\n\n");
                 header.push_str("This is an isolated side-channel discussion window alongside the user's main agent. **On this initial turn, ONLY read and absorb the handoff context — do NOT modify any files or run mutating commands.** Keep this session read-only (Do NOT modify workspace files, run git write commands, or execute destructive/state-changing shell commands unless the user explicitly overrides this rule in this chat), briefly acknowledge the context, and wait for the user's question.\n");
             }
-            LineageKind::SendContext => {
+            ContextMode::SendContext => {
                 header.push_str("\n## Context Note\n\n");
                 header.push_str(&format!(
                     "Below is recent conversation context forwarded directly from another live session (`{}`). Use it together with the attached user note or request (if any) to respond or act directly.\n",
+                    input.source_address
+                ));
+            }
+            ContextMode::Pair => {
+                header.push_str("\n## Session Mode: Paired Sub-Agent\n\n");
+                header.push_str(&format!(
+                    "You are the paired ACP sub-agent bound to main session `{}`. The context below is a bounded summary of recent main-session background and design decisions; **proceed directly to execute the `[Pair Dispatch ...]` task below** instead of pausing for confirmation.\n",
                     input.source_address
                 ));
             }
@@ -1042,5 +1124,68 @@ mod tests {
         assert!(pkg_en.markdown.contains("## User Note"));
         assert!(pkg_en.markdown.contains("Please review and suggest a fix"));
         assert!(!pkg_en.markdown.contains("do NOT modify any files"));
+    }
+
+    #[test]
+    fn pair_context_package_uses_pair_sync_mode_without_fork_constraints() {
+        let entries = vec![
+            Entry::User { turn: 1, from: None, text: "Check auth timeout".into(), attachments: vec![], ts_ms: 1 },
+            Entry::Assistant { turn: 1, text: "Found 5s timeout in auth.rs".into(), attachments: vec![], ts_ms: 2 },
+        ];
+        // `kind` is only a placeholder: build_pair_context_package always renders ContextMode::Pair.
+        let pkg_zh = build_pair_context_package(&HandoffBuildInput {
+            kind: LineageKind::SendContext,
+            source_address: "t1",
+            source_provider: Some("agy"),
+            source_session_id: None,
+            source_model: None,
+            cwd: None,
+            entries: &entries,
+            from_turn: None,
+            to_turn: None,
+            max_bytes: 8 * 1024,
+            note: Some("先跑测试再修"),
+            is_zh: true,
+            worktree_origin: None,
+            omitted_summary: None,
+        });
+        assert!(pkg_zh.markdown.contains("## 会话模式：副手协同"));
+        assert!(pkg_zh.markdown.contains("- **类型：** `pair`"));
+        assert!(pkg_zh.markdown.contains("## 主会话备注"));
+        assert!(pkg_zh.markdown.contains("先跑测试再修"));
+        assert!(pkg_zh.markdown.contains("[Pair Dispatch ...]"));
+        assert!(!pkg_zh.markdown.contains("会话分叉"));
+        assert!(!pkg_zh.markdown.contains("不要修改任何文件"));
+
+        let pkg_en = build_pair_context_package(&HandoffBuildInput {
+            kind: LineageKind::SendContext,
+            source_address: "t1",
+            source_provider: Some("agy"),
+            source_session_id: None,
+            source_model: None,
+            cwd: None,
+            entries: &entries,
+            from_turn: None,
+            to_turn: None,
+            max_bytes: 8 * 1024,
+            note: Some("run tests first"),
+            is_zh: false,
+            worktree_origin: None,
+            omitted_summary: None,
+        });
+        assert!(pkg_en.markdown.contains("# Pair Sync Context Package (from `t1`)"));
+        assert!(pkg_en.markdown.contains("## Session Mode: Paired Sub-Agent"));
+        assert!(pkg_en.markdown.contains("- **Kind:** `pair`"));
+        assert!(pkg_en.markdown.contains("## Main Session Note"));
+        assert!(pkg_en.markdown.contains("run tests first"));
+        assert!(pkg_en.markdown.contains("[Pair Dispatch ...]"));
+        assert!(!pkg_en.markdown.contains("Forked Exploration"));
+        assert!(!pkg_en.markdown.contains("do NOT modify any files"));
+
+        let wrapped = wrap_context_envelope("pair", "t1", &pkg_en.markdown);
+        assert!(wrapped.starts_with("<herdr2-handoff kind=\"pair\" from=\"t1\">"));
+        assert!(wrapped.ends_with("</herdr2-handoff>"));
+        assert_eq!(strip_h2_envelope(&format!("{wrapped}\n\nnext prompt")), "next prompt");
+        assert!(wrap_context_envelope("pair", "t1", "   ").is_empty());
     }
 }

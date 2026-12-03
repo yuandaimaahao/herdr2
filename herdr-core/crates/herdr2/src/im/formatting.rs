@@ -151,12 +151,14 @@ pub fn validate_safe_workspace_path(raw: &str) -> Result<PathBuf, String> {
     if !expanded.is_absolute() {
         return Err("请提供绝对路径".into());
     }
-    let canon = std::fs::canonicalize(&expanded).map_err(|_| format!("目录不存在或无法访问: {}", expanded.display()))?;
+    let canon =
+        std::fs::canonicalize(&expanded).map_err(|_| format!("目录不存在或无法访问: {}", expanded.display()))?;
     if !canon.is_dir() {
         return Err(format!("路径不是目录: {}", canon.display()));
     }
     let lower = canon.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
-    let blocked_exact = ["/", "/etc", "/var", "/usr", "/bin", "/sbin", "/root", "/proc", "/sys", "/dev", "c:/", "c:/windows"];
+    let blocked_exact =
+        ["/", "/etc", "/var", "/usr", "/bin", "/sbin", "/root", "/proc", "/sys", "/dev", "c:/", "c:/windows"];
     if blocked_exact.contains(&lower.as_str()) {
         return Err("禁止将系统根目录或关键系统目录注册为工作区".into());
     }
@@ -171,11 +173,7 @@ pub fn validate_safe_workspace_path(raw: &str) -> Result<PathBuf, String> {
 /// `cwd` or temp dir, and never inside sensitive credential directories).
 pub fn resolve_allowed_send_file(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let candidate = Path::new(raw);
-    let path = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        Path::new(cwd?).join(candidate)
-    };
+    let path = if candidate.is_absolute() { candidate.to_path_buf() } else { Path::new(cwd?).join(candidate) };
     let canon = std::fs::canonicalize(&path).ok()?;
     if !canon.is_file() {
         return None;
@@ -571,11 +569,7 @@ pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -
         &after_lines
     } else {
         // 1. Check longest common prefix first.
-        let lcp = before_lines
-            .iter()
-            .zip(after_lines.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let lcp = before_lines.iter().zip(after_lines.iter()).take_while(|(a, b)| a == b).count();
 
         if lcp == before_lines.len() {
             &after_lines[lcp..]
@@ -717,11 +711,8 @@ pub fn format_pty_for_im(
     blocked_notice: Option<&str>,
 ) -> PtyFormattedOutput {
     let trimmed = text.trim();
-    let prefix = blocked_notice
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("{s}\n\n"))
-        .unwrap_or_default();
+    let prefix =
+        blocked_notice.map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("{s}\n\n")).unwrap_or_default();
 
     if trimmed.is_empty() {
         let body = if prefix.is_empty() {
@@ -734,15 +725,8 @@ pub fn format_pty_for_im(
 
     if raw_mode {
         let sanitized = sanitize_terminal_text(trimmed);
-        let tail: Vec<&str> = sanitized
-            .trim_end()
-            .lines()
-            .rev()
-            .take(60)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let tail: Vec<&str> =
+            sanitized.trim_end().lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
         let safe = escape_code_fence_lines(&tail.join("\n"));
         return PtyFormattedOutput {
             body: format!("{prefix}🖥️ **`{addr}` 终端原屏**\n```terminal\n{safe}\n```"),
@@ -757,10 +741,7 @@ pub fn format_pty_for_im(
         // Natural language / Markdown response: render directly without wrapping in a code fence!
         let char_count = trimmed.chars().count();
         let attachment_text = (char_count > 12_000).then(|| trimmed.to_string());
-        return PtyFormattedOutput {
-            body: format!("{prefix}{trimmed}"),
-            attachment_text,
-        };
+        return PtyFormattedOutput { body: format!("{prefix}{trimmed}"), attachment_text };
     }
 
     // Terminal log or unified diff output.
@@ -795,15 +776,9 @@ pub fn format_pty_for_im(
     }
 
     let safe = escape_code_fence_lines(trimmed);
-    let header = if is_diff {
-        format!("📝 **`{addr}` Diff 输出**")
-    } else {
-        format!("🖥️ **`{addr}` 终端输出**")
-    };
-    PtyFormattedOutput {
-        body: format!("{prefix}{header}\n```{lang}\n{safe}\n```"),
-        attachment_text: None,
-    }
+    let header =
+        if is_diff { format!("📝 **`{addr}` Diff 输出**") } else { format!("🖥️ **`{addr}` 终端输出**") };
+    PtyFormattedOutput { body: format!("{prefix}{header}\n```{lang}\n{safe}\n```"), attachment_text: None }
 }
 
 /// Converts Markdown into clean, readable plain text for IM platforms without native Markdown
@@ -857,11 +832,7 @@ pub fn markdown_to_plain_text(md: &str) -> String {
 
         // Markdown table data row -> clean `col1 | col2`
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            let cells: Vec<String> = trimmed
-                .trim_matches('|')
-                .split('|')
-                .map(|c| strip_inline_md(c.trim()))
-                .collect();
+            let cells: Vec<String> = trimmed.trim_matches('|').split('|').map(|c| strip_inline_md(c.trim())).collect();
             out.push(cells.join(" | "));
             continue;
         }
@@ -958,13 +929,7 @@ fn strip_md_links(input: &str) -> String {
 
 fn escape_code_fence_lines(text: &str) -> String {
     text.lines()
-        .map(|l| {
-            if l.trim_start().starts_with("```") {
-                l.replacen("```", "``\u{200b}`", 1)
-            } else {
-                l.to_string()
-            }
-        })
+        .map(|l| if l.trim_start().starts_with("```") { l.replacen("```", "``\u{200b}`", 1) } else { l.to_string() })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1234,10 +1199,8 @@ pub fn render_qr_payload(content: &str) -> Option<(String, String)> {
         .light_color(svg::Color("#ffffff"))
         .quiet_zone(true)
         .build();
-    let svg_data_url = format!(
-        "data:image/svg+xml;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(svg_xml.as_bytes())
-    );
+    let svg_data_url =
+        format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg_xml.as_bytes()));
     let term_art = render_qr_terminal(&code);
     Some((svg_data_url, term_art))
 }
@@ -1299,13 +1262,16 @@ mod tests {
         assert!(html.contains("<b>Title</b>"));
         assert!(html.contains("<b>bold</b>"));
         assert!(html.contains("<code>a &lt; b</code>"));
-        assert!(html.contains("<pre><code class=\"language-rust\">fn main() { println!(\"&lt;hi&gt;\"); }</code></pre>"));
+        assert!(
+            html.contains("<pre><code class=\"language-rust\">fn main() { println!(\"&lt;hi&gt;\"); }</code></pre>")
+        );
         assert!(html.contains("<blockquote>quote</blockquote>"));
     }
 
     #[test]
     fn extract_send_file_works() {
-        let (clean, files) = extract_send_file_directives("Done!\n[SEND_FILE: ./out/report.pdf]\n[SEND_FILE: `/tmp/a.png`]");
+        let (clean, files) =
+            extract_send_file_directives("Done!\n[SEND_FILE: ./out/report.pdf]\n[SEND_FILE: `/tmp/a.png`]");
         assert_eq!(clean, "Done!");
         assert_eq!(files, vec!["./out/report.pdf", "/tmp/a.png"]);
     }
@@ -1363,7 +1329,8 @@ mod tests {
         assert!(out_prose.body.contains("## 分析结论"));
         assert!(out_prose.attachment_text.is_none());
 
-        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new";
+        let diff =
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new";
         let out_diff = format_pty_for_im(diff, "t1", 2000, false, None);
         assert!(out_diff.body.contains("```diff\n"));
         assert!(out_diff.attachment_text.is_none());
@@ -1386,7 +1353,8 @@ mod tests {
 
     #[test]
     fn markdown_to_plain_text_strips_syntax_cleanly() {
-        let md = "## 标题\n- **粗体** 和 `code` 以及 [官网](https://herdr2.work)\n> 提示信息\n```rust\nlet x = **1**;\n```";
+        let md =
+            "## 标题\n- **粗体** 和 `code` 以及 [官网](https://herdr2.work)\n> 提示信息\n```rust\nlet x = **1**;\n```";
         let plain = markdown_to_plain_text(md);
         assert!(plain.contains("【标题】"));
         assert!(plain.contains("• 粗体 和 code 以及 官网 (https://herdr2.work)"));

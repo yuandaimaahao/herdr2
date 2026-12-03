@@ -1861,3 +1861,55 @@ test("paired ACP sub-agent nests under main agent with dedicated agent ID badge 
     expect(ran).toContainEqual(["terminal.keep", { terminal: "ubuntu-wsl/a15", place: "tab" }]);
   }
 });
+
+test("sidebar close button works for both live paired sub-agents and pair-pending rows", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const codex = { key: "codex", name: "Codex", agent: true };
+  const ran: Array<[string, any]> = [];
+  const h = harness([], {
+    agents: () => [
+      { address: "t10", pane: "p1", tab: "tb1", space: "sp1", space_name: "herdr2", program: claude, title: "Main Live", status: "idle", seq: 1 },
+      { address: "a15", pane: null, tab: null, space: "headless:local", space_name: "headless", acp: true, program: codex, title: "codex · gpt-5.3-codex", status: "idle", seq: 2 },
+      { address: "t11", pane: "p2", tab: "tb2", space: "sp1", space_name: "herdr2", program: claude, title: "Main Pending", status: "idle", seq: 3 },
+    ],
+    terminals: () => [
+      { address: "t10", state: "live", status: "idle", program: claude, labels: { "pair.agent": "codex", "pair.sub": "a15", "pair.status": "ready" } },
+      { address: "a15", state: "live", status: "idle", acp: true, parent: "t10", program: codex, labels: { "pair.role": "sub", "pair.main": "t10", "pair.display": "codex · gpt-5.3-codex" } },
+      { address: "t11", state: "live", status: "idle", program: claude, labels: { "pair.agent": "codex", "pair.model": "gpt-5.3-codex", "pair.status": "ready" } },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "t10", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t11", program: claude },
+    ],
+    focused: () => ({ space: "sp1", tab: "tb1", pane: "p1", terminal: "t10" }),
+    spaces: () => [
+      { id: "sp1", name: "herdr2", folder: "/work/herdr2", locked: true, tabs: [{ id: "tb1", name: "1", named: false }, { id: "tb2", name: "2", named: false }] },
+    ],
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: () => null,
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); },
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6" }),
+    setAgentOrder() {},
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+  });
+
+  // 1. Hovering and clicking close on live paired sub-agent `a15` triggers `agent.trash`.
+  h.agents.hoveredSub = "a15";
+  const tree1 = h.agents.render({}).node;
+  const rmLive = findById(tree1, "rm-sub-a15");
+  expect(rmLive).toBeTruthy();
+  rmLive.click({}, { notify() {}, stop_propagation() {} });
+  expect(ran).toContainEqual(["agent.trash", { terminal: "a15" }]);
+
+  // 2. Hovering and clicking close on `pair-pending:t11` also renders a close button and triggers `agent.trash`.
+  h.agents.hoveredSub = "pair-pending:t11";
+  const tree2 = h.agents.render({}).node;
+  const pendingRow = findById(tree2, "sub-pair-pending:t11");
+  expect(pendingRow).toBeTruthy();
+  const rmPending = findById(tree2, "rm-sub-pair-pending:t11");
+  expect(rmPending).toBeTruthy();
+  rmPending.click({}, { notify() {}, stop_propagation() {} });
+  expect(ran).toContainEqual(["agent.trash", { terminal: "pair-pending:t11" }]);
+});

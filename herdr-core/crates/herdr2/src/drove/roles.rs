@@ -89,10 +89,7 @@ pub(crate) fn compute_git_working_tree_sha(cwd: &str) -> Option<String> {
     }
     let out =
         super::bg_std_command("git").args(["-C", cwd, "write-tree"]).env("GIT_INDEX_FILE", &idx_path).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// Returns workspace-relative paths touched since `baseline`.
@@ -205,10 +202,7 @@ pub fn check_pre_tool_paths(
             if candidate_paths.is_empty() {
                 Err("Blocked by Drove readonly role guardrail: workspace mutations are prohibited.".into())
             } else {
-                Err(format!(
-                    "Blocked by Drove readonly role guardrail: cannot modify {}.",
-                    candidate_paths.join(", ")
-                ))
+                Err(format!("Blocked by Drove readonly role guardrail: cannot modify {}.", candidate_paths.join(", ")))
             }
         }
         RoleAccessMode::ScopedWrite => {
@@ -230,11 +224,7 @@ pub fn check_pre_tool_paths(
                     p.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
                 } else {
                     let norm = trimmed.trim_start_matches("./").replace('\\', "/");
-                    if norm.starts_with("../") || norm == ".." {
-                        None
-                    } else {
-                        Some(norm)
-                    }
+                    if norm.starts_with("../") || norm == ".." { None } else { Some(norm) }
                 };
                 match rel_opt {
                     None => violations.push(trimmed.to_string()),
@@ -530,9 +520,8 @@ mod tests {
         assert!(
             check_pre_tool_paths("/repo", RoleAccessMode::ScopedWrite, &allowed, &["src/foo_test.rs".into()]).is_ok()
         );
-        let err =
-            check_pre_tool_paths("/repo", RoleAccessMode::ScopedWrite, &allowed, &["/repo/src/lib.rs".into()])
-                .unwrap_err();
+        let err = check_pre_tool_paths("/repo", RoleAccessMode::ScopedWrite, &allowed, &["/repo/src/lib.rs".into()])
+            .unwrap_err();
         assert!(err.contains("outside allowedPaths"));
 
         let ro_err =

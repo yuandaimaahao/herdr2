@@ -332,3 +332,153 @@ fn keep_toggle_and_missing_agent_command_work_cleanly() {
     let (_, err) = s.err(&["--json", "run", "--bg", "--agent", "definitely-missing-acp-binary-xyz"]);
     assert_eq!(err["error"]["kind"], "spawn_failed", "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn mass_cli_recovery_parks_excess_sessions_and_recycle_bin_parks_used_sessions() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Session::new();
+    let work = s.root.join("proj-park");
+    let fake_bin = s.root.join("fake-bin-park");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let log_file = s.root.join("claude-park.log");
+    let claude_projects = s.root.join(".claude").join("projects").join("test-proj");
+    std::fs::create_dir_all(&claude_projects).unwrap();
+
+    let fake_claude = fake_bin.join("claude");
+    let script = format!(
+        "#!/bin/sh\n\
+printf '%s\\n' \"$*\" >> '{}'\n\
+prev=''\n\
+for arg in \"$@\"; do\n\
+  if [ \"$prev\" = '--session-id' ]; then\n\
+    printf '{{\"type\":\"user\",\"message\":{{\"content\":\"hello\"}}}}\\n' > '{}/'$arg'.jsonl'\n\
+  fi\n\
+  prev=\"$arg\"\n\
+done\n\
+while :; do sleep 1; done\n",
+        log_file.display(),
+        claude_projects.display(),
+    );
+    std::fs::write(&fake_claude, script).unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut start_cmd = s.cmd();
+    start_cmd
+        .args(["--json", "server", "start"])
+        .env("HOME", &s.root)
+        .env("PATH", format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default()));
+    assert!(start_cmd.output().unwrap().status.success());
+
+    let mut c = s.connect();
+    let mut addrs = Vec::new();
+    let mut pids = Vec::new();
+    for i in 1..=3 {
+        let res = c.call(
+            i,
+            "terminal.run",
+            json!({
+                "argv": ["/bin/sh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/sh", fake_claude.to_string_lossy(), "--dangerously-skip-permissions"],
+                "cwd": work.to_string_lossy(),
+                "keep": true
+            }),
+        );
+        assert!(res.get("error").is_none(), "terminal.run {i} failed: {res}");
+        addrs.push(res["result"]["address"].as_str().unwrap().to_owned());
+        pids.push(res["result"]["pid"].as_i64().unwrap());
+    }
+    wait_until("all 3 initial claude sessions recorded", || {
+        std::fs::read_to_string(&log_file).ok().is_some_and(|txt| txt.lines().count() >= 3)
+    });
+
+    // 1) Trash the first terminal `t1`: must immediately park its OS process!
+    let tr_lbl = c.call(
+        10,
+        "terminal.label",
+        json!({
+            "terminal": &addrs[0],
+            "labels": { "herdr.trashed": "1700000000000", "herdr.parked": "1" }
+        }),
+    );
+    assert!(tr_lbl.get("error").is_none(), "{tr_lbl}");
+    let tr_keep = c.call(11, "terminal.keep", json!({ "terminal": &addrs[0], "keep": false }));
+    assert!(tr_keep.get("error").is_none(), "{tr_keep}");
+    wait_until("trashed terminal t1 parked with no pid", || {
+        let g = c.call(12, "terminal.get", json!({ "terminal": &addrs[0] }))["result"].clone();
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked" && !pid_alive(pids[0])
+    });
+
+    // 2) Also verify an ACP agent with `turn >= 1` parks its OS process when trashed!
+    let a1 = run_fake(&s, &["--keep"]);
+    s.json(&["send", "--wait", &a1, "PING"]);
+    assert_eq!(get(&s, &a1)["turn"], 1);
+    let a1_pid = get(&s, &a1)["pid"].as_i64().unwrap();
+    let a_lbl = c.call(
+        13,
+        "agent.label",
+        json!({ "agent": &a1, "labels": { "herdr.trashed": "1700000000000", "herdr.parked": "1" } }),
+    );
+    assert!(a_lbl.get("error").is_none(), "{a_lbl}");
+    wait_until("used ACP agent parks when trashed", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked" && !pid_alive(a1_pid)
+    });
+    drop(c);
+
+    // 3) Simulate reboot: kill core + remaining holder/children, restart core.
+    //    Out of `t2` and `t3` (2 non-trashed kept CLI terminals), default `max_eager_cli_recoveries = 1`
+    //    must eagerly spawn ONLY 1 and park the other (`reason == "parked"`), and keep trashed `t1` parked!
+    let core_pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe {
+        libc::kill(core_pid as i32, libc::SIGKILL);
+        for &p in &pids[1..] {
+            libc::kill(p as i32, libc::SIGKILL);
+        }
+    }
+    for entry in std::fs::read_dir(&s.root).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains(".holder.") && name.ends_with(".sock") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    wait_until("old core gone", || !pid_alive(core_pid));
+
+    let mut restart_cmd = s.cmd();
+    restart_cmd
+        .args(["--json", "server", "start"])
+        .env("HOME", &s.root)
+        .env("PATH", format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default()));
+    assert!(restart_cmd.output().unwrap().status.success());
+
+    let mut c2 = s.connect();
+    wait_until("one CLI session resumed and one parked", || {
+        let g2 = c2.call(20, "terminal.get", json!({ "terminal": &addrs[1] }))["result"].clone();
+        let g3 = c2.call(21, "terminal.get", json!({ "terminal": &addrs[2] }))["result"].clone();
+        let live_pids = [g2["pid"].as_i64(), g3["pid"].as_i64()].into_iter().flatten().count();
+        let parked_cnt = [&g2, &g3].into_iter().filter(|g| g["reason"] == "parked" && g["pid"].is_null()).count();
+        live_pids == 1 && parked_cnt == 1
+    });
+
+    // Trashed `t1` must still be parked and NOT respawned on reboot!
+    let g1 = c2.call(22, "terminal.get", json!({ "terminal": &addrs[0] }))["result"].clone();
+    assert_eq!(g1["state"], "live");
+    assert!(g1["pid"].is_null());
+    assert_eq!(g1["reason"], "parked");
+
+    // 4) Restoring `t1` from Recycle Bin (`herdr.trashed = ""` + `keep = true`) wakes it in place!
+    let restore_lbl = c2.call(
+        23,
+        "terminal.label",
+        json!({ "terminal": &addrs[0], "labels": { "herdr.trashed": "", "herdr.parked": "" } }),
+    );
+    assert!(restore_lbl.get("error").is_none(), "{restore_lbl}");
+    let restore_keep = c2.call(24, "terminal.keep", json!({ "terminal": &addrs[0], "keep": true }));
+    assert!(restore_keep.get("error").is_none(), "{restore_keep}");
+    wait_until("restored t1 wakes with new pid", || {
+        let g = c2.call(25, "terminal.get", json!({ "terminal": &addrs[0] }))["result"].clone();
+        g["state"] == "live" && g["pid"].as_i64().is_some()
+    });
+}

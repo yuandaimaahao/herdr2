@@ -67,8 +67,7 @@ pub(super) fn authenticate_worker(
     if !drove.verify_worker_token(&worker_id, tok) {
         return Err(ApiErr::new(401, "unauthorized", "invalid worker token"));
     }
-    let worker =
-        drove.store.get_worker(&worker_id).ok_or_else(|| ApiErr::new(404, "not_found", "Worker not found"))?;
+    let worker = drove.store.get_worker(&worker_id).ok_or_else(|| ApiErr::new(404, "not_found", "Worker not found"))?;
     if matches!(worker.state, WorkerState::Dead | WorkerState::Closed) {
         return Err(ApiErr::new(409, "stale_attempt", "Worker is no longer active"));
     }
@@ -85,7 +84,9 @@ pub(super) fn authenticate_worker(
             return Err(ApiErr::new(
                 409,
                 "stale_attempt",
-                format!("Attempt `{req_id}` has already ended or no longer belongs to this worker (active: `{active_att_id}`)"),
+                format!(
+                    "Attempt `{req_id}` has already ended or no longer belongs to this worker (active: `{active_att_id}`)"
+                ),
             ));
         }
     }
@@ -121,11 +122,7 @@ pub(super) fn worker_context_http(
     {
         wid.to_string()
     } else if let Some(att_id) = body["attemptId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        drove
-            .store
-            .get_attempt(att_id)
-            .ok_or_else(|| ApiErr::new(404, "not_found", "Attempt not found"))?
-            .worker_id
+        drove.store.get_attempt(att_id).ok_or_else(|| ApiErr::new(404, "not_found", "Attempt not found"))?.worker_id
     } else {
         return Err(ApiErr::new(400, "bad_request", "workerId must be a non-empty string"));
     };
@@ -177,17 +174,11 @@ pub(super) async fn worker_ask_http(
 
     // Deduplicate identical questions within the same attempt (e.g. when an MCP client times out
     // at 60s and re-calls `drove_ask` or falls back to `h2 drove worker ask`).
-    let existing_q = core
-        .drove
-        .store
-        .list_messages(&att.run_id, None, true, None)
-        .into_iter()
-        .rev()
-        .find(|m| {
-            m.kind == MessageType::Question
-                && m.attempt_id.as_deref() == Some(att.id.as_str())
-                && m.body.as_deref().map(str::trim) == Some(question.as_str())
-        });
+    let existing_q = core.drove.store.list_messages(&att.run_id, None, true, None).into_iter().rev().find(|m| {
+        m.kind == MessageType::Question
+            && m.attempt_id.as_deref() == Some(att.id.as_str())
+            && m.body.as_deref().map(str::trim) == Some(question.as_str())
+    });
     if let Some(ref prev) = existing_q
         && let Some(reply) = core.drove.store.latest_reply_for(&att.run_id, &prev.id)
     {
@@ -326,7 +317,8 @@ pub(super) fn worker_read_http(
     let offset = body["offset"].as_u64().unwrap_or(0) as usize;
     let limit = body["limit"].as_u64().unwrap_or(65536).clamp(1, 262144) as usize;
     let grep = body["grep"].as_str();
-    let json_path = body["jsonPath"].as_str().or_else(|| body["path"].as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let json_path =
+        body["jsonPath"].as_str().or_else(|| body["path"].as_str()).map(str::trim).filter(|s| !s.is_empty());
 
     if target.starts_with("#contract:")
         || target.starts_with("contract:")
@@ -337,13 +329,11 @@ pub(super) fn worker_read_http(
             .get_contract(&att.run_id, target)
             .ok_or_else(|| ApiErr::new(404, "not_found", format!("contract {target:?} not found")))?;
         if let Some(jp) = json_path {
-            let sliced = contract
-                .payload
-                .as_ref()
-                .and_then(|p| select_json_path(p, jp))
-                .cloned()
-                .unwrap_or(Value::Null);
-            return Ok(json!({ "contract": contract.key, "seq": contract.seq, "channel": contract.channel, "path": jp, "value": sliced }));
+            let sliced =
+                contract.payload.as_ref().and_then(|p| select_json_path(p, jp)).cloned().unwrap_or(Value::Null);
+            return Ok(
+                json!({ "contract": contract.key, "seq": contract.seq, "channel": contract.channel, "path": jp, "value": sliced }),
+            );
         }
         return Ok(json!({ "contract": contract }));
     }
@@ -430,11 +420,7 @@ pub(super) fn worker_contract_http(
                 .to_string();
             let channel = body["channel"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("main");
             let payload = body.get("payload").filter(|v| !v.is_null()).cloned();
-            let author_task = drove
-                .store
-                .get_task(&att.task_id)
-                .map(|t| t.key)
-                .unwrap_or_else(|| att.task_id.clone());
+            let author_task = drove.store.get_task(&att.task_id).map(|t| t.key).unwrap_or_else(|| att.task_id.clone());
             let post = drove.store.publish_contract(
                 &att.run_id,
                 channel,
@@ -479,17 +465,13 @@ fn settle_attempt_done_runtime(core: &Arc<Core>, worker_id: &str, attempt_id: &s
         });
         if updated_tokens {
             let attempts = core.drove.store.list_attempts(None, None, Some(worker_id));
-            let toks: u64 =
-                attempts.iter().map(|a| a.tokens.input + a.tokens.output + a.tokens.cache_read).sum();
+            let toks: u64 = attempts.iter().map(|a| a.tokens.input + a.tokens.output + a.tokens.cache_read).sum();
             let any_est_tok = attempts.iter().any(|a| a.estimated.as_ref().and_then(|e| e.tokens) == Some(true));
             let any_est_cost = attempts.iter().any(|a| a.estimated.as_ref().and_then(|e| e.cost) == Some(true));
             let _ = core.drove.store.update_worker(worker_id, |w| {
                 w.totals.tokens = toks;
                 w.totals.estimated = if any_est_tok || any_est_cost {
-                    Some(UsageEstimate {
-                        tokens: any_est_tok.then_some(true),
-                        cost: any_est_cost.then_some(true),
-                    })
+                    Some(UsageEstimate { tokens: any_est_tok.then_some(true), cost: any_est_cost.then_some(true) })
                 } else {
                     None
                 };
@@ -670,14 +652,9 @@ pub(super) async fn worker_done_http(
     if worker.worktree.is_some() {
         let _ = core.drove.store.update_task(&refreshed_task.id, |t| t.exec_phase = Some(TaskPhase::Integrating));
     }
-    let merge_res = super::integrate::merge_and_finalize_worktree(
-        core,
-        &run,
-        &refreshed_task,
-        worker.worktree.as_deref(),
-        keep_wt,
-    )
-    .await;
+    let merge_res =
+        super::integrate::merge_and_finalize_worktree(core, &run, &refreshed_task, worker.worktree.as_deref(), keep_wt)
+            .await;
     let merge_out = match merge_res {
         Ok(m) => m,
         Err(err) => {
@@ -719,8 +696,7 @@ pub(super) async fn worker_done_http(
     });
     let mut review_escalated = false;
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
-        if let Some(verdict) =
-            super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
+        if let Some(verdict) = super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
         {
             let cap = refreshed_task
                 .review
@@ -1007,10 +983,8 @@ pub(super) fn tasks_need_worktree_preflight(
         {
             continue;
         }
-        let deps: Vec<&str> = raw["deps"]
-            .as_array()
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+        let deps: Vec<&str> =
+            raw["deps"].as_array().map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         if deps.is_empty() {
             root_writers += 1;
         } else {
@@ -1429,11 +1403,8 @@ pub(super) async fn wait_run_http(
             });
             let needs_attention =
                 !pending.is_empty() || any_failed || !review_verdicts.is_empty() || any_circuit_attention;
-            let tasks_json: Value = if compact {
-                Value::Array(tasks.iter().map(compact_task_summary).collect())
-            } else {
-                json!(tasks)
-            };
+            let tasks_json: Value =
+                if compact { Value::Array(tasks.iter().map(compact_task_summary).collect()) } else { json!(tasks) };
             let settled = if timed_out { false } else { all_terminal || cur_run.status != RunStatus::Active };
             let mut out = json!({
                 "settled": settled,
@@ -1717,9 +1688,10 @@ pub(super) async fn retry_task_http(
             ReviewCircuitStage::PostHandoffReview => {
                 let latest_att = core.drove.store.list_attempts(None, Some(&task.id), None).into_iter().last();
                 let is_infra_crash = task.status == TaskStatus::Failed
-                    && latest_att.as_ref().and_then(|a| a.failure.as_ref()).is_some_and(|f| {
-                        !matches!(f.kind, FailureKind::ReviewRejected | FailureKind::WorkerReported)
-                    });
+                    && latest_att
+                        .as_ref()
+                        .and_then(|a| a.failure.as_ref())
+                        .is_some_and(|f| !matches!(f.kind, FailureKind::ReviewRejected | FailureKind::WorkerReported));
                 if !is_infra_crash && !user_override {
                     return Err(ApiErr::new(
                         409,
@@ -1907,7 +1879,8 @@ fn initial_retried_task_status(tasks: &[Task], task: &Task) -> TaskStatus {
                 dep_statuses.push(d.status);
             }
         } else {
-            for child in tasks.iter().filter(|c| c.key.strip_prefix(dep_ref.as_str()).is_some_and(|r| r.starts_with('#')))
+            for child in
+                tasks.iter().filter(|c| c.key.strip_prefix(dep_ref.as_str()).is_some_and(|r| r.starts_with('#')))
             {
                 if !super::scheduler::is_terminal_status(child.status) {
                     has_non_terminal = true;
@@ -2010,7 +1983,11 @@ pub(super) async fn edit_task_http(
         let mut resolved_new_deps = Vec::new();
         for dep in &raw_deps {
             if dep == &task.id || dep == &task.key {
-                return Err(ApiErr::new(422, "dependency_cycle", format!("task `{}` cannot depend on itself", task.key)));
+                return Err(ApiErr::new(
+                    422,
+                    "dependency_cycle",
+                    format!("task `{}` cannot depend on itself", task.key),
+                ));
             }
             if let Some(target) = all_tasks.iter().find(|c| &c.id == dep || &c.key == dep) {
                 resolved_new_deps.push(target.id.clone());
@@ -2088,11 +2065,7 @@ pub(super) async fn edit_task_http(
                 }
             }
             // Also accept top-level shorthand fields (`target`, `change`, `acceptance`, `constraints`, `ownership`, `verify`).
-            for (k, setter) in [
-                ("target", 0u8),
-                ("change", 1u8),
-                ("acceptance", 2u8),
-            ] {
+            for (k, setter) in [("target", 0u8), ("change", 1u8), ("acceptance", 2u8)] {
                 if let Some(v) = obj.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                     match setter {
                         0 => t.spec.target = v.to_string(),
@@ -2111,13 +2084,22 @@ pub(super) async fn edit_task_http(
                 t.spec.verify = if ver.is_null() { None } else { serde_json::from_value(ver.clone()).ok() };
             }
             if let Some(files) = obj.get("files").and_then(Value::as_array) {
-                t.files = files.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)).collect();
+                t.files = files
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect();
             }
             if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
-                t.tags = tags.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)).collect();
+                t.tags = tags
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect();
             }
             if let Some(deps) = obj.get("deps").and_then(Value::as_array) {
-                t.deps = deps.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)).collect();
+                t.deps = deps
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect();
                 deps_changed = true;
             }
             if let Some(iso_val) = obj.get("isolation")
@@ -2162,7 +2144,10 @@ pub(super) async fn edit_task_http(
                 }
                 t.assign = Some(a);
             }
-            if deps_changed && matches!(t.status, TaskStatus::Ready | TaskStatus::Skipped | TaskStatus::Blocked) && t.template != Some(true) {
+            if deps_changed
+                && matches!(t.status, TaskStatus::Ready | TaskStatus::Skipped | TaskStatus::Blocked)
+                && t.template != Some(true)
+            {
                 t.status = if t.deps.is_empty() { TaskStatus::Ready } else { TaskStatus::Pending };
             }
         })
@@ -2448,7 +2433,8 @@ mod tests {
 
         // 2. `workerId` + stale `attemptId` also resolves to `att_new`.
         let resolved2 =
-            authenticate_worker(&drove, &headers, &json!({ "workerId": "wrk_reused", "attemptId": "att_old" })).unwrap();
+            authenticate_worker(&drove, &headers, &json!({ "workerId": "wrk_reused", "attemptId": "att_old" }))
+                .unwrap();
         assert_eq!(resolved2.id, "att_new");
 
         // 3. Explicit `--attempt att_old` (`explicitAttempt: true`) must still reject stale attempt.
@@ -2494,12 +2480,24 @@ mod tests {
         let dep_ok = mk_task("t_ok", "dep_ok", TaskStatus::Succeeded, vec![], None);
         let dep_run = mk_task("t_run", "dep_run", TaskStatus::Running, vec![], None);
         let dep_fail = mk_task("t_fail", "dep_fail", TaskStatus::Failed, vec![], None);
-        let gate = mk_task("t_gate", "final_gate", TaskStatus::Failed, vec!["dep_ok", "dep_run"], Some(TriggerRule::AnySuccess));
+        let gate = mk_task(
+            "t_gate",
+            "final_gate",
+            TaskStatus::Failed,
+            vec!["dep_ok", "dep_run"],
+            Some(TriggerRule::AnySuccess),
+        );
         assert_eq!(
             initial_retried_task_status(&[dep_ok.clone(), dep_run.clone(), gate.clone()], &gate),
             TaskStatus::Pending
         );
-        let gate_ready = mk_task("t_gate2", "final_gate", TaskStatus::Failed, vec!["dep_ok", "dep_fail"], Some(TriggerRule::AnySuccess));
+        let gate_ready = mk_task(
+            "t_gate2",
+            "final_gate",
+            TaskStatus::Failed,
+            vec!["dep_ok", "dep_fail"],
+            Some(TriggerRule::AnySuccess),
+        );
         assert_eq!(
             initial_retried_task_status(&[dep_ok.clone(), dep_fail.clone(), gate_ready.clone()], &gate_ready),
             TaskStatus::Ready

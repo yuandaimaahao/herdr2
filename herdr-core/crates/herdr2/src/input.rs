@@ -164,14 +164,8 @@ impl Core {
                     self.changed.notify_waiters();
                     return Ok(Sent { status: word, turn, started: Some(false), after_turn, inbox_len: len });
                 }
-                let can_wake = st
-                    .reg
-                    .agents
-                    .get(&id)
-                    .is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
-                if can_wake
-                    && let Some(core_arc) = self.upgrade()
-                {
+                let can_wake = st.reg.agents.get(&id).is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
+                if can_wake && let Some(core_arc) = self.upgrade() {
                     self.clear_manual_status_agent(&mut st, id);
                     let q = st.inboxes.entry(id).or_default();
                     if steer {
@@ -242,8 +236,7 @@ impl Core {
                     return Ok((Interrupted::Exited, "session/cancel".into()));
                 }
                 let starting = !st.sessions.contains_key(&id)
-                    && (st.recovering.contains(&id)
-                        || a.status.as_ref().is_some_and(|s| s.state == "starting"));
+                    && (st.recovering.contains(&id) || a.status.as_ref().is_some_and(|s| s.state == "starting"));
                 (
                     working(a),
                     starting,
@@ -286,8 +279,7 @@ impl Core {
                 self.changed.notify_waiters();
                 aborted_starting = true;
             } else {
-                let had_pending_perm =
-                    st.pending_perms.contains_key(&id) || st.pending_questions.contains_key(&id);
+                let had_pending_perm = st.pending_perms.contains_key(&id) || st.pending_questions.contains_key(&id);
                 if let Some(session) = st.sessions.get(&id) {
                     let _ = session.cmd_tx.send(SessionCommand::Interrupt);
                 }
@@ -485,11 +477,7 @@ impl Core {
         let can_wake = session.is_none()
             && !st.recovering.contains(&id)
             && st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
-            && st
-                .reg
-                .agents
-                .get(&id)
-                .is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
+            && st.reg.agents.get(&id).is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
         let res_agent = st.reg.agents.get(&id).expect("checked agent").clone();
         if let Some(session) = session {
             let _ = session.send(SessionCommand::WakeInbox);

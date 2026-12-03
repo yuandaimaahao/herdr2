@@ -1845,12 +1845,22 @@ export default class Agents extends View {
         const rawModel = String(parentRec?.labels?.["pair.model"] || "").trim();
         const shortModel = rawModel ? rawModel.split("/").pop() : "";
         const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
+        const parentPairStatus = String(parentRec?.labels?.["pair.status"] || "").trim().toLowerCase();
+        const progKey = pairAgent.toLowerCase() === "agy" ? "antigravity" : pairAgent.toLowerCase();
+        const matchedProg = all.find((x) => x.program?.key === progKey)?.program ?? {
+          key: progKey,
+          name: pairAgent,
+          icon: `icons/${progKey}.svg`,
+          tint: !["claude", "codex", "antigravity", "kimi"].includes(progKey),
+        };
         kids.push({
           address: `pair-pending:${addr}`,
           parent: addr,
           acp: true,
           state: "live",
-          status: "idle",
+          status: parentPairStatus === "error" ? "error" : "idle",
+          status_reason: parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null,
+          program: matchedProg,
           labels: {
             "pair.role": "sub",
             "pair.pending": "1",
@@ -1879,7 +1889,7 @@ export default class Agents extends View {
     const paneObj = isPairPending ? null : (this.paneObjByAddr?.get(k.address) ?? null);
     const agObj = isPairPending ? null : (this.agentByAddr?.get(k.address) ?? null);
     const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && this.listed.has(k.address)));
-    const st = isPairPending ? "idle" : kidStatus(k, this.listed);
+    const st = isPairPending ? (k.status === "error" ? "error" : "idle") : kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = !isPairPending && (focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet);
     const lBadge = lineageBadgeInfo(k);
@@ -1905,7 +1915,7 @@ export default class Agents extends View {
         elapsedMs: subElapsed.ms,
         displayLabel: subLabel,
       });
-    const showSubHoverRemove = !isFloating && !isPairPending && this.hoveredSub === k.address;
+    const showSubHoverRemove = !isFloating && this.hoveredSub === k.address;
     return h_flex()
       .id(isFloating ? `float-sub-${k.address}` : `sub-${k.address}`)
       .pl(39)
@@ -1958,8 +1968,29 @@ export default class Agents extends View {
                 if (subAddr) {
                   run("terminal.keep", { terminal: subAddr, place: "tab" });
                 }
+              } else {
+                let errMsg = String(res?.stderr || res?.stdout || "").trim();
+                try {
+                  const pErr = JSON.parse(errMsg);
+                  if (pErr?.error?.message) errMsg = pErr.error.message;
+                } catch {}
+                if (typeof notify === "function") {
+                  notify({
+                    title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
+                    body: errMsg || tr("Could not launch paired ACP sub-agent.", "无法启动绑定的无头 ACP 副手。"),
+                    level: "error",
+                  });
+                }
               }
-            } catch {} finally {
+            } catch (e) {
+              if (typeof notify === "function") {
+                notify({
+                  title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
+                  body: String(e?.message || e),
+                  level: "error",
+                });
+              }
+            } finally {
               this._spawningPairMain = null;
             }
           });
@@ -2062,7 +2093,7 @@ export default class Agents extends View {
             .text_color(t.dim)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(tr("Move to recycle bin", "移入回收站"))
+            .tooltip(isPairSub ? tr("Close & unbind sub-agent", "关闭并解绑副手") : tr("Move to recycle bin", "移入回收站"))
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.hoveredSub = null;

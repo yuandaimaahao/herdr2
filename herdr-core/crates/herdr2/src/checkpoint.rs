@@ -402,10 +402,9 @@ fn find_nested_empty_git_dirs(repo: &RepoInfo, temp_index_str: &str) -> Vec<Stri
     excludes
 }
 
-/// Captures an exact working-tree snapshot into a hidden Git ref without touching `.git/index` or `HEAD`.
-pub fn capture_checkpoint(repo: &RepoInfo, ref_name: &str) -> Result<(String, Option<String>, u64), String> {
-    let head_oid =
-        run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD"], &[]).ok().filter(|s| !s.is_empty());
+/// Captures the current working-tree state into a Git tree object using an isolated temporary index
+/// without touching `.git/index` or `HEAD`.
+pub fn capture_worktree_tree(repo: &RepoInfo, head_oid: Option<&str>) -> Result<String, String> {
     let guard = TempIndexGuard::new(&repo.common_dir);
     let temp_index_str = guard.index_path.to_string_lossy().to_string();
     let sparse = is_sparse_checkout(repo);
@@ -466,7 +465,14 @@ pub fn capture_checkpoint(repo: &RepoInfo, ref_name: &str) -> Result<(String, Op
         run_git_bytes(&repo.toplevel, &arg_refs, &[("GIT_INDEX_FILE", &temp_index_str)], None)?;
     }
 
-    let tree_oid = run_git_text(&repo.toplevel, &["write-tree"], &[("GIT_INDEX_FILE", &temp_index_str)])?;
+    run_git_text(&repo.toplevel, &["write-tree"], &[("GIT_INDEX_FILE", &temp_index_str)])
+}
+
+/// Captures an exact working-tree snapshot into a hidden Git ref without touching `.git/index` or `HEAD`.
+pub fn capture_checkpoint(repo: &RepoInfo, ref_name: &str) -> Result<(String, Option<String>, u64), String> {
+    let head_oid =
+        run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD"], &[]).ok().filter(|s| !s.is_empty());
+    let tree_oid = capture_worktree_tree(repo, head_oid.as_deref())?;
     let ts_ms = now_ms();
     let msg = format!("herdr2 checkpoint ref={ref_name}");
     let mut commit_args = vec!["commit-tree", tree_oid.as_str()];
@@ -885,6 +891,149 @@ pub fn ref_exists(repo: &RepoInfo, ref_name: &str) -> bool {
             .is_some_and(|s| !s.is_empty())
 }
 
+/// Rolls back a Pair Mode dispatch safely:
+/// - When `force == false` and `post_ref` exists, applies the surgical reverse binary diff (`post_ref -> pre_ref`)
+///   to the working tree without touching `.git/index` (staged changes) or unrelated post-dispatch edits.
+///   If later edits conflict with the rollback, returns an error starting with `"CONFLICT:"`.
+/// - When `force == true` or `post_ref` is absent, performs a full working-tree restore to `pre_ref`
+///   (returning `Ok(false)` to indicate full snapshot restore; `Ok(true)` indicates surgical reverse apply).
+pub fn restore_pair_checkpoint(
+    repo: &RepoInfo,
+    pre_ref: &str,
+    post_ref: Option<&str>,
+    ensure_dir: Option<&Path>,
+    force: bool,
+) -> Result<bool, String> {
+    if !ref_exists(repo, pre_ref) {
+        return Err(format!("checkpoint ref {pre_ref} no longer exists"));
+    }
+    if !force
+        && let Some(post) = post_ref.map(str::trim).filter(|r| !r.is_empty() && ref_exists(repo, r))
+    {
+        let pre_commit = resolve_commit(repo, pre_ref)?;
+        let post_commit = resolve_commit(repo, post)?;
+        let pre_tree =
+            run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", &format!("{pre_commit}^{{tree}}")], &[])?;
+        let post_tree =
+            run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", &format!("{post_commit}^{{tree}}")], &[])?;
+        if pre_tree == post_tree {
+            return Ok(true);
+        }
+
+        let head_oid =
+            run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD"], &[]).ok().filter(|s| !s.is_empty());
+        let cur_tree = capture_worktree_tree(repo, head_oid.as_deref())?;
+        let patch = run_git_bytes(
+            &repo.toplevel,
+            &[
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "diff.renames=false",
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                &post_commit,
+                &pre_commit,
+            ],
+            &[],
+            None,
+        )?;
+        if patch.is_empty() {
+            return Ok(true);
+        }
+
+        let apply_args = ["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"];
+        let check_args = ["-c", "core.autocrlf=false", "apply", "--check", "--whitespace=nowarn", "-"];
+        if run_git_bytes(&repo.toplevel, &check_args, &[], Some(&patch)).is_ok() {
+            run_git_bytes(&repo.toplevel, &apply_args, &[], Some(&patch))?;
+            if let Some(dir) = ensure_dir {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            return Ok(true);
+        }
+
+        // Try 3-way worktree apply when unrelated lines in the same file changed after `post_ref`.
+        let check_3way = ["-c", "core.autocrlf=false", "apply", "--check", "--3way", "--whitespace=nowarn", "-"];
+        let apply_3way = ["-c", "core.autocrlf=false", "apply", "--3way", "--whitespace=nowarn", "-"];
+        if cur_tree != post_tree && run_git_bytes(&repo.toplevel, &check_3way, &[], Some(&patch)).is_ok() {
+            // `--3way` succeeds with exit 0 only when there are zero conflict markers.
+            if run_git_bytes(&repo.toplevel, &apply_3way, &[], Some(&patch)).is_ok() {
+                if let Some(dir) = ensure_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                return Ok(true);
+            }
+        }
+
+        if cur_tree != post_tree {
+            return Err(
+                "CONFLICT: workspace has uncommitted changes made after this dispatch that conflict with rollback; pass --force to overwrite the workspace back to the pre-dispatch snapshot"
+                    .to_string(),
+            );
+        }
+    }
+
+    // Full snapshot restore (`force == true`, `post_ref == None`, or clean-tree fallback):
+    // preserve pre-existing staged `.git/index` entries when `HEAD` has not moved and `!force`.
+    let head_tree =
+        run_git_text(&repo.toplevel, &["rev-parse", "--verify", "-q", "HEAD^{tree}"], &[]).ok().filter(|s| !s.is_empty());
+    let saved_index_tree = (!force && repo.index_path.is_file())
+        .then(|| run_git_text(&repo.toplevel, &["write-tree"], &[]).ok())
+        .flatten()
+        .filter(|idx| !idx.is_empty() && Some(idx) != head_tree.as_ref());
+
+    restore_checkpoint(repo, pre_ref, ensure_dir)?;
+
+    if let Some(idx_tree) = saved_index_tree {
+        let _ = run_git_bytes(&repo.toplevel, &["read-tree", &idx_tree], &[], None);
+    }
+    Ok(false)
+}
+
+/// Deletes an explicit list of hidden Pair Mode checkpoint ref names (`refs/herdr2/pair/...`) in `repo`.
+pub fn delete_pair_ref_names(repo: &RepoInfo, ref_names: &[String]) -> Result<(), String> {
+    let mut stdin = String::new();
+    for r in ref_names {
+        let clean = r.trim();
+        if clean.starts_with("refs/herdr2/pair/") {
+            stdin.push_str("delete ");
+            stdin.push_str(clean);
+            stdin.push('\n');
+        }
+    }
+    if stdin.is_empty() {
+        return Ok(());
+    }
+    run_git_bytes(&repo.toplevel, &["update-ref", "--stdin"], &[], Some(stdin.as_bytes()))?;
+    Ok(())
+}
+
+/// Deletes all hidden Pair Mode checkpoint refs under `refs/herdr2/pair/<session_slug>/<main_addr>/`.
+pub fn delete_all_pair_refs(repo: &RepoInfo, session_slug: &str, main_addr: &str) -> Result<usize, String> {
+    let prefix = format!("refs/herdr2/pair/{}/{}/", slug_segment(session_slug), slug_segment(main_addr));
+    let out = run_git_bytes(&repo.toplevel, &["for-each-ref", "--format=%(refname)", &prefix], &[], None)?;
+    let text = String::from_utf8_lossy(&out);
+    let mut stdin = String::new();
+    let mut count = 0usize;
+    for line in text.lines() {
+        let r = line.trim();
+        if r.starts_with(&prefix) {
+            stdin.push_str("delete ");
+            stdin.push_str(r);
+            stdin.push('\n');
+            count += 1;
+        }
+    }
+    if stdin.is_empty() {
+        return Ok(0);
+    }
+    run_git_bytes(&repo.toplevel, &["update-ref", "--stdin"], &[], Some(stdin.as_bytes()))?;
+    Ok(count)
+}
+
 /// Deletes an explicit list of hidden checkpoint ref names in `repo`.
 pub fn delete_checkpoint_ref_names(repo: &RepoInfo, ref_names: &[String]) -> Result<(), String> {
     let mut stdin = String::new();
@@ -1044,9 +1193,8 @@ pub async fn capture_target_checkpoint_with_session_turn(
             let mut st = core.lock();
             let mut tc = core.target_checkpoints(&mut st, &addr);
             if tc.active_turn_num.is_none() || tc.active_turn_num == Some(ckpt_turn) {
-                let had = tc.active_turn_num.is_some()
-                    || tc.active_turn_prompt.is_some()
-                    || tc.active_session_turn.is_some();
+                let had =
+                    tc.active_turn_num.is_some() || tc.active_turn_prompt.is_some() || tc.active_session_turn.is_some();
                 tc.active_turn_num = None;
                 tc.active_turn_prompt = None;
                 tc.active_session_turn = None;
@@ -1111,6 +1259,10 @@ pub async fn capture_target_checkpoint_with_session_turn(
             None
         };
 
+        let mut capped_files = files.clone();
+        if capped_files.len() > 200 {
+            capped_files.truncate(200);
+        }
         let meta = CheckpointMeta {
             turn: ckpt_turn,
             session_turn: (ckpt_turn > 0).then_some(session_turn).flatten(),
@@ -1120,7 +1272,7 @@ pub async fn capture_target_checkpoint_with_session_turn(
             prompt: prompt_final,
             label: clean_label,
             label_source,
-            files: files.clone(),
+            files: capped_files,
             ts_ms,
         };
 
@@ -1136,6 +1288,10 @@ pub async fn capture_target_checkpoint_with_session_turn(
         tc.checkpoints.retain(|c| c.turn != ckpt_turn);
         tc.checkpoints.push(meta.clone());
         tc.checkpoints.sort_by_key(|c| c.turn);
+        while tc.checkpoints.len() > 80 {
+            let drop_idx = usize::from(tc.checkpoints.first().is_some_and(|c| c.turn == 0));
+            tc.checkpoints.remove(drop_idx);
+        }
         core.save_target_checkpoints(&mut st, tc);
 
         match target {
@@ -1373,9 +1529,8 @@ pub async fn capture_noop_target_checkpoint(
             let mut st = core.lock();
             let mut tc = core.target_checkpoints(&mut st, &addr);
             if tc.active_turn_num.is_none() || tc.active_turn_num == Some(turn) {
-                let had = tc.active_turn_num.is_some()
-                    || tc.active_turn_prompt.is_some()
-                    || tc.active_session_turn.is_some();
+                let had =
+                    tc.active_turn_num.is_some() || tc.active_turn_prompt.is_some() || tc.active_session_turn.is_some();
                 tc.active_turn_num = None;
                 tc.active_turn_prompt = None;
                 tc.active_session_turn = None;
@@ -1451,6 +1606,10 @@ pub async fn capture_noop_target_checkpoint(
     tc.checkpoints.retain(|c| c.turn != turn);
     tc.checkpoints.push(meta.clone());
     tc.checkpoints.sort_by_key(|c| c.turn);
+    while tc.checkpoints.len() > 80 {
+        let drop_idx = usize::from(tc.checkpoints.first().is_some_and(|c| c.turn == 0));
+        tc.checkpoints.remove(drop_idx);
+    }
     core.save_target_checkpoints(&mut st, tc);
 
     match target {

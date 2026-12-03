@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::handoff::{
-    DEFAULT_HANDOFF_MAX_BYTES, HandoffBuildInput, Lineage, LineageKind, build_handoff_package, default_pty_argv,
-    format_turn_ranges, wrap_handoff_envelope,
+    DEFAULT_HANDOFF_MAX_BYTES, HandoffBuildInput, Lineage, LineageKind, build_handoff_package,
+    build_pair_context_package, default_pty_argv, format_turn_ranges, wrap_context_envelope, wrap_handoff_envelope,
 };
 use crate::pty_adapters::{PtyCliKind, build_rollback_argv, fork_claude_jsonl, fork_codex_jsonl, h2_exe_string};
 use crate::pty_transcript::{
@@ -414,6 +414,101 @@ pub(crate) async fn build_drove_fork_context(
         resume_session_id,
         lineage,
     })
+}
+
+/// Builds a bounded Pair-sync context envelope (`kind="pair"`) summarizing recent main-session
+/// turns for the paired ACP sub-agent. Unlike [`build_drove_fork_context`] this performs no
+/// native JSONL fork I/O, and the byte budget is applied inside the package builder so the
+/// wrapped envelope never loses its closing `</herdr2-handoff>` tag to a post-hoc truncation.
+pub(crate) async fn build_pair_sync_context(
+    core: &Arc<Core>,
+    source: &str,
+    cwd: &str,
+    max_bytes: usize,
+) -> Option<String> {
+    let local_source = match source.rsplit_once('/') {
+        Some((_, r)) => r.trim(),
+        None => source.trim(),
+    };
+    if local_source.is_empty() {
+        return None;
+    }
+    let src = collect_source(core, local_source).await.ok()?;
+    if src.entries.is_empty() {
+        return None;
+    }
+
+    let is_zh = core.ai.preferred_prompt_lang() == "zh";
+    let src_addr = src.address.clone();
+    let src_prov = src.provider.clone();
+    let src_sid = src.session_id.clone();
+    let src_model = src.model.clone();
+    let entries = src.entries.clone();
+    let eff_cwd = cwd.to_string();
+    let body_budget = max_bytes.saturating_sub(128).max(512);
+
+    let mut pkg = blocking(move || {
+        Ok(build_pair_context_package(&HandoffBuildInput {
+            // Placeholder: build_pair_context_package always renders ContextMode::Pair.
+            kind: LineageKind::SendContext,
+            source_address: &src_addr,
+            source_provider: src_prov.as_deref(),
+            source_session_id: src_sid.as_deref(),
+            source_model: src_model.as_deref(),
+            cwd: (!eff_cwd.is_empty()).then_some(eff_cwd.as_str()),
+            entries: &entries,
+            from_turn: None,
+            to_turn: None,
+            max_bytes: body_budget,
+            note: None,
+            is_zh,
+            worktree_origin: None,
+            omitted_summary: None,
+        }))
+    })
+    .await
+    .ok()?;
+
+    if !pkg.omitted_turns.is_empty()
+        && core.ai.handoff_distill_enabled()
+        && let Some(summary) =
+            crate::ai::distill_omitted_turns(&core.ai, &src.address, &src.entries, &pkg.omitted_turns, is_zh).await
+    {
+        let src_addr2 = src.address.clone();
+        let src_prov2 = src.provider.clone();
+        let src_sid2 = src.session_id.clone();
+        let src_model2 = src.model.clone();
+        let entries2 = src.entries.clone();
+        let eff_cwd2 = cwd.to_string();
+        if let Ok(distilled_pkg) = blocking(move || {
+            Ok(build_pair_context_package(&HandoffBuildInput {
+                kind: LineageKind::SendContext,
+                source_address: &src_addr2,
+                source_provider: src_prov2.as_deref(),
+                source_session_id: src_sid2.as_deref(),
+                source_model: src_model2.as_deref(),
+                cwd: (!eff_cwd2.is_empty()).then_some(eff_cwd2.as_str()),
+                entries: &entries2,
+                from_turn: None,
+                to_turn: None,
+                max_bytes: body_budget,
+                note: None,
+                is_zh,
+                worktree_origin: None,
+                omitted_summary: Some(&summary),
+            }))
+        })
+        .await
+        {
+            pkg = distilled_pkg;
+        }
+    }
+
+    if pkg.markdown.trim().is_empty() {
+        return None;
+    }
+
+    Some(wrap_context_envelope("pair", &src.address, &pkg.markdown))
 }
 
 async fn collect_source(core: &Arc<Core>, source: &str) -> Result<SourceSnapshot, RpcError> {

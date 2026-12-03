@@ -158,10 +158,8 @@ impl QqGateway {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("QQ 鉴权失败: {v}"))?
             .to_string();
-        let expires_in = v["expires_in"]
-            .as_u64()
-            .or_else(|| v["expires_in"].as_str().and_then(|s| s.parse().ok()))
-            .unwrap_or(7200);
+        let expires_in =
+            v["expires_in"].as_u64().or_else(|| v["expires_in"].as_str().and_then(|s| s.parse().ok())).unwrap_or(7200);
         let margin = (expires_in / 3).min(300);
         let ttl = expires_in.saturating_sub(margin).max(60);
         *cache = Some((tok.clone(), Instant::now() + Duration::from_secs(ttl)));
@@ -485,11 +483,8 @@ impl QqGateway {
         } else {
             return;
         };
-        let sender_id = d["group_member_openid"]
-            .as_str()
-            .or_else(|| d["user_openid"].as_str())
-            .unwrap_or("")
-            .to_string();
+        let sender_id =
+            d["group_member_openid"].as_str().or_else(|| d["user_openid"].as_str()).unwrap_or("").to_string();
 
         let kind = match parsed["t"].as_str().unwrap_or("") {
             "approval" => {
@@ -703,7 +698,12 @@ impl PlatformGateway for QqGateway {
         }
     }
 
-    fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
+    fn send_text<'a>(
+        &'a self,
+        peer_id: &'a str,
+        text: &'a str,
+        _opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move { self.send_message_payload(peer_id, text, None, true).await })
     }
 
@@ -716,7 +716,8 @@ impl PlatformGateway for QqGateway {
             if is_group {
                 return;
             }
-            let msg_id = self.reply_anchors.lock().unwrap_or_else(|p| p.into_inner()).get(peer_id).map(|a| a.msg_id.clone());
+            let msg_id =
+                self.reply_anchors.lock().unwrap_or_else(|p| p.into_inner()).get(peer_id).map(|a| a.msg_id.clone());
             let mut body = json!({
                 "msg_type": 6,
                 "input_notify": { "input_type": 1, "input_second": 30 },
@@ -729,7 +730,12 @@ impl PlatformGateway for QqGateway {
         })
     }
 
-    fn send_media<'a>(&'a self, peer_id: &'a str, path: &'a std::path::Path, _caption: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+    fn send_media<'a>(
+        &'a self,
+        peer_id: &'a str,
+        path: &'a std::path::Path,
+        _caption: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let (is_group, target_id) = parse_peer(peer_id);
             let bytes = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
@@ -742,11 +748,8 @@ impl PlatformGateway for QqGateway {
                 _ => 4,
             };
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let upload_ep = if is_group {
-                format!("/v2/groups/{target_id}/files")
-            } else {
-                format!("/v2/users/{target_id}/files")
-            };
+            let upload_ep =
+                if is_group { format!("/v2/groups/{target_id}/files") } else { format!("/v2/users/{target_id}/files") };
             let mut up_body = json!({
                 "file_type": file_type,
                 "srv_send_msg": false,
@@ -775,7 +778,11 @@ impl PlatformGateway for QqGateway {
         })
     }
 
-    fn start_stream<'a>(&'a self, peer_id: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
+    fn start_stream<'a>(
+        &'a self,
+        peer_id: &'a str,
+        _opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
         Box::pin(async move {
             let (is_group, openid) = parse_peer(peer_id);
             if is_group {
@@ -810,7 +817,11 @@ impl PlatformGateway for QqGateway {
         })
     }
 
-    fn send_approval<'a>(&'a self, peer_id: &'a str, prompt: &'a ApprovalPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_approval<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a ApprovalPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let text = format!(
                 "⚠️ **操作权限确认 (#{})**\n- **会话**：{}\n- **请求**：{}\n\n> 点击下方按钮或回复 `/yes` / `/no`（或 `1` / `2`）。",
@@ -842,7 +853,11 @@ impl PlatformGateway for QqGateway {
         })
     }
 
-    fn send_ask<'a>(&'a self, peer_id: &'a str, prompt: &'a AskPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_ask<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a AskPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let mut lines = vec![
                 format!("🙋 **Agent 需要你的确认 (#{})**", prompt.ask_id),

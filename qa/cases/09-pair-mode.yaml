@@ -2,7 +2,7 @@ suite: 09-pair-mode
 cases:
   - id: TC-PAIR-001
     feature: F20
-    title: CLI 主 Agent 绑定 ACP 副手、懒启动派发、验证、增量 Diff 与一键回滚
+    title: CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC
     tier: L1-core-isolated
     mode: scripted
     priority: P0
@@ -39,19 +39,19 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon running with a Git repository workspace and mock ACP preset configured."
     steps:
-      - "Configure default sub-agent with `h2 pair config-set --agent fake`."
-      - "Launch a PTY main terminal (`t*`) and bind via `h2 pair bind --main <t*>`."
-      - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`."
-      - "Run a second dispatch to confirm warm sub-agent reuse, then inspect `h2 pair diff` and run `h2 pair rollback`."
-      - "Run `h2 pair reset` and verify killing the main terminal automatically stops any live sub-agent and cleans up the binding."
+      - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
+      - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
+      - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "Run a second dispatch to confirm warm sub-agent reuse, stage an unrelated file in `.git/index`, then inspect `h2 pair diff` and run surgical `h2 pair rollback`."
+      - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
-      - "Sub-agent stays lazy (`subAddr: null`) until first dispatch, then spawns as headless ACP (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`)."
-      - "Pre/post hidden Git Ref checkpoints accurately capture changes and `rollback` restores workspace files cleanly."
-      - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status` for desktop UI pills."
+      - "Default `h2 pair bind` eagerly allocates a headless ACP sub-agent (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`), while `--lazy` defers spawn (`subAddr: null`) until first dispatch."
+      - "Surgical `rollback` reverts only the target dispatch diff while preserving pre-existing staged index entries and unrelated workspace edits, and queues a rollback memory notice for the warm sub-agent."
+      - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status`, and `refs/herdr2/pair/...` refs are garbage-collected on eviction/unbind/close."
 
   - id: TC-PAIR-002
     feature: F20
-    title: ACP 主 Agent 经内置 MCP `h2_pair` 委托编码与防递归护栏
+    title: ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏
     tier: L1-core-isolated
     mode: scripted
     priority: P0
@@ -70,9 +70,91 @@ cases:
       - "Isolated herdr2 daemon running with an ACP main agent (`a*`) and built-in `h2 mcp` enabled."
     steps:
       - "Have the ACP main agent call MCP `h2_pair` with `action: bind` and `action: dispatch`."
-      - "Attempt to bind a sub-agent under the paired sub-agent or dispatch with `caller = <sub_addr>`."
+      - "Verify `tools/list` omits `h2_pair` when `H2_PAIR_ROLE=sub`, and attempt to bind or dispatch with `caller = <sub_addr>`."
       - "Bind with `--permissions approve-reads`, dispatch `WRITE_TOOL`, and verify `blocked` + `pendingPermission` propagation."
     oracles:
-      - "MCP `h2_pair` routes cleanly to `pair.*` RPC methods and returns structured diff & verify results."
+      - "MCP `h2_pair` routes cleanly to `pair.*` RPC methods and omits itself from `H2_PAIR_ROLE=sub` tool listings."
       - "Recursive delegation from a paired sub-agent is rejected with `invalid_params`."
       - "Sub-agent permission blocks propagate immediately to `pair.dispatch` and main `pair.status=blocked`."
+
+  - id: TC-PAIR-003
+    feature: F20
+    title: 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.bind
+        - pair.unbind
+      cli:
+        - "h2 checkpoint hook"
+        - "h2 pair dispatch --stdin"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon with bound ACP (`a*`) and PTY CLI (`t*`) main sessions."
+    steps:
+      - "Send Turn 1 and Turn 2 prompts to an ACP main agent and inspect wire input vs transcript `Entry::User`."
+      - "Send `/compact`, `/clear`, and `pair.unbind` across turns and verify re-hydration, stale sub-agent termination, and one-shot unbound notice."
+      - "Invoke `h2 checkpoint hook` for `claude`, `codex`, `agy`, and `dsh` (`dsh-tui` `--patch`), and verify PTY CLI exit-to-shell unbinds stale pair state."
+    oracles:
+      - "Turn 1 receives full `<h2-pair event=\"bound\">` spec; Turn 2+ receives compact micro-anchor including 2-round breaker rule; `Entry::User` remains free of `<h2-pair` tags."
+      - "`/compact` preserves the warm sub-agent and re-injects full spec next turn; `/clear` or CLI session-ID change recycles the old sub-agent."
+      - "Exiting an interactive CLI back to the root shell in a PTY terminal automatically cleans up its pair binding and sub-agent."
+
+  - id: TC-PAIR-004
+    feature: F20
+    title: 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.dispatch
+        - pair.rollback
+        - pair.get
+      cli:
+        - "h2 pair dispatch"
+        - "h2 pair rollback"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon with Git workspace and bound ACP sub-agent."
+    steps:
+      - "Run `h2 pair dispatch --no-wait` and verify background finalization settles `status`, `postRef`, `files`, and `verify`."
+      - "Run a slow task with short `--timeout`, verifying `core.interrupt` stops the sub-agent before post-checkpoint."
+      - "Trigger two consecutive failing `--verify` dispatches with `--files` hints while touching an out-of-scope file."
+      - "Modify the same lines touched by a dispatch, verify `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
+    oracles:
+      - "Failed verification reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
+      - "Async `--no-wait` dispatches hold the per-main lock until settled and transition binding status back to `ready`."
+      - "Conflicting post-dispatch edits are protected from silent loss unless `--force` is passed."
+
+  - id: TC-PAIR-005
+    feature: F20
+    title: 桌面端 `/pair` 斜杠校验与补全、侧边栏 `pair-pending` 渲染与 `PairDialog` 交互
+    tier: L2-app-sandbox
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: []
+      app_commands: []
+      mods:
+        - pair
+      frames: []
+    preconditions:
+      - "Herdr2 desktop UI mod harness with Peek composer, Agents sidebar, and PairDialog."
+    steps:
+      - "Test `parsePairSlashCommand` on valid subcommands (`status`, `diff --path`, `rollback <id> --force`, `unbind --keep-sub`, `<preset> --lazy`) and typos (`/pair statu`, `--bogus`), and check `/` completion items."
+      - "Render `pair-pending:<main>` in Agents sidebar with error/ready states and test click launch failure notification."
+      - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, and expandable dispatch history Diff/Verify inspection."
+    oracles:
+      - "Unknown `/pair` subcommands/flags return `{ action: \"invalid\" }` instead of binding bogus presets, and `/pair` appears in `/` completions on Pair-capable sessions."
+      - "Sidebar `pair-pending` rows display sub-agent brand icons, reflect `error` status accurately, and emit error notifications on failed launches."

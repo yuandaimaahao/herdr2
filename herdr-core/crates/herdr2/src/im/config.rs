@@ -477,11 +477,7 @@ pub fn read_diagnostics(paths: &ImPaths, max_lines: usize) -> Vec<String> {
     };
     let lines: Vec<String> = raw.lines().map(String::from).collect();
     let limit = max_lines.clamp(1, 500);
-    if lines.len() <= limit {
-        lines
-    } else {
-        lines[lines.len() - limit..].to_vec()
-    }
+    if lines.len() <= limit { lines } else { lines[lines.len() - limit..].to_vec() }
 }
 
 /// Generates a unique instance ID for a newly added account (e.g. `feishu`, `feishu_2`, `feishu_3`).

@@ -745,7 +745,7 @@ impl Vt {
             let max_clipboard: usize = MAX_CLIPBOARD_BYTES;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &max_clipboard as *const _ as *const c_void);
             // No read callback: programs can never read the local clipboard.
-            let images: u64 = 128 << 20;
+            let images: u64 = 32 << 20;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images as *const _ as *const c_void);
 
             ghostty_render_state_update(state, term);
@@ -2189,6 +2189,16 @@ impl Vt {
             self.last_mouse_report.extend_from_slice(&buf[..len]);
             report
         }
+    }
+
+    /// Releases cached decoded row cells and image placement metadata when a pane leaves screen.
+    pub fn trim_caches(&mut self) {
+        if !self.seen.is_empty() {
+            self.seen.clear();
+            self.seen.shrink_to_fit();
+        }
+        self.seen_with = (0, 0);
+        *self.placements_cache.borrow_mut() = None;
     }
 }
 

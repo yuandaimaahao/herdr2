@@ -859,9 +859,8 @@ fn pick_candidate(
             && let Some(prev) = task.assign.as_ref().filter(|a| a.source.as_deref() == Some("router"))
             && let Some(prev_agent) = prev.agent.as_deref()
         {
-            let same_as_prev = |cand: &RoleTarget| {
-                cand.agent == prev_agent && (prev.model.is_none() || cand.model == prev.model)
-            };
+            let same_as_prev =
+                |cand: &RoleTarget| cand.agent == prev_agent && (prev.model.is_none() || cand.model == prev.model);
             if same_as_prev(ranked[chosen_pos].1)
                 && let Some(alt_pos) = ranked.iter().position(|(_, c, _, _, _)| !same_as_prev(c))
             {
@@ -965,8 +964,8 @@ fn find_warm_worker(
     effective_cwd: &str,
     task: &Task,
 ) -> Option<Worker> {
-    let wants_coord_fork = task.fork_from.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("coordinator"))
-        && task.failures == 0;
+    let wants_coord_fork =
+        task.fork_from.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("coordinator")) && task.failures == 0;
     let mut idle: Vec<&Worker> = workers
         .iter()
         .filter(|w| {

@@ -230,10 +230,9 @@ fn managed_claude_settings_paths() -> Vec<std::path::PathBuf> {
                 }
             }
         }
-        for fallback in [
-            r"C:\Program Files\ClaudeCode\managed-settings.json",
-            r"C:\ProgramData\ClaudeCode\managed-settings.json",
-        ] {
+        for fallback in
+            [r"C:\Program Files\ClaudeCode\managed-settings.json", r"C:\ProgramData\ClaudeCode\managed-settings.json"]
+        {
             let p = std::path::PathBuf::from(fallback);
             if !out.contains(&p) {
                 out.push(p);
@@ -431,8 +430,9 @@ fn find_windows_git_bash_in(
     if let Some(profile) = user_profile {
         let profile = Path::new(profile);
         candidates.push(profile.join("scoop").join("apps").join("git").join("current").join("bin").join("bash.exe"));
-        candidates
-            .push(profile.join("scoop").join("apps").join("git").join("current").join("usr").join("bin").join("bash.exe"));
+        candidates.push(
+            profile.join("scoop").join("apps").join("git").join("current").join("usr").join("bin").join("bash.exe"),
+        );
     }
     for cand in candidates {
         if cand.is_file() {
@@ -806,7 +806,11 @@ pub fn split_words(raw: &str) -> Result<Vec<String>, RpcError> {
     Ok(words)
 }
 
-pub(crate) fn candidate_files_in_dir(dir: &Path, program: &str, pathext_override: Option<&str>) -> Vec<std::path::PathBuf> {
+pub(crate) fn candidate_files_in_dir(
+    dir: &Path,
+    program: &str,
+    pathext_override: Option<&str>,
+) -> Vec<std::path::PathBuf> {
     candidate_files_in_dir_for_platform(dir, program, pathext_override, cfg!(windows))
 }
 
@@ -1420,11 +1424,7 @@ mod tests {
         // 4. settings.json with ANTHROPIC_AUTH_TOKEN (custom gateway / Magpie) passes.
         let claude_dir = root.join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
-        std::fs::write(
-            claude_dir.join("settings.json"),
-            r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"tok-123"}}"#,
-        )
-        .unwrap();
+        std::fs::write(claude_dir.join("settings.json"), r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"tok-123"}}"#).unwrap();
         assert!(check_claude_acp_readiness_in(&argv, &empty_env, &root, None).is_ok());
         std::fs::remove_file(claude_dir.join("settings.json")).unwrap();
 
@@ -1443,19 +1443,21 @@ mod tests {
 
         // 7. .credentials.json with oauth payload -> passes even without .claude.json.
         std::fs::remove_file(root.join(".claude.json")).unwrap();
-        std::fs::write(
-            claude_dir.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"tok"}}"#,
-        )
-        .unwrap();
+        std::fs::write(claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"tok"}}"#).unwrap();
         assert!(check_claude_acp_readiness_in(&argv, &empty_env, &root, None).is_ok());
 
         // 8. Multi-home fallback (e.g. Windows where HOME is a POSIX path like /c/Users/...
         //    while USERPROFILE holds .claude/.credentials.json) still passes.
         let fake_posix_home = root.join("nonexistent-posix-home");
         assert!(
-            check_claude_acp_readiness_in_homes(&argv, &empty_env, &[fake_posix_home.clone(), root.clone()], None, None)
-                .is_ok()
+            check_claude_acp_readiness_in_homes(
+                &argv,
+                &empty_env,
+                &[fake_posix_home.clone(), root.clone()],
+                None,
+                None
+            )
+            .is_ok()
         );
 
         // 9. Project-local .claude/settings.local.json with ANTHROPIC_BASE_URL passes.
@@ -1485,8 +1487,7 @@ mod tests {
         std::fs::write(npm_dir.join("claude-agent-acp"), "#!/bin/sh\n").unwrap();
         std::fs::write(npm_dir.join("claude-agent-acp.cmd"), "@echo off\r\n").unwrap();
 
-        let win_cands =
-            candidate_files_in_dir_for_platform(&npm_dir, "claude-agent-acp", Some(".EXE;.CMD"), true);
+        let win_cands = candidate_files_in_dir_for_platform(&npm_dir, "claude-agent-acp", Some(".EXE;.CMD"), true);
         assert!(
             !win_cands.contains(&npm_dir.join("claude-agent-acp")),
             "Windows resolution must not pick extensionless POSIX shim: {win_cands:?}"
@@ -1507,13 +1508,7 @@ mod tests {
         std::fs::write(&expected_bash, b"").unwrap();
 
         let joined_path = std::env::join_paths([&fake_sys32, &git_cmd]).unwrap();
-        let found = find_windows_git_bash_in(
-            Some(&joined_path.to_string_lossy()),
-            None,
-            None,
-            None,
-            None,
-        );
+        let found = find_windows_git_bash_in(Some(&joined_path.to_string_lossy()), None, None, None, None);
         assert_eq!(found.as_deref(), Some(expected_bash.as_path()));
 
         let _ = std::fs::remove_dir_all(&root);

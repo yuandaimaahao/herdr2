@@ -1707,6 +1707,8 @@ pub struct AppWindow {
     pending_names: HashMap<String, (String, Instant)>,
     /// Recently written `herdr.trashed` labels awaiting Core echo so in-flight listings don't revert trash/restore.
     pending_trash: HashMap<String, (String, Instant)>,
+    /// Recently unbound main agents awaiting Core echo so in-flight listings don't flash stale `pair.*` labels / `pair-pending` rows.
+    pending_pair_unbind: HashMap<String, (Option<String>, Instant)>,
     /// Cached async semantic arbitration verdicts for non-OSC-7501 PTY CLI agents.
     ai_terminal_states: HashMap<String, AiTerminalVerdict>,
     /// Last `output_at` timestamp already acknowledged as seen by the user per terminal, preventing late AI `"done"` verdicts from re-marking read turns.
@@ -1882,6 +1884,7 @@ impl AppWindow {
             user_action_at: HashMap::new(),
             pending_names: HashMap::new(),
             pending_trash: HashMap::new(),
+            pending_pair_unbind: HashMap::new(),
             ai_terminal_states: HashMap::new(),
             acknowledged_output_at: HashMap::new(),
             pending_ai_alerts: Vec::new(),
@@ -3139,7 +3142,7 @@ impl AppWindow {
                 HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
                 HeaderContent::Builtin(_) => None,
             });
-        for c in self.model.tabs() {
+        if let Some(c) = self.model.active_tab() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
@@ -3406,12 +3409,60 @@ impl AppWindow {
                 }
             }
         }
-        // Every tab's terminals stay attached (only visible ones are drawn): tab
-        // switches are instant and kitty images survive, which a repaint can't bring back.
+        // Keep active-tab terminals attached plus up to 2 recent non-settled background tabs in
+        // the active space (excluding `#peek`-mode structured panes and parked sessions so
+        // background tabs never allocate unused client `Vt`s or wake parked CLI processes).
+        const MAX_WARM_BG_TABS: usize = 2;
+        if let Some(active_tab) = self.model.active_tab() {
+            for n in active_tab.root.terminals() {
+                if let Some(a) = n.terminal()
+                    && !terms.iter().any(|(id, _)| *id == n.id)
+                {
+                    let is_peek_pane = !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a);
+                    let is_parked = self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
+                    if !is_peek_pane && (!is_parked || displayed.contains(&n.id)) {
+                        terms.push((n.id.clone(), a.to_owned()));
+                    }
+                }
+            }
+        }
+        if let Some(space) = self.model.active_space() {
+            let active_tab_id = self.model.active_tab().map(|c| c.id.as_str());
+            let mut warm_bg = 0usize;
+            for c in space.tabs.iter().rev() {
+                if Some(c.id.as_str()) == active_tab_id || c.settled.is_some() {
+                    continue;
+                }
+                if warm_bg >= MAX_WARM_BG_TABS {
+                    break;
+                }
+                let mut added_tab = false;
+                for n in c.root.terminals() {
+                    if let Some(a) = n.terminal()
+                        && !terms.iter().any(|(id, _)| *id == n.id)
+                    {
+                        let is_peek_pane = !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a);
+                        let is_parked =
+                            self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
+                        if !is_peek_pane && !is_parked {
+                            terms.push((n.id.clone(), a.to_owned()));
+                            added_tab = true;
+                        }
+                    }
+                }
+                if added_tab {
+                    warm_bg += 1;
+                }
+            }
+        }
         for c in self.model.tabs() {
             for n in c.root.terminals() {
                 if let Some(a) = n.terminal()
                     && !terms.iter().any(|(id, _)| *id == n.id)
+                    && self
+                        .terms
+                        .get(&n.id)
+                        .is_some_and(|t| t.address == a && t.view.read(cx).has_open_search())
                 {
                     terms.push((n.id.clone(), a.to_owned()));
                 }
@@ -7474,6 +7525,32 @@ impl AppWindow {
                 }
             }
         }
+        self.pending_pair_unbind.retain(|addr, (closed_sub, at)| {
+            let Some(rec) = self.live.get(addr) else {
+                return false;
+            };
+            let has_pair_agent = rec
+                .pointer("/labels/pair.agent")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let live_sub = rec
+                .pointer("/labels/pair.sub")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| qualify_peer_addr(s, addr));
+            if !has_pair_agent && live_sub.is_none() {
+                return false;
+            }
+            if let (Some(closed), Some(cur)) = (closed_sub.as_deref(), live_sub.as_deref())
+                && cur != closed
+            {
+                return false;
+            }
+            now_pending.saturating_duration_since(*at) < Duration::from_secs(3)
+        });
+        for addr in self.pending_pair_unbind.keys() {
+            clear_pair_labels_on_record(self.live.get_mut(addr));
+        }
         self.ai_terminal_states.retain(|a, _| self.live.contains_key(a));
         self.acknowledged_output_at.retain(|a, _| self.live.contains_key(a));
         self.pending_ai_alerts.retain(|(a, _)| self.live.contains_key(a));
@@ -10072,17 +10149,8 @@ impl AppWindow {
                     labels.insert("herdr.trashed".into(), json!(trashed_at));
                     labels.insert("herdr.trash_space".into(), json!(trash_space));
                     labels.insert("herdr.trash_name".into(), json!(trash_name));
-                    for k in [
-                        "pair.agent",
-                        "pair.model",
-                        "pair.effort",
-                        "pair.fast",
-                        "pair.sub",
-                        "pair.status",
-                        "pair.last_dispatch",
-                        "pair.last_files",
-                    ] {
-                        labels.remove(k);
+                    for k in PAIR_LABEL_KEYS {
+                        labels.remove(*k);
                     }
                 }
             }
@@ -10129,7 +10197,199 @@ impl AppWindow {
         }
     }
 
+    /// Resolves the qualified main-agent address that owns paired sub-agent `sub_addr`.
+    fn resolve_pair_main_addr(&self, sub_addr: &str, rec: Option<&Value>) -> Option<String> {
+        if let Some(m) = rec
+            .and_then(|r| r.pointer("/labels/pair.main"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(qualify_peer_addr(m, sub_addr));
+        }
+        if let Some(p) = rec
+            .and_then(|r| r.get("parent"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(qualify_peer_addr(p, sub_addr));
+        }
+        for (addr, candidate) in &self.live {
+            if candidate
+                .pointer("/labels/pair.sub")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|s| qualify_peer_addr(s, addr) == sub_addr)
+            {
+                return Some(addr.clone());
+            }
+        }
+        None
+    }
+
+    /// Terminates a paired sub-agent (`pair.role=sub`) or unbinds a pending placeholder (`pair-pending:<main>`),
+    /// removing it from the sidebar list and clearing its main agent's pair binding/labels without placing it in trash.
+    fn close_pair_sub_agent(
+        &mut self,
+        addr: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (main_addr, doomed, closed_sub) = if let Some(raw_main) = addr.strip_prefix("pair-pending:") {
+            let main = raw_main.trim().to_owned();
+            if main.is_empty() || (!self.live.contains_key(&main) && !self.ended_acp.contains_key(&main)) {
+                return Err(format!("no running terminal {addr:?}"));
+            }
+            let mut subs: Vec<String> = self
+                .live
+                .iter()
+                .chain(self.ended_acp.iter())
+                .filter(|(a, r)| is_pair_sub_record(r) && is_sub_agent_of(a, r, &main))
+                .map(|(a, _)| a.clone())
+                .collect();
+            let descendants = self.collect_descendant_sub_agents(&subs);
+            for d in descendants {
+                if !subs.contains(&d) {
+                    subs.push(d);
+                }
+            }
+            let closed_sub = subs.first().cloned().or_else(|| {
+                self.live
+                    .get(&main)
+                    .and_then(|r| r.pointer("/labels/pair.sub"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| qualify_peer_addr(s, &main))
+            });
+            (Some(main), subs, closed_sub)
+        } else {
+            let Some(rec) = self.live.get(addr).or_else(|| self.ended_acp.get(addr)).cloned() else {
+                return Err(format!("no running terminal {addr:?}"));
+            };
+            let main = self.resolve_pair_main_addr(addr, Some(&rec));
+            let mut doomed = vec![addr.to_owned()];
+            for d in self.collect_descendant_sub_agents(&[addr.to_owned()]) {
+                if !doomed.contains(&d) {
+                    doomed.push(d);
+                }
+            }
+            (main, doomed, Some(addr.to_owned()))
+        };
+
+        self.close_sub_agent_panes_and_peek(&doomed, window, cx);
+
+        if !doomed.is_empty() {
+            let mut trash_list = mods::shared("agents.trash")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let before = trash_list.len();
+            trash_list.retain(|v| {
+                v.get("address")
+                    .and_then(Value::as_str)
+                    .is_none_or(|a| !doomed.iter().any(|d| d == a))
+            });
+            if trash_list.len() != before {
+                self.save_trash_list(trash_list, cx);
+            }
+            for a in &doomed {
+                if self.live.contains_key(a) {
+                    self.closing_terminals.insert(a.clone(), false);
+                }
+            }
+        }
+
+        if let Some(ref main) = main_addr {
+            self.pending_pair_unbind.insert(main.clone(), (closed_sub, Instant::now()));
+            clear_pair_labels_on_record(self.live.get_mut(main));
+        }
+
+        if mods::publish_terminals(self.ordered_live_values()) {
+            self.refresh_snapshot_mods(cx);
+        }
+
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let mut unbind_ok = false;
+            if let Some(ref main) = main_addr {
+                let core_unbind = core.clone();
+                let main_rpc = main.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (machine, local_main) = match main_rpc.split_once('/') {
+                            Some((m, tail)) => (Some(m.to_owned()), tail.to_owned()),
+                            None => (None, main_rpc),
+                        };
+                        let mut params = json!({ "main": local_main, "killSub": true });
+                        if let Some(m) = machine
+                            && let Some(obj) = params.as_object_mut()
+                        {
+                            obj.insert("on".into(), json!(m));
+                        }
+                        core_unbind.call("pair.unbind", params)
+                    })
+                    .await;
+                match res {
+                    Ok(_) => unbind_ok = true,
+                    Err(e) => tracing::warn!("pair.unbind {main}: {e:#}"),
+                }
+            }
+
+            let mut any_kill_ok = false;
+            for address in doomed {
+                let core_kill = core.clone();
+                let addr_rpc = address.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if is_acp_addr(&addr_rpc) {
+                            core_kill.call("agent.kill", json!({ "agent": addr_rpc }))
+                        } else {
+                            core_kill.call("terminal.kill", json!({ "terminal": addr_rpc }))
+                        }
+                    })
+                    .await;
+                let ok = result.is_ok();
+                if ok {
+                    any_kill_ok = true;
+                } else if let Err(ref e) = result {
+                    tracing::warn!("close pair sub kill {address}: {e:#}");
+                }
+                let _ = this.update(cx, |this, _| {
+                    if (ok || unbind_ok) && this.live.contains_key(&address) {
+                        this.closing_terminals.insert(address, true);
+                    } else {
+                        this.closing_terminals.remove(&address);
+                    }
+                });
+            }
+
+            if !unbind_ok && !any_kill_ok
+                && let Some(main) = main_addr
+            {
+                let _ = this.update(cx, |this, _| {
+                    this.pending_pair_unbind.remove(&main);
+                });
+            }
+        })
+        .detach();
+
+        Ok(())
+    }
+
     fn trash_agent(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if addr.starts_with("pair-pending:")
+            || self
+                .live
+                .get(addr)
+                .or_else(|| self.ended_acp.get(addr))
+                .is_some_and(is_pair_sub_record)
+        {
+            return self.close_pair_sub_agent(addr, Some(window), cx);
+        }
         let Some(rec) = self.live.get(addr).or_else(|| self.ended_acp.get(addr)).cloned() else {
             return Err(format!("no running terminal {addr:?}"));
         };
@@ -10593,6 +10853,15 @@ impl AppWindow {
     }
 
     fn purge_trashed_agent(&mut self, addr: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if addr.starts_with("pair-pending:")
+            || self
+                .live
+                .get(addr)
+                .or_else(|| self.ended_acp.get(addr))
+                .is_some_and(is_pair_sub_record)
+        {
+            return self.close_pair_sub_agent(addr, None, cx);
+        }
         let mut list = mods::shared("agents.trash")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
@@ -11431,18 +11700,26 @@ impl AppWindow {
             }
             "terminal.kill" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
-                if !self.live.contains_key(&t) {
+                if t.starts_with("pair-pending:")
+                    || self
+                        .live
+                        .get(&t)
+                        .or_else(|| self.ended_acp.get(&t))
+                        .is_some_and(is_pair_sub_record)
+                {
+                    let r = self.close_pair_sub_agent(&t, Some(window), cx).map(|()| json!({ "closed": t }));
+                    self.answer(r);
+                } else if !self.live.contains_key(&t) {
                     return self.fail(format!("no running terminal {t:?}"));
-                }
-                if is_acp_addr(&t) || self.is_agent_pty(&t) {
+                } else if is_acp_addr(&t) || self.is_agent_pty(&t) {
                     let r = self.trash_agent(&t, window, cx).map(|()| json!({ "trashed": t }));
                     self.answer(r);
-                    return;
+                } else {
+                    if self.peeked_agent.as_deref() == Some(t.as_str()) {
+                        self.close_overlay("terminal-peek", window, cx);
+                    }
+                    self.kill(&[t], cx);
                 }
-                if self.peeked_agent.as_deref() == Some(t.as_str()) {
-                    self.close_overlay("terminal-peek", window, cx);
-                }
-                self.kill(&[t], cx);
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -15406,6 +15683,25 @@ fn is_trashed_record(rec: &Value) -> bool {
     rec.pointer("/labels/herdr.trashed")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.is_empty())
+}
+
+const PAIR_LABEL_KEYS: &[&str] = &[
+    "pair.agent",
+    "pair.model",
+    "pair.effort",
+    "pair.fast",
+    "pair.sub",
+    "pair.status",
+    "pair.last_dispatch",
+    "pair.last_files",
+];
+
+fn clear_pair_labels_on_record(rec: Option<&mut Value>) {
+    if let Some(labels) = rec.and_then(|v| v.get_mut("labels")).and_then(Value::as_object_mut) {
+        for k in PAIR_LABEL_KEYS {
+            labels.remove(*k);
+        }
+    }
 }
 
 /// Returns `true` for paired ACP sub-agents (`labels["pair.role"] == "sub"`).
@@ -20002,6 +20298,159 @@ export default class SystemToast extends View {
             let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
             assert_eq!(trash.len(), 1, "only main agent enters recycle bin, not sub-agents");
             assert_eq!(trash[0]["address"], json!("a1"));
+        });
+    }
+
+    #[test]
+    fn closing_paired_sub_agent_in_ui() {
+        in_own_process("closing_paired_sub_agent_removes_from_list_and_clears_main_binding");
+    }
+
+    #[gpui::test]
+    fn closing_paired_sub_agent_removes_from_list_and_clears_main_binding(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("closing_paired_sub_agent_removes_from_list_and_clears_main_binding") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "test", "/tmp", super::Tab::new("tb1", "shell", "pa", "term-a"));
+            this.model.add_tab_unselected(
+                "space",
+                super::Tab::with_pane("tb2", "Main", super::AppWindow::acp_pane_node("acp-main", "a1")),
+            );
+            this.model.add_tab_unselected(
+                "space",
+                super::Tab::with_pane("tb3", "SubTab", super::AppWindow::acp_pane_node("acp-sub", "a2")),
+            );
+            this.live.insert("term-a".into(), json!({ "address": "term-a", "state": "live", "argv": ["zsh"], "cwd": "/tmp" }));
+            this.live.insert("a1".into(), json!({
+                "address": "a1",
+                "acp": true,
+                "agent": "claude",
+                "state": "live",
+                "keep": true,
+                "cwd": "/tmp",
+                "labels": {
+                    "herdr.space": "space",
+                    "herdr.tab": "tb2",
+                    "pair.agent": "codex",
+                    "pair.model": "gpt-5.3-codex",
+                    "pair.sub": "a2",
+                    "pair.status": "ready"
+                }
+            }));
+            this.live.insert("a2".into(), json!({
+                "address": "a2",
+                "acp": true,
+                "agent": "codex",
+                "parent": "a1",
+                "state": "live",
+                "keep": true,
+                "cwd": "/tmp",
+                "labels": {
+                    "herdr.space": "space",
+                    "herdr.tab": "tb3",
+                    "pair.role": "sub",
+                    "pair.main": "a1"
+                }
+            }));
+            this.live.insert("t1".into(), json!({
+                "address": "t1",
+                "state": "live",
+                "keep": true,
+                "argv": ["claude"],
+                "cwd": "/tmp",
+                "labels": {
+                    "herdr.space": "space",
+                    "pair.agent": "codex",
+                    "pair.model": "gpt-5.3-codex",
+                    "pair.status": "ready"
+                }
+            }));
+            this.live_order = vec!["term-a".into(), "a1".into(), "a2".into(), "t1".into()];
+            this.peeked_agent = Some("a2".into());
+            // Deliberately mark local document unavailable to verify closing a mounted paired sub-agent
+            // does NOT fail with a `require_document` error.
+            this.documents.entry(String::new()).or_default().available = false;
+            this.sync(window, cx);
+
+            // 1. Closing a live paired sub-agent via `agent.trash` (left sidebar `×` / context menu).
+            let out = this.run_as("agent.trash", json!({ "terminal": "a2" }), true, window, cx);
+            assert!(out.get("error").is_none(), "closing paired sub-agent must succeed: {out}");
+            assert!(this.model.acp_pane_of("a2").is_none(), "paired sub-agent tab pane must close");
+            assert_eq!(this.peeked_agent, None, "peek overlay on paired sub-agent must close");
+            assert!(this.closing_terminals.contains_key("a2"), "paired sub-agent must be marked closing/killed");
+
+            // Main agent pair labels must be cleared immediately and sub-agent must NOT enter recycle bin.
+            assert!(this.live["a1"]["labels"].get("pair.agent").is_none(), "pair.agent cleared on main");
+            assert!(this.live["a1"]["labels"].get("pair.model").is_none(), "pair.model cleared on main");
+            assert!(this.live["a1"]["labels"].get("pair.sub").is_none(), "pair.sub cleared on main");
+            assert!(this.live["a1"]["labels"].get("pair.status").is_none(), "pair.status cleared on main");
+            assert!(this.model.acp_pane_of("a1").is_some(), "main agent pane stays open");
+
+            let ordered = this.ordered_live_values().as_array().cloned().unwrap_or_default();
+            assert!(!ordered.iter().any(|v| v["address"] == json!("a2")), "paired sub removed from ordered list");
+            let main_pub = ordered.iter().find(|v| v["address"] == json!("a1")).expect("main remains in list");
+            assert!(main_pub["labels"].get("pair.agent").is_none());
+            assert!(main_pub["labels"].get("pair.sub").is_none());
+
+            let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            assert!(!trash.iter().any(|v| v["address"] == json!("a2")), "paired sub must NOT enter recycle bin");
+
+            // 2. Stale in-flight listing carrying old `pair.*` labels on `a1` must NOT bounce back a `pair-pending` row.
+            this.terminals_listed(json!({
+                "terminals": [
+                    { "address": "term-a", "state": "live", "argv": ["zsh"], "cwd": "/tmp" },
+                    {
+                        "address": "t1",
+                        "state": "live",
+                        "keep": true,
+                        "argv": ["claude"],
+                        "cwd": "/tmp",
+                        "labels": { "herdr.space": "space", "pair.agent": "codex", "pair.status": "ready" }
+                    }
+                ],
+                "agents": [
+                    {
+                        "address": "a1",
+                        "acp": true,
+                        "agent": "claude",
+                        "state": "live",
+                        "keep": true,
+                        "cwd": "/tmp",
+                        "labels": {
+                            "herdr.space": "space",
+                            "herdr.tab": "tb2",
+                            "pair.agent": "codex",
+                            "pair.sub": "a2",
+                            "pair.status": "ready"
+                        }
+                    },
+                    {
+                        "address": "a2",
+                        "acp": true,
+                        "agent": "codex",
+                        "parent": "a1",
+                        "state": "live",
+                        "keep": true,
+                        "cwd": "/tmp",
+                        "labels": { "pair.role": "sub", "pair.main": "a1" }
+                    }
+                ]
+            }), window, cx);
+            assert!(this.live["a1"]["labels"].get("pair.agent").is_none(), "stale snapshot must not restore pair.agent");
+            assert!(this.live["a1"]["labels"].get("pair.sub").is_none(), "stale snapshot must not restore pair.sub");
+            let ordered_after_stale = this.ordered_live_values().as_array().cloned().unwrap_or_default();
+            assert!(!ordered_after_stale.iter().any(|v| v["address"] == json!("a2")));
+
+            // 3. Closing a pending placeholder (`pair-pending:t1`) via `agent.trash` must also succeed and clear `t1`'s pair labels.
+            let out_pending = this.run_as("agent.trash", json!({ "terminal": "pair-pending:t1" }), true, window, cx);
+            assert!(out_pending.get("error").is_none(), "closing pair-pending row must succeed: {out_pending}");
+            assert!(this.live["t1"]["labels"].get("pair.agent").is_none(), "pair.agent cleared on t1");
+            assert!(this.live["t1"]["labels"].get("pair.status").is_none(), "pair.status cleared on t1");
         });
     }
 }

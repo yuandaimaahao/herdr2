@@ -26,8 +26,7 @@ pub fn build_http_client(
     }
     if let Some(raw) = explicit_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         let normalized = normalize_proxy_url(raw);
-        let proxy = reqwest::Proxy::all(&normalized)
-            .map_err(|e| format!("无效代理地址 {raw:?}: {e}"))?;
+        let proxy = reqwest::Proxy::all(&normalized).map_err(|e| format!("无效代理地址 {raw:?}: {e}"))?;
         builder = builder.proxy(proxy);
     }
     builder.build().map_err(|e| format!("HTTP 客户端初始化失败: {e}"))
@@ -35,11 +34,7 @@ pub fn build_http_client(
 
 fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.contains("://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
-    }
+    if trimmed.contains("://") { trimmed.to_string() } else { format!("http://{trimmed}") }
 }
 
 /// Checks whether `host` matches a comma-separated `NO_PROXY` / `no_proxy` list.
@@ -118,15 +113,11 @@ async fn open_http_connect_tunnel(proxy_url: &str, target_host: &str, target_por
     match parsed.scheme() {
         "http" | "https" => {}
         other => {
-            return Err(format!(
-                "WebSocket 代理暂不支持 {other}:// 协议，请改用 http:// 代理地址"
-            ));
+            return Err(format!("WebSocket 代理暂不支持 {other}:// 协议，请改用 http:// 代理地址"));
         }
     }
-    let proxy_host = parsed
-        .host_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("代理地址缺少主机名: {proxy_url}"))?;
+    let proxy_host =
+        parsed.host_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("代理地址缺少主机名: {proxy_url}"))?;
     let proxy_port = parsed.port_or_known_default().unwrap_or(8080);
 
     let mut stream = TcpStream::connect((proxy_host, proxy_port))
@@ -140,9 +131,7 @@ async fn open_http_connect_tunnel(proxy_url: &str, target_host: &str, target_por
         format!("{target_host}:{target_port}")
     };
 
-    let mut req = format!(
-        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n"
-    );
+    let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n");
     if !parsed.username().is_empty() || parsed.password().is_some() {
         let user = url::form_urlencoded::parse(parsed.username().as_bytes())
             .next()
@@ -154,19 +143,13 @@ async fn open_http_connect_tunnel(proxy_url: &str, target_host: &str, target_por
     }
     req.push_str("\r\n");
 
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| format!("发送代理 CONNECT 请求失败: {e}"))?;
+    stream.write_all(req.as_bytes()).await.map_err(|e| format!("发送代理 CONNECT 请求失败: {e}"))?;
 
     // Read strictly byte-by-byte until `\r\n\r\n` so we never consume TLS handshake bytes.
     let mut header_buf = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     loop {
-        let n = stream
-            .read(&mut byte)
-            .await
-            .map_err(|e| format!("读取代理 CONNECT 响应失败: {e}"))?;
+        let n = stream.read(&mut byte).await.map_err(|e| format!("读取代理 CONNECT 响应失败: {e}"))?;
         if n == 0 {
             return Err("代理在完成 CONNECT 握手前关闭了连接".into());
         }
@@ -181,11 +164,7 @@ async fn open_http_connect_tunnel(proxy_url: &str, target_host: &str, target_por
 
     let head = String::from_utf8_lossy(&header_buf);
     let status_line = head.lines().next().unwrap_or("").trim();
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
+    let status_code = status_line.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     if !(200..300).contains(&status_code) {
         return Err(format!("代理 CONNECT 隧道被拒绝: {status_line}"));
     }
@@ -198,11 +177,7 @@ pub fn format_ws_error(err: &WsError) -> String {
         WsError::Http(resp) => {
             let status = resp.status();
             let hdr = |name: &str| {
-                resp.headers()
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty())
             };
             let mut details = Vec::new();
             if let Some(hs) = hdr("Handshake-Status") {
@@ -235,20 +210,10 @@ pub fn format_ws_error(err: &WsError) -> String {
 /// Connects a WebSocket (`ws://` or `wss://`) with timeout and HTTP `CONNECT` proxy support.
 /// When an ambient environment proxy fails (and no explicit account proxy was configured),
 /// automatically falls back to a direct TCP connection.
-pub async fn connect_ws(
-    ws_url: &str,
-    explicit_proxy: Option<&str>,
-    timeout: Duration,
-) -> Result<ImWsStream, String> {
+pub async fn connect_ws(ws_url: &str, explicit_proxy: Option<&str>, timeout: Duration) -> Result<ImWsStream, String> {
     let parsed = url::Url::parse(ws_url).map_err(|e| format!("无效 WebSocket URL: {e}"))?;
-    let host = parsed
-        .host_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("WebSocket URL 缺少主机名")?
-        .to_string();
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or_else(|| if parsed.scheme() == "wss" { 443 } else { 80 });
+    let host = parsed.host_str().filter(|s| !s.is_empty()).ok_or("WebSocket URL 缺少主机名")?.to_string();
+    let port = parsed.port_or_known_default().unwrap_or_else(|| if parsed.scheme() == "wss" { 443 } else { 80 });
     let proxy = resolve_ws_proxy(&parsed, explicit_proxy);
 
     let connect_fut = async move {
@@ -265,9 +230,9 @@ pub async fn connect_ws(
                         .map_err(|direct_err| format!("{proxy_err}；直连亦失败: {direct_err}"))?
                 }
             },
-            None => TcpStream::connect((host.as_str(), port))
-                .await
-                .map_err(|e| format!("连接 {host}:{port} 失败: {e}"))?,
+            None => {
+                TcpStream::connect((host.as_str(), port)).await.map_err(|e| format!("连接 {host}:{port} 失败: {e}"))?
+            }
         };
         let _ = tcp.set_nodelay(true);
         let (ws_stream, _) = tokio_tungstenite::client_async_tls_with_config(ws_url, tcp, None, None)
@@ -302,10 +267,7 @@ mod tests {
     #[test]
     fn explicit_proxy_overrides_env_and_normalizes_scheme() {
         let u = url::Url::parse("wss://msg-frontier.feishu.cn/ws/v2").unwrap();
-        assert_eq!(
-            resolve_ws_proxy(&u, Some("127.0.0.1:7890")),
-            Some(("http://127.0.0.1:7890".into(), true))
-        );
+        assert_eq!(resolve_ws_proxy(&u, Some("127.0.0.1:7890")), Some(("http://127.0.0.1:7890".into(), true)));
         assert_eq!(
             resolve_ws_proxy(&u, Some("http://user:pass@127.0.0.1:7890")),
             Some(("http://user:pass@127.0.0.1:7890".into(), true))
@@ -351,15 +313,11 @@ mod tests {
             }
             assert!(saw_auth, "expected Proxy-Authorization header");
             // Send 200 response AND immediately follow with tunneled payload bytes in one write!
-            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nHELLO_TUNNEL")
-                .await
-                .unwrap();
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nHELLO_TUNNEL").await.unwrap();
         });
 
         let proxy_url = format!("http://alice:secret@{addr}");
-        let mut tun = open_http_connect_tunnel(&proxy_url, "example.com", 443)
-            .await
-            .unwrap();
+        let mut tun = open_http_connect_tunnel(&proxy_url, "example.com", 443).await.unwrap();
         let mut payload = [0u8; 12];
         tun.read_exact(&mut payload).await.unwrap();
         assert_eq!(&payload, b"HELLO_TUNNEL");

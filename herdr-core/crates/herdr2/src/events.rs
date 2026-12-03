@@ -39,6 +39,30 @@ pub struct Filter {
 }
 
 impl Filter {
+    fn matches_agent_fields(
+        &self,
+        address: &str,
+        parent: Option<&str>,
+        labels: &BTreeMap<String, String>,
+    ) -> bool {
+        self.terminal.is_none()
+            && self.agent.as_deref().is_none_or(|a| address == a)
+            && self.children_of.as_deref().is_none_or(|p| parent == Some(p))
+            && self.labels.iter().all(|(k, v)| labels.get(k).map(String::as_str) == Some(v.as_str()))
+    }
+
+    fn matches_terminal_fields(
+        &self,
+        address: &str,
+        parent: Option<&str>,
+        labels: &BTreeMap<String, String>,
+    ) -> bool {
+        self.agent.is_none()
+            && self.terminal.as_deref().is_none_or(|t| address == t)
+            && self.children_of.as_deref().is_none_or(|p| parent == Some(p))
+            && self.labels.iter().all(|(k, v)| labels.get(k).map(String::as_str) == Some(v.as_str()))
+    }
+
     /// `record`: an agent as clients see it (here or on another machine).
     fn matches_agent(&self, record: &Value) -> bool {
         self.terminal.is_none()
@@ -98,9 +122,19 @@ pub(crate) enum Target<'a> {
         record: &'a Value,
         was: Option<&'a Value>,
     },
+    LocalAgent {
+        address: &'a str,
+        parent: Option<&'a str>,
+        labels: &'a BTreeMap<String, String>,
+    },
     Terminal {
         record: &'a Value,
         was: Option<&'a Value>,
+    },
+    LocalTerminal {
+        address: &'a str,
+        parent: Option<&'a str>,
+        labels: &'a BTreeMap<String, String>,
     },
     /// A document fact concerns a name, not an agent or terminal: `record` is `Null`.
     Doc {
@@ -188,7 +222,17 @@ impl Core {
 
     /// Records one fact change about agent `id` (call before removing it).
     pub fn emit(&self, st: &mut State, kind: &str, id: u32, data: Value) {
-        self.emit_from(st, kind, id, data, None);
+        let Some((address, parent, labels)) = st.reg.agents.get(&id).map(|a| {
+            (a.address.clone(), a.parent.clone(), a.labels.clone())
+        }) else {
+            return;
+        };
+        let params = json!({"type": kind, "agent": address, "data": data});
+        self.deliver_event(
+            st,
+            params,
+            Target::LocalAgent { address: &address, parent: parent.as_deref(), labels: &labels },
+        );
     }
 
     /// A change that may move an agent into or out of a filter (labels), or
@@ -209,7 +253,17 @@ impl Core {
 
     /// Records one fact change about terminal `id` (call before removing it).
     pub fn emit_pty(&self, st: &mut State, kind: &str, id: u32, data: Value) {
-        self.emit_pty_from(st, kind, id, data, None);
+        let Some((address, parent, labels)) = st.pty_reg.terminals.get(&id).map(|t| {
+            (t.address.clone(), t.parent.clone(), t.labels.clone())
+        }) else {
+            return;
+        };
+        let params = json!({"type": kind, "terminal": address, "data": data});
+        self.deliver_event(
+            st,
+            params,
+            Target::LocalTerminal { address: &address, parent: parent.as_deref(), labels: &labels },
+        );
     }
 
     /// A change that may move a terminal into or out of a filter (labels), or a removal.
@@ -264,11 +318,21 @@ impl Core {
                     sub.filter.wants_agents() && was.is_some_and(|w| sub.filter.matches_agent(w)),
                     (was.is_some() && sub.filter.wants_agents() && sub.filter.matches_agent(record)).then_some(record),
                 ),
+                Target::LocalAgent { address, parent, labels } => (
+                    sub.filter.wants_agents() && sub.filter.matches_agent_fields(address, parent, labels),
+                    false,
+                    None,
+                ),
                 Target::Terminal { record, was } => (
                     sub.filter.wants_terminals() && sub.filter.matches_terminal(record),
                     sub.filter.wants_terminals() && was.is_some_and(|w| sub.filter.matches_terminal(w)),
                     (was.is_some() && sub.filter.wants_terminals() && sub.filter.matches_terminal(record))
                         .then_some(record),
+                ),
+                Target::LocalTerminal { address, parent, labels } => (
+                    sub.filter.wants_terminals() && sub.filter.matches_terminal_fields(address, parent, labels),
+                    false,
+                    None,
                 ),
                 Target::Doc { name } => (sub.filter.wants_doc(name), false, None),
             };

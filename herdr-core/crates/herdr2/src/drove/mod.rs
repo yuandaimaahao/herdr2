@@ -244,10 +244,7 @@ impl DroveRuntime {
 
     /// Releases the single-flight narrator slot and returns `true` if a trailing refresh was requested while inflight.
     pub fn leave_narrator(&self, run_id: &str) -> bool {
-        self.narrator_last_at
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(run_id.to_string(), Instant::now());
+        self.narrator_last_at.lock().unwrap_or_else(|p| p.into_inner()).insert(run_id.to_string(), Instant::now());
         self.narrator_inflight.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id);
         self.narrator_dirty.lock().unwrap_or_else(|p| p.into_inner()).remove(run_id)
     }
@@ -281,7 +278,8 @@ impl DroveRuntime {
     }
 
     pub fn can_run_loop_audit(&self, attempt_id: &str, cooldown: Duration, max_checks: u32) -> bool {
-        let count = self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied().unwrap_or(0);
+        let count =
+            self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner()).get(attempt_id).copied().unwrap_or(0);
         if count >= max_checks {
             return false;
         }
@@ -290,7 +288,10 @@ impl DroveRuntime {
     }
 
     pub fn record_loop_audit_run(&self, attempt_id: &str) {
-        self.loop_audit_last_at.lock().unwrap_or_else(|p| p.into_inner()).insert(attempt_id.to_string(), Instant::now());
+        self.loop_audit_last_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(attempt_id.to_string(), Instant::now());
         let mut counts = self.loop_audit_count.lock().unwrap_or_else(|p| p.into_inner());
         *counts.entry(attempt_id.to_string()).or_insert(0) += 1;
     }
@@ -326,6 +327,9 @@ impl DroveRuntime {
 
     /// Advances the per-worker cumulative context-usage watermark and returns the positive delta.
     pub fn advance_worker_usage_watermark(&self, worker_id: &str, new_used: u64) -> u64 {
+        if new_used == 0 {
+            return 0;
+        }
         let mut map = self.worker_usage_watermark.lock().unwrap_or_else(|p| p.into_inner());
         let prev = map.get(worker_id).copied().unwrap_or(0);
         let delta = if new_used >= prev { new_used - prev } else { new_used };
@@ -1404,10 +1408,7 @@ mod tests {
         rt.clear_probe_error_for_agent("antigravity");
         let cached = rt.cached_probe();
         assert!(cached.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
-        assert_eq!(
-            cached.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(),
-            Some("auth required")
-        );
+        assert_eq!(cached.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(), Some("auth required"));
         drop(rt);
 
         // Reloading from disk reflects the cleared error.
@@ -1415,10 +1416,7 @@ mod tests {
         let rt2 = DroveRuntime::open(&paths, ai2).unwrap();
         let reloaded = rt2.cached_probe();
         assert!(reloaded.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
-        assert_eq!(
-            reloaded.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(),
-            Some("auth required")
-        );
+        assert_eq!(reloaded.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(), Some("auth required"));
 
         let _ = std::fs::remove_dir_all(tmp);
     }

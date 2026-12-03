@@ -435,6 +435,10 @@ impl Registry {
             } else {
                 a.inbox.clear();
                 a.paused_inbox.clear();
+                a.config_options.clear();
+                a.config_options.shrink_to_fit();
+                a.available_commands.clear();
+                a.available_commands.shrink_to_fit();
             }
             a.pending_permission = None;
             a.pending_question = None;

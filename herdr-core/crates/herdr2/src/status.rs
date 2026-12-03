@@ -391,11 +391,7 @@ pub(crate) fn is_question_tool_name(name: &str) -> bool {
 /// Detects whether an agent's final response text stopped to ask the user a question or request a choice.
 pub fn detect_text_needs_user_input(text: &str) -> Option<String> {
     let cleaned = strip_fenced_code_blocks(text);
-    let lines: Vec<&str> = cleaned
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !is_decorative_line(l))
-        .collect();
+    let lines: Vec<&str> = cleaned.lines().map(str::trim).filter(|l| !l.is_empty() && !is_decorative_line(l)).collect();
     if lines.is_empty() {
         return None;
     }
@@ -607,7 +603,9 @@ fn is_optional_followup_offer(tail: &[&str], line: &str) -> bool {
 fn line_ends_with_question(line: &str) -> bool {
     let trimmed = line
         .trim()
-        .trim_end_matches(|c: char| matches!(c, '*' | '_' | '`' | '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】' | '>'))
+        .trim_end_matches(|c: char| {
+            matches!(c, '*' | '_' | '`' | '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】' | '>')
+        })
         .trim();
     if !(trimmed.ends_with('?') || trimmed.ends_with('？')) {
         return false;
@@ -683,16 +681,8 @@ fn is_explicit_choice_header(line: &str) -> bool {
         return false;
     }
     let low = t.to_ascii_lowercase();
-    const ZH_HEADERS: &[&str] = &[
-        "可选方案",
-        "候选方案",
-        "以下方案",
-        "两种方案",
-        "三种方案",
-        "几种方案",
-        "可选项",
-        "以下选项",
-    ];
+    const ZH_HEADERS: &[&str] =
+        &["可选方案", "候选方案", "以下方案", "两种方案", "三种方案", "几种方案", "可选项", "以下选项"];
     if ZH_HEADERS.iter().any(|p| t.contains(p))
         && !t.contains("已完成")
         && !t.contains("已实现")
@@ -701,13 +691,8 @@ fn is_explicit_choice_header(line: &str) -> bool {
     {
         return true;
     }
-    const EN_HEADERS: &[&str] = &[
-        "options:",
-        "available options:",
-        "possible approaches:",
-        "two options:",
-        "three options:",
-    ];
+    const EN_HEADERS: &[&str] =
+        &["options:", "available options:", "possible approaches:", "two options:", "three options:"];
     EN_HEADERS.iter().any(|p| low.ends_with(p))
 }
 
@@ -716,9 +701,7 @@ fn is_option_list_line(line: &str) -> bool {
     let t = t.trim_start_matches(|c: char| matches!(c, '*' | '_' | '`'));
     let low = t.to_ascii_lowercase();
     let bytes = t.as_bytes();
-    let numbered = bytes.len() >= 2
-        && bytes[0].is_ascii_digit()
-        && matches!(bytes[1], b'.' | b')' | b':')
+    let numbered = bytes.len() >= 2 && bytes[0].is_ascii_digit() && matches!(bytes[1], b'.' | b')' | b':')
         || (bytes.len() >= 3 && bytes[0].is_ascii_digit() && t[1..].starts_with('、'));
     let lettered = bytes.len() >= 2
         && matches!(bytes[0], b'A'..=b'F' | b'a'..=b'f')
@@ -888,37 +871,57 @@ mod tests {
         assert!(detect_text_needs_user_input("修改已完成！如果你还有其他问题，随时告诉我。").is_none());
         assert!(detect_text_needs_user_input("已完成所有修改并通过测试！如有任何问题请告诉我。").is_none());
         assert!(detect_text_needs_user_input("All tests pass. Let me know if you need anything else!").is_none());
-        assert!(detect_text_needs_user_input("All changes are complete. Please let me know if you'd like any adjustments!").is_none());
+        assert!(
+            detect_text_needs_user_input("All changes are complete. Please let me know if you'd like any adjustments!")
+                .is_none()
+        );
         assert!(detect_text_needs_user_input("改完了，还有什么需要帮忙的吗？").is_none());
         assert!(detect_text_needs_user_input("已按你希望的方式完成状态栏优化，请确认效果。").is_none());
-        assert!(detect_text_needs_user_input(
-            "按照上述方案已完成本次重构：\n1. 修复了多标签页模型选择逻辑\n2. 补充了单元测试并确认全部通过"
-        )
-        .is_none());
-        assert!(detect_text_needs_user_input(
-            "为什么之前会超时？原因如下：\n1. 锁未释放\n2. 重试间隔过长\n现已彻底修复并通过测试。"
-        )
-        .is_none());
+        assert!(
+            detect_text_needs_user_input(
+                "按照上述方案已完成本次重构：\n1. 修复了多标签页模型选择逻辑\n2. 补充了单元测试并确认全部通过"
+            )
+            .is_none()
+        );
+        assert!(
+            detect_text_needs_user_input(
+                "为什么之前会超时？原因如下：\n1. 锁未释放\n2. 重试间隔过长\n现已彻底修复并通过测试。"
+            )
+            .is_none()
+        );
         assert!(detect_text_needs_user_input("所有改动已完成并验证通过。需要我顺便提交一下 git commit 吗？").is_none());
-        assert!(detect_text_needs_user_input("All tests pass. Would you like me to commit these changes as well?").is_none());
-        assert!(detect_text_needs_user_input("修复了如下代码：\n```ts\nconst x = ok ? 1 : 2;\n```\n已验证通过。").is_none());
+        assert!(
+            detect_text_needs_user_input("All tests pass. Would you like me to commit these changes as well?")
+                .is_none()
+        );
+        assert!(
+            detect_text_needs_user_input("修复了如下代码：\n```ts\nconst x = ok ? 1 : 2;\n```\n已验证通过。").is_none()
+        );
         assert!(detect_text_needs_user_input("检查了 https://example.com/api?v=1 并更新为 v2。").is_none());
 
         assert!(detect_text_needs_user_input("请问应该修改全局配置还是仅修改当前项目？").is_some());
-        assert!(detect_text_needs_user_input(
-            "这里有两种实现方式，你更倾向哪种方案？\n1. 方案 A：仅修改前端\n2. 方案 B：前后端联动修改"
-        )
-        .is_some());
+        assert!(
+            detect_text_needs_user_input(
+                "这里有两种实现方式，你更倾向哪种方案？\n1. 方案 A：仅修改前端\n2. 方案 B：前后端联动修改"
+            )
+            .is_some()
+        );
         assert!(detect_text_needs_user_input("可选方案：\n1. 方案 A：仅改前端\n2. 方案 B：全栈联动").is_some());
-        assert!(detect_text_needs_user_input("请选择要部署的目标环境：\n- 方案 A：staging\n- 方案 B：production").is_some());
-        assert!(detect_text_needs_user_input(
-            "Before I proceed, should I migrate existing database rows or only apply this to new records?"
-        )
-        .is_some());
-        assert!(detect_text_needs_user_input(
-            "Which option would you prefer?\n1. Keep legacy API\n2. Break and clean up\n(Recommended: 1)"
-        )
-        .is_some());
+        assert!(
+            detect_text_needs_user_input("请选择要部署的目标环境：\n- 方案 A：staging\n- 方案 B：production").is_some()
+        );
+        assert!(
+            detect_text_needs_user_input(
+                "Before I proceed, should I migrate existing database rows or only apply this to new records?"
+            )
+            .is_some()
+        );
+        assert!(
+            detect_text_needs_user_input(
+                "Which option would you prefer?\n1. Keep legacy API\n2. Break and clean up\n(Recommended: 1)"
+            )
+            .is_some()
+        );
         assert!(detect_text_needs_user_input("Please confirm which branch to target (main or release/2.0).").is_some());
     }
 
@@ -961,10 +964,7 @@ mod tests {
                 ts_ms: 2,
             },
             Entry::Assistant {
-                turn: 1,
-                text: "已完成全部修改并通过测试。".into(),
-                attachments: vec![],
-                ts_ms: 3,
+                turn: 1, text: "已完成全部修改并通过测试。".into(), attachments: vec![], ts_ms: 3
             },
         ];
         assert!(detect_acp_turn_needs_user_input(&answered_and_done, 1).is_none());

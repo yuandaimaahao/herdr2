@@ -737,7 +737,16 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "keep" => set(record, &["keep"]),
         "config" => set(record, &["model", "mode", "permission_mode", "config_options"]),
         "commands" => set(record, &["available_commands"]),
-        "usage" => record["context_usage"] = data.clone(),
+        "usage" => {
+            if let Ok(next) = serde_json::from_value::<crate::acp::proto::AcpContextUsage>(data.clone()) {
+                let prev =
+                    serde_json::from_value::<crate::acp::proto::AcpContextUsage>(record["context_usage"].clone()).ok();
+                let merged = crate::acp::proto::AcpContextUsage::merge(prev, next);
+                record["context_usage"] = json!({ "used": merged.used, "size": merged.size });
+            } else {
+                record["context_usage"] = data.clone();
+            }
+        }
         _ => {}
     }
 }

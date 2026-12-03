@@ -644,10 +644,12 @@ async fn agent_get(core: Ctx<'_>, p: AgentParams) -> Result<Public, RpcError> {
 
 async fn agent_kill(core: Ctx<'_>, p: AgentParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
+    let addr = crate::agents::address(id);
     if core.lock().reg.agents.get(&id).is_some_and(|a| a.is_live()) {
         core.lock().killing.insert(id);
         core.kill(&[id]).await;
     }
+    core.pair.on_session_closed(&core.core, &addr);
     core.saw(p.caller.as_deref(), id);
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -733,9 +735,7 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
     let (trashed, wake_restored, worker_id) = {
         let mut st = core.lock();
         let was = st.reg.agents.get(&id).cloned();
-        let was_trashed = was
-            .as_ref()
-            .is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
+        let was_trashed = was.as_ref().is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
         st.reg.label(id, &labels(&p.labels))?;
         core.save(&st);
         let labels = serde_json::to_value(&st.reg.agents[&id].labels).unwrap_or_default();
@@ -754,6 +754,8 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
     };
     if trashed {
         core.park_trashed_if_unused(id);
+        let addr = crate::agents::address(id);
+        core.pair.on_session_closed(&core.core, &addr);
         let target = TargetKey::Agent(id);
         let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
         {
@@ -763,7 +765,7 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
         let sig = if let Some(wid) = worker_id {
             crate::drove::pool::PoolSignal::WorkerTrashed { worker_id: wid }
         } else {
-            crate::drove::pool::PoolSignal::SessionClosed { address: crate::agents::address(id) }
+            crate::drove::pool::PoolSignal::SessionClosed { address: addr }
         };
         let _ = core.drove.pool_tx.send(sig);
     } else if wake_restored {
@@ -2713,43 +2715,73 @@ async fn session_read(
     .map_err(|msg| RpcError::new("not_found", msg, ""))
 }
 
-async fn cron_list(core: Ctx<'_>, p: crate::cron::types::CronListParams) -> Result<crate::cron::types::CronListResult, RpcError> {
+async fn cron_list(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronListParams,
+) -> Result<crate::cron::types::CronListResult, RpcError> {
     Ok(core.cron.list(p.all))
 }
 
-async fn cron_get(core: Ctx<'_>, p: crate::cron::types::CronGetParams) -> Result<crate::cron::types::CronJob, RpcError> {
+async fn cron_get(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronGetParams,
+) -> Result<crate::cron::types::CronJob, RpcError> {
     core.cron.get(&p.job)
 }
 
-async fn cron_create(core: Ctx<'_>, p: crate::cron::types::CronCreateParams) -> Result<crate::cron::types::CronJob, RpcError> {
+async fn cron_create(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronCreateParams,
+) -> Result<crate::cron::types::CronJob, RpcError> {
     core.cron.create(core, p).await
 }
 
-async fn cron_edit(core: Ctx<'_>, p: crate::cron::types::CronEditParams) -> Result<crate::cron::types::CronJob, RpcError> {
+async fn cron_edit(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronEditParams,
+) -> Result<crate::cron::types::CronJob, RpcError> {
     core.cron.edit(core, p).await
 }
 
-async fn cron_pause(core: Ctx<'_>, p: crate::cron::types::CronPauseParams) -> Result<crate::cron::types::CronJob, RpcError> {
+async fn cron_pause(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronPauseParams,
+) -> Result<crate::cron::types::CronJob, RpcError> {
     core.cron.pause(core, p)
 }
 
-async fn cron_resume(core: Ctx<'_>, p: crate::cron::types::CronResumeParams) -> Result<crate::cron::types::CronJob, RpcError> {
+async fn cron_resume(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronResumeParams,
+) -> Result<crate::cron::types::CronJob, RpcError> {
     core.cron.resume(core, p)
 }
 
-async fn cron_run(core: Ctx<'_>, p: crate::cron::types::CronRunParams) -> Result<crate::cron::types::CronRunResult, RpcError> {
+async fn cron_run(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunParams,
+) -> Result<crate::cron::types::CronRunResult, RpcError> {
     core.cron.run_manual(core.core, p).await
 }
 
-async fn cron_cancel(core: Ctx<'_>, p: crate::cron::types::CronCancelParams) -> Result<crate::cron::types::CronCancelResult, RpcError> {
+async fn cron_cancel(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronCancelParams,
+) -> Result<crate::cron::types::CronCancelResult, RpcError> {
     core.cron.cancel(core, p)
 }
 
-async fn cron_rm(core: Ctx<'_>, p: crate::cron::types::CronRemoveParams) -> Result<crate::cron::types::CronRemoveResult, RpcError> {
+async fn cron_rm(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRemoveParams,
+) -> Result<crate::cron::types::CronRemoveResult, RpcError> {
     core.cron.remove(core, p)
 }
 
-async fn cron_runs(core: Ctx<'_>, p: crate::cron::types::CronRunsParams) -> Result<crate::cron::types::CronRunsResult, RpcError> {
+async fn cron_runs(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronRunsParams,
+) -> Result<crate::cron::types::CronRunsResult, RpcError> {
     core.cron.runs(p)
 }
 
@@ -2781,15 +2813,24 @@ async fn cron_runs_empty_trash(
     core.cron.empty_runs_trash(core.core, p).await
 }
 
-async fn cron_output(core: Ctx<'_>, p: crate::cron::types::CronOutputParams) -> Result<crate::cron::types::CronOutputResult, RpcError> {
+async fn cron_output(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronOutputParams,
+) -> Result<crate::cron::types::CronOutputResult, RpcError> {
     core.cron.read_output(p)
 }
 
-async fn cron_status(core: Ctx<'_>, _: crate::cron::types::CronStatusParams) -> Result<crate::cron::types::CronStatusResult, RpcError> {
+async fn cron_status(
+    core: Ctx<'_>,
+    _: crate::cron::types::CronStatusParams,
+) -> Result<crate::cron::types::CronStatusResult, RpcError> {
     Ok(core.cron.status())
 }
 
-async fn cron_tick(core: Ctx<'_>, p: crate::cron::types::CronTickParams) -> Result<crate::cron::types::CronTickResult, RpcError> {
+async fn cron_tick(
+    core: Ctx<'_>,
+    p: crate::cron::types::CronTickParams,
+) -> Result<crate::cron::types::CronTickResult, RpcError> {
     core.cron.tick(core.core, p.wait).await
 }
 

@@ -229,27 +229,59 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             on,
         } => {
             let mut params = if let Some(f) = file { read_json_file(&f, consume)? } else { json!({}) };
-            let obj = params.as_object_mut().ok_or_else(|| RpcError::invalid_params("JSON payload must be an object"))?;
+            let obj =
+                params.as_object_mut().ok_or_else(|| RpcError::invalid_params("JSON payload must be an object"))?;
             if let Some(p) = platform {
-                let kind = ImPlatformKind::parse(&p)
-                    .ok_or_else(|| RpcError::invalid_params(format!("unknown platform {p:?}; use feishu, wechat, qq, or telegram")))?;
+                let kind = ImPlatformKind::parse(&p).ok_or_else(|| {
+                    RpcError::invalid_params(format!("unknown platform {p:?}; use feishu, wechat, qq, or telegram"))
+                })?;
                 obj.insert("platform".into(), json!(kind.as_str()));
             }
-            if let Some(v) = name { obj.insert("name".into(), json!(v)); }
-            if let Some(v) = app_id { obj.insert("appId".into(), json!(v)); }
-            if let Some(v) = app_secret { obj.insert("appSecret".into(), json!(v)); }
-            if let Some(v) = bot_token { obj.insert("botToken".into(), json!(v)); }
-            if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
-            if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
-            if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
-            if let Some(v) = cli_output_mode { obj.insert("cliOutputMode".into(), json!(v)); }
-            if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
-            if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
-            if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }
-            if let Some(v) = effort { obj.insert("defaultEffort".into(), json!(v)); }
-            if let Some(v) = cwd { obj.insert("defaultCwd".into(), json!(v)); }
-            if no_start { obj.insert("autoStart".into(), json!(false)); }
-            if let Some(m) = on { obj.insert("on".into(), json!(m)); }
+            if let Some(v) = name {
+                obj.insert("name".into(), json!(v));
+            }
+            if let Some(v) = app_id {
+                obj.insert("appId".into(), json!(v));
+            }
+            if let Some(v) = app_secret {
+                obj.insert("appSecret".into(), json!(v));
+            }
+            if let Some(v) = bot_token {
+                obj.insert("botToken".into(), json!(v));
+            }
+            if let Some(v) = domain {
+                obj.insert("domain".into(), json!(v));
+            }
+            if let Some(v) = proxy {
+                obj.insert("proxy".into(), json!(v));
+            }
+            if let Some(v) = mode {
+                obj.insert("defaultExecutor".into(), json!(v));
+            }
+            if let Some(v) = cli_output_mode {
+                obj.insert("cliOutputMode".into(), json!(v));
+            }
+            if let Some(v) = preset {
+                obj.insert("defaultPreset".into(), json!(v));
+            }
+            if let Some(v) = machine {
+                obj.insert("defaultMachine".into(), json!(v));
+            }
+            if let Some(v) = model {
+                obj.insert("defaultModel".into(), json!(v));
+            }
+            if let Some(v) = effort {
+                obj.insert("defaultEffort".into(), json!(v));
+            }
+            if let Some(v) = cwd {
+                obj.insert("defaultCwd".into(), json!(v));
+            }
+            if no_start {
+                obj.insert("autoStart".into(), json!(false));
+            }
+            if let Some(m) = on {
+                obj.insert("on".into(), json!(m));
+            }
             let r = call("im.account.add", params)?;
             let human = format!(
                 "Added IM account {} ({}) — status: {}",
@@ -280,23 +312,54 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             on,
         } => {
             let mut params = if let Some(f) = file { read_json_file(&f, consume)? } else { json!({}) };
-            let obj = params.as_object_mut().ok_or_else(|| RpcError::invalid_params("JSON payload must be an object"))?;
+            let obj =
+                params.as_object_mut().ok_or_else(|| RpcError::invalid_params("JSON payload must be an object"))?;
             obj.insert("id".into(), json!(id));
-            if let Some(v) = name { obj.insert("name".into(), json!(v)); }
-            if let Some(v) = app_id { obj.insert("appId".into(), json!(v)); }
-            if let Some(v) = app_secret { obj.insert("appSecret".into(), json!(v)); }
-            if let Some(v) = bot_token { obj.insert("botToken".into(), json!(v)); }
-            if let Some(v) = domain { obj.insert("domain".into(), json!(v)); }
-            if let Some(v) = proxy { obj.insert("proxy".into(), json!(v)); }
-            if let Some(v) = mode { obj.insert("defaultExecutor".into(), json!(v)); }
-            if let Some(v) = cli_output_mode { obj.insert("cliOutputMode".into(), json!(v)); }
-            if let Some(v) = preset { obj.insert("defaultPreset".into(), json!(v)); }
-            if let Some(v) = machine { obj.insert("defaultMachine".into(), json!(v)); }
-            if let Some(v) = model { obj.insert("defaultModel".into(), json!(v)); }
-            if let Some(v) = effort { obj.insert("defaultEffort".into(), json!(v)); }
-            if let Some(v) = cwd { obj.insert("defaultCwd".into(), json!(v)); }
-            if reconnect { obj.insert("reconnect".into(), json!(true)); }
-            if let Some(m) = on { obj.insert("on".into(), json!(m)); }
+            if let Some(v) = name {
+                obj.insert("name".into(), json!(v));
+            }
+            if let Some(v) = app_id {
+                obj.insert("appId".into(), json!(v));
+            }
+            if let Some(v) = app_secret {
+                obj.insert("appSecret".into(), json!(v));
+            }
+            if let Some(v) = bot_token {
+                obj.insert("botToken".into(), json!(v));
+            }
+            if let Some(v) = domain {
+                obj.insert("domain".into(), json!(v));
+            }
+            if let Some(v) = proxy {
+                obj.insert("proxy".into(), json!(v));
+            }
+            if let Some(v) = mode {
+                obj.insert("defaultExecutor".into(), json!(v));
+            }
+            if let Some(v) = cli_output_mode {
+                obj.insert("cliOutputMode".into(), json!(v));
+            }
+            if let Some(v) = preset {
+                obj.insert("defaultPreset".into(), json!(v));
+            }
+            if let Some(v) = machine {
+                obj.insert("defaultMachine".into(), json!(v));
+            }
+            if let Some(v) = model {
+                obj.insert("defaultModel".into(), json!(v));
+            }
+            if let Some(v) = effort {
+                obj.insert("defaultEffort".into(), json!(v));
+            }
+            if let Some(v) = cwd {
+                obj.insert("defaultCwd".into(), json!(v));
+            }
+            if reconnect {
+                obj.insert("reconnect".into(), json!(true));
+            }
+            if let Some(m) = on {
+                obj.insert("on".into(), json!(m));
+            }
             let r = call("im.account.update", params)?;
             let human = format!(
                 "Updated IM account {} — status: {}",
@@ -307,25 +370,36 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
         }
         ImCmd::Rm { id, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.remove", params)?;
             Ok(Out { json: r, human: format!("Removed IM account {id}") })
         }
         ImCmd::Start { id, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.start", params)?;
-            Ok(Out { json: r.clone(), human: format!("IM account {id}: {}", r["status"].as_str().unwrap_or("starting")) })
+            Ok(Out {
+                json: r.clone(),
+                human: format!("IM account {id}: {}", r["status"].as_str().unwrap_or("starting")),
+            })
         }
         ImCmd::Stop { id, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.stop", params)?;
             Ok(Out { json: r, human: format!("Stopped IM account {id}") })
         }
         ImCmd::Login { id, no_wait, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let mut state = call("im.account.login", params.clone())?;
             if no_wait || json_mode {
                 let human = state["message"].as_str().unwrap_or("QR login started").to_string();
@@ -362,44 +436,54 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
         }
         ImCmd::LoginStatus { id, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.login.status", params)?;
             let human = format!("phase={}", r["phase"].as_str().unwrap_or("idle"));
             Ok(Out { json: r, human })
         }
         ImCmd::LoginCancel { id, on } => {
             let mut params = json!({ "id": id });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.login.cancel", params)?;
             Ok(Out { json: r, human: format!("Cancelled QR login for {id}") })
         }
         ImCmd::Allowlist { id, action, sender_id, on } => {
             let mut params = json!({ "id": id, "action": action });
-            if let Some(s) = sender_id { params["senderId"] = json!(s); }
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(s) = sender_id {
+                params["senderId"] = json!(s);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.allowlist", params)?;
             let count = r["config"]["allowFrom"].as_array().map_or(0, Vec::len);
             Ok(Out { json: r, human: format!("Updated allowlist for {id} ({count} authorized senders)") })
         }
         ImCmd::Test { id, text, on } => {
             let mut params = json!({ "id": id });
-            if let Some(t) = text { params["text"] = json!(t); }
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(t) = text {
+                params["text"] = json!(t);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.account.test", params)?;
             let peer = r["peerId"].as_str().unwrap_or("-").to_string();
             Ok(Out { json: r, human: format!("Test message sent to {peer}") })
         }
         ImCmd::Logs { lines, on } => {
             let mut params = json!({ "lines": lines });
-            if let Some(m) = on { params["on"] = json!(m); }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
             let r = call("im.logs", params)?;
-            let out_lines: Vec<&str> = r["lines"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let human = if out_lines.is_empty() { "No IM diagnostics logged yet.".into() } else { out_lines.join("\n") };
+            let out_lines: Vec<&str> = r["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let human =
+                if out_lines.is_empty() { "No IM diagnostics logged yet.".into() } else { out_lines.join("\n") };
             Ok(Out { json: r, human })
         }
     }

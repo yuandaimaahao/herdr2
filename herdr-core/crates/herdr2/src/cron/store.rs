@@ -285,17 +285,17 @@ impl CronStore {
         }
         if prefix_matches.len() > 1 {
             let ids: Vec<&str> = prefix_matches.iter().map(|&i| self.runs[i].run_id.as_str()).collect();
-            return Err(RpcError::invalid_params(format!("ambiguous run_id prefix {r:?}, matches: {}", ids.join(", "))));
+            return Err(RpcError::invalid_params(format!(
+                "ambiguous run_id prefix {r:?}, matches: {}",
+                ids.join(", ")
+            )));
         }
         Err(RpcError::new("not_found", format!("no cron run {r:?}"), "see `h2 cron runs` or `h2 cron runs --trash`"))
     }
 
     /// Count trashed runs in the recycle bin (scoped to `job_id` when provided).
     pub fn trashed_count_for(&self, job_id: Option<&str>) -> usize {
-        self.runs
-            .iter()
-            .filter(|r| r.is_trashed() && job_id.is_none_or(|id| r.job_id == id))
-            .count()
+        self.runs.iter().filter(|r| r.is_trashed() && job_id.is_none_or(|id| r.job_id == id)).count()
     }
 
     /// Recompute a job's cached `last_*` summary fields from its newest non-trashed terminal run.
@@ -311,11 +311,10 @@ impl CronStore {
             .iter()
             .rev()
             .find(|r| r.job_id == job_id && !r.is_trashed() && r.status.is_terminal() && r.output_path.is_some());
-        let latest_with_preview = self
-            .runs
-            .iter()
-            .rev()
-            .find(|r| r.job_id == job_id && !r.is_trashed() && r.status.is_terminal() && r.output_preview.is_some());
+        let latest_with_preview =
+            self.runs.iter().rev().find(|r| {
+                r.job_id == job_id && !r.is_trashed() && r.status.is_terminal() && r.output_preview.is_some()
+            });
 
         if let Some(r) = latest_terminal {
             j.last_run_at_ms = r.finished_at_ms.or(Some(r.started_at_ms));

@@ -50,6 +50,7 @@ pub struct PairRuntime {
     session_slug: String,
     inner: Mutex<PairInner>,
     dispatch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    sub_usage_turns: Mutex<HashMap<(u32, u64), PairTokenUsage>>,
     event_seq: AtomicU64,
 }
 
@@ -59,12 +60,8 @@ impl PairRuntime {
         let state_path = state_path_from_state_dir(&paths.state);
         let config = load_config(&config_path);
         let state = load_state(&state_path);
-        let session_raw = paths
-            .state
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
+        let session_raw =
+            paths.state.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("default");
         let session_slug = checkpoint::slug_segment(session_raw);
         Ok(Arc::new(Self {
             config_path,
@@ -72,8 +69,150 @@ impl PairRuntime {
             session_slug,
             inner: Mutex::new(PairInner { config, state }),
             dispatch_locks: Mutex::new(HashMap::new()),
+            sub_usage_turns: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(0),
         }))
+    }
+
+    /// Starts the periodic idle-TTL reaper that hibernates unused paired sub-agent processes
+    /// while preserving their `PairBinding` so the next dispatch transparently re-spawns/claims.
+    pub fn start_reaper(core: &Arc<Core>) {
+        let weak = Arc::downgrade(core);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(core) = weak.upgrade() else {
+                    break;
+                };
+                if core.lock().stopping {
+                    break;
+                }
+                core.pair.sweep_idle_sub_agents(&core).await;
+            }
+        });
+    }
+
+    /// Hibernates live paired sub-agents that have remained idle past `spec.idle_ttl_sec` (`> 0`).
+    pub async fn sweep_idle_sub_agents(&self, core: &Arc<Core>) -> Vec<String> {
+        let now = now_ms();
+        let candidates: Vec<(String, u32)> = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner
+                .state
+                .bindings
+                .iter()
+                .filter_map(|(main_addr, b)| {
+                    if b.spec.idle_ttl_sec == 0 || b.status != PairStatus::Ready || b.active_dispatch_id.is_some() {
+                        return None;
+                    }
+                    let last = b.last_active_ms.max(b.updated_ms).max(b.bound_ms);
+                    if now.saturating_sub(last) < b.spec.idle_ttl_sec.saturating_mul(1000) {
+                        return None;
+                    }
+                    let sid = b.sub_addr.as_deref().and_then(crate::agents::parse_id)?;
+                    Some((main_addr.clone(), sid))
+                })
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        let eligible: Vec<(String, u32)> = {
+            let st = core.lock();
+            candidates
+                .into_iter()
+                .filter(|(_, sid)| {
+                    st.reg.agents.get(sid).is_some_and(|a| {
+                        a.is_live()
+                            && !a.keep
+                            && a.status.as_ref().is_none_or(|s| s.state == "idle")
+                            && st.inboxes.get(sid).is_none_or(|q| q.is_empty())
+                    })
+                })
+                .collect()
+        };
+        if eligible.is_empty() {
+            return Vec::new();
+        }
+
+        let mut hibernated = Vec::new();
+        let mut kill_ids = Vec::new();
+        for (main_addr, sid) in eligible {
+            let lock = self.dispatch_lock_for(&main_addr);
+            let Ok(_guard) = lock.try_lock() else {
+                continue;
+            };
+            let updated = {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(b) = inner.state.bindings.get_mut(&main_addr) else {
+                    continue;
+                };
+                if b.sub_addr.as_deref().and_then(crate::agents::parse_id) != Some(sid)
+                    || b.status != PairStatus::Ready
+                    || b.active_dispatch_id.is_some()
+                {
+                    continue;
+                }
+                let sub_addr = b.sub_addr.take().unwrap_or_default();
+                b.context_synced = false;
+                b.last_synced_main_turn = 0;
+                b.pending_rollback_notices.clear();
+                b.updated_ms = now_ms();
+                let snap = b.clone();
+                self.persist_state_locked(&inner.state);
+                hibernated.push(sub_addr);
+                Some(snap)
+            };
+            if let Some(snap) = updated {
+                core.lock().killing.insert(sid);
+                kill_ids.push(sid);
+                sync_main_labels(core, &main_addr, Some(&snap));
+            }
+        }
+        if !kill_ids.is_empty() {
+            self.notify_change(core);
+            core.kill(&kill_ids).await;
+        }
+        hibernated
+    }
+
+    /// Accumulates ACP token/cost usage updates observed on a paired sub-agent turn.
+    pub fn record_sub_turn_usage(
+        &self,
+        sub_id: u32,
+        turn_num: u64,
+        context: Option<crate::acp::proto::AcpContextUsage>,
+        detail: Option<crate::acp::proto::AcpUsageDetail>,
+    ) {
+        if turn_num == 0 {
+            return;
+        }
+        let mut map = self.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry((sub_id, turn_num)).or_default();
+        if let Some(ctx) = context {
+            entry.context_used = ctx.used;
+            entry.context_size = ctx.size;
+        }
+        if let Some(d) = detail {
+            entry.input_tokens = entry.input_tokens.max(d.input);
+            entry.output_tokens = entry.output_tokens.max(d.output);
+            entry.cached_read_tokens = entry.cached_read_tokens.max(d.cache_read);
+            if let Some(c) = d.cost
+                && c.is_finite()
+                && c > 0.0
+            {
+                entry.cost_usd = Some(entry.cost_usd.map_or(c, |prev| prev.max(c)));
+            }
+            if let Some(ctx) = d.context {
+                entry.context_used = ctx.used;
+                entry.context_size = ctx.size;
+            }
+        }
+        // Bound map size defensively against abandoned turns.
+        if map.len() > 256 {
+            map.retain(|&(sid, _), _| sid == sub_id);
+        }
     }
 
     fn persist_state_locked(&self, state: &PairStateFile) {
@@ -101,6 +240,7 @@ impl PairRuntime {
     pub fn reconcile_startup(&self, core: &Arc<Core>) {
         let mut changed = false;
         let mut orphan_subs: Vec<u32> = Vec::new();
+        let mut gc_targets: Vec<(String, String)> = Vec::new();
         let to_sync: Vec<(String, Option<PairBinding>)> = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let mut st = core.lock();
@@ -108,16 +248,12 @@ impl PairRuntime {
             let mut sync_list = Vec::new();
             for main_addr in keys {
                 let main_exists = match TargetKey::parse(&main_addr) {
-                    Some(TargetKey::Agent(id)) => st
-                        .reg
-                        .agents
-                        .get(&id)
-                        .is_some_and(|a| (a.is_live() || a.keep) && !is_trashed(&a.labels)),
-                    Some(TargetKey::Terminal(id)) => st
-                        .pty_reg
-                        .terminals
-                        .get(&id)
-                        .is_some_and(|t| (t.is_live() || t.keep) && !is_trashed(&t.labels)),
+                    Some(TargetKey::Agent(id)) => {
+                        st.reg.agents.get(&id).is_some_and(|a| (a.is_live() || a.keep) && !is_trashed(&a.labels))
+                    }
+                    Some(TargetKey::Terminal(id)) => {
+                        st.pty_reg.terminals.get(&id).is_some_and(|t| (t.is_live() || t.keep) && !is_trashed(&t.labels))
+                    }
                     None => false,
                 };
                 if !main_exists {
@@ -128,6 +264,7 @@ impl PairRuntime {
                                 orphan_subs.push(sid);
                             }
                         }
+                        gc_targets.push((removed.cwd, main_addr));
                     }
                     changed = true;
                     continue;
@@ -162,16 +299,12 @@ impl PairRuntime {
                 };
                 let main_local = main_raw.rsplit_once('/').map_or(main_raw.as_str(), |(_, tail)| tail);
                 let main_open = match TargetKey::parse(main_local) {
-                    Some(TargetKey::Agent(id)) => st
-                        .reg
-                        .agents
-                        .get(&id)
-                        .is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels)),
-                    Some(TargetKey::Terminal(id)) => st
-                        .pty_reg
-                        .terminals
-                        .get(&id)
-                        .is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels)),
+                    Some(TargetKey::Agent(id)) => {
+                        st.reg.agents.get(&id).is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels))
+                    }
+                    Some(TargetKey::Terminal(id)) => {
+                        st.pty_reg.terminals.get(&id).is_some_and(|m| (m.is_live() || m.keep) && !is_trashed(&m.labels))
+                    }
                     None => false,
                 };
                 if !main_open && !orphan_subs.contains(&a.id()) {
@@ -187,6 +320,9 @@ impl PairRuntime {
         };
         for (main_addr, binding) in to_sync {
             sync_main_labels(core, &main_addr, binding.as_ref());
+        }
+        for (cwd, main_addr) in gc_targets {
+            spawn_delete_all_pair_refs(cwd, self.session_slug.clone(), main_addr);
         }
         if !orphan_subs.is_empty()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -204,41 +340,82 @@ impl PairRuntime {
         let local = address.rsplit_once('/').map_or(address, |(_, tail)| tail);
         let mut bound_sub_addr: Option<String> = None;
         let mut clear_main_labels: Option<String> = None;
-        let mut update_main_labels: Option<(String, PairBinding)> = None;
+        let mut unbound_from_sub = false;
 
+        // Inspect agent metadata before taking `inner` lock (never lock `inner` while holding `core.lock()`).
+        let (sub_agent_id, sub_is_pair_role, sub_labeled_main, sub_is_trashed) = {
+            let st = core.lock();
+            if let Some(sub_id) = crate::agents::parse_id(local)
+                && let Some(a) = st.reg.agents.get(&sub_id)
+            {
+                let is_role = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+                let labeled_main = a
+                    .labels
+                    .get("pair.main")
+                    .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail).to_string());
+                (Some(sub_id), is_role, labeled_main, is_trashed(&a.labels))
+            } else {
+                (None, false, None, false)
+            }
+        };
+
+        let mut gc_target: Option<(String, String)> = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let removed_notice = inner.state.pending_unbind_notices.remove(local);
             if let Some(removed) = inner.state.bindings.remove(local) {
                 bound_sub_addr = removed.sub_addr;
                 clear_main_labels = Some(local.to_string());
+                gc_target = Some((removed.cwd, local.to_string()));
                 self.persist_state_locked(&inner.state);
             } else {
-                // Check if the closed address is any binding's sub-agent.
-                for (main_addr, b) in inner.state.bindings.iter_mut() {
-                    if b.sub_addr.as_deref() == Some(local) {
-                        b.sub_addr = None;
-                        b.context_synced = false;
-                        b.last_synced_main_turn = 0;
-                        if b.status == PairStatus::Blocked {
-                            b.status = PairStatus::Ready;
+                // Check if the closed address is any binding's active sub-agent.
+                // Internal sub-agent recycling (`pair.reset`, `/clear`, `pair.bind` overwrite) clears or
+                // replaces `b.sub_addr` before killing the old sub-agent, so matching `b.sub_addr == Some(local)`
+                // means the active paired sub-agent was closed externally and the binding must be removed.
+                let matched_main = inner
+                    .state
+                    .bindings
+                    .iter()
+                    .find(|(_, b)| b.sub_addr.as_deref() == Some(local))
+                    .map(|(main_addr, _)| main_addr.clone());
+                if let Some(main_addr) = matched_main {
+                    if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                        if removed.full_spec_injected_epoch > 0 {
+                            inner.state.pending_unbind_notices.insert(main_addr.clone());
                         }
-                        b.updated_ms = now_ms();
-                        update_main_labels = Some((main_addr.clone(), b.clone()));
-                        break;
+                        gc_target = Some((removed.cwd, main_addr.clone()));
                     }
-                }
-                if update_main_labels.is_some() || removed_notice {
                     self.persist_state_locked(&inner.state);
+                    clear_main_labels = Some(main_addr);
+                    unbound_from_sub = true;
+                } else {
+                    if removed_notice {
+                        self.persist_state_locked(&inner.state);
+                    }
+                    if sub_is_pair_role
+                        && let Some(ref main_local) = sub_labeled_main
+                        && !inner.state.bindings.contains_key(main_local)
+                    {
+                        clear_main_labels = Some(main_local.clone());
+                    }
                 }
             }
         }
 
         // Collect all live paired sub-agents belonging to `local` (both the recorded `sub_addr`
-        // and any extra live agents labeled `pair.role=sub` + `pair.main=<local>`).
+        // and any extra live agents labeled `pair.role=sub` + `pair.main=<local>`), plus
+        // `local` itself if it is a still-live paired sub-agent being closed/trashed.
         let kill_sub_ids: Vec<u32> = {
             let mut st = core.lock();
-            let ids = collect_live_pair_sub_ids(&st, local, bound_sub_addr.as_deref());
+            let mut ids = collect_live_pair_sub_ids(&st, local, bound_sub_addr.as_deref());
+            if let Some(sub_id) = sub_agent_id
+                && st.reg.agents.get(&sub_id).is_some_and(|a| a.is_live())
+                && (unbound_from_sub || (sub_is_pair_role && sub_is_trashed))
+                && !ids.contains(&sub_id)
+            {
+                ids.push(sub_id);
+            }
             st.killing.extend(&ids);
             ids
         };
@@ -247,9 +424,8 @@ impl PairRuntime {
             sync_main_labels(core, &main_addr, None);
             self.notify_change(core);
         }
-        if let Some((main_addr, binding)) = update_main_labels {
-            sync_main_labels(core, &main_addr, Some(&binding));
-            self.notify_change(core);
+        if let Some((cwd, main_addr)) = gc_target {
+            spawn_delete_all_pair_refs(cwd, self.session_slug.clone(), main_addr);
         }
         kill_sub_ids
     }
@@ -291,6 +467,17 @@ impl PairRuntime {
                 }
                 inner.config.workspaces = workspaces;
             }
+            if let Some(clear_ws) = p.clear_workspace.as_deref().map(store::normalize_workspace_key).filter(|k| !k.is_empty()) {
+                inner.config.workspaces.retain(|k, _| store::normalize_workspace_key(k) != clear_ws);
+            }
+            if let (Some(ws_raw), Some(ws_sub)) = (p.workspace.as_deref(), p.workspace_sub) {
+                let norm = store::normalize_workspace_key(ws_raw);
+                if !norm.is_empty() {
+                    validate_sub_spec(&ws_sub)?;
+                    inner.config.workspaces.retain(|k, _| store::normalize_workspace_key(k) != norm);
+                    inner.config.workspaces.insert(norm, ws_sub);
+                }
+            }
             self.persist_config_locked(&inner.config)?;
             inner.config.clone()
         };
@@ -300,14 +487,10 @@ impl PairRuntime {
 
     pub async fn bind(&self, core: &Arc<Core>, p: PairBindParams) -> Result<PairBindingView, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
-        let (main_addr, main_cwd) = resolve_main_target_checked(core, p.main.as_deref(), p.caller.as_deref(), true, true)?;
-        let effective_cwd = p
-            .cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or(main_cwd);
+        let (main_addr, main_cwd) =
+            resolve_main_target_checked(core, p.main.as_deref(), p.caller.as_deref(), true, true)?;
+        let effective_cwd =
+            p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(main_cwd);
 
         let (binding, kill_old_sub) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -370,6 +553,9 @@ impl PairRuntime {
             if let Some(to) = p.dispatch_timeout_sec {
                 spec.dispatch_timeout_sec = to.clamp(10, 3600);
             }
+            if let Some(ttl) = p.idle_ttl_sec {
+                spec.idle_ttl_sec = ttl;
+            }
             if let Some(sp) = p.system_prompt {
                 let t = sp.trim().to_string();
                 spec.system_prompt = (!t.is_empty()).then_some(t);
@@ -393,14 +579,17 @@ impl PairRuntime {
                     kill_old = prev.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
                     prev.context_synced = false;
                     prev.last_synced_main_turn = 0;
+                    prev.pending_rollback_notices.clear();
                 }
                 if spec_changed {
                     prev.binding_epoch = prev.binding_epoch.saturating_add(1).max(1);
+                    prev.consecutive_failures = 0;
                 }
                 prev.cwd = effective_cwd;
                 prev.spec = spec;
                 prev.status = PairStatus::Ready;
                 prev.last_error = None;
+                prev.last_active_ms = now;
                 prev.updated_ms = now;
                 prev
             } else {
@@ -417,6 +606,11 @@ impl PairRuntime {
                     injected_session_id: None,
                     active_dispatch_id: None,
                     last_error: None,
+                    consecutive_failures: 0,
+                    total_dispatches: 0,
+                    total_usage: PairTokenUsage::default(),
+                    last_active_ms: now,
+                    pending_rollback_notices: Vec::new(),
                     bound_ms: now,
                     updated_ms: now,
                     history: Vec::new(),
@@ -428,7 +622,14 @@ impl PairRuntime {
         };
 
         if let Some(old_id) = kill_old_sub {
-            let alive = core.lock().reg.agents.get(&old_id).is_some_and(|a| a.is_live());
+            let alive = {
+                let mut st = core.lock();
+                let live = st.reg.agents.get(&old_id).is_some_and(|a| a.is_live());
+                if live {
+                    st.killing.insert(old_id);
+                }
+                live
+            };
             if alive {
                 core.kill(&[old_id]).await;
             }
@@ -511,19 +712,28 @@ impl PairRuntime {
         };
 
         let mut killed_sub = None;
-        if let Some(b) = &removed
-            && p.kill_sub
-            && let Some(sub_addr) = &b.sub_addr
-            && let Some(sub_id) = crate::agents::parse_id(sub_addr)
-        {
-            let alive = core.lock().reg.agents.get(&sub_id).is_some_and(|a| a.is_live());
-            if alive {
-                core.kill(&[sub_id]).await;
-                killed_sub = Some(sub_addr.clone());
+        if p.kill_sub {
+            let bound_sub = removed.as_ref().and_then(|b| b.sub_addr.as_deref());
+            let kill_ids: Vec<u32> = {
+                let mut st = core.lock();
+                let ids = collect_live_pair_sub_ids(&st, &main_addr, bound_sub);
+                st.killing.extend(&ids);
+                ids
+            };
+            if !kill_ids.is_empty() {
+                core.kill(&kill_ids).await;
+                killed_sub = removed
+                    .as_ref()
+                    .and_then(|b| b.sub_addr.clone())
+                    .filter(|s| crate::agents::parse_id(s).is_some_and(|id| kill_ids.contains(&id)))
+                    .or_else(|| Some(crate::agents::address(kill_ids[0])));
             }
         }
         sync_main_labels(core, &main_addr, None);
-        if removed.is_some() {
+        if let Some(ref old) = removed {
+            spawn_delete_all_pair_refs(old.cwd.clone(), self.session_slug.clone(), main_addr.clone());
+        }
+        if removed.is_some() || killed_sub.is_some() {
             self.notify_change(core);
         }
         Ok(PairUnbindResult { main_addr, unbound: removed.is_some(), killed_sub })
@@ -536,12 +746,7 @@ impl PairRuntime {
             (inner.state.bindings.get(&main_addr).cloned(), resolve_default_sub(&inner.config, &main_cwd))
         };
         let bound = binding.is_some();
-        Ok(PairGetResult {
-            main_addr,
-            bound,
-            binding: binding.map(|b| enrich_binding(core, b)),
-            suggested_default,
-        })
+        Ok(PairGetResult { main_addr, bound, binding: binding.map(|b| enrich_binding(core, b)), suggested_default })
     }
 
     pub fn list(&self, core: &Core) -> PairListResult {
@@ -550,10 +755,7 @@ impl PairRuntime {
             let list: Vec<PairBinding> = inner.state.bindings.values().cloned().collect();
             (list, inner.config.clone())
         };
-        PairListResult {
-            bindings: bindings.into_iter().map(|b| enrich_binding(core, b)).collect(),
-            config,
-        }
+        PairListResult { bindings: bindings.into_iter().map(|b| enrich_binding(core, b)).collect(), config }
     }
 
     pub async fn reset(&self, core: &Arc<Core>, p: PairResetParams) -> Result<PairResetResult, RpcError> {
@@ -567,6 +769,8 @@ impl PairRuntime {
             let old = b.sub_addr.take();
             b.context_synced = false;
             b.last_synced_main_turn = 0;
+            b.consecutive_failures = 0;
+            b.pending_rollback_notices.clear();
             b.status = PairStatus::Ready;
             b.active_dispatch_id = None;
             b.last_error = None;
@@ -580,7 +784,14 @@ impl PairRuntime {
         if let Some(sub_addr) = old_sub
             && let Some(sub_id) = crate::agents::parse_id(&sub_addr)
         {
-            let alive = core.lock().reg.agents.get(&sub_id).is_some_and(|a| a.is_live());
+            let alive = {
+                let mut st = core.lock();
+                let live = st.reg.agents.get(&sub_id).is_some_and(|a| a.is_live());
+                if live {
+                    st.killing.insert(sub_id);
+                }
+                live
+            };
             if alive {
                 core.kill(&[sub_id]).await;
                 killed_sub = Some(sub_addr);
@@ -613,6 +824,9 @@ impl PairRuntime {
         let sub_id = crate::agents::parse_id(&sub_addr)
             .ok_or_else(|| RpcError::internal(format!("invalid sub-agent address {sub_addr}")))?;
         let sent = core.send(sub_id, &p.text, p.interrupt, None, Some(&main_addr)).await?;
+        self.update_binding_state(core, &main_addr, |b| {
+            b.last_active_ms = now_ms();
+        });
         Ok(PairSteerResult {
             main_addr,
             sub_addr,
@@ -633,15 +847,17 @@ impl PairRuntime {
             } else {
                 b.history.iter().rev().find(|r| r.pre_ref.is_some() && r.post_ref.is_some()).cloned()
             };
-            let rec = found.ok_or_else(|| {
-                RpcError::new("not_found", "no dispatch checkpoint diff found for this pair", "")
-            })?;
+            let rec = found
+                .ok_or_else(|| RpcError::new("not_found", "no dispatch checkpoint diff found for this pair", ""))?;
             (b.cwd.clone(), rec)
         };
         let (Some(pre_ref), Some(post_ref)) = (rec.pre_ref.clone(), rec.post_ref.clone()) else {
             return Err(RpcError::new(
                 "unavailable",
-                format!("dispatch {} does not have checkpoint refs (non-git workspace or checkpoints disabled)", rec.id),
+                format!(
+                    "dispatch {} does not have checkpoint refs (non-git workspace or checkpoints disabled)",
+                    rec.id
+                ),
                 "",
             ));
         };
@@ -655,9 +871,10 @@ impl PairRuntime {
         .map_err(|e| RpcError::internal(format!("diff task failed: {e}")))?
         .map_err(|e| RpcError::internal(format!("diff failed: {e}")))?;
 
-        let (files, patch, truncated) = if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let filtered_files: Vec<CheckpointFileStat> =
-                diff.files.into_iter().filter(|f| f.path == filter).collect();
+        let (files, patch, truncated) = if let Some(filter) =
+            path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let filtered_files: Vec<CheckpointFileStat> = diff.files.into_iter().filter(|f| f.path == filter).collect();
             let filtered_patch = filter_patch_for_path(&diff.patch, filter);
             (filtered_files, filtered_patch, diff.truncated)
         } else {
@@ -687,7 +904,7 @@ impl PairRuntime {
             )
         })?;
 
-        let (cwd, dispatch_id, pre_ref) = {
+        let (cwd, dispatch_id, task_title, touched_paths, pre_ref, post_ref) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
                 RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
@@ -701,28 +918,53 @@ impl PairRuntime {
             let pre_ref = rec.pre_ref.clone().ok_or_else(|| {
                 RpcError::new("unavailable", format!("dispatch {} has no pre-dispatch checkpoint", rec.id), "")
             })?;
-            (b.cwd.clone(), rec.id.clone(), pre_ref)
+            let paths: Vec<String> = rec.files.iter().map(|f| f.path.clone()).collect();
+            (b.cwd.clone(), rec.id.clone(), rec.task_title.clone(), paths, pre_ref, rec.post_ref.clone())
         };
 
         let cwd_bg = cwd.clone();
         let pre_bg = pre_ref.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let post_bg = post_ref.clone();
+        let force = p.force;
+        let surgical = tokio::task::spawn_blocking(move || -> Result<bool, String> {
             let repo = checkpoint::probe_repo(Path::new(&cwd_bg))
                 .ok_or_else(|| format!("workspace {cwd_bg} is not a Git repository"))?;
-            if !checkpoint::ref_exists(&repo, &pre_bg) {
-                return Err(format!("checkpoint ref {pre_bg} no longer exists"));
-            }
-            checkpoint::restore_checkpoint(&repo, &pre_bg, Some(Path::new(&cwd_bg)))
+            checkpoint::restore_pair_checkpoint(&repo, &pre_bg, post_bg.as_deref(), Some(Path::new(&cwd_bg)), force)
         })
         .await
         .map_err(|e| RpcError::internal(format!("rollback task failed: {e}")))?
-        .map_err(|e| RpcError::internal(format!("rollback failed: {e}")))?;
+        .map_err(|e| {
+            if let Some(msg) = e.strip_prefix("CONFLICT:") {
+                RpcError::new(
+                    "conflict",
+                    msg.trim().to_string(),
+                    "re-run `h2 pair rollback --force` to overwrite post-dispatch edits",
+                )
+            } else {
+                RpcError::internal(format!("rollback failed: {e}"))
+            }
+        })?;
 
         let updated = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
                 if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
                     rec.status = "rolled_back".into();
+                }
+                b.consecutive_failures = 0;
+                if b.sub_addr.is_some() {
+                    let files_desc = if touched_paths.is_empty() {
+                        "workspace files".to_string()
+                    } else {
+                        touched_paths.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+                    };
+                    b.pending_rollback_notices.push(format!(
+                        "- Dispatch `{dispatch_id}` (\"{task_title}\") was ROLLED BACK by the main session (reverted: {files_desc}). Re-read target files from disk before making new edits; do not assume your previous edits from `{dispatch_id}` are still present."
+                    ));
+                    if b.pending_rollback_notices.len() > 5 {
+                        let excess = b.pending_rollback_notices.len() - 5;
+                        b.pending_rollback_notices.drain(..excess);
+                    }
                 }
                 b.status = PairStatus::Ready;
                 b.updated_ms = now_ms();
@@ -742,6 +984,7 @@ impl PairRuntime {
             main_addr,
             restored_ref: pre_ref,
             restored_files: true,
+            surgical,
             status: "rolled_back".into(),
         })
     }
@@ -753,7 +996,7 @@ impl PairRuntime {
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
         let lock = self.dispatch_lock_for(&main_addr);
-        let _guard = lock.try_lock_owned().map_err(|_| {
+        let guard = lock.try_lock_owned().map_err(|_| {
             RpcError::new(
                 "busy",
                 format!("paired sub-agent for {main_addr} is already executing a dispatch"),
@@ -788,13 +1031,7 @@ impl PairRuntime {
 
         // Guard against race: if main session closed or unbound while sub-agent was starting, kill it immediately.
         let still_bound = is_main_open(core, &main_addr)
-            && self
-                .inner
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .state
-                .bindings
-                .contains_key(&main_addr);
+            && self.inner.lock().unwrap_or_else(|p| p.into_inner()).state.bindings.contains_key(&main_addr);
         if !still_bound {
             core.lock().killing.insert(sub_id);
             core.kill(&[sub_id]).await;
@@ -805,13 +1042,21 @@ impl PairRuntime {
             ));
         }
 
-        // Mark dispatching state immediately so UI pills turn active.
+        // Mark dispatching state immediately so UI pills turn active, and drain any pending rollback notices.
+        let mut rollback_notices: Vec<String> = Vec::new();
         self.update_binding_state(core, &main_addr, |b| {
             b.sub_addr = Some(sub_addr.clone());
             b.status = PairStatus::Dispatching;
             b.active_dispatch_id = Some(dispatch_id.clone());
             b.last_error = None;
-            b.updated_ms = now_ms();
+            let now = now_ms();
+            b.last_active_ms = now;
+            b.updated_ms = now;
+            if freshly_spawned {
+                b.pending_rollback_notices.clear();
+            } else {
+                rollback_notices = std::mem::take(&mut b.pending_rollback_notices);
+            }
         });
 
         // 2. Turn-aware distilled context sync from main -> sub:
@@ -822,25 +1067,24 @@ impl PairRuntime {
         let current_main_turn = current_target_turn(core, &main_addr);
         let needs_bootstrap = !binding.context_synced || freshly_spawned;
         let main_turn_advanced = current_main_turn > binding.last_synced_main_turn;
-        let mut context_prefix = String::new();
+        let mut context_sections = Vec::new();
         let mut synced_now = false;
         if want_sync && (needs_bootstrap || main_turn_advanced) {
-            if let Some(fork_ctx) = crate::api::handoff::build_drove_fork_context(
-                core,
-                &main_addr,
-                &binding.spec.agent,
-                &binding.cwd,
-                &binding.cwd,
-                None,
-            )
-            .await
+            let max_bytes = if needs_bootstrap { 8 * 1024 } else { 4 * 1024 };
+            if let Some(envelope) =
+                crate::api::handoff::build_pair_sync_context(core, &main_addr, &binding.cwd, max_bytes).await
             {
-                let max_bytes = if needs_bootstrap { 8 * 1024 } else { 4 * 1024 };
-                let capped = truncate_utf8(&fork_ctx.wrapped_envelope, max_bytes);
-                context_prefix = capped.0;
+                context_sections.push(envelope);
                 synced_now = true;
             }
         }
+        if !rollback_notices.is_empty() {
+            context_sections.push(format!(
+                "[Workspace Rollback Notice]\n{}",
+                rollback_notices.join("\n")
+            ));
+        }
+        let context_prefix = context_sections.join("\n\n");
 
         // 3. Optional pre-dispatch Git Ref checkpoint.
         let mut pre_ref: Option<String> = None;
@@ -862,6 +1106,14 @@ impl PairRuntime {
                 checkpoint_skipped = true;
             }
         }
+
+        let pre_context_used = core
+            .lock()
+            .reg
+            .agents
+            .get(&sub_id)
+            .and_then(|a| a.context_usage.map(|u| u.used))
+            .unwrap_or(0);
 
         // 4. Send structured task prompt to sub-agent ACP inbox.
         let prompt = build_dispatch_prompt(&dispatch_id, &context_prefix, &p);
@@ -886,6 +1138,29 @@ impl PairRuntime {
             });
         }
 
+        let timeout_secs =
+            p.timeout.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(binding.spec.dispatch_timeout_sec as f64);
+        let fin_ctx = DispatchFinalizeCtx {
+            core: core.clone(),
+            main_addr: main_addr.clone(),
+            sub_id,
+            sub_addr: sub_addr.clone(),
+            cwd: binding.cwd.clone(),
+            session_slug: self.session_slug.clone(),
+            dispatch_id: dispatch_id.clone(),
+            task_title: task_title.clone(),
+            task: p.task.clone(),
+            files_hint: p.files_hint.clone(),
+            verify_cmd: p.verify_cmd.clone(),
+            pre_ref: pre_ref.clone(),
+            checkpoint_skipped,
+            pre_context_used,
+            after_turn: sent.after_turn,
+            timeout_secs,
+            created_ms,
+            started_at,
+        };
+
         if !p.wait {
             let rec = PairDispatchRecord {
                 id: dispatch_id.clone(),
@@ -895,13 +1170,18 @@ impl PairRuntime {
                 pre_ref: pre_ref.clone(),
                 post_ref: None,
                 files: Vec::new(),
+                unhinted_files: Vec::new(),
                 verify: None,
+                usage: None,
                 status: "dispatching".into(),
                 summary: "dispatched asynchronously".into(),
                 created_ms,
                 elapsed_ms: started_at.elapsed().as_millis() as u64,
             };
             self.push_history(core, &main_addr, rec);
+            tokio::spawn(async move {
+                let _ = finalize_dispatch(fin_ctx, guard).await;
+            });
             return Ok(PairDispatchResult {
                 dispatch_id,
                 main_addr,
@@ -910,9 +1190,13 @@ impl PairRuntime {
                 summary: "dispatched asynchronously".into(),
                 sub_reply: String::new(),
                 files: Vec::new(),
+                unhinted_files: Vec::new(),
                 diff_excerpt: String::new(),
                 diff_truncated: false,
                 verify: None,
+                usage: None,
+                consecutive_failures: binding.consecutive_failures,
+                circuit_breaker_tripped: binding.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
                 pre_ref,
                 post_ref: None,
                 checkpoint_skipped,
@@ -922,149 +1206,7 @@ impl PairRuntime {
             });
         }
 
-        // 5. Wait for the sub-agent turn to settle (or block / timeout).
-        let timeout_secs = p
-            .timeout
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(binding.spec.dispatch_timeout_sec as f64);
-        let wait_res = core
-            .wait(
-                TargetKey::Agent(sub_id),
-                WaitSpec {
-                    output: None,
-                    timeout: Some(Duration::from_secs_f64(timeout_secs)),
-                    after_turn: Some(sent.after_turn),
-                },
-                TargetKey::parse(&main_addr),
-            )
-            .await;
-
-        let (sub_reply_raw, pending_permission, pending_question, sub_live) = {
-            let st = core.lock();
-            let reply = st.transcripts.get(&sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
-            let a = st.reg.agents.get(&sub_id);
-            (
-                reply,
-                a.and_then(|a| a.pending_permission.clone()),
-                a.and_then(|a| a.pending_question.clone()),
-                a.is_some_and(|a| a.is_live()),
-            )
-        };
-        let (sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
-
-        let is_blocked = wait_res.status.as_deref() == Some("blocked")
-            || pending_permission.is_some()
-            || pending_question.is_some();
-        let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
-        let is_error = wait_res.status.as_deref() == Some("error") || (!sub_live && wait_res.exit_code != Some(0));
-
-        // 6. Capture post-dispatch checkpoint & diff (even on timeout/error if pre_ref exists, so main can inspect/rollback).
-        let mut post_ref: Option<String> = None;
-        let mut files: Vec<CheckpointFileStat> = Vec::new();
-        let mut diff_excerpt = String::new();
-        let mut diff_truncated = false;
-        if let Some(ref pre) = pre_ref {
-            let cwd_bg = binding.cwd.clone();
-            let pre_bg = pre.clone();
-            let post_name = pair_checkpoint_ref(&self.session_slug, &main_addr, &dispatch_id, "post");
-            if let Ok(Some((post, diff))) = tokio::task::spawn_blocking(move || -> Option<(String, checkpoint::CheckpointDiff)> {
-                let repo = checkpoint::probe_repo(Path::new(&cwd_bg))?;
-                checkpoint::capture_checkpoint(&repo, &post_name).ok()?;
-                let d = checkpoint::diff_checkpoints(&repo, 0, 1, &pre_bg, &post_name).ok()?;
-                Some((post_name, d))
-            })
-            .await
-            {
-                post_ref = Some(post);
-                files = diff.files;
-                let (excerpt, trunc) = build_review_diff_excerpt(&diff.patch, MAX_DIFF_EXCERPT_BYTES);
-                diff_excerpt = excerpt;
-                diff_truncated = trunc || diff.truncated;
-            }
-        }
-
-        // 7. Run optional independent verification command when the turn completed cleanly.
-        let verify = if !is_blocked && !is_timeout && !is_error {
-            if let Some(cmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(run_verify_command(&binding.cwd, cmd).await)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let status_str = if is_blocked {
-            "blocked"
-        } else if is_timeout {
-            "timeout"
-        } else if is_error {
-            "error"
-        } else {
-            "done"
-        };
-        let next_pair_status = match status_str {
-            "blocked" => PairStatus::Blocked,
-            "error" => PairStatus::Error,
-            _ => PairStatus::Ready,
-        };
-        let summary = build_dispatch_summary(status_str, &files, verify.as_ref(), &sub_reply);
-        let elapsed_ms = started_at.elapsed().as_millis() as u64;
-
-        let rec = PairDispatchRecord {
-            id: dispatch_id.clone(),
-            task_title,
-            task: p.task.clone(),
-            sub_addr: Some(sub_addr.clone()),
-            pre_ref: pre_ref.clone(),
-            post_ref: post_ref.clone(),
-            files: files.clone(),
-            verify: verify.clone(),
-            status: status_str.into(),
-            summary: summary.clone(),
-            created_ms,
-            elapsed_ms,
-        };
-
-        self.update_binding_state(core, &main_addr, |b| {
-            b.status = next_pair_status;
-            b.active_dispatch_id = None;
-            if !sub_live {
-                b.sub_addr = None;
-                b.context_synced = false;
-                b.last_synced_main_turn = 0;
-            }
-            if status_str == "error" {
-                b.last_error = Some(summary.clone());
-            } else {
-                b.last_error = None;
-            }
-            b.history.push(rec);
-            if b.history.len() > MAX_DISPATCH_HISTORY {
-                let excess = b.history.len() - MAX_DISPATCH_HISTORY;
-                b.history.drain(..excess);
-            }
-            b.updated_ms = now_ms();
-        });
-
-        Ok(PairDispatchResult {
-            dispatch_id,
-            main_addr,
-            sub_addr,
-            status: status_str.into(),
-            summary,
-            sub_reply,
-            files,
-            diff_excerpt,
-            diff_truncated,
-            verify,
-            pre_ref,
-            post_ref,
-            checkpoint_skipped,
-            pending_permission,
-            pending_question,
-            elapsed_ms,
-        })
+        Ok(finalize_dispatch(fin_ctx, guard).await)
     }
 
     async fn ensure_sub_agent(&self, core: &Arc<Core>, binding: &PairBinding) -> Result<(u32, String, bool), RpcError> {
@@ -1132,13 +1274,23 @@ impl PairRuntime {
     }
 
     fn push_history(&self, core: &Core, main_addr: &str, rec: PairDispatchRecord) {
+        let mut evicted_refs = Vec::new();
+        let mut cwd_opt = None;
         self.update_binding_state(core, main_addr, |b| {
+            cwd_opt = Some(b.cwd.clone());
             b.history.push(rec);
             if b.history.len() > MAX_DISPATCH_HISTORY {
                 let excess = b.history.len() - MAX_DISPATCH_HISTORY;
-                b.history.drain(..excess);
+                for old in b.history.drain(..excess) {
+                    collect_record_refs(&old, &mut evicted_refs);
+                }
             }
         });
+        if !evicted_refs.is_empty()
+            && let Some(cwd) = cwd_opt
+        {
+            spawn_delete_pair_refs(cwd, evicted_refs);
+        }
     }
 
     /// Blocks a paired sub-agent from invoking pair mutations/dispatches (prevents recursion).
@@ -1148,12 +1300,8 @@ impl PairRuntime {
         };
         let local = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         if let Some(TargetKey::Agent(aid)) = TargetKey::parse(local) {
-            let is_sub_label = core
-                .lock()
-                .reg
-                .agents
-                .get(&aid)
-                .is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"));
+            let is_sub_label =
+                core.lock().reg.agents.get(&aid).is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"));
             if is_sub_label {
                 return Err(RpcError::invalid_params(
                     "pair sub-agent cannot invoke pair orchestration (recursive delegation is disabled)",
@@ -1227,6 +1375,11 @@ impl PairRuntime {
             injected_session_id: None,
             active_dispatch_id: None,
             last_error: None,
+            consecutive_failures: 0,
+            total_dispatches: 0,
+            total_usage: PairTokenUsage::default(),
+            last_active_ms: now,
+            pending_rollback_notices: Vec::new(),
             bound_ms: now,
             updated_ms: now,
             history: Vec::new(),
@@ -1273,6 +1426,8 @@ impl PairRuntime {
                         b.injected_session_id = None;
                         b.context_synced = false;
                         b.last_synced_main_turn = 0;
+                        b.consecutive_failures = 0;
+                        b.pending_rollback_notices.clear();
                         kill_sub_id = b.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
                         b.status = PairStatus::Ready;
                         b.active_dispatch_id = None;
@@ -1311,6 +1466,8 @@ impl PairRuntime {
                 b.full_spec_injected_epoch = 0;
                 b.context_synced = false;
                 b.last_synced_main_turn = 0;
+                b.consecutive_failures = 0;
+                b.pending_rollback_notices.clear();
                 kill_stale_sub = b.sub_addr.take().and_then(|s| crate::agents::parse_id(&s));
                 if kill_stale_sub.is_some() {
                     b.status = PairStatus::Ready;
@@ -1449,19 +1606,20 @@ fn build_full_pair_context(b: &PairBinding, is_acp: bool) -> String {
 fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool) -> String {
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
-    let call_hint = if is_acp {
-        "MCP `h2_pair` (`action: \"dispatch\"`)"
+    let call_hint = if is_acp { "MCP `h2_pair` (`action: \"dispatch\"`)" } else { "`h2 pair dispatch --stdin`" };
+    let blocked_note =
+        if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
+    let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
+        format!(
+            " [CIRCUIT BREAKER: {} consecutive failed dispatches — rollback and complete this subtask directly in main]",
+            b.consecutive_failures
+        )
     } else {
-        "`h2 pair dispatch --stdin`"
-    };
-    let blocked_note = if b.status == PairStatus::Blocked {
-        " [Sub-agent currently blocked awaiting approval/answer]"
-    } else {
-        ""
+        String::new()
     };
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops via {call_hint}, then review `diffExcerpt` & `verify`.\n\
+         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
@@ -1495,9 +1653,7 @@ fn resolve_main_target_checked(
         .filter(|s| !s.is_empty())
         .or_else(|| caller.map(str::trim).filter(|s| !s.is_empty()))
         .ok_or_else(|| {
-            RpcError::invalid_params(
-                "give --main <t*|a*|name>, or run inside a herdr2 agent/terminal session",
-            )
+            RpcError::invalid_params("give --main <t*|a*|name>, or run inside a herdr2 agent/terminal session")
         })?;
     let local = crate::addr::local(raw, &core.info.id, &core.info.name)?;
     let st = core.lock();
@@ -1580,11 +1736,7 @@ fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
         Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()),
         None => false,
     };
-    let sub_agent = binding
-        .sub_addr
-        .as_deref()
-        .and_then(crate::agents::parse_id)
-        .and_then(|id| st.reg.agents.get(&id));
+    let sub_agent = binding.sub_addr.as_deref().and_then(crate::agents::parse_id).and_then(|id| st.reg.agents.get(&id));
     let sub_live = sub_agent.is_some_and(|a| a.is_live());
     let sub_state = sub_agent.and_then(|a| a.status.as_ref().map(|s| s.state.clone()));
     let pending_permission = sub_agent.and_then(|a| a.pending_permission.clone());
@@ -1878,25 +2030,369 @@ fn tail_truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
     (format!("…(truncated)\n{}", &s[start..]), true)
 }
 
+struct DispatchFinalizeCtx {
+    core: Arc<Core>,
+    main_addr: String,
+    sub_id: u32,
+    sub_addr: String,
+    cwd: String,
+    session_slug: String,
+    dispatch_id: String,
+    task_title: String,
+    task: String,
+    files_hint: Vec<String>,
+    verify_cmd: Option<String>,
+    pre_ref: Option<String>,
+    checkpoint_skipped: bool,
+    pre_context_used: u64,
+    after_turn: u64,
+    timeout_secs: f64,
+    created_ms: u64,
+    started_at: Instant,
+}
+
+async fn finalize_dispatch(
+    ctx: DispatchFinalizeCtx,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+) -> PairDispatchResult {
+    let wait_res = ctx
+        .core
+        .wait(
+            TargetKey::Agent(ctx.sub_id),
+            WaitSpec {
+                output: None,
+                timeout: Some(Duration::from_secs_f64(ctx.timeout_secs)),
+                after_turn: Some(ctx.after_turn),
+            },
+            TargetKey::parse(&ctx.main_addr),
+        )
+        .await;
+
+    let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
+    if is_timeout {
+        // Stage 1: graceful `session/cancel` so cooperative adapters stay warm.
+        // Stage 2: if the adapter is hung in an uncooperative subprocess (`StillWorking`),
+        //          kill & sweep its process group so no runaway child mutates files post-checkpoint.
+        let int_res = ctx.core.interrupt(ctx.sub_id, Duration::from_millis(1500)).await;
+        if matches!(int_res, Ok((crate::input::Interrupted::StillWorking, _))) {
+            ctx.core.lock().killing.insert(ctx.sub_id);
+            ctx.core.kill(&[ctx.sub_id]).await;
+        }
+    }
+
+    let (sub_reply_raw, pending_permission, pending_question, sub_live, post_ctx_usage) = {
+        let st = ctx.core.lock();
+        let reply = st.transcripts.get(&ctx.sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
+        let a = st.reg.agents.get(&ctx.sub_id);
+        (
+            reply,
+            a.and_then(|a| a.pending_permission.clone()),
+            a.and_then(|a| a.pending_question.clone()),
+            a.is_some_and(|a| a.is_live()),
+            a.and_then(|a| a.context_usage),
+        )
+    };
+    let (sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
+
+    let is_blocked = !is_timeout
+        && (wait_res.status.as_deref() == Some("blocked")
+            || pending_permission.is_some()
+            || pending_question.is_some());
+    let is_error = !is_timeout
+        && (wait_res.status.as_deref() == Some("error") || (!sub_live && wait_res.exit_code != Some(0)));
+
+    // Capture post-dispatch checkpoint & diff (even on timeout/error if pre_ref exists, so main can inspect/rollback).
+    let mut post_ref: Option<String> = None;
+    let mut files: Vec<CheckpointFileStat> = Vec::new();
+    let mut diff_excerpt = String::new();
+    let mut diff_truncated = false;
+    if let Some(ref pre) = ctx.pre_ref {
+        let cwd_bg = ctx.cwd.clone();
+        let pre_bg = pre.clone();
+        let post_name = pair_checkpoint_ref(&ctx.session_slug, &ctx.main_addr, &ctx.dispatch_id, "post");
+        if let Ok(Some((post, diff))) =
+            tokio::task::spawn_blocking(move || -> Option<(String, checkpoint::CheckpointDiff)> {
+                let repo = checkpoint::probe_repo(Path::new(&cwd_bg))?;
+                checkpoint::capture_checkpoint(&repo, &post_name).ok()?;
+                let d = checkpoint::diff_checkpoints(&repo, 0, 1, &pre_bg, &post_name).ok()?;
+                Some((post_name, d))
+            })
+            .await
+        {
+            post_ref = Some(post);
+            files = diff.files;
+            let (excerpt, trunc) = build_review_diff_excerpt(&diff.patch, MAX_DIFF_EXCERPT_BYTES);
+            diff_excerpt = excerpt;
+            diff_truncated = trunc || diff.truncated;
+        }
+    }
+
+    let unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+
+    // Run optional independent verification command when the turn completed without block/timeout/error.
+    let verify = if !is_blocked && !is_timeout && !is_error {
+        if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(run_verify_command(&ctx.cwd, cmd).await)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
+    let status_str = if is_blocked {
+        "blocked"
+    } else if is_timeout {
+        "timeout"
+    } else if is_error {
+        "error"
+    } else if verify_failed {
+        "verify_failed"
+    } else {
+        "done"
+    };
+    let next_pair_status = match status_str {
+        "blocked" => PairStatus::Blocked,
+        "error" => PairStatus::Error,
+        _ => PairStatus::Ready,
+    };
+
+    // Assemble per-turn token usage telemetry.
+    let mut turn_usage = ctx
+        .core
+        .pair
+        .sub_usage_turns
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&(ctx.sub_id, ctx.after_turn))
+        .unwrap_or_default();
+    if let Some(post_ctx) = post_ctx_usage {
+        turn_usage.context_used = post_ctx.used;
+        turn_usage.context_size = post_ctx.size;
+        turn_usage.delta_context_tokens = post_ctx.used.saturating_sub(ctx.pre_context_used);
+    } else if turn_usage.context_used > 0 {
+        turn_usage.delta_context_tokens = turn_usage.context_used.saturating_sub(ctx.pre_context_used);
+    }
+    let usage_opt = (!turn_usage.is_empty()).then_some(turn_usage.clone());
+
+    let elapsed_ms = ctx.started_at.elapsed().as_millis() as u64;
+    let mut consecutive_failures = 0u32;
+    let mut evicted_refs = Vec::new();
+    let mut final_summary = String::new();
+
+    ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
+        b.status = next_pair_status;
+        b.active_dispatch_id = None;
+        b.total_dispatches = b.total_dispatches.saturating_add(1);
+        if !turn_usage.is_empty() {
+            b.total_usage.accumulate(&turn_usage);
+        }
+        match status_str {
+            "done" => b.consecutive_failures = 0,
+            "verify_failed" | "timeout" | "error" => {
+                b.consecutive_failures = b.consecutive_failures.saturating_add(1);
+            }
+            _ => {}
+        }
+        consecutive_failures = b.consecutive_failures;
+        let breaker_tripped = consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT;
+        final_summary = build_dispatch_summary(
+            status_str,
+            &files,
+            &unhinted_files,
+            verify.as_ref(),
+            breaker_tripped,
+            &sub_reply,
+        );
+
+        if !sub_live {
+            b.sub_addr = None;
+            b.context_synced = false;
+            b.last_synced_main_turn = 0;
+            b.pending_rollback_notices.clear();
+        }
+        if status_str == "error" {
+            b.last_error = Some(final_summary.clone());
+        } else {
+            b.last_error = None;
+        }
+        let rec = PairDispatchRecord {
+            id: ctx.dispatch_id.clone(),
+            task_title: ctx.task_title.clone(),
+            task: ctx.task.clone(),
+            sub_addr: Some(ctx.sub_addr.clone()),
+            pre_ref: ctx.pre_ref.clone(),
+            post_ref: post_ref.clone(),
+            files: files.clone(),
+            unhinted_files: unhinted_files.clone(),
+            verify: verify.clone(),
+            usage: usage_opt.clone(),
+            status: status_str.into(),
+            summary: final_summary.clone(),
+            created_ms: ctx.created_ms,
+            elapsed_ms,
+        };
+        if let Some(existing) = b.history.iter_mut().rev().find(|r| r.id == ctx.dispatch_id) {
+            *existing = rec;
+        } else {
+            b.history.push(rec);
+            if b.history.len() > MAX_DISPATCH_HISTORY {
+                let excess = b.history.len() - MAX_DISPATCH_HISTORY;
+                for old in b.history.drain(..excess) {
+                    collect_record_refs(&old, &mut evicted_refs);
+                }
+            }
+        }
+        let now = now_ms();
+        b.last_active_ms = now;
+        b.updated_ms = now;
+    });
+
+    if !evicted_refs.is_empty() {
+        spawn_delete_pair_refs(ctx.cwd.clone(), evicted_refs);
+    }
+
+    PairDispatchResult {
+        dispatch_id: ctx.dispatch_id,
+        main_addr: ctx.main_addr,
+        sub_addr: ctx.sub_addr,
+        status: status_str.into(),
+        summary: final_summary,
+        sub_reply,
+        files,
+        unhinted_files,
+        diff_excerpt,
+        diff_truncated,
+        verify,
+        usage: usage_opt,
+        consecutive_failures,
+        circuit_breaker_tripped: consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
+        pre_ref: ctx.pre_ref,
+        post_ref,
+        checkpoint_skipped: ctx.checkpoint_skipped,
+        pending_permission,
+        pending_question,
+        elapsed_ms,
+    }
+}
+
+fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[String]) -> Vec<String> {
+    let clean_hints: Vec<String> = hints
+        .iter()
+        .map(|h| h.trim().replace('\\', "/").trim_start_matches("./").trim_matches('/').to_string())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if clean_hints.is_empty() || files.is_empty() {
+        return Vec::new();
+    }
+    files
+        .iter()
+        .map(|f| f.path.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .filter(|path| !clean_hints.iter().any(|hint| file_matches_hint(path, hint)))
+        .collect()
+}
+
+fn file_matches_hint(path: &str, hint: &str) -> bool {
+    if path == hint {
+        return true;
+    }
+    if path.strip_prefix(hint).is_some_and(|rest| rest.starts_with('/')) {
+        return true;
+    }
+    if !hint.contains('/') && !hint.contains('*') && !hint.contains('?') {
+        return path.rsplit('/').next() == Some(hint);
+    }
+    if hint.contains('*') || hint.contains('?') {
+        return glob_matches(hint.as_bytes(), path.as_bytes());
+    }
+    false
+}
+
+fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
+    if pat.is_empty() {
+        return text.is_empty();
+    }
+    if pat.starts_with(b"**") {
+        let mut rest = &pat[2..];
+        if rest.first() == Some(&b'/') {
+            rest = &rest[1..];
+        }
+        if glob_matches(rest, text) {
+            return true;
+        }
+        return !text.is_empty() && glob_matches(pat, &text[1..]);
+    }
+    match pat[0] {
+        b'*' => {
+            if glob_matches(&pat[1..], text) {
+                return true;
+            }
+            !text.is_empty() && text[0] != b'/' && glob_matches(pat, &text[1..])
+        }
+        b'?' => !text.is_empty() && text[0] != b'/' && glob_matches(&pat[1..], &text[1..]),
+        ch => !text.is_empty() && text[0] == ch && glob_matches(&pat[1..], &text[1..]),
+    }
+}
+
+fn collect_record_refs(rec: &PairDispatchRecord, out: &mut Vec<String>) {
+    if let Some(ref r) = rec.pre_ref {
+        out.push(r.clone());
+    }
+    if let Some(ref r) = rec.post_ref {
+        out.push(r.clone());
+    }
+}
+
+fn spawn_delete_pair_refs(cwd: String, refs: Vec<String>) {
+    if refs.is_empty() {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            if let Some(repo) = checkpoint::probe_repo(Path::new(&cwd)) {
+                let _ = checkpoint::delete_pair_ref_names(&repo, &refs);
+            }
+        });
+    }
+}
+
+fn spawn_delete_all_pair_refs(cwd: String, session_slug: String, main_addr: String) {
+    if cwd.trim().is_empty() {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(move || {
+            if let Some(repo) = checkpoint::probe_repo(Path::new(&cwd)) {
+                let _ = checkpoint::delete_all_pair_refs(&repo, &session_slug, &main_addr);
+            }
+        });
+    }
+}
+
 fn build_dispatch_summary(
     status: &str,
     files: &[CheckpointFileStat],
+    unhinted_files: &[String],
     verify: Option<&PairVerifyResult>,
+    breaker_tripped: bool,
     sub_reply: &str,
 ) -> String {
     let mut parts = Vec::new();
     match status {
-        "done" => parts.push(format!("{} file(s) changed", files.len())),
+        "done" | "verify_failed" => parts.push(format!("{} file(s) changed", files.len())),
         "blocked" => parts.push("sub-agent blocked awaiting approval/answer".into()),
-        "timeout" => parts.push("dispatch timed out".into()),
+        "timeout" => parts.push("dispatch timed out (sub-agent interrupted)".into()),
         _ => parts.push("sub-agent encountered an error".into()),
     }
+    if !unhinted_files.is_empty() {
+        parts.push(format!("{} file(s) outside files_hint ({})", unhinted_files.len(), unhinted_files.join(", ")));
+    }
     if let Some(v) = verify {
-        parts.push(if v.ok {
-            "verify passed".into()
-        } else {
-            format!("verify failed (exit {:?})", v.exit_code)
-        });
+        parts.push(if v.ok { "verify passed".into() } else { format!("verify failed (exit {:?})", v.exit_code) });
+    }
+    if breaker_tripped {
+        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — rollback and finish in main session".into());
     }
     if let Some(first) = sub_reply.lines().map(str::trim).find(|l| !l.is_empty()) {
         let brief: String = first.chars().take(120).collect();
@@ -1912,9 +2408,7 @@ fn is_trashed(labels: &BTreeMap<String, String>) -> bool {
 fn is_main_open(core: &Core, main_addr: &str) -> bool {
     let st = core.lock();
     match TargetKey::parse(main_addr) {
-        Some(TargetKey::Agent(id)) => {
-            st.reg.agents.get(&id).is_some_and(|a| a.is_live() && !is_trashed(&a.labels))
-        }
+        Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live() && !is_trashed(&a.labels)),
         Some(TargetKey::Terminal(id)) => {
             st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live() && !is_trashed(&t.labels))
         }
@@ -1934,10 +2428,7 @@ fn collect_live_pair_sub_ids(st: &crate::runtime::State, main_local: &str, bound
             continue;
         }
         let is_pair_sub = a.labels.get("pair.role").is_some_and(|v| v == "sub");
-        let main_matches = a
-            .labels
-            .get("pair.main")
-            .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail))
+        let main_matches = a.labels.get("pair.main").map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail))
             == Some(main_local);
         if is_pair_sub && main_matches && !ids.contains(&a.id()) {
             ids.push(a.id());

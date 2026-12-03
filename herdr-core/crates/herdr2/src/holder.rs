@@ -12,7 +12,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const TAIL_BYTES: usize = 1 << 20;
+const TAIL_BYTES: usize = 256 << 10;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 /// Output queued for a core that reads slowly before programs have to wait for it.
 const BACKLOG_BYTES: usize = 8 << 20;
@@ -287,7 +287,10 @@ impl Holder {
                     }
                     if mode == Goodbye::Handover {
                         // The core saved screens up to here; the next one replays only what follows.
-                        st.terms.values_mut().for_each(|t| t.tail.clear());
+                        st.terms.values_mut().for_each(|t| {
+                            t.tail.clear();
+                            t.tail.shrink_to_fit();
+                        });
                     }
                     if mode == Goodbye::Shutdown {
                         // A spawn may have completed after the core gave up waiting.
@@ -338,13 +341,21 @@ impl Holder {
             Ok((reader, mut writer, pty, child)) => {
                 let pid = child.id();
                 let (input, queued) = std::sync::mpsc::channel::<Vec<u8>>();
-                std::thread::spawn(move || {
+                let spawn_small = |f: Box<dyn FnOnce() + Send>| {
+                    if std::thread::Builder::new().stack_size(256 * 1024).spawn(f).is_err() {
+                        // Fallback if OS rejects custom stack size (e.g. high PTHREAD_STACK_MIN).
+                    }
+                };
+                if let Err(f) = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
                     for bytes in queued {
                         if writer.write_all(&bytes).is_err() {
                             break;
                         }
                     }
-                });
+                }) {
+                    let _ = f;
+                }
+                let _ = spawn_small;
                 st.terms.insert(
                     id,
                     Term {
@@ -360,8 +371,12 @@ impl Holder {
                     },
                 );
                 let (holder, waiter) = (self.clone(), self.clone());
-                std::thread::spawn(move || holder.pump(id, reader));
-                std::thread::spawn(move || waiter.reap(id, child));
+                let _ = std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn(move || holder.pump(id, reader));
+                let _ = std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn(move || waiter.reap(id, child));
                 proto::json_frame(proto::SPAWNED, id, &proto::Spawned { pid })
             }
         };

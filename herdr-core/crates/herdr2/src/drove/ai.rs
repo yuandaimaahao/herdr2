@@ -959,59 +959,57 @@ pub async fn configure_roles_with_ai(
     };
 
     // Validate candidate target up front for single-candidate note or strengths generation.
-    let candidate_target_info: Option<(String, usize, Value)> = if (mode == AiRoleConfigMode::Notes
-        && note_scope == AiNoteScope::Candidate)
-        || is_single_candidate_strengths
-    {
-        let role_id = params.target_role.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let Some(rid) = role_id else {
-            return fail("缺少 targetRole 参数，无法生成单候选配置".into(), probed_refreshed);
-        };
-        let Some(role_cfg) = cfg.roles.get(rid) else {
-            return fail(format!("未找到角色 `{rid}`"), probed_refreshed);
-        };
-        let cand_idx = params.target_candidate_index.unwrap_or(0);
-        let chain: Vec<&RoleTarget> = std::iter::once(&role_cfg.primary).chain(role_cfg.fallbacks.iter()).collect();
-        let Some(target) = chain.get(cand_idx) else {
-            return fail(format!("角色 `{rid}` 中不存在候选 #{cand_idx}"), probed_refreshed);
-        };
-        let siblings: Vec<Value> = chain
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                json!({
-                    "index": i,
-                    "isTarget": i == cand_idx,
-                    "agent": c.agent,
-                    "model": c.model,
-                    "effort": c.effort,
-                    "strengths": c.strengths,
-                    "note": c.note,
+    let candidate_target_info: Option<(String, usize, Value)> =
+        if (mode == AiRoleConfigMode::Notes && note_scope == AiNoteScope::Candidate) || is_single_candidate_strengths {
+            let role_id = params.target_role.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let Some(rid) = role_id else {
+                return fail("缺少 targetRole 参数，无法生成单候选配置".into(), probed_refreshed);
+            };
+            let Some(role_cfg) = cfg.roles.get(rid) else {
+                return fail(format!("未找到角色 `{rid}`"), probed_refreshed);
+            };
+            let cand_idx = params.target_candidate_index.unwrap_or(0);
+            let chain: Vec<&RoleTarget> = std::iter::once(&role_cfg.primary).chain(role_cfg.fallbacks.iter()).collect();
+            let Some(target) = chain.get(cand_idx) else {
+                return fail(format!("角色 `{rid}` 中不存在候选 #{cand_idx}"), probed_refreshed);
+            };
+            let siblings: Vec<Value> = chain
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    json!({
+                        "index": i,
+                        "isTarget": i == cand_idx,
+                        "agent": c.agent,
+                        "model": c.model,
+                        "effort": c.effort,
+                        "strengths": c.strengths,
+                        "note": c.note,
+                    })
                 })
-            })
-            .collect();
-        Some((
-            rid.to_string(),
-            cand_idx,
-            json!({
-                "roleId": rid,
-                "roleLabel": role_cfg.label,
-                "roleSummary": role_cfg.summary,
-                "roleAccess": role_cfg.access,
-                "candidateIndex": cand_idx,
-                "agent": target.agent,
-                "model": target.model,
-                "effort": target.effort,
-                "fast": target.fast,
-                "context": target.context,
-                "strengths": target.strengths,
-                "currentNote": target.note,
-                "siblings": siblings,
-            }),
-        ))
-    } else {
-        None
-    };
+                .collect();
+            Some((
+                rid.to_string(),
+                cand_idx,
+                json!({
+                    "roleId": rid,
+                    "roleLabel": role_cfg.label,
+                    "roleSummary": role_cfg.summary,
+                    "roleAccess": role_cfg.access,
+                    "candidateIndex": cand_idx,
+                    "agent": target.agent,
+                    "model": target.model,
+                    "effort": target.effort,
+                    "fast": target.fast,
+                    "context": target.context,
+                    "strengths": target.strengths,
+                    "currentNote": target.note,
+                    "siblings": siblings,
+                }),
+            ))
+        } else {
+            None
+        };
 
     let system_prompt = match (mode, note_scope) {
         (AiRoleConfigMode::Models, _) => format!(
@@ -1371,10 +1369,7 @@ pub(crate) fn parse_and_sanitize_ai_roles_with_note(
     } else {
         None
     };
-    let roles_obj = parsed
-        .get("roles")
-        .and_then(Value::as_object)
-        .or_else(|| parsed.as_object());
+    let roles_obj = parsed.get("roles").and_then(Value::as_object).or_else(|| parsed.as_object());
     let rationale = parsed
         .get("rationale")
         .and_then(Value::as_str)
@@ -1477,11 +1472,10 @@ pub(crate) fn parse_and_sanitize_ai_roles_with_note(
                     None => (raw_agent.to_ascii_lowercase(), &[][..]),
                 };
 
-                let raw_model = item
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("default"));
+                let raw_model =
+                    item.get("model").and_then(Value::as_str).map(str::trim).filter(|s| {
+                        !s.is_empty() && !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("default")
+                    });
                 let model = match raw_model {
                     Some(m) if !discovered_models.is_empty() => {
                         discovered_models.iter().find(|dm| dm.eq_ignore_ascii_case(m)).cloned()
@@ -1604,14 +1598,8 @@ fn verify_one_briefing_ref(
                 .or_else(|| raw_target.strip_prefix("msg#"))
                 .or_else(|| raw_target.strip_prefix('#'))
                 .unwrap_or(raw_target);
-            let msg = messages
-                .iter()
-                .find(|m| m.id == clean || clean.parse::<u64>().is_ok_and(|seq| m.seq == seq))?;
-            Some(BriefingRef {
-                kind: "message".into(),
-                target: msg.id.clone(),
-                label: format!("msg#{}", msg.seq),
-            })
+            let msg = messages.iter().find(|m| m.id == clean || clean.parse::<u64>().is_ok_and(|seq| m.seq == seq))?;
+            Some(BriefingRef { kind: "message".into(), target: msg.id.clone(), label: format!("msg#{}", msg.seq) })
         }
         "event" => {
             let clean = raw_target
@@ -1621,11 +1609,7 @@ fn verify_one_briefing_ref(
                 .unwrap_or(raw_target);
             let id: u64 = clean.parse().ok()?;
             let ev = events.iter().find(|e| e.id == id)?;
-            Some(BriefingRef {
-                kind: "event".into(),
-                target: ev.id.to_string(),
-                label: format!("ev#{}", ev.id),
-            })
+            Some(BriefingRef { kind: "event".into(), target: ev.id.to_string(), label: format!("ev#{}", ev.id) })
         }
         "contract" => {
             let clean = raw_target
@@ -1685,13 +1669,7 @@ pub fn sanitize_and_verify_run_briefing(
     contracts: &[ContractPost],
 ) -> Option<RunBriefing> {
     let val = extract_json_object(raw_text)?;
-    let headline: String = val
-        .get("headline")
-        .and_then(Value::as_str)?
-        .trim()
-        .chars()
-        .take(160)
-        .collect();
+    let headline: String = val.get("headline").and_then(Value::as_str)?.trim().chars().take(160).collect();
     if headline.is_empty() {
         return None;
     }
@@ -1709,7 +1687,8 @@ pub fn sanitize_and_verify_run_briefing(
             if refs.is_empty() {
                 continue;
             }
-            let title: String = item.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(80).collect();
+            let title: String =
+                item.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(80).collect();
             let now: String = item.get("now").and_then(Value::as_str).unwrap_or("").trim().chars().take(160).collect();
             if title.is_empty() || now.is_empty() {
                 continue;
@@ -1741,7 +1720,8 @@ pub fn sanitize_and_verify_run_briefing(
             if refs.is_empty() {
                 continue;
             }
-            let title: String = item.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(90).collect();
+            let title: String =
+                item.get("title").and_then(Value::as_str).unwrap_or("").trim().chars().take(90).collect();
             let why: String = item.get("why").and_then(Value::as_str).unwrap_or("").trim().chars().take(180).collect();
             if title.is_empty() {
                 continue;
@@ -1764,14 +1744,7 @@ pub fn sanitize_and_verify_run_briefing(
                 .filter(|s| !s.is_empty())
                 .map(String::from)
                 .unwrap_or_else(|| format!("att_{}", idx + 1));
-            attention.push(BriefingAlert {
-                id,
-                kind,
-                severity,
-                title,
-                why: (!why.is_empty()).then_some(why),
-                refs,
-            });
+            attention.push(BriefingAlert { id, kind, severity, title, why: (!why.is_empty()).then_some(why), refs });
             if attention.len() >= 5 {
                 break;
             }
@@ -1785,7 +1758,8 @@ pub fn sanitize_and_verify_run_briefing(
             if refs.is_empty() {
                 continue;
             }
-            let text: String = item.get("text").and_then(Value::as_str).unwrap_or("").trim().chars().take(180).collect();
+            let text: String =
+                item.get("text").and_then(Value::as_str).unwrap_or("").trim().chars().take(180).collect();
             if text.is_empty() {
                 continue;
             }
@@ -2210,7 +2184,8 @@ mod tests {
 
         // 3. Single note parser for global / candidate inline AI Note buttons.
         let (single, single_why) =
-            parse_single_ai_note(r#"{"rationale":"已整理","note":"下午 2:00–6:00 避开 GLM，除非无替代"}"#, 400).unwrap();
+            parse_single_ai_note(r#"{"rationale":"已整理","note":"下午 2:00–6:00 避开 GLM，除非无替代"}"#, 400)
+                .unwrap();
         assert_eq!(single, "下午 2:00–6:00 避开 GLM，除非无替代");
         assert_eq!(single_why.as_deref(), Some("已整理"));
 

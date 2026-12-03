@@ -2770,6 +2770,8 @@ Options:
           Sync recent main-session context to the sub-agent on first dispatch (default true) [possible values: true, false]
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
+      --idle-ttl <IDLE_TTL>
+          Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
       --system-prompt <SYSTEM_PROMPT>
           Optional system prompt appended to the sub-agent
       --cwd <CWD>
@@ -2823,8 +2825,14 @@ Options:
           Enable or disable first-turn distilled context sync from main -> sub [possible values: true, false]
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
+      --idle-ttl <IDLE_TTL>
+          Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
       --auto-bind <AUTO_BIND>
           Auto-bind newly opened main sessions with the default sub-agent [possible values: true, false]
+      --workspace <DIR>
+          Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default
+      --clear-workspace <DIR>
+          Remove the per-workspace default override for `<DIR>`
       --clear-default
           Clear the configured default sub-agent
       --on <MACHINE>
@@ -2913,6 +2921,7 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
+      --force                      Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
 ```

@@ -154,8 +154,5 @@ pub(super) async fn im_account_test(core: Ctx<'_>, p: ImTestParams) -> Result<Im
 }
 
 pub(super) async fn im_logs(core: Ctx<'_>, p: ImLogsParams) -> Result<ImLogsResult, RpcError> {
-    Ok(ImLogsResult {
-        path: core.im.paths.diagnostics_file.display().to_string(),
-        lines: core.im.diagnostics(p.lines),
-    })
+    Ok(ImLogsResult { path: core.im.paths.diagnostics_file.display().to_string(), lines: core.im.diagnostics(p.lines) })
 }

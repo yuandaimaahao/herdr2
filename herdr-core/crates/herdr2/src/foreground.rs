@@ -316,7 +316,20 @@ pub(crate) fn is_cli_foreground(fg: &Foreground) -> bool {
         let clean = stem.strip_suffix(".real").unwrap_or(stem);
         matches!(
             clean,
-            "grok" | "grok-build" | "opencode" | "kimi" | "copilot" | "hermes" | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "qoder" | "dsh"
+            "grok"
+                | "grok-build"
+                | "opencode"
+                | "kimi"
+                | "copilot"
+                | "hermes"
+                | "zcode"
+                | "zcode-cli"
+                | "trae"
+                | "traecli"
+                | "traex"
+                | "trae-cli"
+                | "qoder"
+                | "dsh"
         )
     })
 }
@@ -473,53 +486,64 @@ impl Core {
         let mut cleared_checkpoints = false;
         let mut should_reattach_resumed = false;
         if !respawning {
-            let tc = self.target_checkpoints(st, &t_addr);
-            let has_ckpt_state = !tc.checkpoints.is_empty()
-                || tc.cli_kind.is_some()
-                || tc.cli_session_id.is_some()
-                || tc.cli_transcript_path.is_some()
-                || tc.cli_fg_pid.is_some()
-                || st.pty_prompts.contains_key(&id);
-            if has_ckpt_state && tc.pending_rollback_turn.is_none() && tc.pending_handoff.is_none() {
-                let has_attached_cli_meta = tc.cli_kind.as_deref().is_some_and(|k| !k.is_empty() && k != "generic")
-                    || tc.cli_session_id.is_some();
-                let had_cli_session = has_attached_cli_meta
+            let has_pty_prompts = st.pty_prompts.contains_key(&id);
+            let (should_detach, reattach_resumed) = {
+                let tc = self.target_checkpoints_ref(st, &t_addr);
+                let has_ckpt_state = !tc.checkpoints.is_empty()
+                    || tc.cli_kind.is_some()
+                    || tc.cli_session_id.is_some()
+                    || tc.cli_transcript_path.is_some()
                     || tc.cli_fg_pid.is_some()
-                    || has_status_or_records
-                    || prev_fg.as_ref().is_some_and(is_cli_foreground);
-                let exited_cli_to_shell = now_is_shell_root
-                    && (has_attached_cli_meta || (had_cli_session && (!prev_was_shell_root || has_status_or_records)));
-                let started_clean_cli = !now_is_shell_root
-                    && now.as_ref().is_some_and(|fg| {
-                        let fg_pid = u32::try_from(fg.pid).ok();
-                        let pid_changed = prev_fg.as_ref().is_none_or(|p| p.pid != fg.pid);
-                        pid_changed
-                            && is_cli_foreground(fg)
-                            && !crate::pty_transcript::argv_has_resume(&fg.argv)
-                            && tc.cli_fg_pid != fg_pid
-                            && had_cli_session
-                    });
-                if exited_cli_to_shell || started_clean_cli {
-                    self.detach_target_checkpoints(st, &t_addr, &t_cwd);
-                    st.pty_prompts.remove(&id);
-                    cleared_checkpoints = true;
+                    || has_pty_prompts;
+                let mut detach = false;
+                if has_ckpt_state && tc.pending_rollback_turn.is_none() && tc.pending_handoff.is_none() {
+                    let has_attached_cli_meta =
+                        tc.cli_kind.as_deref().is_some_and(|k| !k.is_empty() && k != "generic")
+                            || tc.cli_session_id.is_some();
+                    let had_cli_session = has_attached_cli_meta
+                        || tc.cli_fg_pid.is_some()
+                        || has_status_or_records
+                        || prev_fg.as_ref().is_some_and(is_cli_foreground);
+                    let exited_cli_to_shell = now_is_shell_root
+                        && (has_attached_cli_meta
+                            || (had_cli_session && (!prev_was_shell_root || has_status_or_records)));
+                    let started_clean_cli = !now_is_shell_root
+                        && now.as_ref().is_some_and(|fg| {
+                            let fg_pid = u32::try_from(fg.pid).ok();
+                            let pid_changed = prev_fg.as_ref().is_none_or(|p| p.pid != fg.pid);
+                            pid_changed
+                                && is_cli_foreground(fg)
+                                && !crate::pty_transcript::argv_has_resume(&fg.argv)
+                                && tc.cli_fg_pid != fg_pid
+                                && had_cli_session
+                        });
+                    detach = exited_cli_to_shell || started_clean_cli;
                 }
-            }
-            if !now_is_shell_root
-                && let Some(ref fg) = now
-                && is_cli_foreground(fg)
-                && crate::pty_transcript::argv_has_resume(&fg.argv)
-            {
-                let fg_pid = u32::try_from(fg.pid).ok();
-                let pid_changed = prev_fg.as_ref().is_none_or(|p| p.pid != fg.pid);
-                if pid_changed
-                    || (fg_pid.is_some()
-                        && tc.cli_fg_pid != fg_pid
-                        && crate::pty_adapters::needs_resumed_reattach(&tc, fg_pid))
+                let mut reattach = false;
+                if !detach
+                    && !now_is_shell_root
+                    && let Some(ref fg) = now
+                    && is_cli_foreground(fg)
+                    && crate::pty_transcript::argv_has_resume(&fg.argv)
                 {
-                    should_reattach_resumed = true;
+                    let fg_pid = u32::try_from(fg.pid).ok();
+                    let pid_changed = prev_fg.as_ref().is_none_or(|p| p.pid != fg.pid);
+                    if pid_changed
+                        || (fg_pid.is_some()
+                            && tc.cli_fg_pid != fg_pid
+                            && crate::pty_adapters::needs_resumed_reattach(tc, fg_pid))
+                    {
+                        reattach = true;
+                    }
                 }
+                (detach, reattach)
+            };
+            if should_detach {
+                self.detach_target_checkpoints(st, &t_addr, &t_cwd);
+                st.pty_prompts.remove(&id);
+                cleared_checkpoints = true;
             }
+            should_reattach_resumed = reattach_resumed;
         }
 
         let prev_was_cli = prev_fg.as_ref().is_some_and(is_cli_foreground);
@@ -528,9 +552,7 @@ impl Core {
         let entered_fresh_cli_from_shell_or_other = !now_is_shell_root
             && now.as_ref().is_some_and(|fg| {
                 let pid_changed = prev_fg.as_ref().is_some_and(|p| p.pid != fg.pid);
-                is_cli_foreground(fg)
-                    && !crate::pty_transcript::argv_has_resume(&fg.argv)
-                    && pid_changed
+                is_cli_foreground(fg) && !crate::pty_transcript::argv_has_resume(&fg.argv) && pid_changed
             });
         let started_clean_cli_any = !now_is_shell_root
             && now.as_ref().is_some_and(|fg| {
@@ -547,18 +569,22 @@ impl Core {
             st.pty_digest_last_ai.remove(&id);
             cleared_cli_title = st.pty_cli_titles.remove(&id);
             self.clear_manual_status_pty_locked(st, id);
-            if exited_to_shell_from_cli
-                && st
+            if exited_to_shell_from_cli {
+                if st
                     .pty_reg
                     .terminals
                     .get(&id)
                     .is_some_and(|t| t.labels.get("herdr.view").map(String::as_str) == Some("peek"))
-            {
-                let was = st.pty_reg.terminals.get(&id).cloned();
-                st.pty_reg.terminals.get_mut(&id).expect("checked").labels.remove("herdr.view");
-                let labels = serde_json::to_value(&st.pty_reg.terminals[&id].labels).unwrap_or_default();
-                self.save_pty(st);
-                self.emit_pty_from(st, "labels", id, serde_json::json!({ "labels": labels }), was.as_ref());
+                {
+                    let was = st.pty_reg.terminals.get(&id).cloned();
+                    st.pty_reg.terminals.get_mut(&id).expect("checked").labels.remove("herdr.view");
+                    let labels = serde_json::to_value(&st.pty_reg.terminals[&id].labels).unwrap_or_default();
+                    self.save_pty(st);
+                    self.emit_pty_from(st, "labels", id, serde_json::json!({ "labels": labels }), was.as_ref());
+                }
+                if st.pty_reg.terminals.get(&id).is_some_and(|t| t.labels.contains_key("pair.agent")) {
+                    let _ = self.jobs.send(crate::notes::Job::PtyCliExitedToShell { addr: t_addr.clone() });
+                }
             }
         }
 
@@ -614,6 +640,10 @@ impl Core {
         let mut saved_cli_changed = false;
         if let Some(f) = &now {
             t.last_cwd = Some(f.cwd.clone());
+            // Same foreground process as the previous poll: its static startup argv may carry a
+            // stale `--conversation`/`--resume` ID (e.g. after an in-process `/clear` or a
+            // hook-updated session), so preserve the runtime `saved_cli` values over argv-derived ones.
+            let same_fg_pid = t.foreground.as_ref().is_some_and(|prev| prev.pid == f.pid);
             // Once a rollback/launch shell wrapper (`zsh -lic '"$@"; exec "$0" -li' ... claude --resume ...`)
             // exits back to the interactive shell (`zsh -li`), replace stale wrapper `t.argv` with the live shell
             // argv so old `--resume` flags cannot linger after exit.
@@ -636,10 +666,10 @@ impl Core {
                         && existing.kind == detected.kind
                         && !started_clean_cli_any
                     {
-                        if detected.session_id.is_none() {
+                        if same_fg_pid || detected.session_id.is_none() {
                             detected.session_id = existing.session_id.clone();
                         }
-                        if detected.transcript_path.is_none() {
+                        if same_fg_pid || detected.transcript_path.is_none() {
                             detected.transcript_path = existing.transcript_path.clone();
                         }
                         if detected.wrapper_shell.is_none() {
@@ -1040,6 +1070,93 @@ mod tests {
     }
 
     #[test]
+    fn foreground_poll_same_pid_preserves_runtime_saved_cli_session() {
+        use crate::paths::Paths;
+        use crate::terminals::{NewTerminal, SavedCliResume};
+
+        let root =
+            crate::test_tmp().join(format!("h2-fg-savedcli-{}-{}", std::process::id(), crate::platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+        let old = "11111111-2222-3333-4444-555555555555";
+        let new = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let agy_fg = |pid: i32| Foreground {
+            pid,
+            name: "agy".into(),
+            argv: vec!["agy".into(), "--conversation".into(), old.into()],
+            cwd: root.to_string_lossy().to_string(),
+        };
+        let id = {
+            let mut st = core.lock();
+            let id = st
+                .pty_reg
+                .create(
+                    NewTerminal {
+                        argv: vec!["zsh".into()],
+                        cwd: root.to_string_lossy().to_string(),
+                        cols: 80,
+                        rows: 24,
+                        ..Default::default()
+                    },
+                    1,
+                )
+                .unwrap();
+            let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+            t.foreground = Some(agy_fg(700));
+            t.saved_cli = Some(SavedCliResume {
+                kind: "agy".into(),
+                session_id: Some(old.into()),
+                transcript_path: Some("/tmp/old-agy-transcript.jsonl".into()),
+                cli_argv: vec!["agy".into()],
+                wrapper_shell: None,
+            });
+            id
+        };
+
+        // Same PID: a hook updated `saved_cli.session_id` to `<new>` (in-process `/clear`), so a
+        // periodic foreground poll carrying the stale `--conversation <old>` argv must keep `<new>`.
+        {
+            let mut st = core.lock();
+            st.pty_reg.terminals.get_mut(&id).unwrap().saved_cli.as_mut().unwrap().session_id = Some(new.into());
+            core.apply_foreground_update(&mut st, id, Some(agy_fg(700)));
+            let saved = st.pty_reg.terminals[&id].saved_cli.clone().unwrap();
+            assert_eq!(saved.session_id.as_deref(), Some(new), "same-PID poll must not clobber the runtime session ID");
+            assert_eq!(
+                saved.transcript_path.as_deref(),
+                Some("/tmp/old-agy-transcript.jsonl"),
+                "same-PID poll must preserve the runtime transcript path"
+            );
+        }
+
+        // Same PID with `saved_cli.session_id` cleared: stays cleared, never resurrects `<old>`.
+        {
+            let mut st = core.lock();
+            st.pty_reg.terminals.get_mut(&id).unwrap().saved_cli.as_mut().unwrap().session_id = None;
+            core.apply_foreground_update(&mut st, id, Some(agy_fg(700)));
+            let saved = st.pty_reg.terminals[&id].saved_cli.clone().unwrap();
+            assert_eq!(saved.session_id, None, "same-PID poll must not resurrect a cleared session ID");
+        }
+
+        // A different PID (the CLI was restarted) falls back to the argv-derived session ID.
+        {
+            let mut st = core.lock();
+            core.apply_foreground_update(&mut st, id, Some(agy_fg(800)));
+            let saved = st.pty_reg.terminals[&id].saved_cli.clone().unwrap();
+            assert_eq!(saved.session_id.as_deref(), Some(old), "a new PID re-reads the session from argv");
+        }
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn exiting_cli_agent_to_shell_clears_digest_timing_status_and_stale_title() {
         use crate::paths::Paths;
         use crate::terminals::NewTerminal;
@@ -1214,7 +1331,10 @@ mod tests {
         assert_eq!(parse_osc7_cwd("file:///d/Work/herdr2/", "my-pc", true).as_deref(), Some(r"D:\Work\herdr2"));
         assert_eq!(parse_osc7_cwd("file:///c:/", "my-pc", true).as_deref(), Some(r"C:\"));
         assert_eq!(parse_osc7_cwd("file://remote-box/D:/Work/herdr2", "my-pc", true), None);
-        assert_eq!(parse_osc7_cwd("file://localhost/home/me/my%20app/", "my-pc", false).as_deref(), Some("/home/me/my app"));
+        assert_eq!(
+            parse_osc7_cwd("file://localhost/home/me/my%20app/", "my-pc", false).as_deref(),
+            Some("/home/me/my app")
+        );
 
         // `bash --rcfile <path> -i` stays recognized as an interactive shell root.
         let rc_bash = Foreground {

@@ -4,9 +4,9 @@
 use crate::im::config::{ImAccountConfig, ImPlatformKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::future::Future;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type StatusCallback = std::sync::Arc<dyn Fn(ConnectionStatus, Option<String>, Option<BotIdentity>) + Send + Sync>;
@@ -192,17 +192,35 @@ pub trait StreamSession: Send + Sync {
 pub trait PlatformGateway: Send + Sync {
     fn kind(&self) -> ImPlatformKind;
     fn capabilities(&self) -> PlatformCapabilities;
-    fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>>;
+    fn send_text<'a>(
+        &'a self,
+        peer_id: &'a str,
+        text: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<String>, String>>;
     fn send_typing<'a>(&'a self, peer_id: &'a str, active: bool) -> BoxFuture<'a, ()>;
-    fn send_media<'a>(&'a self, peer_id: &'a str, path: &'a Path, caption: Option<&'a str>) -> BoxFuture<'a, Result<(), String>>;
+    fn send_media<'a>(
+        &'a self,
+        peer_id: &'a str,
+        path: &'a Path,
+        caption: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>>;
 
     /// Starts an incremental streaming reply when supported and enabled. Returns `None` to fall back to final `send_text`.
-    fn start_stream<'a>(&'a self, _peer_id: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
+    fn start_stream<'a>(
+        &'a self,
+        _peer_id: &'a str,
+        _opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
         Box::pin(async { Ok(None) })
     }
 
     /// Sends an interactive approval card/buttons; default falls back to plain text prompt.
-    fn send_approval<'a>(&'a self, peer_id: &'a str, prompt: &'a ApprovalPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_approval<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a ApprovalPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let mut text = format!(
                 "⚠️ **操作权限确认 (#{})**\n- **会话**：{}\n- **请求**：{}",
@@ -232,7 +250,11 @@ pub trait PlatformGateway: Send + Sync {
     }
 
     /// Sends an interactive `ask_user_question` prompt; default falls back to numbered text instructions.
-    fn send_ask<'a>(&'a self, peer_id: &'a str, prompt: &'a AskPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_ask<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a AskPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let mut lines = vec![
                 format!("🙋 **Agent 需要你的确认 (#{})**", prompt.ask_id),
@@ -243,7 +265,12 @@ pub trait PlatformGateway: Send + Sync {
             if !prompt.options.is_empty() {
                 lines.push(String::new());
                 for opt in &prompt.options {
-                    let desc = opt.description.as_deref().filter(|d| !d.trim().is_empty()).map(|d| format!(" — {d}")).unwrap_or_default();
+                    let desc = opt
+                        .description
+                        .as_deref()
+                        .filter(|d| !d.trim().is_empty())
+                        .map(|d| format!(" — {d}"))
+                        .unwrap_or_default();
                     lines.push(format!("{}. **{}**{desc}", opt.index + 1, opt.label));
                 }
                 lines.push(String::new());

@@ -10,10 +10,34 @@ import { renderMermaidSvg } from "./mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "./math_svg.js";
 import { escapeXml } from "./svg_utils.js";
 
-const MAX_MERMAID_SVG_CACHE = 96;
-const MAX_MATH_SVG_CACHE = 256;
-const PREPARED_MD_CACHE_MAX = 256;
+const MAX_MERMAID_SVG_CACHE = 64;
+const MAX_MATH_SVG_CACHE = 128;
+const PREPARED_MD_CACHE_MAX = 128;
 const PREPARED_MD_CACHE = new Map();
+const MAX_ATTACHMENT_IMAGES_CACHE = 24;
+const MAX_WORKSPACE_FILES_CACHE = 4;
+const MAX_CHECKPOINT_DIFFS_CACHE = 12;
+
+function fastTextDigest(str) {
+  const s = String(str ?? "");
+  const len = s.length;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const step = len > 16384 ? Math.max(1, Math.floor(len / 8192)) : 1;
+  for (let i = 0; i < len; i += step) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  if (step > 1 && len > 0) {
+    const tailStart = Math.max(0, len - 2048);
+    for (let i = tailStart; i < len; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    }
+  }
+  return `${len}:${h1.toString(36)}:${h2.toString(36)}`;
+}
 let _supportsLinkTooltipHint = null;
 function supportsLinkTooltipHint() {
   if (_supportsLinkTooltipHint !== null) return _supportsLinkTooltipHint;
@@ -33,7 +57,7 @@ function prepareMarkdownWithMath(text, color, fontSize = 14) {
   const src = String(text ?? "");
   if (!src) return "";
   const fg = String(color || "#e4e4e7");
-  const key = `${fg}|${fontSize}|${src}`;
+  const key = `${fg}|${fontSize}|${fastTextDigest(src)}`;
   const cached = PREPARED_MD_CACHE.get(key);
   if (cached !== undefined) return cached;
   const linked = linkifyFilePaths(src);
@@ -43,7 +67,8 @@ function prepareMarkdownWithMath(text, color, fontSize = 14) {
     displayFontSize: Math.max(fontSize + 1.5, 15.5),
   });
   if (PREPARED_MD_CACHE.size >= PREPARED_MD_CACHE_MAX) {
-    PREPARED_MD_CACHE.clear();
+    const oldest = PREPARED_MD_CACHE.keys().next().value;
+    if (oldest !== undefined) PREPARED_MD_CACHE.delete(oldest);
   }
   PREPARED_MD_CACHE.set(key, out);
   return out;
@@ -417,7 +442,9 @@ export default class Peek extends View {
       });
       if (this.isPtyMode() || this.ownProps()?.sidePanel) {
         cx.timer.every(1200, (tcx) => {
-          if (!this.isPtyMode() || this.term()?.state !== "live") return;
+          const rec = this.term();
+          if (!this.isPtyMode() || rec?.state !== "live") return;
+          if (rec?.reason === "parked" && this.loadedOnce) return;
           const curSt = this.status();
           const busy = curSt === "working" || curSt === "starting" || !this.loadedOnce;
           this.ptyPollTick = (this.ptyPollTick || 0) + 1;
@@ -734,10 +761,11 @@ export default class Peek extends View {
         this.error = (res.stderr || res.stdout || "Failed to read transcript").trim();
       } else {
         const rawStdout = res.stdout || "{}";
-        if (rawStdout === this.lastReadStdout && this.loadedOnce && !this.error && !detailUpdated) {
+        const digest = fastTextDigest(rawStdout);
+        if (digest === this.lastReadStdout && this.loadedOnce && !this.error && !detailUpdated) {
           changed = false;
         } else {
-          this.lastReadStdout = rawStdout;
+          this.lastReadStdout = digest;
           const parsed = JSON.parse(rawStdout);
           this.entries = Array.isArray(parsed.entries) ? parsed.entries : [];
           this.fallbackText = parsed.text || "";
@@ -815,6 +843,10 @@ export default class Peek extends View {
     const isOpen = Boolean(this.checkpointDiffOpen?.[turn]);
     this.checkpointDiffOpen[turn] = !isOpen;
     if (!isOpen && !this.checkpointDiffs[turn] && !this.checkpointDiffLoading[turn]) {
+      const diffKeys = Object.keys(this.checkpointDiffs);
+      if (diffKeys.length >= MAX_CHECKPOINT_DIFFS_CACHE) {
+        delete this.checkpointDiffs[diffKeys[0]];
+      }
       this.checkpointDiffLoading[turn] = true;
       (cx ?? this.cx)?.notify?.();
       try {
@@ -1051,6 +1083,10 @@ export default class Peek extends View {
     const key = this.attachmentCacheKey(att);
     const existing = this.attachmentImages.get(key);
     if (existing) return existing;
+    if (this.attachmentImages.size >= MAX_ATTACHMENT_IMAGES_CACHE) {
+      const oldest = this.attachmentImages.keys().next().value;
+      if (oldest !== undefined) this.attachmentImages.delete(oldest);
+    }
     const entry = { status: "loading", dataUrl: null };
     this.attachmentImages.set(key, entry);
     const on = this.activeMachine();
@@ -1226,12 +1262,21 @@ export default class Peek extends View {
     const attachments = Array.isArray(this.draftAttachments) ? [...this.draftAttachments] : [];
     if (!terminal || (!text && attachments.length === 0) || checking() || this.busyAction) return;
 
-    // Handle `/pair [agent|--model|--effort|status|reset|rollback|unbind]` directly in the Agent composer.
+    // Handle `/pair [agent|--model|--effort|status|ls|config|diff|reset|rollback|unbind]` directly in the Agent composer.
     const pairCmd = attachments.length === 0 && text ? parsePairSlashCommand(text) : null;
     if (pairCmd) {
+      if (pairCmd.action === "invalid") {
+        const usage = tr(
+          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy]",
+          "用法：/pair [codex|claude|agy|status|ls|config|diff [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy]",
+        );
+        this.error = pairCmd.help ? usage : `${pairCmd.reason}. ${usage}`;
+        this.cx?.notify?.();
+        return;
+      }
       const curTerm = this.term();
       const curPane = panes().find((p) => p.terminal === terminal) ?? null;
-      if (!supportsPairMain(curTerm, curPane) && pairCmd.action !== "unbind") {
+      if (!supportsPairMain(curTerm, curPane) && pairCmd.action !== "unbind" && pairCmd.action !== "ls" && pairCmd.action !== "config") {
         this.error = tr(
           "Pair Mode is only supported on ACP sessions or Claude Code, Codex, Antigravity (agy), ZCode, and DeepSeek Harness (dsh-tui) CLIs.",
           "副手协同仅支持 ACP 会话，或 Claude Code、Codex、Antigravity (agy)、ZCode、DeepSeek Harness (dsh-tui) 命令行。",
@@ -1251,12 +1296,26 @@ export default class Peek extends View {
       }
       const machine = this.activeMachine();
       const localMain = terminal.includes("/") ? terminal.slice(terminal.lastIndexOf("/") + 1) : terminal;
-      const args = ["pair", pairCmd.action, "--main", localMain];
+      const args = ["pair", pairCmd.action];
+      if (pairCmd.action !== "ls" && pairCmd.action !== "config") {
+        args.push("--main", localMain);
+      }
       if (pairCmd.action === "bind") {
         if (pairCmd.agent) args.push("--agent", pairCmd.agent);
         if (pairCmd.model) args.push("--model", pairCmd.model);
         if (pairCmd.effort) args.push("--effort", pairCmd.effort);
         if (typeof pairCmd.fast === "boolean") args.push("--fast", String(pairCmd.fast));
+        if (pairCmd.lazy) args.push("--lazy");
+        if (pairCmd.permissions) args.push("--permissions", pairCmd.permissions);
+        if (typeof pairCmd.sandbox === "boolean") args.push("--sandbox", String(pairCmd.sandbox));
+      } else if (pairCmd.action === "unbind") {
+        if (pairCmd.keepSub) args.push("--keep-sub");
+      } else if (pairCmd.action === "rollback") {
+        if (pairCmd.dispatchId) args.push("--dispatch-id", pairCmd.dispatchId);
+        if (pairCmd.force) args.push("--force");
+      } else if (pairCmd.action === "diff") {
+        if (pairCmd.dispatchId) args.push("--dispatch-id", pairCmd.dispatchId);
+        if (pairCmd.path) args.push("--path", pairCmd.path);
       }
       if (machine) args.push("--on", machine);
       args.push("--json");
@@ -1268,7 +1327,9 @@ export default class Peek extends View {
           let msg = String(res?.stderr || res?.stdout || "").trim();
           try {
             const parsed = JSON.parse(msg);
-            if (parsed?.error?.message) msg = parsed.error.message;
+            if (parsed?.error?.message) {
+              msg = parsed.error.hint ? `${parsed.error.message} (${parsed.error.hint})` : parsed.error.message;
+            }
           } catch {}
           throw new Error(msg || tr("Pair command failed", "主从协同命令失败"));
         }
@@ -1281,10 +1342,16 @@ export default class Peek extends View {
             : pairCmd.action === "reset"
               ? tr("Reset paired sub-agent context", "已重置副手上下文")
               : pairCmd.action === "rollback"
-                ? tr(`Rolled back dispatch ${parsed?.dispatchId || ""}`, `已回滚上次派发 ${parsed?.dispatchId || ""}`)
-                : parsed?.bound
-                  ? tr(`Paired with ${parsed?.binding?.spec?.agent} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}（${parsed?.binding?.status}）`)
-                  : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
+                ? tr(`Rolled back dispatch ${parsed?.dispatchId || ""}`, `已回滚派发 ${parsed?.dispatchId || ""}`)
+                : pairCmd.action === "diff"
+                  ? tr(`Diff ${parsed?.dispatchId || ""}: ${(parsed?.files || []).length} file(s) changed`, `派发 ${parsed?.dispatchId || ""} 变更了 ${(parsed?.files || []).length} 个文件`)
+                  : pairCmd.action === "ls"
+                    ? tr(`${(parsed?.bindings || []).length} active pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃副手绑定`)
+                    : pairCmd.action === "config"
+                      ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}`)
+                      : parsed?.bound
+                        ? tr(`Paired with ${parsed?.binding?.spec?.agent} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}（${parsed?.binding?.status}）`)
+                        : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });
         }
@@ -1997,6 +2064,10 @@ export default class Peek extends View {
       return { files: existing.files, loading: existing.loading };
     }
     const entry = { files: existing?.files ?? [], fetchedAt: existing?.fetchedAt ?? 0, loading: true };
+    if (!existing && this.workspaceFilesCache.size >= MAX_WORKSPACE_FILES_CACHE) {
+      const oldest = this.workspaceFilesCache.keys().next().value;
+      if (oldest !== undefined) this.workspaceFilesCache.delete(oldest);
+    }
     this.workspaceFilesCache.set(cacheKey, entry);
     const notifyCx = cx ?? this.cx;
     const isWinLocal = !on && typeof appWindow === "function" && appWindow()?.platform === "windows";
@@ -2108,7 +2179,17 @@ export default class Peek extends View {
       tasks = ts.tasks;
       loadingFiles = ts.loading;
     }
-    const items = buildCompletionItems(triggerState, { commands, files, tasks, includeTaskCommand: true, isCodex, isZh: isZh(), maxItems: 50 });
+    const canPair = supportsPairMain(k, panes().find((p) => p.terminal === k?.address) ?? null);
+    const items = buildCompletionItems(triggerState, {
+      commands,
+      files,
+      tasks,
+      includeTaskCommand: true,
+      includePairCommand: canPair,
+      isCodex,
+      isZh: isZh(),
+      maxItems: 50,
+    });
     if (items.length === 0 && !loadingFiles) return null;
     if (this.completionIdx >= items.length) this.completionIdx = Math.max(0, items.length - 1);
     return { triggerState, items, loadingFiles, isCodex };
@@ -3854,6 +3935,7 @@ export default class Peek extends View {
       "side-chat": { label: tr("Side Chat", "旁路讨论"), color: "#14b8a6" },
       "merge-back": { label: tr("Merge Back", "合回上下文"), color: "#3b82f6" },
       "send-context": { label: tr("Shared Context", "发送上下文"), color: "#10b981" },
+      pair: { label: tr("Pair Sync", "副手协同"), color: "#f59e0b" },
     };
     const meta = kindMeta[item.handoff_kind] || { label: item.handoff_kind || tr("Handoff", "上下文接力"), color: t.accent ?? "#3b82f6" };
     const accent = meta.color;

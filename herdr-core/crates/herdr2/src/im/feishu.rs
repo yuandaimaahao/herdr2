@@ -127,10 +127,7 @@ pub async fn run_feishu_qr_register(
         .ok_or_else(|| format!("飞书未返回 verification_uri_complete: {begin_raw}"))?;
     let user_code = begin_json["user_code"].as_str().filter(|s| !s.is_empty());
     let mut interval_sec = begin_json["interval"].as_u64().unwrap_or(5).max(2);
-    let expires_in = begin_json["expires_in"]
-        .as_u64()
-        .or_else(|| begin_json["expire_in"].as_u64())
-        .unwrap_or(600);
+    let expires_in = begin_json["expires_in"].as_u64().or_else(|| begin_json["expire_in"].as_u64()).unwrap_or(600);
 
     let qr_url = build_feishu_qr_url(domain_hint, uri, user_code)?;
     let (qr_svg, qr_term) = render_qr_payload(&qr_url).map_or((None, None), |(s, t)| (Some(s), Some(t)));
@@ -242,10 +239,7 @@ pub async fn run_feishu_qr_register(
             "access_denied" => return Err("用户在飞书端拒绝了应用创建授权".into()),
             "expired_token" | "invalid_grant" => return Err("飞书扫码二维码已过期，请重新发起".into()),
             other => {
-                let desc = v["error_description"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(other);
+                let desc = v["error_description"].as_str().filter(|s| !s.is_empty()).unwrap_or(other);
                 return Err(format!("飞书扫码创建失败: {desc}"));
             }
         }
@@ -373,8 +367,8 @@ impl FeishuGateway {
         let resp = req.send().await.map_err(|e| format!("飞书 API {path} 网络错误: {e}"))?;
         let status = resp.status();
         let raw = resp.text().await.map_err(|e| format!("飞书 API {path} 读取响应失败: {e}"))?;
-        let v: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("飞书 API {path} JSON 解析失败 (HTTP {status}): {e}"))?;
+        let v: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("飞书 API {path} JSON 解析失败 (HTTP {status}): {e}"))?;
         if v["code"].as_i64().unwrap_or(0) != 0 {
             return Err(format!("飞书 API {path} 失败 ({}): {}", v["code"], v["msg"].as_str().unwrap_or(&raw)));
         }
@@ -407,10 +401,7 @@ impl FeishuGateway {
             .await
             .map_err(|e| format!("请求飞书 WS 端点失败: {e}"))?;
         let status = resp.status();
-        let raw = resp
-            .text()
-            .await
-            .map_err(|e| format!("读取飞书 WS 端点响应失败 (HTTP {status}): {e}"))?;
+        let raw = resp.text().await.map_err(|e| format!("读取飞书 WS 端点响应失败 (HTTP {status}): {e}"))?;
         let v: Value = serde_json::from_str(&raw).map_err(|e| {
             let snippet: String = raw.chars().take(200).collect();
             format!("解析飞书 WS 端点失败 (HTTP {status}): {e} ({snippet})")
@@ -426,11 +417,7 @@ impl FeishuGateway {
                 "飞书长连接认证失败 (code={code}): {msg}（请检查 AppID/AppSecret、平台域名以及是否已开启「使用长连接接收事件」）"
             ));
         }
-        let ws_url = v["data"]["URL"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("飞书未返回 WebSocket URL")?
-            .to_string();
+        let ws_url = v["data"]["URL"].as_str().filter(|s| !s.is_empty()).ok_or("飞书未返回 WebSocket URL")?.to_string();
         let ping_interval = v["data"]["ClientConfig"]["PingInterval"].as_u64().unwrap_or(120).clamp(15, 300);
         let service_id = url::Url::parse(&ws_url)
             .ok()
@@ -439,11 +426,7 @@ impl FeishuGateway {
         Ok((ws_url, service_id, ping_interval))
     }
 
-    async fn run_loop(
-        self: Arc<Self>,
-        events_tx: mpsc::UnboundedSender<InboundEvent>,
-        on_status: StatusCallback,
-    ) {
+    async fn run_loop(self: Arc<Self>, events_tx: mpsc::UnboundedSender<InboundEvent>, on_status: StatusCallback) {
         on_status(ConnectionStatus::Starting, None, None);
         let identity_cell: Arc<Mutex<Option<BotIdentity>>> = Arc::new(Mutex::new(None));
         let slash_synced = Arc::new(AtomicBool::new(false));
@@ -496,9 +479,7 @@ impl FeishuGateway {
                 let id_bg = Arc::clone(&identity_cell);
                 let status_bg = Arc::clone(&on_status);
                 tokio::spawn(async move {
-                    if need_identity
-                        && let Some(bot) = gw_bg.fetch_bot_identity().await
-                    {
+                    if need_identity && let Some(bot) = gw_bg.fetch_bot_identity().await {
                         *id_bg.lock().unwrap_or_else(|p| p.into_inner()) = Some(bot.clone());
                         if !gw_bg.stopped.load(Ordering::Relaxed) {
                             status_bg(ConnectionStatus::Online, None, Some(bot));
@@ -658,7 +639,11 @@ impl FeishuGateway {
         on_status(ConnectionStatus::Offline, None, id_snap);
     }
 
-    fn process_ws_event(self: &Arc<Self>, payload: &[u8], events_tx: &mpsc::UnboundedSender<InboundEvent>) -> Option<Value> {
+    fn process_ws_event(
+        self: &Arc<Self>,
+        payload: &[u8],
+        events_tx: &mpsc::UnboundedSender<InboundEvent>,
+    ) -> Option<Value> {
         let Ok(v) = serde_json::from_slice::<Value>(payload) else { return None };
         let event_id = v["header"]["event_id"].as_str().unwrap_or("");
         if !event_id.is_empty() {
@@ -728,11 +713,8 @@ impl FeishuGateway {
                     let mut lines = Vec::new();
                     for row in blocks {
                         if let Some(elems) = row.as_array() {
-                            let line: String = elems
-                                .iter()
-                                .filter_map(|el| el["text"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("");
+                            let line: String =
+                                elems.iter().filter_map(|el| el["text"].as_str()).collect::<Vec<_>>().join("");
                             if !line.trim().is_empty() {
                                 lines.push(line);
                             }
@@ -743,7 +725,8 @@ impl FeishuGateway {
             }
             "image" => {
                 if let Some(key) = content_json["image_key"].as_str()
-                    && let Ok(att) = self.download_resource(&message_id, key, "image", "feishu_image.png", Some("image/png")).await
+                    && let Ok(att) =
+                        self.download_resource(&message_id, key, "image", "feishu_image.png", Some("image/png")).await
                 {
                     attachments.push(att);
                 }
@@ -788,15 +771,10 @@ impl FeishuGateway {
         let val = &ev["action"]["value"];
         let sender_id = ev["operator"]["open_id"].as_str().unwrap_or("").to_string();
         let sender_name = ev["operator"]["name"].as_str().map(String::from);
-        let peer_id = ev["context"]["open_chat_id"]
-            .as_str()
-            .or_else(|| ev["open_chat_id"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let message_id = ev["context"]["open_message_id"]
-            .as_str()
-            .or_else(|| ev["open_message_id"].as_str())
-            .map(String::from);
+        let peer_id =
+            ev["context"]["open_chat_id"].as_str().or_else(|| ev["open_chat_id"].as_str()).unwrap_or("").to_string();
+        let message_id =
+            ev["context"]["open_message_id"].as_str().or_else(|| ev["open_message_id"].as_str()).map(String::from);
         let action_name = val["action"].as_str().unwrap_or("");
 
         let (kind, toast) = match action_name {
@@ -846,10 +824,8 @@ impl FeishuGateway {
         mime: Option<&str>,
     ) -> Result<InboundAttachment, String> {
         let tok = self.tenant_token().await?;
-        let url = format!(
-            "{}/open-apis/im/v1/messages/{message_id}/resources/{file_key}?type={res_type}",
-            self.open_base
-        );
+        let url =
+            format!("{}/open-apis/im/v1/messages/{message_id}/resources/{file_key}?type={res_type}", self.open_base);
         let bytes = self
             .client
             .get(&url)
@@ -873,7 +849,13 @@ impl FeishuGateway {
         })
     }
 
-    async fn send_im_message(&self, to: &str, msg_type: &str, content: Value, opts: &SendOpts) -> Result<String, String> {
+    async fn send_im_message(
+        &self,
+        to: &str,
+        msg_type: &str,
+        content: Value,
+        opts: &SendOpts,
+    ) -> Result<String, String> {
         let content_str = serde_json::to_string(&content).map_err(|e| e.to_string())?;
         if let Some(reply_to) = opts.reply_to.as_deref().filter(|s| !s.is_empty())
             && opts.thread_id.is_some()
@@ -955,7 +937,9 @@ impl FeishuGateway {
             ("help", "查看指令帮助", "Show help"),
         ];
         // Best-effort: list existing and create missing
-        let Ok(existing) = self.api_json(reqwest::Method::GET, "/open-apis/application/v7/app_slash_commands", None).await else {
+        let Ok(existing) =
+            self.api_json(reqwest::Method::GET, "/open-apis/application/v7/app_slash_commands", None).await
+        else {
             return Ok(());
         };
         let have: Vec<String> = existing["data"]["items"]
@@ -996,9 +980,8 @@ fn reassemble_fragment(frags: &mut HashMap<String, FragmentBuf>, frame: &PbFrame
     let msg_id = frame.header("message_id")?.to_string();
     let now = Instant::now();
     frags.retain(|_, buf| now.duration_since(buf.created_at) < Duration::from_secs(10));
-    let entry = frags
-        .entry(msg_id.clone())
-        .or_insert_with(|| FragmentBuf { sum, parts: BTreeMap::new(), created_at: now });
+    let entry =
+        frags.entry(msg_id.clone()).or_insert_with(|| FragmentBuf { sum, parts: BTreeMap::new(), created_at: now });
     entry.parts.insert(seq, payload.clone());
     if entry.parts.len() >= entry.sum {
         let done = frags.remove(&msg_id)?;
@@ -1145,11 +1128,8 @@ fn build_agent_list_card(items: &[AgentListItem], markdown: &str) -> Value {
     if !live_items.is_empty() {
         let mut columns: Vec<Value> = Vec::new();
         for item in live_items.iter().take(12) {
-            let label = if item.is_active {
-                format!("✓ {}", item.address)
-            } else {
-                format!("对话 {}", item.address)
-            };
+            let label =
+                if item.is_active { format!("✓ {}", item.address) } else { format!("对话 {}", item.address) };
             columns.push(json!({
                 "tag": "column",
                 "width": "auto",
@@ -1291,7 +1271,12 @@ impl PlatformGateway for FeishuGateway {
         }
     }
 
-    fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
+    fn send_text<'a>(
+        &'a self,
+        peer_id: &'a str,
+        text: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
             if let Some(card) = build_collapsible_terminal_card(text)
                 && let Ok(mid) = self.send_im_message(peer_id, "interactive", card, &opts).await
@@ -1325,7 +1310,12 @@ impl PlatformGateway for FeishuGateway {
         Box::pin(async {})
     }
 
-    fn send_media<'a>(&'a self, peer_id: &'a str, path: &'a std::path::Path, _caption: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+    fn send_media<'a>(
+        &'a self,
+        peer_id: &'a str,
+        path: &'a std::path::Path,
+        _caption: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let tok = self.tenant_token().await?;
             let bytes = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
@@ -1334,9 +1324,8 @@ impl PlatformGateway for FeishuGateway {
             let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp");
 
             if is_image {
-                let form = Form::new()
-                    .text("image_type", "message")
-                    .part("image", Part::bytes(bytes).file_name(file_name));
+                let form =
+                    Form::new().text("image_type", "message").part("image", Part::bytes(bytes).file_name(file_name));
                 let resp = self
                     .client
                     .post(format!("{}/open-apis/im/v1/images", self.open_base))
@@ -1369,7 +1358,11 @@ impl PlatformGateway for FeishuGateway {
         })
     }
 
-    fn start_stream<'a>(&'a self, peer_id: &'a str, opts: SendOpts) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
+    fn start_stream<'a>(
+        &'a self,
+        peer_id: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
         Box::pin(async move {
             let init_card = json!({
                 "schema": "2.0",
@@ -1413,7 +1406,11 @@ impl PlatformGateway for FeishuGateway {
         })
     }
 
-    fn send_approval<'a>(&'a self, peer_id: &'a str, prompt: &'a ApprovalPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_approval<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a ApprovalPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let card = build_approval_card(prompt, None);
             if let Ok(card_id) = self.create_card_entity(card.clone()).await {
@@ -1450,7 +1447,11 @@ impl PlatformGateway for FeishuGateway {
         })
     }
 
-    fn send_ask<'a>(&'a self, peer_id: &'a str, prompt: &'a AskPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_ask<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a AskPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let card = build_ask_card(prompt, None);
             if let Ok(card_id) = self.create_card_entity(card.clone()).await {
@@ -1543,12 +1544,9 @@ mod tests {
         assert_eq!(cn_q.get("from").map(String::as_str), Some("sdk"));
         assert_eq!(cn_q.get("tp").map(String::as_str), Some("sdk"));
 
-        let lark = build_feishu_qr_url(
-            "lark",
-            "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
-            Some("ABCD-1234"),
-        )
-        .unwrap();
+        let lark =
+            build_feishu_qr_url("lark", "https://open.feishu.cn/page/launcher?user_code=ABCD-1234", Some("ABCD-1234"))
+                .unwrap();
         let lark_u = url::Url::parse(&lark).unwrap();
         assert_eq!(lark_u.host_str(), Some("open.larksuite.com"));
         assert_eq!(lark_u.path(), "/page/cli");

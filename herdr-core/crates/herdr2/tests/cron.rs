@@ -380,17 +380,8 @@ fn cron_supports_natural_language_schedules_and_model_effort_configuration() {
     assert_eq!(fetched["schedule"]["expr"], "0 9 * * 1-5");
 
     // 2) Edit schedule to Chinese time-window natural language & clear model/effort back to default.
-    let edited = s.json(&[
-        "cron",
-        "edit",
-        &job_id,
-        "--schedule",
-        "工作日 9:00-18:00 每2小时",
-        "--model",
-        "",
-        "--effort",
-        "",
-    ]);
+    let edited =
+        s.json(&["cron", "edit", &job_id, "--schedule", "工作日 9:00-18:00 每2小时", "--model", "", "--effort", ""]);
     assert_eq!(edited["schedule"]["expr"], "0 9-18/2 * * 1-5");
     assert_eq!(edited["schedule"]["display"], "工作日 9:00-18:00 每2小时");
     assert!(edited.get("model").is_none() || edited["model"].is_null());
@@ -513,7 +504,8 @@ fn cron_run_history_trash_restore_purge_and_empty_trash_lifecycle() {
     assert_eq!(final_active["runs"][0]["run_id"], r3_id);
 
     // 8) Running execution cannot be moved to recycle bin.
-    let slow = s.json(&["cron", "create", "every 1h", "--name", "slow-trash-guard", "--kind", "cli", "--line", "sleep 20"]);
+    let slow =
+        s.json(&["cron", "create", "every 1h", "--name", "slow-trash-guard", "--kind", "cli", "--line", "sleep 20"]);
     let slow_id = slow["id"].as_str().unwrap().to_string();
     let live_run = s.json(&["cron", "run", &slow_id])["run"]["run_id"].as_str().unwrap().to_string();
     wait_until("slow job running", || s.json(&["cron", "get", &slow_id])["running"] == true);

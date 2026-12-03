@@ -254,11 +254,7 @@ fn elicitation_form_blocks_with_pending_question_answers_and_settles_dangling_to
     wait_until("ASK_QUESTION blocked", || get(&s, &a1)["status"]["state"] == "blocked");
     let info = get(&s, &a1);
     assert_eq!(info["status"]["kind"], "question", "{info}");
-    assert_eq!(
-        info["pending_question"]["title"],
-        "请问安装 droid-agent 时是否需要包含 MCP 支持？",
-        "{info}"
-    );
+    assert_eq!(info["pending_question"]["title"], "请问安装 droid-agent 时是否需要包含 MCP 支持？", "{info}");
     assert_eq!(info["pending_question"]["questions"][0]["id"], "q1", "{info}");
     assert_eq!(info["pending_question"]["questions"][0]["custom_field_id"], "q1_other", "{info}");
 
@@ -271,10 +267,7 @@ fn elicitation_form_blocks_with_pending_question_answers_and_settles_dangling_to
         .expect("waiting ask_question tool entry");
     assert_eq!(waiting_tc["status"], "waiting", "{waiting_tc}");
     assert_eq!(waiting_tc["tool_kind"], "ask_question", "{waiting_tc}");
-    assert!(
-        waiting_tc["title"].as_str().unwrap_or("").starts_with("Asking \"请问安装 droid-agent"),
-        "{waiting_tc}"
-    );
+    assert!(waiting_tc["title"].as_str().unwrap_or("").starts_with("Asking \"请问安装 droid-agent"), "{waiting_tc}");
 
     let ans = s.json(&["answer", &a1, "--answer", "1"]);
     assert_eq!(ans["outcome"], "answered", "{ans}");
@@ -330,8 +323,5 @@ fn elicitation_form_blocks_with_pending_question_answers_and_settles_dangling_to
         .iter()
         .find(|e| e["kind"] == "tool_call" && e["id"] == "tc-dangling-ask")
         .expect("dangling ask tool entry");
-    assert_eq!(
-        dangling_tc["status"], "completed",
-        "dangling tool call must be settled at turn end: {dangling_tc}"
-    );
+    assert_eq!(dangling_tc["status"], "completed", "dangling tool call must be settled at turn end: {dangling_tc}");
 }

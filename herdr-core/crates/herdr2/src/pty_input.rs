@@ -429,6 +429,11 @@ impl Core {
         only_if: Option<&str>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
+        if self.needs_pty_wake(id)
+            && let Some(core_arc) = self.upgrade()
+        {
+            core_arc.wake_parked_pty(id).await?;
+        }
         if let Some(t) = self.lock().pty_reg.terminals.get(&id) {
             t.check_program()?;
         }
@@ -522,7 +527,10 @@ impl Core {
                     .pty_reg
                     .terminals
                     .get(&id)
-                    .map(|t| Duration::from_millis(crate::runtime::now_ms().saturating_sub(t.created_ms)));
+                    .map(|t| {
+                        let since = t.program_started_ms.unwrap_or(t.created_ms);
+                        Duration::from_millis(crate::runtime::now_ms().saturating_sub(since))
+                    });
                 age.is_none_or(|age| {
                     age >= Duration::from_millis(STARTUP_MS)
                         || st.last_output.get(&id).map_or(age, Instant::elapsed) >= env_ms("H2_SETTLE_MS", 800)
@@ -544,6 +552,11 @@ impl Core {
 
     /// Named keys, after a person has paused typing.
     pub async fn keys(&self, id: u32, names: &[String]) -> Result<(Option<String>, u64), RpcError> {
+        if self.needs_pty_wake(id)
+            && let Some(core_arc) = self.upgrade()
+        {
+            core_arc.wake_parked_pty(id).await?;
+        }
         let mut ended_draft = false;
         let out = self
             .type_in(id, quiet(), false, |st, t| {

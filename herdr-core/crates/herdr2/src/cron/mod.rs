@@ -695,10 +695,8 @@ impl CronRuntime {
                 .values()
                 .filter_map(|a| a.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
                 .collect();
-            let closable_targets: Vec<String> = affected_targets
-                .into_iter()
-                .filter(|t| !active_targets.contains(t))
-                .collect();
+            let closable_targets: Vec<String> =
+                affected_targets.into_iter().filter(|t| !active_targets.contains(t)).collect();
 
             let mut jobs_dirty = false;
             if !closable_targets.is_empty() {
@@ -922,10 +920,8 @@ impl CronRuntime {
                 .values()
                 .filter_map(|a| a.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
                 .collect();
-            let closable_targets: Vec<String> = affected_targets
-                .into_iter()
-                .filter(|t| !active_targets.contains(t))
-                .collect();
+            let closable_targets: Vec<String> =
+                affected_targets.into_iter().filter(|t| !active_targets.contains(t)).collect();
             let mut deleted_files = 0usize;
             for path in removed_paths {
                 if inner.store.remove_run_output_file(path.as_deref()) {
@@ -1065,10 +1061,7 @@ impl CronRuntime {
                     // Default when invoked from inside an Agent: execute inline in the current Agent.
                     ResolvedExec::Inline { caller_addr: c }
                 } else {
-                    ResolvedExec::Dispatch {
-                        mode: CronExecutionMode::New,
-                        opts: RunDispatchOptions::default(),
-                    }
+                    ResolvedExec::Dispatch { mode: CronExecutionMode::New, opts: RunDispatchOptions::default() }
                 }
             }
         };
@@ -1092,14 +1085,8 @@ impl CronRuntime {
                     .filter(|r| r.as_str() != job.id.as_str())
                     .filter_map(|r| inner.store.read_latest_output_body(r))
                     .collect();
-                let mut assembled = assemble_prompt(
-                    &job,
-                    now,
-                    &tz,
-                    continuity_body.as_deref(),
-                    &upstream_contexts,
-                    extra.as_deref(),
-                );
+                let mut assembled =
+                    assemble_prompt(&job, now, &tz, continuity_body.as_deref(), &upstream_contexts, extra.as_deref());
                 if assembled.is_empty()
                     && let Some(line) = job.line.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 {
@@ -1149,11 +1136,7 @@ impl CronRuntime {
                 let _ = inner.store.save_runs();
                 let decorated = Self::decorate(&inner.store.jobs[idx], &inner.active);
                 let code = if job.seq > 0 { format!("#{}", job.seq) } else { job.id.clone() };
-                let cwd_note = job
-                    .cwd
-                    .as_deref()
-                    .map(|d| format!(" (working directory: `{d}`)"))
-                    .unwrap_or_default();
+                let cwd_note = job.cwd.as_deref().map(|d| format!(" (working directory: `{d}`)")).unwrap_or_default();
                 let instruction = format!(
                     "Execute task {code} ({}) directly in your current Agent session{cwd_note} following the `prompt` field. \
                      Use `mode: \"new\"` only when you want to spawn a separate Agent session.",
@@ -1174,9 +1157,7 @@ impl CronRuntime {
             });
         }
 
-        let ResolvedExec::Dispatch { mode: exec_mode, opts: dispatch_opts } = exec_plan else {
-            unreachable!()
-        };
+        let ResolvedExec::Dispatch { mode: exec_mode, opts: dispatch_opts } = exec_plan else { unreachable!() };
 
         let (job_snapshot, run_record, handle) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -1439,9 +1420,7 @@ impl CronRuntime {
         };
 
         let (cancel_tx, cancel_rx) = watch::channel(None);
-        inner
-            .active
-            .insert(job.id.clone(), ActiveRun { run_id: run_id.clone(), target: initial_target, cancel_tx });
+        inner.active.insert(job.id.clone(), ActiveRun { run_id: run_id.clone(), target: initial_target, cancel_tx });
         inner.store.runs.push(initial_record.clone());
         let _ = inner.store.save_runs();
 

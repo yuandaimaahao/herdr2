@@ -1515,7 +1515,9 @@ pub mod console {
 
 /// Local UTC offset in seconds at the given Unix timestamp (east positive, e.g. +28800 for UTC+8).
 pub fn local_utc_offset_secs(epoch_secs: i64) -> i32 {
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    };
     // Windows FILETIME epoch is 1601-01-01; Unix epoch 1970-01-01 is 11644473600s later.
     const UNIX_TO_WIN_SECS: i64 = 11_644_473_600;
     let Some(win_secs) = epoch_secs.checked_add(UNIX_TO_WIN_SECS).filter(|&s| s >= 0) else {

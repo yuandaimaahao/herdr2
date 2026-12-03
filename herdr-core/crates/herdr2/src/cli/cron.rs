@@ -781,7 +781,8 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             let r = super::call(paths, "cron.runs_empty_trash", params)?;
             let count = r["count"].as_u64().unwrap_or(0);
             let files = r["deleted_files"].as_u64().unwrap_or(0);
-            let human = format!("emptied recycle bin: {count} run(s) permanently deleted ({files} output file(s) removed)");
+            let human =
+                format!("emptied recycle bin: {count} run(s) permanently deleted ({files} output file(s) removed)");
             Ok(Out { json: r, human })
         }
         CronSub::Output { id, job, on } => {

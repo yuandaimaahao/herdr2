@@ -59,16 +59,7 @@ fn im_account_crud_secrets_allowlist_and_schema() {
     assert_eq!(wx["id"], "wechat");
     assert_eq!(wx["capabilities"]["supportsQrLogin"], true);
 
-    let qq = s.json(&[
-        "im",
-        "add",
-        "qq",
-        "--app-id",
-        "10203040",
-        "--app-secret",
-        "qq_secret_abcd1234",
-        "--no-start",
-    ]);
+    let qq = s.json(&["im", "add", "qq", "--app-id", "10203040", "--app-secret", "qq_secret_abcd1234", "--no-start"]);
     assert_eq!(qq["id"], "qq");
     assert_eq!(qq["configured"], true);
 
@@ -120,7 +111,8 @@ fn im_account_crud_secrets_allowlist_and_schema() {
     assert_eq!(updated["config"]["defaultCwd"], "/home/tester/project");
 
     // Switching back via CLI flags --mode acp, --cli-output-mode auto, and --machine local works cleanly.
-    let reset_machine = s.json(&["im", "update", "feishu", "--mode", "acp", "--cli-output-mode", "auto", "--machine", "local"]);
+    let reset_machine =
+        s.json(&["im", "update", "feishu", "--mode", "acp", "--cli-output-mode", "auto", "--machine", "local"]);
     assert_eq!(reset_machine["config"]["defaultExecutor"], "acp");
     assert_eq!(reset_machine["config"]["cliOutputMode"], "auto");
     assert!(reset_machine["config"].get("defaultMachine").is_none());
@@ -147,12 +139,7 @@ fn im_account_crud_secrets_allowlist_and_schema() {
 
     // 9. OpenRPC schema advertises all im.* methods
     let schema = s.json(&["schema"]);
-    let methods: Vec<&str> = schema["methods"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["name"].as_str())
-        .collect();
+    let methods: Vec<&str> = schema["methods"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
     for expected in [
         "im.status",
         "im.account.add",

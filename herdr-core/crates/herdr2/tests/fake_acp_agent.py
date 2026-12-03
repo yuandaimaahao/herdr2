@@ -382,6 +382,22 @@ def handle_prompt(rpc_id, params: dict) -> None:
                     }
                 )
             )
+        elif line.startswith("USAGE:"):
+            parts = line.split(":", 1)[1].split("/")
+            used_tok = int(parts[0])
+            size_tok = int(parts[1])
+            notify(
+                "session/update",
+                {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": used_tok,
+                        "size": size_tok,
+                    },
+                },
+            )
+            outputs.append(f"usage:{used_tok}/{size_tok}")
         elif line.startswith("SH:"):
             cmd = line.split(":", 1)[1]
             tc_id = f"sh-{rpc_id}"

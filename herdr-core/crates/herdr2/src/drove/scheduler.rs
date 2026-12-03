@@ -57,6 +57,15 @@ pub async fn tick_once(core: &Arc<Core>) {
             continue;
         }
         if run.status != RunStatus::Active {
+            if run.status == RunStatus::Paused {
+                for w in core.drove.store.list_workers(Some(&run.id)) {
+                    if w.state == WorkerState::Idle
+                        && let Some(aid) = w.h2_agent.as_deref().and_then(crate::agents::parse_id)
+                    {
+                        core.park_acp_session(aid);
+                    }
+                }
+            }
             continue;
         }
         let mut tasks = core.drove.store.list_tasks(&run.id);
@@ -563,8 +572,7 @@ pub fn compute_run_usage(store: &super::store::Store, run: &Run) -> (u64, f64) {
     let mut total_tokens = 0u64;
     let mut total_cost = 0.0f64;
     for att in store.list_attempts(Some(&run.id), None, None) {
-        total_tokens =
-            total_tokens.saturating_add(att.tokens.input + att.tokens.output + att.tokens.cache_read);
+        total_tokens = total_tokens.saturating_add(att.tokens.input + att.tokens.output + att.tokens.cache_read);
         if let Some(c) = att.cost.filter(|c| c.is_finite() && *c > 0.0) {
             total_cost += c;
         }
@@ -614,7 +622,11 @@ async fn check_run_budget(core: &Arc<Core>, run: &Run) -> bool {
             attempt_id: None,
             subject: subject.clone(),
             body: Some(body),
-            options: Some(vec!["Raise budget and resume".into(), "Resume anyway".into(), "Cancel remaining tasks".into()]),
+            options: Some(vec![
+                "Raise budget and resume".into(),
+                "Resume anyway".into(),
+                "Cancel remaining tasks".into(),
+            ]),
             recommend: Some(format!("Inspect usage or run `h2 drove resume {}`", run.id)),
             why: Some(format!("Configured Run budget exceeded ({reason_detail})")),
             raised_by: Some("scheduler".into()),
@@ -649,7 +661,10 @@ async fn check_run_budget(core: &Arc<Core>, run: &Run) -> bool {
             run,
             "budget_exceeded",
             &subject,
-            &format!("[drove] [BUDGET EXCEEDED] Run `{}` paused ({reason_detail}). Resume: `h2 drove resume {}`", run.id, run.id),
+            &format!(
+                "[drove] [BUDGET EXCEEDED] Run `{}` paused ({reason_detail}). Resume: `h2 drove resume {}`",
+                run.id, run.id
+            ),
             None,
             None,
             None,

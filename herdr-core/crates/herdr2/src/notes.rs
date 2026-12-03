@@ -25,6 +25,8 @@ pub enum Job {
     PtyCheckpoint { id: u32, entered_working: bool, turn_ended: bool, turn: u64 },
     /// PTY terminal launched a resumed CLI (`claude -c` / `--resume` / `codex resume`): re-attach archived session checkpoints.
     PtyResumeCheckpoints { id: u32 },
+    /// PTY terminal exited its interactive CLI back to the root shell: clean up any bound Pair sub-agent.
+    PtyCliExitedToShell { addr: String },
 }
 
 fn parent_key(parent: Option<&str>) -> Option<TargetKey> {
@@ -628,6 +630,9 @@ impl Core {
                     tokio::spawn(async move {
                         crate::pty_adapters::reattach_resumed_cli_checkpoints(&core, id).await;
                     });
+                }
+                Job::PtyCliExitedToShell { addr } => {
+                    self.pair.on_session_closed(&self, &addr);
                 }
             }
         }

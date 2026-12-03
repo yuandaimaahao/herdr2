@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 300;
+pub const DEFAULT_IDLE_TTL_SEC: u64 = 1800;
 pub const MAX_DISPATCH_HISTORY: usize = 20;
 pub const MAX_DIFF_EXCERPT_BYTES: usize = 16 * 1024;
 pub const MAX_VERIFY_OUTPUT_BYTES: usize = 4 * 1024;
 pub const MAX_SUB_REPLY_BYTES: usize = 12 * 1024;
+pub const REWORK_CIRCUIT_BREAKER_LIMIT: u32 = 2;
 
 fn default_true() -> bool {
     true
@@ -27,8 +29,68 @@ fn default_timeout_sec() -> u64 {
     DEFAULT_DISPATCH_TIMEOUT_SEC
 }
 
+fn default_idle_ttl_sec() -> u64 {
+    DEFAULT_IDLE_TTL_SEC
+}
+
 fn default_sub_permissions() -> PermissionMode {
     PermissionMode::ApproveAll
+}
+
+/// Per-dispatch or cumulative token & context window telemetry for a paired ACP sub-agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairTokenUsage {
+    /// Input/prompt tokens consumed (when reported by the ACP adapter).
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Output/completion tokens generated (when reported by the ACP adapter).
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Prompt/KV cache read tokens hit (when reported by the ACP adapter).
+    #[serde(default)]
+    pub cached_read_tokens: u64,
+    /// Context window tokens currently occupied after the turn (`AcpContextUsage.used`).
+    #[serde(default)]
+    pub context_used: u64,
+    /// Context window capacity (`AcpContextUsage.size`).
+    #[serde(default)]
+    pub context_size: u64,
+    /// Positive context window growth (`post.used.saturating_sub(pre.used)`) in this dispatch.
+    #[serde(default)]
+    pub delta_context_tokens: u64,
+    /// Estimated USD cost reported by the ACP adapter, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+impl PairTokenUsage {
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cached_read_tokens == 0
+            && self.context_used == 0
+            && self.context_size == 0
+            && self.delta_context_tokens == 0
+            && self.cost_usd.is_none()
+    }
+
+    pub fn accumulate(&mut self, turn: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(turn.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(turn.output_tokens);
+        self.cached_read_tokens = self.cached_read_tokens.saturating_add(turn.cached_read_tokens);
+        self.delta_context_tokens = self.delta_context_tokens.saturating_add(turn.delta_context_tokens);
+        if turn.context_used > 0 || turn.context_size > 0 {
+            self.context_used = turn.context_used;
+            self.context_size = turn.context_size;
+        }
+        if let Some(c) = turn.cost_usd
+            && c.is_finite()
+            && c > 0.0
+        {
+            *self.cost_usd.get_or_insert(0.0) += c;
+        }
+    }
 }
 
 /// Configuration for a paired headless ACP sub-agent.
@@ -61,6 +123,9 @@ pub struct PairSubSpec {
     /// Default wait timeout in seconds per dispatch (default 300).
     #[serde(default = "default_timeout_sec")]
     pub dispatch_timeout_sec: u64,
+    /// Idle TTL in seconds after which an unused paired sub-agent process hibernates (`0` disables hibernation; default 1800).
+    #[serde(default = "default_idle_ttl_sec")]
+    pub idle_ttl_sec: u64,
     /// Optional system prompt appended to the sub-agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -78,6 +143,7 @@ impl PairSubSpec {
             auto_checkpoint: true,
             auto_sync_context: true,
             dispatch_timeout_sec: DEFAULT_DISPATCH_TIMEOUT_SEC,
+            idle_ttl_sec: DEFAULT_IDLE_TTL_SEC,
             system_prompt: None,
         }
     }
@@ -135,7 +201,7 @@ pub struct PairVerifyResult {
 }
 
 /// Historical record of one delegated task execution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
     pub id: String,
@@ -149,9 +215,14 @@ pub struct PairDispatchRecord {
     pub post_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
+    /// Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
-    /// `"dispatching" | "done" | "blocked" | "error" | "timeout" | "rolled_back"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PairTokenUsage>,
+    /// `"dispatching" | "done" | "verify_failed" | "blocked" | "error" | "timeout" | "rolled_back"`.
     pub status: String,
     pub summary: String,
     pub created_ms: u64,
@@ -159,7 +230,7 @@ pub struct PairDispatchRecord {
 }
 
 /// Persisted 1-to-1 binding between a main agent (`t*` or `a*`) and its ACP sub-agent (`a*`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBinding {
     pub main_addr: String,
@@ -188,6 +259,21 @@ pub struct PairBinding {
     pub active_dispatch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Consecutive non-passing dispatches (`verify_failed` / `timeout` / `error`) for the 2-round rework circuit-breaker.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    /// Total completed dispatches executed under this binding.
+    #[serde(default)]
+    pub total_dispatches: u64,
+    /// Cumulative token/context telemetry across dispatches in this binding.
+    #[serde(default, skip_serializing_if = "PairTokenUsage::is_empty")]
+    pub total_usage: PairTokenUsage,
+    /// Epoch milliseconds of the most recent sub-agent activity (for idle TTL hibernation).
+    #[serde(default)]
+    pub last_active_ms: u64,
+    /// Pending rollback notices to prepend on the next dispatch so a warm sub-agent refreshes its memory of reverted files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_rollback_notices: Vec<String>,
     pub bound_ms: u64,
     pub updated_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -245,6 +331,15 @@ pub struct PairConfigSetParams {
     pub auto_bind_new_sessions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<BTreeMap<String, PairSubSpec>>,
+    /// Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Sub-agent spec to save for `workspace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_sub: Option<PairSubSpec>,
+    /// Workspace directory (`cwd`) key to remove from `workspaces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_workspace: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -274,6 +369,8 @@ pub struct PairBindParams {
     pub auto_sync_context: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_timeout_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ttl_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     /// Optional workspace directory override (defaults to main session's cwd).
@@ -388,19 +485,30 @@ pub struct PairDispatchResult {
     pub dispatch_id: String,
     pub main_addr: String,
     pub sub_addr: String,
-    /// `"done" | "dispatching" | "blocked" | "error" | "timeout"`.
+    /// `"done" | "verify_failed" | "dispatching" | "blocked" | "error" | "timeout"`.
     pub status: String,
     pub summary: String,
     #[serde(default)]
     pub sub_reply: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
+    /// Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub diff_excerpt: String,
     #[serde(default)]
     pub diff_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PairTokenUsage>,
+    /// Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    /// `true` when `consecutive_failures >= 2` (2-round rework circuit-breaker reached: stop delegating and take over in main).
+    #[serde(default)]
+    pub circuit_breaker_tripped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,6 +585,9 @@ pub struct PairRollbackParams {
     /// Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    /// Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.
+    #[serde(default)]
+    pub force: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -488,6 +599,9 @@ pub struct PairRollbackResult {
     pub main_addr: String,
     pub restored_ref: String,
     pub restored_files: bool,
+    /// `true` when reverted via non-destructive reverse diff (preserving unrelated edits & staged index).
+    #[serde(default)]
+    pub surgical: bool,
     pub status: String,
 }
 

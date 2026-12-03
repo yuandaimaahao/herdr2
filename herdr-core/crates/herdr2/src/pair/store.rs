@@ -49,11 +49,7 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<
 pub fn normalize_workspace_key(cwd: &str) -> String {
     let trimmed = cwd.trim().replace('\\', "/");
     let stripped = trimmed.trim_end_matches('/');
-    if stripped.is_empty() && trimmed.starts_with('/') {
-        "/".into()
-    } else {
-        stripped.to_string()
-    }
+    if stripped.is_empty() && trimmed.starts_with('/') { "/".into() } else { stripped.to_string() }
 }
 
 /// Resolves the best default sub-agent specification for `cwd`:

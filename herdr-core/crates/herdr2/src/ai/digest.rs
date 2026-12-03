@@ -419,14 +419,56 @@ pub fn build_deterministic_acp_digest(
 fn is_auto_program_label(lower: &str) -> bool {
     matches!(
         lower,
-        "terminal" | "shell" | "zsh" | "bash" | "sh" | "fish" | "nu" | "nushell" | "dash"
-            | "pwsh" | "powershell" | "powershell 7" | "windows powershell" | "cmd"
-            | "claude" | "claude code" | "claude-code" | "codex"
-            | "antigravity" | "agy" | "agy.real" | "opencode"
-            | "pi" | "omp" | "oh-my-pi" | "kimi" | "kimi-code" | "qwen" | "qwen-code"
-            | "kiro" | "kiro-cli" | "qoder" | "qodercli" | "copilot" | "github-copilot"
-            | "amp" | "grok" | "hermes" | "goose" | "crush" | "dsh" | "dsh-tui"
-            | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "glm" | "agent"
+        "terminal"
+            | "shell"
+            | "zsh"
+            | "bash"
+            | "sh"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "dash"
+            | "pwsh"
+            | "powershell"
+            | "powershell 7"
+            | "windows powershell"
+            | "cmd"
+            | "claude"
+            | "claude code"
+            | "claude-code"
+            | "codex"
+            | "antigravity"
+            | "agy"
+            | "agy.real"
+            | "opencode"
+            | "pi"
+            | "omp"
+            | "oh-my-pi"
+            | "kimi"
+            | "kimi-code"
+            | "qwen"
+            | "qwen-code"
+            | "kiro"
+            | "kiro-cli"
+            | "qoder"
+            | "qodercli"
+            | "copilot"
+            | "github-copilot"
+            | "amp"
+            | "grok"
+            | "hermes"
+            | "goose"
+            | "crush"
+            | "dsh"
+            | "dsh-tui"
+            | "zcode"
+            | "zcode-cli"
+            | "trae"
+            | "traecli"
+            | "traex"
+            | "trae-cli"
+            | "glm"
+            | "agent"
     )
 }
 
@@ -458,7 +500,8 @@ fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) -> Option<S
     if raw.is_empty() {
         return None;
     }
-    let stripped_glyphs = raw.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '~' && c != '/' && c != '[' && c != '(');
+    let stripped_glyphs =
+        raw.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '~' && c != '/' && c != '[' && c != '(');
     if stripped_glyphs.starts_with("~/")
         || stripped_glyphs.starts_with('/')
         || (stripped_glyphs.len() >= 3
@@ -508,8 +551,7 @@ pub fn build_deterministic_screen_digest_with_title(
         cleaned.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("screen: {l}")).collect();
     let telling_live = clean_telling_osc_title(live_title, program);
     let semantic_title = telling_live.clone().or_else(|| existing_title.and_then(|s| clean_bounded(Some(s), 24)));
-    let task_hint = telling_live
-        .unwrap_or_else(|| existing_title.unwrap_or("").trim().to_string());
+    let task_hint = telling_live.unwrap_or_else(|| existing_title.unwrap_or("").trim().to_string());
     DeterministicDigest {
         semantic_title,
         micro_summary: None,
@@ -1066,9 +1108,40 @@ fn is_polish_ui_chrome_line(line: &str) -> bool {
         c.is_whitespace()
             || matches!(
                 c,
-                '─' | '━' | '═' | '┄' | '┅' | '┈' | '┉' | '-' | '_' | '=' | '·' | '•' | '│' | '┃' | '║'
-                    | '|' | '┌' | '┐' | '└' | '┘' | '╭' | '╮' | '╰' | '╯' | '├' | '┤' | '┬' | '┴' | '┼'
-                    | '>' | '❯' | '›' | '$' | '%' | '?'
+                '─' | '━'
+                    | '═'
+                    | '┄'
+                    | '┅'
+                    | '┈'
+                    | '┉'
+                    | '-'
+                    | '_'
+                    | '='
+                    | '·'
+                    | '•'
+                    | '│'
+                    | '┃'
+                    | '║'
+                    | '|'
+                    | '┌'
+                    | '┐'
+                    | '└'
+                    | '┘'
+                    | '╭'
+                    | '╮'
+                    | '╰'
+                    | '╯'
+                    | '├'
+                    | '┤'
+                    | '┬'
+                    | '┴'
+                    | '┼'
+                    | '>'
+                    | '❯'
+                    | '›'
+                    | '$'
+                    | '%'
+                    | '?'
             )
     }) {
         return true;
@@ -1102,8 +1175,7 @@ fn is_polish_ui_chrome_line(line: &str) -> bool {
     }
 
     // Progress meters (`[##----] 9.8% · 98k/1.0M` or Unicode block bars `████░░ 42%`).
-    if trimmed.chars().any(|c| matches!(c, '█' | '▓' | '▒' | '░'))
-        && (trimmed.contains('%') || trimmed.contains('/'))
+    if trimmed.chars().any(|c| matches!(c, '█' | '▓' | '▒' | '░')) && (trimmed.contains('%') || trimmed.contains('/'))
     {
         return true;
     }
@@ -1121,7 +1193,8 @@ fn is_polish_ui_chrome_line(line: &str) -> bool {
     if lower.contains("? for shortcuts")
         || lower.contains("esc to interrupt")
         || lower.contains("ctrl+c to cancel")
-        || (lower.contains("shift+tab") && (lower.contains("cycle") || lower.contains("mode") || lower.contains("accept")))
+        || (lower.contains("shift+tab")
+            && (lower.contains("cycle") || lower.contains("mode") || lower.contains("accept")))
         || lower.contains("bypass permissions on")
         || lower.contains("auto-accept edits on")
     {
@@ -1146,7 +1219,8 @@ fn leading_slash_command(text: &str) -> Option<&str> {
 
 fn contains_token(haystack: &str, token: &str) -> bool {
     haystack.split_whitespace().any(|w| {
-        let cleaned = w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':' | '(' | ')' | '[' | ']'));
+        let cleaned =
+            w.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | ':' | '(' | ')' | '[' | ']'));
         cleaned == token
     })
 }
@@ -1179,17 +1253,9 @@ fn clean_polish_screen_tail(raw_screen: &str, draft_prompt: &str, has_transcript
     if cleaned.is_empty() {
         return None;
     }
-    let draft_first_line = draft_prompt
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
+    let draft_first_line = draft_prompt.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let draft_probe: String = draft_first_line.chars().take(32).collect();
-    let draft_lines: Vec<&str> = draft_prompt
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.chars().count() >= 4)
-        .collect();
+    let draft_lines: Vec<&str> = draft_prompt.lines().map(str::trim).filter(|l| l.chars().count() >= 4).collect();
 
     let mut lines: Vec<&str> = cleaned.lines().filter(|l| !is_polish_ui_chrome_line(l)).collect();
     // Drop trailing lines that merely echo the user's current unsent prompt inside the CLI input box.
@@ -1254,11 +1320,7 @@ pub fn build_polish_session_context(input: PolishContextInput<'_>) -> PolishSess
             meta_parts.push(cwd_tag);
         }
     }
-    let meta = if meta_parts.is_empty() {
-        None
-    } else {
-        clean_bounded(Some(&meta_parts.join(" · ")), 320)
-    };
+    let meta = if meta_parts.is_empty() { None } else { clean_bounded(Some(&meta_parts.join(" · ")), 320) };
 
     // Extract recent dialogue turns (up to 6 items / ~1200 chars, chronological).
     const MAX_TURN_ITEMS: usize = 6;
@@ -1308,7 +1370,9 @@ pub fn build_polish_session_context(input: PolishContextInput<'_>) -> PolishSess
                     t
                 }
             }),
-            Entry::Plan { items, .. } => items.first().and_then(|i| clean_bounded(Some(i), 84)).map(|p| format!("Plan: {p}")),
+            Entry::Plan { items, .. } => {
+                items.first().and_then(|i| clean_bounded(Some(i), 84)).map(|p| format!("Plan: {p}"))
+            }
             _ => None,
         };
         if let Some(step) = candidate
@@ -1335,16 +1399,10 @@ pub fn build_polish_session_context(input: PolishContextInput<'_>) -> PolishSess
         }
     }
 
-    let screen_tail = input
-        .screen_text
-        .and_then(|s| clean_polish_screen_tail(s, input.draft_prompt, !rev_turns.is_empty()));
+    let screen_tail =
+        input.screen_text.and_then(|s| clean_polish_screen_tail(s, input.draft_prompt, !rev_turns.is_empty()));
 
-    PolishSessionContext {
-        meta,
-        recent_turns: rev_turns,
-        recent_steps: rev_steps,
-        screen_tail,
-    }
+    PolishSessionContext { meta, recent_turns: rev_turns, recent_steps: rev_steps, screen_tail }
 }
 
 /// Rewrites a rough user prompt into a clearer, more structured coding-agent prompt using Core AI.
@@ -1399,13 +1457,7 @@ pub async fn polish_prompt(
     let screen_fp = session_ctx.screen_tail.as_deref().unwrap_or("");
     let cache_key = format!(
         "polish_prompt:{lang}:{kind}:{}",
-        fingerprint_hex(&[
-            &bounded_prompt,
-            ctx_clean.as_deref().unwrap_or(""),
-            &turns_fp,
-            &steps_fp,
-            screen_fp,
-        ])
+        fingerprint_hex(&[&bounded_prompt, ctx_clean.as_deref().unwrap_or(""), &turns_fp, &steps_fp, screen_fp,])
     );
     let mut payload = json!({
         "prompt": bounded_prompt,
@@ -1843,8 +1895,8 @@ pub async fn optimize_cron_schedule(
     now_ms: u64,
 ) -> Result<crate::cron::types::CronOptimizeScheduleResult, String> {
     use crate::cron::schedule::{
-        TimeZone, canonical_schedule_str, civil_from_unix_secs, compute_next_run_ms, format_iso_ms,
-        normalize_timezone, parse_schedule,
+        TimeZone, canonical_schedule_str, civil_from_unix_secs, compute_next_run_ms, format_iso_ms, normalize_timezone,
+        parse_schedule,
     };
     use crate::cron::types::CronOptimizeScheduleResult;
 
@@ -1857,10 +1909,8 @@ pub async fn optimize_cron_schedule(
 
     let det_parsed = parse_schedule(trimmed, now_ms, &tz).ok();
     let det_canonical = det_parsed.as_ref().map(canonical_schedule_str);
-    let det_next = det_parsed
-        .as_ref()
-        .and_then(|s| compute_next_run_ms(s, now_ms, &tz))
-        .map(|ms| format_iso_ms(ms, &tz));
+    let det_next =
+        det_parsed.as_ref().and_then(|s| compute_next_run_ms(s, now_ms, &tz)).map(|ms| format_iso_ms(ms, &tz));
 
     let make_fallback = |reason: &str, summary: Option<String>| CronOptimizeScheduleResult {
         schedule: det_canonical.clone().unwrap_or_else(|| trimmed.to_string()),
@@ -1947,12 +1997,13 @@ pub async fn optimize_cron_schedule(
 
     if let Some(v) = extract_json_object(&resp.content) {
         let summary = clean_bounded(v["summary"].as_str(), 64);
-        let raw_sched = v["schedule"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"));
+        let raw_sched =
+            v["schedule"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"));
         if let Some(ai_sched) = raw_sched {
             if let Ok(mut parsed) = parse_schedule(ai_sched, now_ms, &tz) {
                 let canonical = canonical_schedule_str(&parsed);
-                let opt_desc = clean_bounded(v["optimized_description"].as_str(), 120)
-                    .unwrap_or_else(|| parsed.display.clone());
+                let opt_desc =
+                    clean_bounded(v["optimized_description"].as_str(), 120).unwrap_or_else(|| parsed.display.clone());
                 parsed.display = opt_desc.clone();
                 let next_run_at = compute_next_run_ms(&parsed, now_ms, &tz).map(|ms| format_iso_ms(ms, &tz));
                 return Ok(CronOptimizeScheduleResult {
@@ -2283,11 +2334,7 @@ mod tests {
                 attachments: vec![],
                 ts_ms: 40,
             },
-            Entry::Error {
-                turn: 1,
-                message: "Expected ag-a1 but received agent-unit-a1".into(),
-                ts_ms: 45,
-            },
+            Entry::Error { turn: 1, message: "Expected ag-a1 but received agent-unit-a1".into(), ts_ms: 45 },
         ];
 
         let ctx = build_polish_session_context(PolishContextInput {
@@ -2443,10 +2490,7 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
             "请修复 CarAudioZone.java 中 validateVolumeGroups() 附近的编译类型错误，然后运行相关单元测试。",
         ));
         // Unrelated English flip on Chinese draft is caught.
-        assert!(detect_polish_drift(
-            "帮我把这个问题修一下",
-            "Please explain what these session metrics mean.",
-        ));
+        assert!(detect_polish_drift("帮我把这个问题修一下", "Please explain what these session metrics mean.",));
         // Explicit translation request to English is allowed.
         assert!(!detect_polish_drift(
             "把下面这段报错翻译成英文",
@@ -2485,7 +2529,9 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
                         // 2nd call: JSON reply that drifted away from `/grill-me` and flipped to English.
                         1 => r#"{"polished":"Explain the overlay-sync runtime metrics.","summary":"clarified"}"#,
                         // 3rd call: valid JSON reply preserving command and language.
-                        _ => r#"{"polished":"/grill-me 请先和我对齐同步到 overlay 目录的实现方案。","summary":"补充目标与范围"}"#,
+                        _ => {
+                            r#"{"polished":"/grill-me 请先和我对齐同步到 overlay 目录的实现方案。","summary":"补充目标与范围"}"#
+                        }
                     };
                     serde_json::json!({
                         "id": format!("chatcmpl-{n}"),
@@ -2582,9 +2628,8 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         let rt = AiRuntime::open(&paths).unwrap();
 
         // 1) When AI is not configured, deterministic natural language still parses cleanly in fallback.
-        let uncfg = optimize_cron_schedule(&rt, "每个工作日早上9点", Some("+08:00"), Some("zh-CN"), now_ms)
-            .await
-            .unwrap();
+        let uncfg =
+            optimize_cron_schedule(&rt, "每个工作日早上9点", Some("+08:00"), Some("zh-CN"), now_ms).await.unwrap();
         assert!(!uncfg.used_ai);
         assert_eq!(uncfg.fallback_reason.as_deref(), Some("ai_not_configured"));
         assert_eq!(uncfg.schedule, "0 9 * * 1-5");
@@ -2610,7 +2655,9 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
                     let n = calls_srv.fetch_add(1, Ordering::SeqCst);
                     let content = match n {
                         0 => r#"{"schedule":"not-a-valid-cron","optimized_description":"bad","summary":"bad"}"#,
-                        _ => r#"{"schedule":"45 17 * * 5","optimized_description":"每周五 17:45","summary":"已解析为每周五 17:45"}"#,
+                        _ => {
+                            r#"{"schedule":"45 17 * * 5","optimized_description":"每周五 17:45","summary":"已解析为每周五 17:45"}"#
+                        }
                     };
                     serde_json::json!({
                         "id": format!("chatcmpl-{n}"),
@@ -2639,15 +2686,13 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         .await
         .unwrap();
 
-        let r1 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
-            .await
-            .unwrap();
+        let r1 =
+            optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms).await.unwrap();
         assert!(!r1.used_ai);
         assert_eq!(r1.fallback_reason.as_deref(), Some("ai_invalid_schedule"));
 
-        let r2 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
-            .await
-            .unwrap();
+        let r2 =
+            optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms).await.unwrap();
         assert!(r2.used_ai);
         assert!(!r2.from_cache);
         assert_eq!(r2.schedule, "45 17 * * 5");
@@ -2655,9 +2700,8 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         assert_eq!(r2.parsed.as_ref().and_then(|p| p.expr.as_deref()), Some("45 17 * * 5"));
         assert!(r2.next_run_at.is_some());
 
-        let r3 = optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms)
-            .await
-            .unwrap();
+        let r3 =
+            optimize_cron_schedule(&rt, "每周五下班前15分钟", Some("+08:00"), Some("zh-CN"), now_ms).await.unwrap();
         assert!(r3.used_ai);
         assert!(r3.from_cache);
         assert_eq!(r3.schedule, "45 17 * * 5");
@@ -2691,9 +2735,15 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
                 } else {
                     let n = calls_srv.fetch_add(1, Ordering::SeqCst);
                     let content = match n {
-                        0 => r#"{"suggestions":[{"label":"运行单测","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"重复项","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"检查改动","text":"检查当前 git diff 并确认无遗留调试代码","kind":"commit"}]}"#,
-                        1 => r#"{"suggestions":[{"label":"补充边界","text":"为异常输入补充单元测试用例","kind":"next"}]}"#,
-                        2 => r#"{"suggestions":[{"label":"丢命令漂移","text":"帮我梳理设计方案","kind":"complete"},{"label":"同草稿","text":"/grill-me 帮我","kind":"complete"},{"label":"有效补全","text":"/grill-me 帮我先对齐预测浮层的快捷键与交互方案","kind":"complete"}]}"#,
+                        0 => {
+                            r#"{"suggestions":[{"label":"运行单测","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"重复项","text":"运行 `cargo test -p herdr2` 验证本次修改","kind":"verify"},{"label":"检查改动","text":"检查当前 git diff 并确认无遗留调试代码","kind":"commit"}]}"#
+                        }
+                        1 => {
+                            r#"{"suggestions":[{"label":"补充边界","text":"为异常输入补充单元测试用例","kind":"next"}]}"#
+                        }
+                        2 => {
+                            r#"{"suggestions":[{"label":"丢命令漂移","text":"帮我梳理设计方案","kind":"complete"},{"label":"同草稿","text":"/grill-me 帮我","kind":"complete"},{"label":"有效补全","text":"/grill-me 帮我先对齐预测浮层的快捷键与交互方案","kind":"complete"}]}"#
+                        }
                         _ => r#"{"suggestions":[]}"#,
                     };
                     serde_json::json!({
@@ -2733,9 +2783,7 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         };
 
         // Unconfigured AI returns ai_not_configured without calling server.
-        let unconf = predict_prompt(&rt, None, Some("acp"), &ctx, None, Some("zh-CN"), Some(3), false)
-            .await
-            .unwrap();
+        let unconf = predict_prompt(&rt, None, Some("acp"), &ctx, None, Some("zh-CN"), Some(3), false).await.unwrap();
         assert!(!unconf.used_ai);
         assert_eq!(unconf.fallback_reason.as_deref(), Some("ai_not_configured"));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -2762,9 +2810,18 @@ expected `&PolishSessionContext`, found `Option<&str>`\n\
         assert_eq!(r1.suggestions[1].kind, "commit");
 
         // 2. Identical call hits local cache.
-        let r2 = predict_prompt(&rt, Some("   "), Some("acp"), &ctx, Some(" M src/pricing.rs"), Some("zh-CN"), Some(3), false)
-            .await
-            .unwrap();
+        let r2 = predict_prompt(
+            &rt,
+            Some("   "),
+            Some("acp"),
+            &ctx,
+            Some(" M src/pricing.rs"),
+            Some("zh-CN"),
+            Some(3),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(r2.used_ai);
         assert!(r2.from_cache);
         assert_eq!(r2.suggestions, r1.suggestions);

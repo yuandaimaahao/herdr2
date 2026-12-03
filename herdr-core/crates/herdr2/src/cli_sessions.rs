@@ -2332,10 +2332,7 @@ mod tests {
             build_full_access_resume_command("antigravity", "72a963a2-5709-4cfe-b7a8-4b6fa74396ed"),
             "agy --dangerously-skip-permissions --conversation 72a963a2-5709-4cfe-b7a8-4b6fa74396ed"
         );
-        assert_eq!(
-            build_full_access_resume_command("grok", "chat-123"),
-            "grok --always-approve --resume chat-123"
-        );
+        assert_eq!(build_full_access_resume_command("grok", "chat-123"), "grok --always-approve --resume chat-123");
         assert_eq!(build_full_access_resume_command("zcode", "sess_abc123"), "zcode --mode yolo --resume sess_abc123");
         assert_eq!(build_full_access_resume_command("opencode", "ses_xyz"), "opencode --auto --session ses_xyz");
         assert_eq!(build_full_access_resume_command("qwen", "qwen-sid-1"), "qwen --yolo --resume qwen-sid-1");
@@ -2462,8 +2459,7 @@ mod tests {
         assert_eq!(read_codex.entries.len(), 2);
 
         // 3. Grok sessions.
-        let grok_dir =
-            home.join(".grok/sessions").join(grok_project_slug(&cwd_a)).join("grok-sid-9");
+        let grok_dir = home.join(".grok/sessions").join(grok_project_slug(&cwd_a)).join("grok-sid-9");
         fs::create_dir_all(&grok_dir).unwrap();
         fs::write(
             grok_dir.join("chat_history.jsonl"),

@@ -469,7 +469,9 @@ fn normalize_preset(raw: &str) -> Option<String> {
     if low.contains("antigravity") || low == "agy" {
         return Some("agy".into());
     }
-    for key in ["claude", "codex", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "trae", "pi"] {
+    for key in
+        ["claude", "codex", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "trae", "pi"]
+    {
         if low.contains(key) {
             return Some(key.into());
         }

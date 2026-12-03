@@ -2921,6 +2921,40 @@ export function buildCompletionItems(triggerState, opts = {}) {
         }
       }
     }
+    const showPairCmd = Boolean(opts.includePairCommand);
+    const hasPairCmd = commands.some((c) => c.bareName.toLowerCase() === "pair");
+    if (showPairCmd && !hasPairCmd) {
+      const pairDesc = isZh
+        ? "配置或管理 1 对 1 主从协同 ACP 副手（弹窗、绑定、状态、Diff、回滚、重置、解绑）"
+        : "Configure or manage 1-to-1 paired ACP sub-agent (dialog, bind, status, diff, rollback, reset, unbind)";
+      const pairHint = isZh
+        ? "[codex|claude|status|diff|rollback|reset|unbind]"
+        : "[codex|claude|status|diff|rollback|reset|unbind]";
+      if (!q) {
+        candidates.push({
+          id: "cmd:pair",
+          label: "/pair",
+          insertText: "/pair ",
+          description: pairDesc,
+          hint: pairHint,
+          kind: "command",
+          _score: 2,
+        });
+      } else {
+        const s = fuzzyScore(q, "pair") ?? (isZh ? (fuzzyScore(q, "副手") ?? fuzzyScore(q, "结对")) : null);
+        if (s != null) {
+          candidates.push({
+            id: "cmd:pair",
+            label: "/pair",
+            insertText: "/pair ",
+            description: pairDesc,
+            hint: pairHint,
+            kind: "command",
+            _score: s + 215,
+          });
+        }
+      }
+    }
     const sourceRank = { command: 0, skill: 1, mcp: 2 };
     commands.forEach((c, idx) => {
       const isDollar = c.name.startsWith("$");
@@ -3208,6 +3242,12 @@ export function parseTaskSlashCommand(raw) {
 }
 
 const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+const PAIR_KNOWN_PRESETS = new Set([
+  "codex", "claude", "claude-code", "agy", "antigravity", "grok", "opencode", "qwen", "kimi",
+  "copilot", "hermes", "glm", "zcode", "pi", "dsh", "dsh-tui", "dst", "trae", "gemini",
+  "amp", "kiro", "qoder", "crush", "omp", "fake",
+]);
+const PAIR_VALID_PERMS = new Set(["approve-all", "approve-reads", "ask", "deny-all"]);
 
 export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
@@ -3218,23 +3258,23 @@ export function supportsPairMain(term, paneInfo = null) {
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
   if (Boolean(term?.acp || paneInfo?.acp) || /^a\d+$/.test(localAddr)) return true;
-  const progKey = String(
-    paneInfo?.program?.key
-    || term?.program?.key
-    || term?.report?.app
-    || "",
-  ).trim().toLowerCase();
+  const prog = paneInfo?.program ?? term?.program ?? null;
+  if (typeof prog?.pairCapable === "boolean") return prog.pairCapable;
+  const progKey = String(prog?.key || term?.report?.app || "").trim().toLowerCase();
   return PAIR_SUPPORTED_CLI_KEYS.has(progKey);
 }
 
 /**
  * Parses `/pair ...` composer slash commands for 1-to-1 Master/Sub-Agent pairing:
- * - `/pair`                          -> `{ action: "dialog" }`
- * - `/pair status`                   -> `{ action: "status" }`
- * - `/pair unbind`                   -> `{ action: "unbind" }`
+ * - `/pair` | `/pair dialog`         -> `{ action: "dialog" }`
+ * - `/pair status` | `/pair get`     -> `{ action: "status" }`
+ * - `/pair ls` | `/pair list`        -> `{ action: "ls" }`
+ * - `/pair config`                   -> `{ action: "config" }`
+ * - `/pair unbind [--keep-sub]`      -> `{ action: "unbind", keepSub? }`
  * - `/pair reset`                    -> `{ action: "reset" }`
- * - `/pair rollback`                 -> `{ action: "rollback" }`
- * - `/pair codex [--model m] [--effort e]` -> `{ action: "bind", agent: "codex", model, effort }`
+ * - `/pair rollback [id] [--force]`  -> `{ action: "rollback", dispatchId?, force? }`
+ * - `/pair diff [id] [--path <p>]`   -> `{ action: "diff", dispatchId?, path? }`
+ * - `/pair [bind] <preset> [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
  */
 export function parsePairSlashCommand(raw) {
   const s = String(raw ?? "").trim();
@@ -3246,14 +3286,111 @@ export function parsePairSlashCommand(raw) {
   }
   const tokens = rest.split(/\s+/);
   const first = tokens[0].toLowerCase();
-  if (first === "status" || first === "unbind" || first === "reset" || first === "rollback") {
-    return { action: first };
+
+  if (first === "dialog") {
+    return tokens.length === 1
+      ? { action: "dialog" }
+      : { action: "invalid", reason: "unexpected arguments after `/pair dialog`" };
   }
+  if (first === "help" || first === "--help" || first === "-h") {
+    return { action: "invalid", help: true };
+  }
+  if (first === "status" || first === "get") {
+    return tokens.length === 1
+      ? { action: "status" }
+      : { action: "invalid", reason: "unexpected arguments after `/pair status`" };
+  }
+  if (first === "ls" || first === "list") {
+    return tokens.length === 1
+      ? { action: "ls" }
+      : { action: "invalid", reason: "unexpected arguments after `/pair ls`" };
+  }
+  if (first === "config") {
+    return tokens.length === 1
+      ? { action: "config" }
+      : { action: "invalid", reason: "unexpected arguments after `/pair config`" };
+  }
+  if (first === "reset") {
+    return tokens.length === 1
+      ? { action: "reset" }
+      : { action: "invalid", reason: "unexpected arguments after `/pair reset`" };
+  }
+  if (first === "unbind") {
+    let keepSub = false;
+    for (let i = 1; i < tokens.length; i++) {
+      const lower = tokens[i].toLowerCase();
+      if (lower === "--keep-sub") keepSub = true;
+      else return { action: "invalid", reason: `unknown option ${tokens[i]} for /pair unbind` };
+    }
+    return keepSub ? { action: "unbind", keepSub: true } : { action: "unbind" };
+  }
+  if (first === "rollback") {
+    let dispatchId = "";
+    let force = false;
+    for (let i = 1; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const lower = tok.toLowerCase();
+      if (lower === "--force" || lower === "-f") {
+        force = true;
+      } else if (lower === "--dispatch-id" && i + 1 < tokens.length) {
+        dispatchId = tokens[++i];
+      } else if (lower.startsWith("--dispatch-id=")) {
+        dispatchId = tok.slice("--dispatch-id=".length);
+      } else if (!tok.startsWith("-") && !dispatchId) {
+        dispatchId = tok;
+      } else {
+        return { action: "invalid", reason: `unknown option ${tok} for /pair rollback` };
+      }
+    }
+    return {
+      action: "rollback",
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(force ? { force: true } : {}),
+    };
+  }
+  if (first === "diff") {
+    let dispatchId = "";
+    let path = "";
+    for (let i = 1; i < tokens.length; i++) {
+      const tok = tokens[i];
+      const lower = tok.toLowerCase();
+      if ((lower === "--path" || lower === "-p") && i + 1 < tokens.length) {
+        path = tokens[++i];
+      } else if (lower.startsWith("--path=")) {
+        path = tok.slice("--path=".length);
+      } else if (lower === "--dispatch-id" && i + 1 < tokens.length) {
+        dispatchId = tokens[++i];
+      } else if (lower.startsWith("--dispatch-id=")) {
+        dispatchId = tok.slice("--dispatch-id=".length);
+      } else if (!tok.startsWith("-") && !dispatchId) {
+        dispatchId = tok;
+      } else {
+        return { action: "invalid", reason: `unknown option ${tok} for /pair diff` };
+      }
+    }
+    return {
+      action: "diff",
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(path ? { path } : {}),
+    };
+  }
+
+  const explicitBind = first === "bind";
+  if (!explicitBind && !first.startsWith("-") && !PAIR_KNOWN_PRESETS.has(first)) {
+    return {
+      action: "invalid",
+      reason: `unknown subcommand or preset "${tokens[0]}" (use \`/pair bind ${tokens[0]}\` for custom presets)`,
+    };
+  }
+
   let agent = "";
   let model = "";
   let effort = "";
   let fast = null;
-  let i = first === "bind" ? 1 : 0;
+  let lazy = null;
+  let permissions = "";
+  let sandbox = null;
+  let i = explicitBind ? 1 : 0;
   for (; i < tokens.length; i++) {
     const tok = tokens[i];
     const lower = tok.toLowerCase();
@@ -3273,7 +3410,7 @@ export function parsePairSlashCommand(raw) {
       effort = tok.slice("--effort=".length);
       continue;
     }
-    if (lower === "--fast") {
+    if (lower === "--fast" || lower === "--fast=true") {
       fast = true;
       continue;
     }
@@ -3281,15 +3418,57 @@ export function parsePairSlashCommand(raw) {
       fast = false;
       continue;
     }
-    if (lower === "--fast=true") {
-      fast = true;
+    if (lower === "--lazy" || lower === "--lazy=true") {
+      lazy = true;
       continue;
     }
-    if (!agent && !tok.startsWith("-")) {
+    if (lower === "--no-lazy" || lower === "--lazy=false") {
+      lazy = false;
+      continue;
+    }
+    if (lower === "--permissions" && i + 1 < tokens.length) {
+      const pm = tokens[++i].toLowerCase();
+      if (!PAIR_VALID_PERMS.has(pm)) {
+        return { action: "invalid", reason: `invalid --permissions "${pm}"` };
+      }
+      permissions = pm;
+      continue;
+    }
+    if (lower.startsWith("--permissions=")) {
+      const pm = tok.slice("--permissions=".length).toLowerCase();
+      if (!PAIR_VALID_PERMS.has(pm)) {
+        return { action: "invalid", reason: `invalid --permissions "${pm}"` };
+      }
+      permissions = pm;
+      continue;
+    }
+    if (lower === "--sandbox" || lower === "--sandbox=true") {
+      sandbox = true;
+      continue;
+    }
+    if (lower === "--no-sandbox" || lower === "--sandbox=false") {
+      sandbox = false;
+      continue;
+    }
+    if (tok.startsWith("-")) {
+      return { action: "invalid", reason: `unknown option ${tok}` };
+    }
+    if (!agent) {
       agent = tok;
+    } else {
+      return { action: "invalid", reason: `unexpected extra argument "${tok}"` };
     }
   }
-  return { action: "bind", agent, model, effort, ...(fast !== null ? { fast } : {}) };
+  return {
+    action: "bind",
+    agent,
+    model,
+    effort,
+    ...(fast !== null ? { fast } : {}),
+    ...(lazy !== null ? { lazy } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(sandbox !== null ? { sandbox } : {}),
+  };
 }
 
 /**

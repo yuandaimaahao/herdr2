@@ -1775,6 +1775,45 @@ describe("peek composer task (#) completion and /task orchestration command", ()
       effort: "",
       fast: false,
     });
+    expect(parsePairSlashCommand("/pair codex --lazy --permissions approve-reads --no-sandbox")).toEqual({
+      action: "bind",
+      agent: "codex",
+      model: "",
+      effort: "",
+      lazy: true,
+      permissions: "approve-reads",
+      sandbox: false,
+    });
+    expect(parsePairSlashCommand("/pair diff dp_42 --path src/lib.rs")).toEqual({
+      action: "diff",
+      dispatchId: "dp_42",
+      path: "src/lib.rs",
+    });
+    expect(parsePairSlashCommand("/pair rollback dp_42 --force")).toEqual({
+      action: "rollback",
+      dispatchId: "dp_42",
+      force: true,
+    });
+    expect(parsePairSlashCommand("/pair unbind --keep-sub")).toEqual({
+      action: "unbind",
+      keepSub: true,
+    });
+    expect(parsePairSlashCommand("/pair ls")).toEqual({ action: "ls" });
+    expect(parsePairSlashCommand("/pair config")).toEqual({ action: "config" });
+
+    // Unknown subcommands or flags must return `action: "invalid"` instead of binding bogus presets!
+    expect(parsePairSlashCommand("/pair statu")?.action).toBe("invalid");
+    expect(parsePairSlashCommand("/pair codex --unknown-flag")?.action).toBe("invalid");
+    expect(parsePairSlashCommand("/pair help")).toEqual({ action: "invalid", help: true });
+  });
+
+  test("buildCompletionItems surfaces /pair slash command on Pair-capable sessions", () => {
+    const trigger = detectComposerTrigger("/pa", 3);
+    expect(trigger).not.toBeNull();
+    const withPair = buildCompletionItems(trigger!, { commands: [], includePairCommand: true, isZh: true });
+    expect(withPair.some((it) => it.label === "/pair")).toBe(true);
+    const withoutPair = buildCompletionItems(trigger!, { commands: [], includePairCommand: false, isZh: true });
+    expect(withoutPair.some((it) => it.label === "/pair")).toBe(false);
   });
 
   test("supportsPairMain allows ACP mains and Hook-capable CLIs while hiding unsupported CLIs and shells", () => {
@@ -1798,6 +1837,10 @@ describe("peek composer task (#) completion and /task orchestration command", ()
     for (const key of ["opencode", "cursor", "kimi", "pi", "copilot", "hermes", "trae", "qoder", "shell", "vim"]) {
       expect(supportsPairMain({ address: "t9", program: { key } })).toBe(false);
     }
+
+    // `program.pairCapable` from `programs.json` acts as authoritative single source of truth when present.
+    expect(supportsPairMain({ address: "t8", program: { key: "custom-cli", pairCapable: true } })).toBe(true);
+    expect(supportsPairMain({ address: "t8", program: { key: "claude", pairCapable: false } })).toBe(false);
 
     // Already-bound terminal stays accessible so user can inspect or unbind even after exiting back to shell.
     expect(supportsPairMain({ address: "t9", program: { key: "shell" }, labels: { "pair.agent": "codex" } })).toBe(true);

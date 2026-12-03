@@ -92,10 +92,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         }
         let adapter_ms = t_adapter.elapsed().as_millis();
         if env_ms >= 500 || adapter_ms >= 1000 || acp::trace_spawn_enabled() {
-            eprintln!(
-                "core: agent.run prepare preset={:?} env={}ms adapter={}ms",
-                resolved.preset, env_ms, adapter_ms
-            );
+            eprintln!("core: agent.run prepare preset={:?} env={}ms adapter={}ms", resolved.preset, env_ms, adapter_ms);
         }
     }
 
@@ -168,9 +165,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         (id, address, env, created, startup_cancel)
     };
     core.pair.maybe_auto_bind_new_session(core.core, &address, &cwd);
-    if async_mode
-        && let Some(refreshed) = core.lock().reg.agents.get(&id).cloned()
-    {
+    if async_mode && let Some(refreshed) = core.lock().reg.agents.get(&id).cloned() {
         created_async = refreshed;
     }
 
@@ -185,6 +180,8 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     {
         config_overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.to_string()));
     }
+    let mcp_profile = (!core.settings().subagent_inherit_user_mcp() && created_async.parent.is_some())
+        .then(|| "subagent".to_string());
     let spec = SpawnSpec {
         address,
         argv: resolved.argv,
@@ -199,7 +196,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         dangerously_skip_permissions: spec_skip,
         config_overrides,
         inject_mcp,
-        mcp_profile: None,
+        mcp_profile,
         mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
@@ -947,10 +944,7 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
     {
         overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.clone()));
     }
-    let has_embedded_fast = req
-        .model
-        .as_deref()
-        .is_some_and(|m| m.trim().to_ascii_lowercase().ends_with("-fast"));
+    let has_embedded_fast = req.model.as_deref().is_some_and(|m| m.trim().to_ascii_lowercase().ends_with("-fast"));
     if !has_embedded_fast
         && let Some(fast) = req.fast
         && (fast || req.agent == "codex")
@@ -995,6 +989,7 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         (id, addr, env)
     };
 
+    let mcp_profile = (!core.settings().subagent_inherit_user_mcp()).then(|| "subagent".to_string());
     let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let spec = SpawnSpec {
         address: address.clone(),
@@ -1010,21 +1005,22 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         dangerously_skip_permissions: skip_permissions,
         config_overrides: overrides,
         inject_mcp: false,
-        mcp_profile: None,
+        mcp_profile,
         mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
     };
 
-    let started = match acp::spawn_session(spec).await {
-        Ok(started) => started,
-        Err(err) => {
-            let mut st = core.lock();
-            st.recovering.remove(&id);
-            core.remove(&mut st, id);
-            return Err(err);
-        }
-    };
+    let (started, warm_scope) =
+        match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, false).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                let mut st = core.lock();
+                st.recovering.remove(&id);
+                core.remove(&mut st, id);
+                return Err(err);
+            }
+        };
 
     {
         let mut st = core.lock();
@@ -1040,15 +1036,22 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         let prompt_caps = started.prompt_capabilities;
         let config_options = started.config_options.clone();
         let available_commands = started.available_commands.clone();
+        let context_usage = started.context_usage;
         let handle = acp::spawn_actor(core.clone(), id, started);
         let pid = handle.transport.pid();
         st.sessions.insert(id, handle);
         let a = st.reg.agents.get_mut(&id).expect("just created");
+        if let Some(ws) = warm_scope {
+            a.scope = Some(ws);
+        }
         a.pid = pid;
         a.acp_session_id = Some(acp_sid);
         a.can_load_session = can_load;
         a.prompt_capabilities = Some(prompt_caps);
         a.config_options = config_options;
+        if let Some(usage) = context_usage {
+            a.context_usage = Some(usage);
+        }
         if !available_commands.is_empty() {
             a.available_commands = available_commands;
         }

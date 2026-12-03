@@ -795,10 +795,7 @@ fn parse_clock_time_list(raw: &str, default_period: DayPeriod) -> Option<Vec<(u8
     }
 
     // Split on English "and" / "," or Chinese "和" / "及" / "与" / ",".
-    let replaced = s
-        .replace(" and ", ",")
-        .replace(" AND ", ",")
-        .replace(['和', '及', '与'], ",");
+    let replaced = s.replace(" and ", ",").replace(" AND ", ",").replace(['和', '及', '与'], ",");
     let parts: Vec<&str> = replaced.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     if parts.len() < 2 {
         return None;
@@ -952,9 +949,7 @@ fn parse_en_time_window_cron(dow: &str, tokens: &[&str]) -> Option<String> {
     }
     let window_joined = window_tokens.join(" ");
     let window_trimmed = window_joined.strip_prefix("from ").unwrap_or(&window_joined).trim();
-    let (start_s, end_s) = window_trimmed
-        .split_once(" to ")
-        .or_else(|| window_trimmed.split_once('-'))?;
+    let (start_s, end_s) = window_trimmed.split_once(" to ").or_else(|| window_trimmed.split_once('-'))?;
     let (h1, m1) = parse_clock_time(start_s)?;
     let (h2, m2) = parse_clock_time(end_s)?;
     if m1 != 0 || m2 != 0 || h1 >= h2 {
@@ -987,7 +982,8 @@ fn build_window_step_cron(dow: &str, h1: u8, h2: u8, step_secs: u64) -> Option<S
 
 fn strip_zh_trailing_action(s: &str) -> &str {
     let mut cur = s.trim();
-    for suffix in ["执行一次", "运行一次", "触发一次", "提醒一次", "提醒我", "执行", "运行", "触发", "一次"] {
+    for suffix in ["执行一次", "运行一次", "触发一次", "提醒一次", "提醒我", "执行", "运行", "触发", "一次"]
+    {
         if let Some(stripped) = cur.strip_suffix(suffix) {
             let trimmed = stripped.trim();
             if !trimmed.is_empty() {
@@ -1026,10 +1022,8 @@ fn parse_zh_day_prefix(raw: &str) -> Option<(String, &str)> {
 
     // Weekday range or list starting with optional `每` + `周|星期|礼拜`.
     let body = s.strip_prefix('每').unwrap_or(s).trim();
-    let after_wk = body
-        .strip_prefix("星期")
-        .or_else(|| body.strip_prefix("礼拜"))
-        .or_else(|| body.strip_prefix('周'))?;
+    let after_wk =
+        body.strip_prefix("星期").or_else(|| body.strip_prefix("礼拜")).or_else(|| body.strip_prefix('周'))?;
 
     let mut chars = after_wk.char_indices().peekable();
     let first_ch = chars.next()?.1;
@@ -1104,7 +1098,8 @@ fn parse_zh_day_prefix(raw: &str) -> Option<(String, &str)> {
         if ch.is_ascii_digit() && !has_wk_pfx {
             break;
         }
-        if !has_wk_pfx && (next_after.starts_with('点') || next_after.starts_with('时') || next_after.starts_with(':')) {
+        if !has_wk_pfx && (next_after.starts_with('点') || next_after.starts_with('时') || next_after.starts_with(':'))
+        {
             break;
         }
         if !days.contains(&d) {
@@ -1123,10 +1118,7 @@ fn parse_zh_time_window_cron(dow: &str, raw: &str) -> Option<String> {
     let s = raw.trim();
     let every_pos = s.find("每隔").or_else(|| s.find('每'))?;
     let window_part = s[..every_pos].trim();
-    let step_raw = s[every_pos..]
-        .strip_prefix("每隔")
-        .or_else(|| s[every_pos..].strip_prefix('每'))?
-        .trim();
+    let step_raw = s[every_pos..].strip_prefix("每隔").or_else(|| s[every_pos..].strip_prefix('每'))?.trim();
     if window_part.is_empty() || step_raw.is_empty() {
         return None;
     }
@@ -1314,11 +1306,8 @@ fn resolve_relative_day_time_ms(now_ms: u64, tz: &TimeZone, day_offset: i64, hou
 }
 
 fn parse_en_relative_day_once(original: &str, lower: &str, now_ms: u64, tz: &TimeZone) -> Option<CronSchedule> {
-    let prefixes: &[(&str, i64, DayPeriod)] = &[
-        ("today ", 0, DayPeriod::None),
-        ("tonight ", 0, DayPeriod::Evening),
-        ("tomorrow ", 1, DayPeriod::None),
-    ];
+    let prefixes: &[(&str, i64, DayPeriod)] =
+        &[("today ", 0, DayPeriod::None), ("tonight ", 0, DayPeriod::Evening), ("tomorrow ", 1, DayPeriod::None)];
     for &(pfx, day_off, period) in prefixes {
         if let Some(rest) = lower.strip_prefix(pfx) {
             let clean = rest.trim().strip_prefix("at ").unwrap_or(rest.trim()).trim();
@@ -1431,7 +1420,16 @@ pub fn parse_schedule(raw: &str, now_ms: u64, tz: &TimeZone) -> Result<CronSched
             | "none"
     ) || matches!(
         compact_zh.as_str(),
-        "手动" | "手动执行" | "仅手动" | "仅手动执行" | "手动触发" | "仅手动触发" | "按需" | "按需执行" | "不定时" | "无定时"
+        "手动"
+            | "手动执行"
+            | "仅手动"
+            | "仅手动执行"
+            | "手动触发"
+            | "仅手动触发"
+            | "按需"
+            | "按需执行"
+            | "不定时"
+            | "无定时"
     ) {
         return Ok(CronSchedule {
             kind: CronScheduleKind::Manual,
@@ -2046,7 +2044,8 @@ mod tests {
     fn parses_manual_only_schedules_without_next_run_time() {
         let tz = TimeZone::Fixed(8 * 3600);
         let now_ms = 1_764_480_000_000;
-        for raw in ["manual", "Manual Only", "on-demand", "手动", "手动执行", "仅手动执行", "按需执行", "不定时"] {
+        for raw in ["manual", "Manual Only", "on-demand", "手动", "手动执行", "仅手动执行", "按需执行", "不定时"]
+        {
             let s = parse_schedule(raw, now_ms, &tz).unwrap();
             assert_eq!(s.kind, CronScheduleKind::Manual, "raw={raw}");
             assert!(s.is_manual());

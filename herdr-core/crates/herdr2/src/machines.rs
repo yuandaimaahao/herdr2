@@ -544,18 +544,15 @@ fn install_with_skills(
         };
         let remote_target = there.replace(' ', "-");
         let resolve_manifest = |exact: Option<&str>| {
-            crate::releases::manifest(exact, &scratch.0)
-                .and_then(|m| {
-                    if m.generation == crate::api::GENERATION {
-                        Ok(m)
-                    } else {
-                        Err(RpcError::new("unavailable", "protocol generation mismatch", ""))
-                    }
-                })
+            crate::releases::manifest(exact, &scratch.0).and_then(|m| {
+                if m.generation == crate::api::GENERATION {
+                    Ok(m)
+                } else {
+                    Err(RpcError::new("unavailable", "protocol generation mismatch", ""))
+                }
+            })
         };
-        let m = resolve_manifest(Some(version))
-            .or_else(|_| resolve_manifest(None))
-            .map_err(not_released)?;
+        let m = resolve_manifest(Some(version)).or_else(|_| resolve_manifest(None)).map_err(not_released)?;
         match crate::releases::download(&m, &remote_target, &scratch.0, bundle) {
             Ok(bin) => bin,
             Err(e) if crate::releases::is_checksum_mismatch(&e) => {
@@ -660,15 +657,13 @@ fn install_windows(
             }
         })
     };
-    let m = resolve_manifest(Some(version))
-        .or_else(|_| resolve_manifest(None))
-        .map_err(|_| {
-            RpcError::new(
-                "install_failed",
-                format!("{target} runs Windows, and h2 {version} has no release to download"),
-                "install h2 there yourself",
-            )
-        })?;
+    let m = resolve_manifest(Some(version)).or_else(|_| resolve_manifest(None)).map_err(|_| {
+        RpcError::new(
+            "install_failed",
+            format!("{target} runs Windows, and h2 {version} has no release to download"),
+            "install h2 there yourself",
+        )
+    })?;
     let zip = match crate::releases::fetch(&m, "windows-x86_64", &scratch.0) {
         Ok(z) => z,
         Err(e) if crate::releases::is_checksum_mismatch(&e) => {

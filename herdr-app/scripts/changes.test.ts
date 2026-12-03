@@ -23,10 +23,13 @@ import {
   resolveChangesLocation,
 } from "../defaults/mods/changes/review_model.js";
 import {
+  GIT_LOG_FORMAT,
   parseGitStatusV2,
   parseGitLog,
+  parseCommitCount,
   parseStashCount,
   formatPrimaryRef,
+  formatCommitRefs,
 } from "../defaults/mods/changes/git_info.js";
 
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
@@ -479,4 +482,90 @@ test("Changes diff renders git-style '-' for removed lines and '+' for added lin
   expect(source).toContain('const sign = isDel ? "-" : isAdd ? "+" : "";');
   expect(source).toContain(".text_color(signColor)\n          .child(sign)");
   expect(source).not.toContain('row.commentable ? (hasComment ? "●" : "+") : ""');
+});
+
+test("parseGitLog parses full multi-line commit messages, metadata, commit counts, and all ref badges", () => {
+  expect(GIT_LOG_FORMAT).toContain("%B");
+  const fullBody = [
+    "[ID]: AR-202612-001234",
+    "",
+    "[DESCRIPTION]: Support resizing git log height and rendering complete commit info",
+    "[TYPE]: func",
+    "[AFFECT_PROJECTS]: all",
+    "[TEST_SUGGESTIONS]: Verify upward resize handle and multi-line log display",
+  ].join("\n");
+  const raw = [
+    `8962c5907e763c13a7f1a885e20dbc7a2bc2ffca\x1f8962c590\x1f[ID]: AR-202612-001234\x1fAlice\x1f3 mins ago\x1fHEAD -> main, origin/main, tag: v2.1.0\x1falice@example.com\x1f2026-12-03 10:20:30 +0800\x1f${fullBody}\n\x1e`,
+    "0206eaeede86ac76fd67e79065cf054f0af33300\x1f0206eaee\x1ffix(ui): single line commit\x1fBob\x1f2 hours ago\x1f\x1fbob@example.com\x1f2026-12-03 08:00:00 +0800\x1ffix(ui): single line commit\n\x1e",
+  ].join("\n");
+
+  const log = parseGitLog(raw);
+  expect(log.length).toBe(2);
+  expect(log[0]).toMatchObject({
+    hash: "8962c5907e763c13a7f1a885e20dbc7a2bc2ffca",
+    shortHash: "8962c590",
+    title: "[ID]: AR-202612-001234",
+    body: [
+      "[DESCRIPTION]: Support resizing git log height and rendering complete commit info",
+      "[TYPE]: func",
+      "[AFFECT_PROJECTS]: all",
+      "[TEST_SUGGESTIONS]: Verify upward resize handle and multi-line log display",
+    ].join("\n"),
+    message: fullBody,
+    author: "Alice",
+    authorEmail: "alice@example.com",
+    authorDate: "2026-12-03 10:20:30",
+    relTime: "3 mins ago",
+  });
+  expect(formatCommitRefs(log[0].refs)).toEqual([
+    { label: "HEAD → main", kind: "head" },
+    { label: "origin/main", kind: "branch" },
+    { label: "tag: v2.1.0", kind: "tag" },
+  ]);
+  expect(log[1]).toMatchObject({
+    title: "fix(ui): single line commit",
+    body: "",
+    authorEmail: "bob@example.com",
+    authorDate: "2026-12-03 08:00:00",
+  });
+  expect(parseCommitCount("2650\n")).toBe(2650);
+  expect(parseCommitCount("")).toBe(0);
+});
+
+test("diffRows keeps git show commit headers and multi-file headers neutral without drifting hunk line numbers", () => {
+  const rows = diffRows([
+    "commit 8962c5907e763c13a7f1a885e20dbc7a2bc2ffca",
+    "Author: Alice <alice@example.com>",
+    "    feat(changes): full commit message",
+    "    - bullet line inside commit message",
+    " src/a.js | 2 +-",
+    "diff --git a/src/a.js b/src/a.js",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -10,2 +10,2 @@",
+    "-oldA",
+    "+newA",
+    "diff --git a/src/b.js b/src/b.js",
+    "--- a/src/b.js",
+    "+++ b/src/b.js",
+    "@@ -20,1 +20,1 @@",
+    "-oldB",
+    "+newB",
+  ]);
+  expect(rows[2]).toEqual({ kind: "", text: "    feat(changes): full commit message" });
+  expect(rows[3]).toEqual({ kind: "", text: "    - bullet line inside commit message" });
+  expect(rows[6]).toEqual({ kind: "", text: "--- a/src/a.js" });
+  expect(rows[9]).toEqual({ kind: "-", number: 10, text: "oldA" });
+  expect(rows[10]).toEqual({ kind: "+", number: 10, text: "newA" });
+  expect(rows[12]).toEqual({ kind: "", text: "--- a/src/b.js" });
+  expect(rows[15]).toEqual({ kind: "-", number: 20, text: "oldB" });
+  expect(rows[16]).toEqual({ kind: "+", number: 20, text: "newB" });
+});
+
+test("Changes git log supports upward boundary resize, full history pagination, and untruncated multi-line commit rendering", () => {
+  expect(source).toContain('v_resizable("changes-vertical-split")');
+  expect(source).toContain('id("chg-git-log-collapsed-grip")');
+  expect(source).toContain('"chg-git-log-list"');
+  expect(source).toContain("ensureGitLogLoaded");
+  expect(source).toContain("cleanBody");
 });

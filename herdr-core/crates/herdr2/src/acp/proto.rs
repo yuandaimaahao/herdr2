@@ -646,6 +646,24 @@ pub struct AcpContextUsage {
     pub size: u64,
 }
 
+impl AcpContextUsage {
+    /// Merges an incoming ACP `usage_update` snapshot onto the previous context usage.
+    ///
+    /// Some ACP adapters (e.g. `claude-agent-acp` with Anthropic-compatible proxies) emit transient
+    /// `used: 0` updates on `message_start`, `rate_limit_event`, or consolidated/result frames
+    /// between real `message_delta` reports. Once a session has a non-zero `used` count, preserve
+    /// it across transient `used: 0` frames while still accepting updated window `size` values and
+    /// positive `used` counts (including legitimate post-compaction drops where `0 < used < prev`).
+    pub fn merge(prev: Option<Self>, next: Self) -> Self {
+        let Some(prev) = prev else {
+            return next;
+        };
+        let size = if next.size > 0 { next.size } else { prev.size };
+        let used = if next.used == 0 && prev.used > 0 { prev.used } else { next.used };
+        Self { used, size }
+    }
+}
+
 /// Optional detailed token/cost usage extracted from ACP `usage_update` or `session/prompt` responses.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AcpUsageDetail {
@@ -671,6 +689,26 @@ fn parse_cost_value(v: &Value) -> Option<f64> {
         }
     }
     None
+}
+
+fn extract_context_usage(obj: &Value) -> Option<AcpContextUsage> {
+    let usage_obj = obj.get("usage").filter(|v| v.is_object());
+    let get_u64 = |keys: &[&str]| -> Option<u64> {
+        for source in [usage_obj, Some(obj)].into_iter().flatten() {
+            for k in keys {
+                if let Some(v) = source.get(*k).and_then(Value::as_u64) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    };
+    let size = get_u64(&["size", "contextWindow", "context_window", "maxTokens", "max_tokens"])?;
+    if size == 0 {
+        return None;
+    }
+    let used = get_u64(&["used", "usedTokens", "used_tokens", "totalTokens", "total_tokens"]).unwrap_or(0);
+    Some(AcpContextUsage { used, size })
 }
 
 fn extract_usage_from_obj(obj: &Value) -> Option<AcpUsageDetail> {
@@ -703,20 +741,7 @@ fn extract_usage_from_obj(obj: &Value) -> Option<AcpUsageDetail> {
         .or_else(|| usage_obj.get("cost").and_then(parse_cost_value))
         .or_else(|| obj.get("totalCostUsd").and_then(parse_cost_value))
         .or_else(|| obj.get("total_cost_usd").and_then(parse_cost_value));
-    let used = usage_obj
-        .get("used")
-        .or_else(|| usage_obj.get("usedTokens"))
-        .or_else(|| usage_obj.get("totalTokens"))
-        .or_else(|| usage_obj.get("total_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let size = usage_obj
-        .get("size")
-        .or_else(|| usage_obj.get("contextWindow"))
-        .or_else(|| usage_obj.get("maxTokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let context = if size > 0 { Some(AcpContextUsage { used, size }) } else { None };
+    let context = extract_context_usage(obj);
     if input == 0 && output == 0 && cache_read == 0 && cost.is_none() && context.is_none() {
         return None;
     }
@@ -751,10 +776,7 @@ pub struct AcpAvailableCommand {
 
 /// Parses ACP `availableCommands` arrays from `available_commands_update` (or `session/new`).
 pub fn parse_available_commands(val: &Value) -> Vec<AcpAvailableCommand> {
-    let Some(arr) = val
-        .get("availableCommands")
-        .or_else(|| val.get("available_commands"))
-        .and_then(Value::as_array)
+    let Some(arr) = val.get("availableCommands").or_else(|| val.get("available_commands")).and_then(Value::as_array)
     else {
         return Vec::new();
     };
@@ -767,12 +789,8 @@ pub fn parse_available_commands(val: &Value) -> Vec<AcpAvailableCommand> {
         if name.is_empty() {
             continue;
         }
-        let description = item
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_string();
+        let description =
+            item.get("description").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
         let input_hint = item
             .pointer("/input/hint")
             .or_else(|| item.get("inputHint"))
@@ -783,7 +801,8 @@ pub fn parse_available_commands(val: &Value) -> Vec<AcpAvailableCommand> {
                     let t = s.trim();
                     (!t.is_empty()).then(|| t.to_string())
                 } else if let Some(parts) = v.as_array() {
-                    let joined: Vec<&str> = parts.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
+                    let joined: Vec<&str> =
+                        parts.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
                     (!joined.is_empty()).then(|| joined.join(" "))
                 } else {
                     None
@@ -882,21 +901,7 @@ pub fn parse_session_update(params: &Value) -> Option<(String, ParsedUpdate)> {
             .get("currentModeId")
             .and_then(Value::as_str)
             .map_or(ParsedUpdate::Other, |m| ParsedUpdate::CurrentMode(m.to_string())),
-        "usage_update" => {
-            let used = update
-                .get("used")
-                .or_else(|| update.get("usedTokens"))
-                .or_else(|| update.get("totalTokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let size = update
-                .get("size")
-                .or_else(|| update.get("contextWindow"))
-                .or_else(|| update.get("maxTokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if size > 0 { ParsedUpdate::Usage(AcpContextUsage { used, size }) } else { ParsedUpdate::Other }
-        }
+        "usage_update" => extract_context_usage(update).map_or(ParsedUpdate::Other, ParsedUpdate::Usage),
         _ => ParsedUpdate::Other,
     };
     Some((session_id, parsed))
@@ -1185,11 +1190,7 @@ fn natural_question_order_key(k: &str) -> (u8, u64, &str) {
     (2, 0, k)
 }
 
-fn detect_companion_base<'a>(
-    key: &'a str,
-    prop: &Value,
-    props: &'a serde_json::Map<String, Value>,
-) -> Option<String> {
+fn detect_companion_base<'a>(key: &'a str, prop: &Value, props: &'a serde_json::Map<String, Value>) -> Option<String> {
     if prop.get("type").and_then(Value::as_str) != Some("string") {
         return None;
     }
@@ -1295,13 +1296,8 @@ pub fn parse_create_elicitation(params: &Value) -> Option<ParsedElicitation> {
     let raw_message = params.get("message").and_then(Value::as_str).map(str::trim).unwrap_or_default();
     let schema = params.get("requestedSchema")?;
     let props = schema.get("properties").and_then(Value::as_object)?;
-    let required_set: std::collections::HashSet<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let required_set: std::collections::HashSet<&str> =
+        schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
 
     let mut companions: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut companion_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1425,11 +1421,7 @@ pub fn format_asking_tool_title(question: &str) -> String {
     }
     let mut chars = clean.chars();
     let head: String = chars.by_ref().take(120).collect();
-    if chars.next().is_some() {
-        format!("Asking \"{head}…\"")
-    } else {
-        format!("Asking \"{head}\"")
-    }
+    if chars.next().is_some() { format!("Asking \"{head}…\"") } else { format!("Asking \"{head}\"") }
 }
 
 /// Maps a plain-text reply (1-based option index, option label/value, or free-form write-in)
@@ -1455,20 +1447,15 @@ pub fn build_elicitation_content_from_text(q: &PublicQuestion, raw_text: &str) -
             continue;
         }
 
-        let stripped_num = text
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(text)
-            .trim_end_matches(['.', ')']);
+        let stripped_num =
+            text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(text).trim_end_matches(['.', ')']);
         let matched_opt = stripped_num
             .parse::<usize>()
             .ok()
             .filter(|&n| n >= 1 && n <= item.options.len())
             .and_then(|n| item.options.get(n - 1))
             .or_else(|| {
-                item.options.iter().find(|o| {
-                    o.value.eq_ignore_ascii_case(text) || o.label.eq_ignore_ascii_case(text)
-                })
+                item.options.iter().find(|o| o.value.eq_ignore_ascii_case(text) || o.label.eq_ignore_ascii_case(text))
             });
 
         if let Some(opt) = matched_opt {
@@ -1838,6 +1825,48 @@ mod tests {
             "update": { "sessionUpdate": "usage_update", "used": 10, "size": 0 }
         });
         assert_eq!(parse_session_update(&zero), Some(("s1".into(), ParsedUpdate::Other)));
+
+        // Nested `usage` object with outer `size` is also recognized consistently.
+        let nested = json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "usage_update",
+                "size": 1000000,
+                "usage": { "total_tokens": 42000 }
+            }
+        });
+        assert_eq!(
+            parse_session_update(&nested),
+            Some(("s1".into(), ParsedUpdate::Usage(AcpContextUsage { used: 42000, size: 1000000 })))
+        );
+        let nested_detail = extract_usage_update_detail(&nested).expect("nested usage detail");
+        assert_eq!(nested_detail.context, Some(AcpContextUsage { used: 42000, size: 1000000 }));
+    }
+
+    #[test]
+    fn context_usage_merge_ignores_transient_zero_but_allows_compaction_and_window_change() {
+        // Fresh session accepts initial 0 / size.
+        let init = AcpContextUsage::merge(None, AcpContextUsage { used: 0, size: 1_000_000 });
+        assert_eq!(init, AcpContextUsage { used: 0, size: 1_000_000 });
+
+        // First real usage replaces 0.
+        let active = AcpContextUsage::merge(Some(init), AcpContextUsage { used: 203_654, size: 1_000_000 });
+        assert_eq!(active, AcpContextUsage { used: 203_654, size: 1_000_000 });
+
+        // Transient `used: 0` (e.g. proxy message_start / cost-only result) does not clobber real usage.
+        let after_zero = AcpContextUsage::merge(Some(active), AcpContextUsage { used: 0, size: 1_000_000 });
+        assert_eq!(after_zero, active);
+
+        // Transient `used: 0` with a new context window still updates `size`.
+        let resized = AcpContextUsage::merge(
+            Some(AcpContextUsage { used: 50_000, size: 200_000 }),
+            AcpContextUsage { used: 0, size: 1_000_000 },
+        );
+        assert_eq!(resized, AcpContextUsage { used: 50_000, size: 1_000_000 });
+
+        // Real compaction drop (`0 < next.used < prev.used`) is applied normally.
+        let compacted = AcpContextUsage::merge(Some(active), AcpContextUsage { used: 18_500, size: 1_000_000 });
+        assert_eq!(compacted, AcpContextUsage { used: 18_500, size: 1_000_000 });
     }
 
     #[test]

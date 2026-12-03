@@ -661,9 +661,10 @@ features:
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
       Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless
-      ACP (`a*`) with lazy spawn, warm reuse, anti-recursion guardrails (`H2_PAIR_ROLE=sub`),
-      hidden Git Ref checkpoints, independent verify execution, incremental diff, and rollback.
-    tiers: [L0-static, L1-core-isolated]
+      ACP (`a*`) with eager/lazy bind, WarmPool claim, idle TTL hibernation, per-turn invisible `<h2-pair>`
+      injection, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints with GC,
+      independent `verify_failed` & 2-round circuit-breaker guardrails, surgical rollback, and token telemetry.
+    tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
       - "herdr-core/crates/herdr2/src/api/pair.rs"

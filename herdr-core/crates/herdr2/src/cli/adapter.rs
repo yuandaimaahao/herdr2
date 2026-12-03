@@ -114,7 +114,14 @@ pub(crate) fn run(paths: &Paths, cli: AdapterCli) -> Result<Out, RpcError> {
             let human = format_install(&r);
             Ok(Out { json: r, human })
         }
-        AdapterAction::Config { auto_install, registry_url, clear_registry_url, default_permissions, inject_mcp, on } => {
+        AdapterAction::Config {
+            auto_install,
+            registry_url,
+            clear_registry_url,
+            default_permissions,
+            inject_mcp,
+            on,
+        } => {
             let mut params = json!({});
             if let Some(v) = auto_install {
                 params["auto_install_adapters"] = json!(v);
@@ -150,7 +157,9 @@ fn format_status(r: &Value) -> String {
             let state = item["state"].as_str().unwrap_or("?");
             let source = item["source"].as_str().unwrap_or("?");
             let ver = match (item["version"].as_str(), item["latest_version"].as_str()) {
-                (Some(v), Some(latest)) if v.trim().trim_start_matches(['v', 'V']) != latest.trim().trim_start_matches(['v', 'V']) => {
+                (Some(v), Some(latest))
+                    if v.trim().trim_start_matches(['v', 'V']) != latest.trim().trim_start_matches(['v', 'V']) =>
+                {
                     format!(" v{v} -> v{latest}")
                 }
                 (Some(v), _) => format!(" v{v}"),

@@ -452,7 +452,10 @@ fn acp_readonly_turn_ignores_concurrent_external_edits_and_omits_synthetic_ppid_
     let read_out = s.json(&["read", &addr]);
     let entries = read_out["entries"].as_array().unwrap();
     let user_entry = entries.iter().find(|e| e["kind"] == "user" && e["turn"] == 1).unwrap();
-    assert!(user_entry.get("from").is_none() || user_entry["from"].is_null(), "synthetic ppid caller leaked into user entry: {user_entry}");
+    assert!(
+        user_entry.get("from").is_none() || user_entry["from"].is_null(),
+        "synthetic ppid caller leaked into user entry: {user_entry}"
+    );
     let ckpt_entry = entries.iter().find(|e| e["kind"] == "checkpoint" && e["turn"] == 1).unwrap();
     assert!(
         ckpt_entry.get("files").and_then(|v| v.as_array()).is_none_or(Vec::is_empty),
@@ -473,12 +476,10 @@ fn acp_readonly_turn_ignores_concurrent_external_edits_and_omits_synthetic_ppid_
 
     let ls = s.json(&["checkpoint", "ls", &addr]);
     let t2 = ls["checkpoints"].as_array().unwrap().iter().find(|c| c["turn"] == 2).unwrap();
-    let t2_paths: Vec<&str> =
-        t2["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    let t2_paths: Vec<&str> = t2["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
     assert_eq!(t2_paths, vec!["owned.txt"], "turn 2 must exclude idle-gap external edits: {t2}");
 
     let diff2 = s.json(&["checkpoint", "diff", &addr, "--to", "2"]);
-    let diff2_paths: Vec<&str> =
-        diff2["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    let diff2_paths: Vec<&str> = diff2["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
     assert_eq!(diff2_paths, vec!["owned.txt"], "single-turn diff must exclude idle-gap external edits: {diff2}");
 }

@@ -93,8 +93,8 @@ impl TelegramGateway {
             .map_err(|e| format!("Telegram {method} 网络错误: {e}"))?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("Telegram {method} 读取响应失败: {e}"))?;
-        let json: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Telegram {method} JSON 解析失败 (HTTP {status}): {e}"))?;
+        let json: Value =
+            serde_json::from_str(&text).map_err(|e| format!("Telegram {method} JSON 解析失败 (HTTP {status}): {e}"))?;
         if json["ok"].as_bool() == Some(true) {
             Ok(json["result"].clone())
         } else {
@@ -123,7 +123,12 @@ impl TelegramGateway {
                     display_name: first_name,
                     username,
                 };
-                append_diagnostic(&self.paths, &self.account_id, "info", &format!("telegram connected as {}", identity.account_id));
+                append_diagnostic(
+                    &self.paths,
+                    &self.account_id,
+                    "info",
+                    &format!("telegram connected as {}", identity.account_id),
+                );
                 on_status(ConnectionStatus::Online, None, Some(identity.clone()));
                 // Best-effort command menu registration
                 let _ = self.register_commands().await;
@@ -214,7 +219,8 @@ impl TelegramGateway {
                 .as_str()
                 .map(|u| format!("@{u}"))
                 .or_else(|| cb["from"]["first_name"].as_str().map(String::from));
-            let peer_id = cb["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_else(|| sender_id.clone());
+            let peer_id =
+                cb["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_else(|| sender_id.clone());
             let message_id = cb["message"]["message_id"].as_i64().map(|n| n.to_string());
             let data = cb["data"].as_str().unwrap_or("");
 
@@ -236,9 +242,8 @@ impl TelegramGateway {
             };
 
             if !query_id.is_empty() {
-                let _ = self
-                    .call_api("answerCallbackQuery", json!({"callback_query_id": query_id, "text": toast}))
-                    .await;
+                let _ =
+                    self.call_api("answerCallbackQuery", json!({"callback_query_id": query_id, "text": toast})).await;
             }
             if let Some(kind) = kind {
                 let _ = events_tx.send(InboundEvent::Action(InboundAction {
@@ -266,11 +271,7 @@ impl TelegramGateway {
         let chat_type = msg["chat"]["type"].as_str().unwrap_or("private");
         let is_group = matches!(chat_type, "group" | "supergroup");
         let message_id = msg["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default();
-        let text = msg["text"]
-            .as_str()
-            .or_else(|| msg["caption"].as_str())
-            .unwrap_or("")
-            .to_string();
+        let text = msg["text"].as_str().or_else(|| msg["caption"].as_str()).unwrap_or("").to_string();
 
         let mut attachments = Vec::new();
         if let Some(photos) = msg["photo"].as_array()
@@ -490,7 +491,12 @@ impl PlatformGateway for TelegramGateway {
         }
     }
 
-    fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
+    fn send_text<'a>(
+        &'a self,
+        peer_id: &'a str,
+        text: &'a str,
+        opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
             let mid = self.send_message_raw(peer_id, text, None, opts.reply_to.as_deref()).await?;
             Ok((mid > 0).then(|| mid.to_string()))
@@ -505,7 +511,12 @@ impl PlatformGateway for TelegramGateway {
         })
     }
 
-    fn send_media<'a>(&'a self, peer_id: &'a str, path: &'a std::path::Path, caption: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+    fn send_media<'a>(
+        &'a self,
+        peer_id: &'a str,
+        path: &'a std::path::Path,
+        caption: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let bytes = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
             let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file.bin").to_string();
@@ -513,9 +524,8 @@ impl PlatformGateway for TelegramGateway {
             let is_photo = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp");
             let (method, field) = if is_photo { ("sendPhoto", "photo") } else { ("sendDocument", "document") };
 
-            let mut form = Form::new()
-                .text("chat_id", peer_id.to_string())
-                .part(field, Part::bytes(bytes).file_name(file_name));
+            let mut form =
+                Form::new().text("chat_id", peer_id.to_string()).part(field, Part::bytes(bytes).file_name(file_name));
             if let Some(cap) = caption {
                 form = form.text("caption", cap.to_string());
             }
@@ -536,7 +546,11 @@ impl PlatformGateway for TelegramGateway {
         })
     }
 
-    fn start_stream<'a>(&'a self, peer_id: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
+    fn start_stream<'a>(
+        &'a self,
+        peer_id: &'a str,
+        _opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<Box<dyn StreamSession>>, String>> {
         Box::pin(async move {
             let gw = Arc::new(Self {
                 account_id: self.account_id.clone(),
@@ -554,7 +568,11 @@ impl PlatformGateway for TelegramGateway {
         })
     }
 
-    fn send_approval<'a>(&'a self, peer_id: &'a str, prompt: &'a ApprovalPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_approval<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a ApprovalPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let mut text = format!(
                 "⚠️ **操作权限确认 (#{})**\n- **会话**：{}\n- **请求**：{}",
@@ -595,7 +613,11 @@ impl PlatformGateway for TelegramGateway {
         })
     }
 
-    fn send_ask<'a>(&'a self, peer_id: &'a str, prompt: &'a AskPrompt) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
+    fn send_ask<'a>(
+        &'a self,
+        peer_id: &'a str,
+        prompt: &'a AskPrompt,
+    ) -> BoxFuture<'a, Result<Option<SentCardHandle>, String>> {
         Box::pin(async move {
             let mut lines = vec![
                 format!("🙋 **Agent 需要你的确认 (#{})**", prompt.ask_id),
@@ -605,7 +627,12 @@ impl PlatformGateway for TelegramGateway {
             ];
             let mut rows = Vec::new();
             for opt in &prompt.options {
-                let desc = opt.description.as_deref().filter(|d| !d.trim().is_empty()).map(|d| format!(" — {d}")).unwrap_or_default();
+                let desc = opt
+                    .description
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    .map(|d| format!(" — {d}"))
+                    .unwrap_or_default();
                 lines.push(format!("{}. **{}**{desc}", opt.index + 1, opt.label));
                 rows.push(vec![json!({
                     "text": format!("{}. {}", opt.index + 1, opt.label),
@@ -650,11 +677,8 @@ impl PlatformGateway for TelegramGateway {
                 if cb.len() > 64 {
                     continue;
                 }
-                let text = if item.is_active {
-                    format!("✅ {}", item.address)
-                } else {
-                    format!("💬 {}", item.address)
-                };
+                let text =
+                    if item.is_active { format!("✅ {}", item.address) } else { format!("💬 {}", item.address) };
                 cur_row.push(json!({ "text": text, "callback_data": cb }));
                 if cur_row.len() >= 2 {
                     rows.push(std::mem::take(&mut cur_row));
@@ -664,8 +688,7 @@ impl PlatformGateway for TelegramGateway {
                 rows.push(cur_row);
             }
             let markup = (!rows.is_empty()).then(|| json!({ "inline_keyboard": rows }));
-            self.send_message_raw(peer_id, fallback_markdown, markup, opts.reply_to.as_deref())
-                .await?;
+            self.send_message_raw(peer_id, fallback_markdown, markup, opts.reply_to.as_deref()).await?;
             Ok(())
         })
     }

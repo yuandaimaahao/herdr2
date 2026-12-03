@@ -5731,6 +5731,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "consecutiveFailures": {
+            "default": 0,
+            "description": "Consecutive non-passing dispatches (`verify_failed` / `timeout` / `error`) for the 2-round rework circuit-breaker.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "contextSynced": {
             "default": false,
             "type": "boolean"
@@ -5757,6 +5764,13 @@
               "string",
               "null"
             ]
+          },
+          "lastActiveMs": {
+            "default": 0,
+            "description": "Epoch milliseconds of the most recent sub-agent activity (for idle TTL hibernation).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "lastError": {
             "type": [
@@ -5797,6 +5811,13 @@
               }
             ]
           },
+          "pendingRollbackNotices": {
+            "description": "Pending rollback notices to prepend on the next dispatch so a warm sub-agent refreshes its memory of reverted files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "spec": {
             "$ref": "#/components/schemas/PairSubSpec"
           },
@@ -5818,6 +5839,17 @@
               "string",
               "null"
             ]
+          },
+          "totalDispatches": {
+            "default": 0,
+            "description": "Total completed dispatches executed under this binding.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalUsage": {
+            "$ref": "#/components/schemas/PairTokenUsage",
+            "description": "Cumulative token/context telemetry across dispatches in this binding."
           },
           "updatedMs": {
             "format": "uint64",
@@ -5938,7 +5970,7 @@
             ]
           },
           "status": {
-            "description": "`\"dispatching\" | \"done\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -5955,6 +5987,23 @@
           },
           "taskTitle": {
             "type": "string"
+          },
+          "unhintedFiles": {
+            "description": "Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "verify": {
             "anyOf": [
@@ -5983,6 +6032,18 @@
           "checkpointSkipped": {
             "default": false,
             "type": "boolean"
+          },
+          "circuitBreakerTripped": {
+            "default": false,
+            "description": "`true` when `consecutive_failures >= 2` (2-round rework circuit-breaker reached: stop delegating and take over in main).",
+            "type": "boolean"
+          },
+          "consecutiveFailures": {
+            "default": 0,
+            "description": "Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "diffExcerpt": {
             "type": "string"
@@ -6041,7 +6102,7 @@
             ]
           },
           "status": {
-            "description": "`\"done\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
+            "description": "`\"done\" | \"verify_failed\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6053,6 +6114,23 @@
           },
           "summary": {
             "type": "string"
+          },
+          "unhintedFiles": {
+            "description": "Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "verify": {
             "anyOf": [
@@ -6165,6 +6243,11 @@
           },
           "status": {
             "type": "string"
+          },
+          "surgical": {
+            "default": false,
+            "description": "`true` when reverted via non-destructive reverse diff (preserving unrelated edits & staged index).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6247,6 +6330,13 @@
               "null"
             ]
           },
+          "idleTtlSec": {
+            "default": 1800,
+            "description": "Idle TTL in seconds after which an unused paired sub-agent process hibernates (`0` disables hibernation; default 1800).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "model": {
             "description": "Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).",
             "type": [
@@ -6275,6 +6365,62 @@
         "required": [
           "agent"
         ],
+        "type": "object"
+      },
+      "PairTokenUsage": {
+        "description": "Per-dispatch or cumulative token & context window telemetry for a paired ACP sub-agent.",
+        "properties": {
+          "cachedReadTokens": {
+            "default": 0,
+            "description": "Prompt/KV cache read tokens hit (when reported by the ACP adapter).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextSize": {
+            "default": 0,
+            "description": "Context window capacity (`AcpContextUsage.size`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contextUsed": {
+            "default": 0,
+            "description": "Context window tokens currently occupied after the turn (`AcpContextUsage.used`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "costUsd": {
+            "description": "Estimated USD cost reported by the ACP adapter, if available.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "deltaContextTokens": {
+            "default": 0,
+            "description": "Positive context window growth (`post.used.saturating_sub(pre.used)`) in this dispatch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputTokens": {
+            "default": 0,
+            "description": "Input/prompt tokens consumed (when reported by the ACP adapter).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "default": 0,
+            "description": "Output/completion tokens generated (when reported by the ACP adapter).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "PairUnbindResult": {
@@ -20023,6 +20169,18 @@
           }
         },
         {
+          "description": "Workspace directory (`cwd`) key to remove from `workspaces`.",
+          "name": "clearWorkspace",
+          "required": false,
+          "schema": {
+            "description": "Workspace directory (`cwd`) key to remove from `workspaces`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "defaultSub",
           "required": false,
           "schema": {
@@ -20044,6 +20202,34 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.",
+          "name": "workspace",
+          "required": false,
+          "schema": {
+            "description": "Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Sub-agent spec to save for `workspace`.",
+          "name": "workspaceSub",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sub-agent spec to save for `workspace`."
           }
         },
         {
@@ -20191,6 +20377,18 @@
           "schema": {
             "type": [
               "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "idleTtlSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -20921,6 +21119,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+            "type": "boolean"
           }
         },
         {

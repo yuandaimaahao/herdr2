@@ -173,6 +173,9 @@ impl EventLines {
                         next[seq_key] = json!(bumped);
                     }
                 }
+                if is_agent && kind == "labels" && next.get("context_usage").is_some() {
+                    next["context_usage"] = merge_context_usage(&list[i]["context_usage"], &next["context_usage"]);
+                }
                 list[i] = next;
             } else {
                 list.push(next);
@@ -234,7 +237,13 @@ impl EventLines {
             "foreground" => t["foreground"] = data.clone(),
             "config" if is_agent => set(&["model", "mode", "permission_mode", "config_options"]),
             "commands" if is_agent => set(&["available_commands"]),
-            "usage" if is_agent => t["context_usage"] = data.clone(),
+            "usage" if is_agent => {
+                let merged = merge_context_usage(&t["context_usage"], data);
+                if t["context_usage"] == merged {
+                    return false;
+                }
+                t["context_usage"] = merged;
+            }
             "transcript" if is_agent => {
                 let next = t["transcript_seq"].as_u64().unwrap_or(0) + 1;
                 t["transcript_seq"] = json!(next);
@@ -247,6 +256,26 @@ impl EventLines {
         }
         true
     }
+}
+
+fn merge_context_usage(prev: &Value, next: &Value) -> Value {
+    let next_used = next.get("used").and_then(Value::as_u64);
+    let next_size = next.get("size").and_then(Value::as_u64);
+    let prev_used = prev.get("used").and_then(Value::as_u64).unwrap_or(0);
+    let prev_size = prev.get("size").and_then(Value::as_u64).unwrap_or(0);
+    if next_used == Some(0) && prev_used > 0 {
+        let size = next_size.filter(|&s| s > 0).unwrap_or(prev_size);
+        let mut merged = next.clone();
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert("used".into(), json!(prev_used));
+            if size > 0 {
+                obj.insert("size".into(), json!(size));
+            }
+            return merged;
+        }
+        return json!({ "used": prev_used, "size": size });
+    }
+    next.clone()
 }
 
 fn normalize_parent_address(parent: &str, hello: &Value, machines: &Value) -> Option<String> {
@@ -1180,5 +1209,46 @@ mod tests {
 
         lines.push(ev(3, "finished", "a1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 200})).as_bytes());
         assert!(lines.live_for(&hello, &machines)["agents"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn usage_events_ignore_transient_zero_after_nonzero_usage() {
+        let mut lines = EventLines::new(&json!({
+            "seq": 1,
+            "terminals": [],
+            "agents": [{"address": "a1", "state": "live", "status": {"state": "working"}, "turn": 1, "labels": {}}],
+        }));
+        let ev = |seq: u64, kind: &str, agent: &str, data: Value| {
+            format!("{}\n", json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": seq, "type": kind, "agent": agent, "data": data}}))
+        };
+        let hello = json!({"core": {"id": "local", "name": "local"}});
+        let machines = json!({"machines": []});
+
+        // Fresh session accepts initial 0 / 1M.
+        let p = lines.push(ev(2, "usage", "a1", json!({"used": 0, "size": 1_000_000})).as_bytes());
+        assert!(p.terminals);
+        assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 0, "size": 1_000_000}));
+
+        // Real usage updates to 203654 / 1M.
+        let p = lines.push(ev(3, "usage", "a1", json!({"used": 203_654, "size": 1_000_000})).as_bytes());
+        assert!(p.terminals);
+        assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 203_654, "size": 1_000_000}));
+
+        // Transient 0 / 1M does not overwrite non-zero usage and is a no-op.
+        let p = lines.push(ev(4, "usage", "a1", json!({"used": 0, "size": 1_000_000})).as_bytes());
+        assert!(!p.terminals);
+        assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 203_654, "size": 1_000_000}));
+
+        // Label record replacement from an older core carrying `used: 0` also preserves non-zero usage.
+        lines.push(ev(5, "labels", "a1", json!({
+            "labels": {"herdr.seen": "1"},
+            "record": {"address": "a1", "state": "live", "status": {"state": "working"}, "turn": 1, "labels": {"herdr.seen": "1"}, "context_usage": {"used": 0, "size": 1_000_000}}
+        })).as_bytes());
+        assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 203_654, "size": 1_000_000}));
+
+        // Legitimate compaction drop (positive used < previous) is still applied.
+        let p = lines.push(ev(6, "usage", "a1", json!({"used": 18_000, "size": 1_000_000})).as_bytes());
+        assert!(p.terminals);
+        assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 18_000, "size": 1_000_000}));
     }
 }

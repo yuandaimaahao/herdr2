@@ -309,11 +309,10 @@ impl AdapterManager {
             let dir = adapters_root_in_env(&env);
             let url = resolve_registry_url(&env, &cfg);
             let env_cloned = env.clone();
-            let (idx, _fresh, err) = tokio::task::spawn_blocking(move || {
-                fetch_registry_index(&dir, &url, &env_cloned, true)
-            })
-            .await
-            .unwrap_or_else(|e| (None, false, Some(format!("registry refresh task failed: {e}"))));
+            let (idx, _fresh, err) =
+                tokio::task::spawn_blocking(move || fetch_registry_index(&dir, &url, &env_cloned, true))
+                    .await
+                    .unwrap_or_else(|e| (None, false, Some(format!("registry refresh task failed: {e}"))));
             (idx, err)
         } else {
             (None, None)
@@ -496,11 +495,10 @@ impl AdapterManager {
             let dir = adapters_dir.clone();
             let url = registry_url.clone();
             let env_cloned = env.clone();
-            let (idx, fresh, err) = tokio::task::spawn_blocking(move || {
-                fetch_registry_index(&dir, &url, &env_cloned, true)
-            })
-            .await
-            .unwrap_or_else(|e| (None, false, Some(format!("registry refresh task failed: {e}"))));
+            let (idx, fresh, err) =
+                tokio::task::spawn_blocking(move || fetch_registry_index(&dir, &url, &env_cloned, true))
+                    .await
+                    .unwrap_or_else(|e| (None, false, Some(format!("registry refresh task failed: {e}"))));
             (idx.map(Arc::new), fresh, err)
         } else {
             (None, false, None)
@@ -648,7 +646,14 @@ impl AdapterManager {
         let url = registry_url.to_string();
         let env_cloned = env.clone();
         let res = tokio::task::spawn_blocking(move || {
-            install_adapter_sync_with_registry(spec, &dir, &url, &env_cloned, refresh_registry, preloaded_registry.as_deref())
+            install_adapter_sync_with_registry(
+                spec,
+                &dir,
+                &url,
+                &env_cloned,
+                refresh_registry,
+                preloaded_registry.as_deref(),
+            )
         })
         .await
         .map_err(|e| format!("adapter installer task failed: {e}"))
@@ -832,7 +837,8 @@ fn resolve_managed_with_meta(
                 return Some((p, meta));
             }
             if let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|s| s.to_str()))
-                && let Some(cand) = candidate_files_in_dir(parent, name, pathext_override).into_iter().find(|c| c.is_file())
+                && let Some(cand) =
+                    candidate_files_in_dir(parent, name, pathext_override).into_iter().find(|c| c.is_file())
             {
                 return Some((cand, meta));
             }
@@ -842,8 +848,9 @@ fn resolve_managed_with_meta(
     // Fallback scan for npm prefix layout or standalone binary layout without meta.json.
     for search_dir in [dir.join("node_modules/.bin"), dir.clone()] {
         if search_dir.is_dir()
-            && let Some(cand) =
-                candidate_files_in_dir(&search_dir, spec.binary_name, pathext_override).into_iter().find(|c| c.is_file())
+            && let Some(cand) = candidate_files_in_dir(&search_dir, spec.binary_name, pathext_override)
+                .into_iter()
+                .find(|c| c.is_file())
         {
             return Some((cand, meta));
         }
@@ -927,10 +934,7 @@ fn current_registry_platform_keys() -> Vec<&'static str> {
     }
 }
 
-fn select_binary_target<'a>(
-    targets: &'a BTreeMap<String, BinaryTarget>,
-    keys: &[&str],
-) -> Option<&'a BinaryTarget> {
+fn select_binary_target<'a>(targets: &'a BTreeMap<String, BinaryTarget>, keys: &[&str]) -> Option<&'a BinaryTarget> {
     for key in keys {
         if let Some(t) = targets.get(*key) {
             return Some(t);
@@ -1139,10 +1143,7 @@ fn install_binary_archive(
             let actual = sha256_file(&archive_path)
                 .ok_or_else(|| format!("cannot compute SHA-256 for {}", archive_path.display()))?;
             if !actual.eq_ignore_ascii_case(expected_sha) {
-                return Err(format!(
-                    "SHA-256 mismatch for {}: expected {expected_sha}, got {actual}",
-                    target.archive
-                ));
+                return Err(format!("SHA-256 mismatch for {}: expected {expected_sha}, got {actual}", target.archive));
             }
         }
 
@@ -1374,7 +1375,11 @@ fn curl_download(
     let out = cmd.output().map_err(|e| format!("failed to run curl for {url}: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("cannot download {url}") } else { format!("cannot download {url}: {err}") });
+        return Err(if err.is_empty() {
+            format!("cannot download {url}")
+        } else {
+            format!("cannot download {url}: {err}")
+        });
     }
     Ok(())
 }

@@ -50,9 +50,7 @@ fn adapter_quirk_key(argv: &[String]) -> Option<String> {
 
 fn adapter_prefers_untagged_mcp(key: Option<&str>) -> bool {
     let Some(k) = key else { return false };
-    UNTAGGED_MCP_ADAPTERS
-        .get()
-        .is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
+    UNTAGGED_MCP_ADAPTERS.get().is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
 }
 
 fn remember_untagged_mcp(key: Option<&str>) {
@@ -63,9 +61,7 @@ fn remember_untagged_mcp(key: Option<&str>) {
 
 fn adapter_prefers_untyped_config(key: Option<&str>) -> bool {
     let Some(k) = key else { return false };
-    UNTYPED_CONFIG_ADAPTERS
-        .get()
-        .is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
+    UNTYPED_CONFIG_ADAPTERS.get().is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
 }
 
 fn remember_untyped_config(key: Option<&str>) {
@@ -77,8 +73,7 @@ fn remember_untyped_config(key: Option<&str>) {
 /// Returns `true` when `options` already advertises `config_id` with `current_value` equal to `desired`.
 pub(crate) fn config_option_matches_value(options: &[AcpConfigOption], config_id: &str, desired: &Value) -> bool {
     let Some(opt) = options.iter().find(|o| {
-        o.id == config_id
-            || (matches!(config_id, "model" | "mode") && o.category.as_deref() == Some(config_id))
+        o.id == config_id || (matches!(config_id, "model" | "mode") && o.category.as_deref() == Some(config_id))
     }) else {
         return false;
     };
@@ -903,7 +898,7 @@ async fn setup_session(
     };
 
     let t_session = std::time::Instant::now();
-    let (session_id, mut config_options, mut available_commands, context_usage, resumed_session) =
+    let (session_id, mut config_options, mut available_commands, mut context_usage, resumed_session) =
         match (spec.resume_session_id.as_deref(), can_load_session) {
             (Some(prev_id), true) => {
                 let load_timeout = step_timeout("ACP session/load failed")?;
@@ -921,7 +916,7 @@ async fn setup_session(
                                 match parsed {
                                     ParsedUpdate::ConfigOptions(fresh) => opts = fresh,
                                     ParsedUpdate::AvailableCommands(fresh) => cmds = fresh,
-                                    ParsedUpdate::Usage(u) => usage = Some(u),
+                                    ParsedUpdate::Usage(u) => usage = Some(AcpContextUsage::merge(usage, u)),
                                     _ => {}
                                 }
                             }
@@ -955,17 +950,11 @@ async fn setup_session(
     let session_ms = t_session.elapsed().as_millis();
 
     let t_config = std::time::Instant::now();
-    let config_rpcs = apply_session_overrides(
-        transport,
-        &session_id,
-        spec,
-        adapter_key.as_deref(),
-        &mut config_options,
-    )
-    .await?;
+    let config_rpcs =
+        apply_session_overrides(transport, &session_id, spec, adapter_key.as_deref(), &mut config_options).await?;
     let config_ms = t_config.elapsed().as_millis();
 
-    // Capture any immediate available_commands_update emitted during session setup.
+    // Capture any immediate available_commands_update / usage_update emitted during session setup.
     while let Ok(msg) = inbound_rx.try_recv() {
         if let Inbound::Update(params) = msg
             && let Some((_, parsed)) = parse_session_update(&params)
@@ -973,6 +962,7 @@ async fn setup_session(
             match parsed {
                 ParsedUpdate::AvailableCommands(fresh) => available_commands = fresh,
                 ParsedUpdate::ConfigOptions(fresh) => config_options = fresh,
+                ParsedUpdate::Usage(u) => context_usage = Some(AcpContextUsage::merge(context_usage, u)),
                 _ => {}
             }
         }
@@ -1016,15 +1006,9 @@ pub(crate) async fn apply_session_overrides(
         let val = json!(normalized);
         if !config_option_matches_value(config_options, "mode", &val) {
             config_rpcs += 1;
-            if let Some(fresh) = apply_config_option_for_adapter(
-                transport,
-                session_id,
-                "mode",
-                &val,
-                src.as_deref(),
-                adapter_key,
-            )
-            .await?
+            if let Some(fresh) =
+                apply_config_option_for_adapter(transport, session_id, "mode", &val, src.as_deref(), adapter_key)
+                    .await?
             {
                 *config_options = fresh;
             } else {
@@ -1041,15 +1025,8 @@ pub(crate) async fn apply_session_overrides(
         let val = json!(wire_mode);
         if !config_option_matches_value(config_options, "mode", &val) {
             config_rpcs += 1;
-            if let Ok(maybe_fresh) = apply_config_option_for_adapter(
-                transport,
-                session_id,
-                "mode",
-                &val,
-                src.as_deref(),
-                adapter_key,
-            )
-            .await
+            if let Ok(maybe_fresh) =
+                apply_config_option_for_adapter(transport, session_id, "mode", &val, src.as_deref(), adapter_key).await
             {
                 if let Some(fresh) = maybe_fresh {
                     *config_options = fresh;
@@ -1068,15 +1045,9 @@ pub(crate) async fn apply_session_overrides(
         let val = json!(split.model);
         if !config_option_matches_value(config_options, "model", &val) {
             config_rpcs += 1;
-            if let Some(fresh) = apply_config_option_for_adapter(
-                transport,
-                session_id,
-                "model",
-                &val,
-                src.as_deref(),
-                adapter_key,
-            )
-            .await?
+            if let Some(fresh) =
+                apply_config_option_for_adapter(transport, session_id, "model", &val, src.as_deref(), adapter_key)
+                    .await?
             {
                 *config_options = fresh;
             } else {
@@ -1102,8 +1073,7 @@ pub(crate) async fn apply_session_overrides(
             derived.push(("context", json!(ctx)));
         }
         for (cfg_id, val) in derived {
-            let Some((effective_id, effective_val, src)) = resolve_config_override(config_options, cfg_id, &val)
-            else {
+            let Some((effective_id, effective_val, src)) = resolve_config_override(config_options, cfg_id, &val) else {
                 continue;
             };
             if config_option_matches_value(config_options, &effective_id, &effective_val) {
@@ -1179,10 +1149,10 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
                 }),
             );
         }
-        if spec.mcp_profile.as_deref() == Some("drove-worker") {
-            // Prevent headless Drove workers/reviewers/breakers from loading the user's unrelated
+        if matches!(spec.mcp_profile.as_deref(), Some("drove-worker" | "subagent")) {
+            // Prevent headless workers and sub-agents from loading the user's unrelated
             // global MCP servers (which bloat context by ~80k tokens and spawn dozens of procs).
-            // Only the injected minimal `drove` MCP server passed in `mcpServers` is mounted.
+            // Only the injected `drove` or `herdr2` MCP server passed in `mcpServers` is mounted.
             cc_opts.insert("strictMcpConfig".into(), json!(true));
         }
         if !cc_opts.is_empty() {
@@ -1528,7 +1498,8 @@ fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64
 async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
     let (addr, acp_sid, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
-        let Some((addr, acp_sid)) = st.reg.agents.get(&id).map(|a| (a.address.clone(), a.acp_session_id.clone())) else {
+        let Some((addr, acp_sid)) = st.reg.agents.get(&id).map(|a| (a.address.clone(), a.acp_session_id.clone()))
+        else {
             return raw_prompt.to_string();
         };
         let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -2112,23 +2083,30 @@ fn finish_turn(
             );
         }
     }
-    if let Some(a) = st.reg.agents.get(&id)
-        && let Some(wid) = a.labels.get("drove.worker")
-    {
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::TurnFinished {
-            worker_id: wid.clone(),
-            agent_id: id,
-            turn_num,
-            error: turn_err,
-            usage: a.context_usage,
-            detail: turn_usage_detail,
-        });
+    let mut pair_sub_usage = None;
+    if let Some(a) = st.reg.agents.get(&id) {
+        if let Some(wid) = a.labels.get("drove.worker") {
+            let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::TurnFinished {
+                worker_id: wid.clone(),
+                agent_id: id,
+                turn_num,
+                error: turn_err,
+                usage: a.context_usage,
+                detail: turn_usage_detail.clone(),
+            });
+        }
+        if a.labels.get("pair.role").is_some_and(|v| v == "sub") {
+            pair_sub_usage = Some((a.context_usage, turn_usage_detail));
+        }
     }
     core.refresh_agent_digest_deterministic(&mut st, id, true);
     if let Some((sem_title, micro)) = ai_digest {
         core.apply_digest(&mut st, id, sem_title, micro, true);
     }
     drop(st);
+    if let Some((ctx_u, detail_u)) = pair_sub_usage {
+        core.pair.record_sub_turn_usage(id, turn_num, ctx_u, detail_u);
+    }
     core.spawn_agent_digest_ai(id, Duration::from_secs(3));
 }
 
@@ -2196,23 +2174,43 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
             return;
         }
         ParsedUpdate::Usage(usage) => {
-            let detail = proto::extract_usage_update_detail(params);
+            let mut detail = proto::extract_usage_update_detail(params);
             let mut drove_wid = None;
+            let mut is_pair_sub = false;
+            let mut effective_usage = usage;
             {
                 let mut st = core.lock();
                 if let Some(a) = st.reg.agents.get_mut(&id) {
-                    a.context_usage = Some(usage);
+                    let prev = a.context_usage;
+                    effective_usage = AcpContextUsage::merge(prev, usage);
                     drove_wid = a.labels.get("drove.worker").cloned();
-                    core.emit(&mut st, "usage", id, json!({ "used": usage.used, "size": usage.size }));
-                    core.save(&st);
-                    core.changed.notify_waiters();
+                    is_pair_sub = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+                    if prev != Some(effective_usage) {
+                        a.context_usage = Some(effective_usage);
+                        core.emit(
+                            &mut st,
+                            "usage",
+                            id,
+                            json!({ "used": effective_usage.used, "size": effective_usage.size }),
+                        );
+                        core.save(&st);
+                        core.changed.notify_waiters();
+                    }
                 }
+            }
+            if let Some(d) = detail.as_mut()
+                && d.context.is_some()
+            {
+                d.context = Some(effective_usage);
+            }
+            if is_pair_sub {
+                core.pair.record_sub_turn_usage(id, turn_num, Some(effective_usage), detail.clone());
             }
             if let Some(worker_id) = drove_wid {
                 let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
                     worker_id,
                     turn_num: Some(turn_num),
-                    usage: Some(usage),
+                    usage: Some(effective_usage),
                     detail,
                 });
             }
@@ -2220,7 +2218,17 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
         }
         ParsedUpdate::Other => {
             if let Some(detail) = proto::extract_usage_update_detail(params) {
-                let drove_wid = core.lock().reg.agents.get(&id).and_then(|a| a.labels.get("drove.worker")).cloned();
+                let (drove_wid, is_pair_sub) = {
+                    let st = core.lock();
+                    let a = st.reg.agents.get(&id);
+                    (
+                        a.and_then(|a| a.labels.get("drove.worker").cloned()),
+                        a.is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub")),
+                    )
+                };
+                if is_pair_sub {
+                    core.pair.record_sub_turn_usage(id, turn_num, detail.context, Some(detail.clone()));
+                }
                 if let Some(worker_id) = drove_wid {
                     let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
                         worker_id,

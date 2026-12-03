@@ -157,6 +157,8 @@ struct Grid {
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
     /// Font size, cell size, cell font, loaded fonts and ligature setting used to draw.
     painted_with: (u32, Size<Pixels>, Font, u64, bool),
+    /// True once `vt` has been attached/used at least once so a later reconnect replaces it.
+    vt_dirty: bool,
 }
 
 pub struct TerminalView {
@@ -1215,6 +1217,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, false),
+                vt_dirty: false,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -1268,9 +1271,13 @@ impl TerminalView {
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
             let (cols, rows) = (g.vt.cols, g.vt.rows);
-            // The core repaints the whole screen (and history) on attach.
+            // The core repaints the whole screen (and history) on attach; skip reallocating a
+            // brand-new `Vt` on initial `attach()` when the constructor's `Vt` is still pristine.
             let cell = device_cell(g.cell, g.scale);
-            g.vt = Vt::new(cols, rows);
+            if g.vt_dirty {
+                g.vt = Vt::new(cols, rows);
+            }
+            g.vt_dirty = true;
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
                 g.vt.start_search(&self.search_query);
@@ -1709,7 +1716,7 @@ impl TerminalView {
         self.shown_in.set(FRAME.load(Ordering::Relaxed));
     }
 
-    /// A hidden pane cannot render its focus loss.
+    /// A hidden pane cannot render its focus loss; also drop shaped-row & cell caches when off-screen.
     pub fn blur(&mut self) {
         if self.was_focused {
             self.was_focused = false;
@@ -1717,6 +1724,15 @@ impl TerminalView {
             if let Some(ch) = g.channel {
                 g.core.focus(ch, false);
             }
+        }
+        if !self.on_screen_this_frame() {
+            let mut g = self.grid.borrow_mut();
+            if !g.painted.is_empty() {
+                g.painted.clear();
+                g.painted.shrink_to_fit();
+                g.painted_with = (0, Size::default(), font(""), 0, false);
+            }
+            g.vt.trim_caches();
         }
     }
 
@@ -1727,6 +1743,10 @@ impl TerminalView {
 
     pub fn on_screen_this_frame(&self) -> bool {
         self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+    }
+
+    pub fn has_open_search(&self) -> bool {
+        self.search_open
     }
 
     fn send(&self, bytes: &[u8]) {

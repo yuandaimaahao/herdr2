@@ -123,11 +123,7 @@ pub fn sandbox_backend() -> &'static str {
     } else if cfg!(target_os = "macos") && macos_sandbox_available() {
         "sandbox-exec"
     } else if cfg!(windows) && windows_sandbox_available() {
-        if pref == SandboxPreference::WindowsRestrictedToken {
-            "restricted-token"
-        } else {
-            "job-object"
-        }
+        if pref == SandboxPreference::WindowsRestrictedToken { "restricted-token" } else { "job-object" }
     } else {
         "none"
     }
@@ -551,17 +547,8 @@ mod win_sandbox {
             let h_token = token.as_raw_handle() as HANDLE;
 
             let mut new_token: HANDLE = null_mut();
-            let ok = CreateRestrictedToken(
-                h_token,
-                DISABLE_MAX_PRIVILEGE,
-                0,
-                null(),
-                0,
-                null(),
-                0,
-                null(),
-                &mut new_token,
-            );
+            let ok =
+                CreateRestrictedToken(h_token, DISABLE_MAX_PRIVILEGE, 0, null(), 0, null(), 0, null(), &mut new_token);
             if ok == 0 || new_token.is_null() {
                 return Err(io::Error::last_os_error());
             }
@@ -984,11 +971,7 @@ mod win_sandbox {
     fn spawn_sandboxed_and_wait(inner_argv: &[String], use_restricted_token: bool) -> io::Result<i32> {
         let env: BTreeMap<String, String> = crate::platform::utf8_vars().collect();
         let mut cmd_line = crate::platform::command_line(inner_argv, &env)?;
-        let token = if use_restricted_token {
-            create_worker_restricted_token()?
-        } else {
-            create_worker_job_token()?
-        };
+        let token = if use_restricted_token { create_worker_restricted_token()? } else { create_worker_job_token()? };
 
         unsafe {
             let h_in = GetStdHandle(STD_INPUT_HANDLE);

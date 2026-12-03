@@ -745,13 +745,8 @@ mod no_window_audit {
                 continue;
             }
             let text = std::fs::read_to_string(&file).unwrap();
-            let prod = text
-                .split("#[cfg(test)]")
-                .next()
-                .unwrap_or(&text)
-                .split("#[cfg(all(test,")
-                .next()
-                .unwrap_or(&text);
+            let prod =
+                text.split("#[cfg(test)]").next().unwrap_or(&text).split("#[cfg(all(test,").next().unwrap_or(&text);
             for (idx, line) in prod.lines().enumerate() {
                 if line.contains("Command::new(") {
                     offenders.push(format!("{rel}:{}: {}", idx + 1, line.trim()));

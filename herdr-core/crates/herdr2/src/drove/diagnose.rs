@@ -57,11 +57,8 @@ pub fn diagnose_task_with_tail(store: &Store, id_or_attempt: &str, tail: usize) 
     }
     let declared_files_modified: Vec<String> = declared_set.into_iter().collect();
     let live_dirty_files = parse_porcelain_paths(&git_status);
-    let files_modified = if !declared_files_modified.is_empty() {
-        declared_files_modified.clone()
-    } else {
-        live_dirty_files.clone()
-    };
+    let files_modified =
+        if !declared_files_modified.is_empty() { declared_files_modified.clone() } else { live_dirty_files.clone() };
 
     let attempt_tokens = attempt.as_ref().map(|a| a.tokens.clone());
     let worker_total_tokens = worker.as_ref().map(|w| w.totals.tokens);

@@ -90,7 +90,11 @@ pub async fn run_wechat_qr_login(
         current_base = DEFAULT_ILINK_BASE.to_string();
     }
 
-    on_login(LoginState { phase: "starting".into(), message: Some("正在获取微信登录二维码…".into()), ..Default::default() });
+    on_login(LoginState {
+        phase: "starting".into(),
+        message: Some("正在获取微信登录二维码…".into()),
+        ..Default::default()
+    });
 
     let fetch_qr = |client: &reqwest::Client, base: &str| {
         let url = format!("{base}/ilink/bot/get_bot_qrcode?bot_type=3");
@@ -282,7 +286,12 @@ impl WechatGateway {
         Ok(gw)
     }
 
-    async fn post_json(&self, endpoint: &str, mut payload: Value, timeout_ms: u64) -> Result<(u16, Value), (u16, String)> {
+    async fn post_json(
+        &self,
+        endpoint: &str,
+        mut payload: Value,
+        timeout_ms: u64,
+    ) -> Result<(u16, Value), (u16, String)> {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("base_info".into(), base_info());
         }
@@ -345,7 +354,9 @@ impl WechatGateway {
                     let errcode = raw["errcode"].as_i64().unwrap_or(0);
                     let errmsg = raw["errmsg"].as_str().unwrap_or("");
                     if is_stale_session_ret(ret, errcode, errmsg) {
-                        let msg = format!("微信 iLink 会话过期 (ret={ret}, errcode={errcode}, errmsg={errmsg})，暂停轮询 10 分钟或请重新扫码");
+                        let msg = format!(
+                            "微信 iLink 会话过期 (ret={ret}, errcode={errcode}, errmsg={errmsg})，暂停轮询 10 分钟或请重新扫码"
+                        );
                         append_diagnostic(&self.paths, &self.account_id, "warn", &msg);
                         on_status(ConnectionStatus::Reconnecting, Some(msg), Some(identity.clone()));
                         tokio::select! {
@@ -394,7 +405,9 @@ impl WechatGateway {
                 }
                 Err((403, err)) => {
                     // Exclusive poller conflict: fatal, stop immediately without retrying!
-                    let fatal = format!("微信 iLink 冲突 (HTTP 403)：同一 bot_token 正在被其他客户端轮询，已停止轮询。详情: {err}");
+                    let fatal = format!(
+                        "微信 iLink 冲突 (HTTP 403)：同一 bot_token 正在被其他客户端轮询，已停止轮询。详情: {err}"
+                    );
                     append_diagnostic(&self.paths, &self.account_id, "error", &fatal);
                     on_status(ConnectionStatus::Error, Some(fatal), Some(identity));
                     return;
@@ -443,7 +456,10 @@ impl WechatGateway {
         let room_id = m["room_id"].as_str().or_else(|| m["chat_room_id"].as_str()).unwrap_or("");
         let msg_type = m["msg_type"].as_i64().unwrap_or(0);
         let is_group = !room_id.is_empty()
-            || (!to_user.is_empty() && !self.ilink_account_id.is_empty() && to_user != self.ilink_account_id && msg_type == 1);
+            || (!to_user.is_empty()
+                && !self.ilink_account_id.is_empty()
+                && to_user != self.ilink_account_id
+                && msg_type == 1);
 
         let mut ctx_updated = false;
         if let Some(ctx_tok) = m["context_token"].as_str().filter(|s| !s.is_empty()) {
@@ -479,7 +495,10 @@ impl WechatGateway {
                             .as_str()
                             .or_else(|| img["aes_key"].as_str())
                             .or_else(|| img["media"]["aes_key"].as_str());
-                        if let Ok(att) = self.download_cdn_media("image", "wechat_image.png", Some("image/png"), param, full, key_raw).await {
+                        if let Ok(att) = self
+                            .download_cdn_media("image", "wechat_image.png", Some("image/png"), param, full, key_raw)
+                            .await
+                        {
                             attachments.push(att);
                         }
                     }
@@ -647,7 +666,12 @@ impl PlatformGateway for WechatGateway {
         }
     }
 
-    fn send_text<'a>(&'a self, peer_id: &'a str, text: &'a str, _opts: SendOpts) -> BoxFuture<'a, Result<Option<String>, String>> {
+    fn send_text<'a>(
+        &'a self,
+        peer_id: &'a str,
+        text: &'a str,
+        _opts: SendOpts,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
             let plain = markdown_to_plain_text(text);
             let item = json!({ "type": 1, "text_item": { "text": plain } });
@@ -670,7 +694,12 @@ impl PlatformGateway for WechatGateway {
         })
     }
 
-    fn send_media<'a>(&'a self, peer_id: &'a str, path: &'a std::path::Path, _caption: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+    fn send_media<'a>(
+        &'a self,
+        peer_id: &'a str,
+        path: &'a std::path::Path,
+        _caption: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let plain = std::fs::read(path).map_err(|e| format!("读取文件失败: {e}"))?;
             let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file.bin").to_string();

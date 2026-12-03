@@ -14,11 +14,9 @@ async fn forward_if_remote<T: serde::de::DeserializeOwned>(
     };
     let m = {
         let st = core.lock();
-        st.machines
-            .iter()
-            .find(|m| m.name == machine)
-            .cloned()
-            .ok_or_else(|| RpcError::new("machine_unknown", format!("unknown machine {machine:?}"), "see `h2 machine ls`"))?
+        st.machines.iter().find(|m| m.name == machine).cloned().ok_or_else(|| {
+            RpcError::new("machine_unknown", format!("unknown machine {machine:?}"), "see `h2 machine ls`")
+        })?
     };
     let mut forwarded = params;
     if let Some(obj) = forwarded.as_object_mut() {
@@ -39,7 +37,8 @@ pub(super) async fn pair_config_get(core: Ctx<'_>, p: PairConfigGetParams) -> Re
 
 pub(super) async fn pair_config_set(core: Ctx<'_>, p: PairConfigSetParams) -> Result<PairConfig, RpcError> {
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.config.set", serde_json::to_value(&p).unwrap_or_default()).await?
+        forward_if_remote(core, p.on.as_deref(), "pair.config.set", serde_json::to_value(&p).unwrap_or_default())
+            .await?
     {
         return Ok(r);
     }

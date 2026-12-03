@@ -131,11 +131,7 @@ fn collect_probe_targets(core: &Core) -> Vec<(String, Vec<String>)> {
 
 /// Resolves an ACP agent command for probing, skipping adapters whose required companion CLI
 /// is missing from `PATH` (for example `pi-acp` installed without the `pi` CLI binary).
-fn resolve_probe_command(
-    id: &str,
-    argv: &[String],
-    env: &BTreeMap<String, String>,
-) -> Option<(PathBuf, Vec<String>)> {
+fn resolve_probe_command(id: &str, argv: &[String], env: &BTreeMap<String, String>) -> Option<(PathBuf, Vec<String>)> {
     let first = argv.first()?;
     if let Some(spec) = crate::acp::adapters::lookup_spec_for_preset_or_program(Some(id), first)
         && spec.requires_companion_cli
@@ -364,12 +360,7 @@ fn is_handshake_timeout_error(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("timed out waiting for acp response")
 }
 
-fn format_timeout_error(
-    timeout: Duration,
-    retried: bool,
-    acp_detail: Option<&str>,
-    cli_error: Option<&str>,
-) -> String {
+fn format_timeout_error(timeout: Duration, retried: bool, acp_detail: Option<&str>, cli_error: Option<&str>) -> String {
     let secs = timeout.as_secs();
     let header = if retried {
         format!("ACP probe timed out after {secs}s (retried once)")
@@ -390,12 +381,7 @@ async fn finalize_timed_out_probe(attempt: TimedOutAttempt, retried: bool) -> Pr
     let AcpProbeTarget { id, argv, exe_path, env, cwd } = attempt.target;
     let (local_models, local_default) = discover_local_models(&id, true, &env);
     let cli_probe = probe_cli_models(&id, &env, &cwd).await;
-    let err_msg = format_timeout_error(
-        attempt.timeout,
-        retried,
-        attempt.detail.as_deref(),
-        cli_probe.error.as_deref(),
-    );
+    let err_msg = format_timeout_error(attempt.timeout, retried, attempt.detail.as_deref(), cli_probe.error.as_deref());
     let models = merge_model_lists(&[cli_probe.models, local_models]);
     let model_efforts = infer_model_efforts_from_variants(&models);
     let default_model = local_default.or_else(|| models.first().cloned());
@@ -651,7 +637,8 @@ fn is_probe_auth_error(msg: &str) -> bool {
         || lower.contains("session expired")
         || lower.contains("unauthenticated")
         || lower.contains("unauthorized")
-        || (lower.contains("-32000") && (lower.contains("auth") || lower.contains("login") || lower.contains("api key")))
+        || (lower.contains("-32000")
+            && (lower.contains("auth") || lower.contains("login") || lower.contains("api key")))
 }
 
 fn strip_raw_auth_methods_noise(msg: &str) -> String {
@@ -788,12 +775,16 @@ async fn probe_cli_models(agent_id: &str, env: &BTreeMap<String, String>, cwd: &
     let label = cli_argv.join(" ");
     let mut cmd = match crate::platform::agent_command(&cli_argv, env, cwd) {
         Ok(c) => c,
-        Err(e) => return CliModelsProbe { models: Vec::new(), error: Some(format!("failed to prepare `{label}`: {e}")) },
+        Err(e) => {
+            return CliModelsProbe { models: Vec::new(), error: Some(format!("failed to prepare `{label}`: {e}")) };
+        }
     };
     cmd.stdin(std::process::Stdio::null());
     let out = match tokio::time::timeout(CLI_PROBE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) => out,
-        Ok(Err(e)) => return CliModelsProbe { models: Vec::new(), error: Some(format!("failed to run `{label}`: {e}")) },
+        Ok(Err(e)) => {
+            return CliModelsProbe { models: Vec::new(), error: Some(format!("failed to run `{label}`: {e}")) };
+        }
         Err(_) => {
             return CliModelsProbe {
                 models: Vec::new(),
@@ -1751,10 +1742,7 @@ done
         let fake_agent = tmp.join("fake-err");
         write_exec_script(
             &fake_agent,
-            &format!(
-                "#!/bin/sh\necho x >> \"{}\"\necho 'Error: unauthorized' >&2\nexit 1\n",
-                marker.display()
-            ),
+            &format!("#!/bin/sh\necho x >> \"{}\"\necho 'Error: unauthorized' >&2\nexit 1\n", marker.display()),
         );
 
         let mut env = BTreeMap::new();
@@ -1850,10 +1838,7 @@ done
         std::fs::create_dir_all(&tmp).unwrap();
         let marker = tmp.join("attempts");
         let fake_agent = tmp.join("fake-hang");
-        write_exec_script(
-            &fake_agent,
-            &format!("#!/bin/sh\necho x >> \"{}\"\nsleep 5\n", marker.display()),
-        );
+        write_exec_script(&fake_agent, &format!("#!/bin/sh\necho x >> \"{}\"\nsleep 5\n", marker.display()));
 
         let mut env = BTreeMap::new();
         env.insert("HOME".into(), tmp.display().to_string());
@@ -1936,7 +1921,8 @@ done
         // Once `pi` CLI is installed on PATH, `resolve_probe_command` resolves the managed `pi-acp`.
         let pi_cli = bin_dir.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
         std::fs::write(&pi_cli, "#!/bin/sh\n").unwrap();
-        let resolved = resolve_probe_command("pi", &["pi-acp".into()], &env).expect("pi-acp should resolve with pi CLI");
+        let resolved =
+            resolve_probe_command("pi", &["pi-acp".into()], &env).expect("pi-acp should resolve with pi CLI");
         assert_eq!(resolved.0, pi_acp);
 
         let _ = std::fs::remove_dir_all(tmp);
@@ -1962,8 +1948,14 @@ Error handling request {
         assert!(!pi_formatted.contains("Error handling request"));
 
         let other_formatted = format_probe_acp_error("custom-acp", raw_win_err);
-        assert!(!other_formatted.contains("authMethods"), "other agents must also strip authMethods JSON: {other_formatted}");
-        assert!(!other_formatted.contains("Error handling request"), "other agents must strip SDK echo: {other_formatted}");
+        assert!(
+            !other_formatted.contains("authMethods"),
+            "other agents must also strip authMethods JSON: {other_formatted}"
+        );
+        assert!(
+            !other_formatted.contains("Error handling request"),
+            "other agents must strip SDK echo: {other_formatted}"
+        );
         assert!(other_formatted.contains("(code -32000)"));
 
         let tmp = crate::test_tmp().join(format!("drove-probe-pi-models-{}", crate::platform::random_hex()));
@@ -1982,11 +1974,7 @@ Error handling request {
             r#"{"providers":{"ollama":{"models":[{"id":"qwen2.5-coder:7b"}]}}}"#,
         )
         .unwrap();
-        std::fs::write(
-            custom_pi_dir.join("settings.json"),
-            r#"{"defaultModel":"deepseek/deepseek-chat"}"#,
-        )
-        .unwrap();
+        std::fs::write(custom_pi_dir.join("settings.json"), r#"{"defaultModel":"deepseek/deepseek-chat"}"#).unwrap();
 
         let home_env = BTreeMap::from([("HOME".into(), tmp.join("home").display().to_string())]);
         let (models, dm) = discover_local_models("pi", true, &home_env);

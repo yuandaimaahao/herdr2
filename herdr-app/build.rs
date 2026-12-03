@@ -19,6 +19,12 @@ fn walk(dir: &Path, base: &Path, root: &Path, out: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.starts_with('.') || matches!(name, "node_modules" | "gpui-kit.d.ts" | "jsconfig.json" | "tsconfig.json")
+            || name.ends_with(".d.ts")
+        {
+            continue;
+        }
         if p.is_dir() {
             walk(&p, base, root, out);
         } else {

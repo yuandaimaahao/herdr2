@@ -545,6 +545,7 @@ impl Core {
         if let Some(tx) = st.pending.remove(&id) {
             let _ = tx.send(result);
         }
+        self.changed.notify_waiters();
     }
 
     /// A terminal program ended: record it, keep its final screen on disk, let the holder forget it.
@@ -595,6 +596,8 @@ impl Core {
             t.news += 1;
             t.told_parent = false;
         } else {
+            let addr = crate::terminals::address(id);
+            st.checkpoints.remove(&addr);
             self.pty_news(st, id);
             let target = TargetKey::Terminal(id);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(target));
@@ -602,7 +605,7 @@ impl Core {
             let _ = self
                 .drove
                 .pool_tx
-                .send(crate::drove::pool::PoolSignal::SessionClosed { address: crate::terminals::address(id) });
+                .send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
         }
         if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
             relay.flush(screen);
@@ -651,6 +654,13 @@ impl Core {
         st.pty_respawning.remove(&id);
         st.pty_digest_last_ai.remove(&id);
         st.pty_cli_titles.remove(&id);
+        st.stitched.remove(&id);
+        st.gates.remove(&id);
+        st.queues.remove(&id);
+        st.sends.remove(&id);
+        st.last_output.remove(&id);
+        st.output_seq.remove(&id);
+        st.pty_output_watch.remove(&id);
         self.emit_pty_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
         let _ = std::fs::remove_dir_all(crate::put::terminal_dir(&self.paths.state, id));

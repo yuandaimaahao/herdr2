@@ -1,5 +1,5 @@
 import { View, div, svg, list } from "gpui-kit";
-import { v_flex, h_flex, h_resizable, resizable_panel, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, h_resizable, v_resizable, resizable_panel, InputState, Input, TextareaState, Textarea, Popup, Scrollbar } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, h2, readTextFile, watchFolder, theme, settings, shared, setShared, run, home } from "herdr";
 import {
   annotateDiffRows,
@@ -25,14 +25,47 @@ import {
   resolveChangesLocation,
 } from "./review_model.js";
 import {
+  GIT_LOG_FORMAT,
   parseGitStatusV2,
   parseGitLog,
+  parseCommitCount,
   parseStashCount,
   formatPrimaryRef,
+  formatCommitRefs,
 } from "./git_info.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
+
+const MIN_CHANGES_TOP_HEIGHT = 104;
+const MIN_GIT_LOG_HEIGHT = 104;
+const DEFAULT_GIT_LOG_HEIGHT = 220;
+const MAX_STORED_GIT_LOG_HEIGHT = 1200;
+const GIT_LOG_INITIAL_BATCH = 500;
+const GIT_LOG_MORE_BATCH = 1000;
+const GIT_LOG_AUTO_MAX = 5000;
+const GIT_LOG_MANUAL_STEP = 2000;
+const GIT_LOG_HEAD_REFRESH_BATCH = 30;
+
+function readInitialGitLogHeight() {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage?.getItem) {
+      const n = Number(localStorage.getItem("changes.gitLogHeight"));
+      if (Number.isFinite(n) && n >= MIN_GIT_LOG_HEIGHT) {
+        return Math.min(MAX_STORED_GIT_LOG_HEIGHT, Math.round(n));
+      }
+    }
+  } catch {}
+  return DEFAULT_GIT_LOG_HEIGHT;
+}
+
+function saveGitLogHeight(h) {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage?.setItem) {
+      localStorage.setItem("changes.gitLogHeight", String(Math.round(h)));
+    }
+  } catch {}
+}
 
 function location() {
   const space = spaces().find((s) => s.active) ?? null;
@@ -51,13 +84,16 @@ const countLines = (text) => text ? text.split("\n").length - Number(text.endsWi
 
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+const untabMultiline = (text) => String(text ?? "").split("\n").map(untab).join("\n");
 
 // Numbers each diff line once, so a frame only draws the rows on screen.
 function diffRows(lines) {
-  let old = 0, next = 0;
+  let old = 0, next = 0, inHunk = false;
   return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-    if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
+    if (match) { old = +match[1]; next = +match[2]; inHunk = true; return { kind: "@", text: line }; }
+    if (line.startsWith("diff --git ")) { inHunk = false; return { kind: "", text: untab(line) }; }
+    if (!inHunk) return { kind: "", text: untab(line) || " " };
     const kind = line[0];
     if (kind === "-") return { kind, number: old++, text: untab(line.slice(1)) || " " };
     if (kind === "+") return { kind, number: next++, text: untab(line.slice(1)) || " " };
@@ -114,8 +150,15 @@ export default class Changes extends View {
     this.gitBranch = null;
     this.gitStatus = null;
     this.gitLog = [];
+    this.gitCommitTotal = 0;
+    this.gitLogHasMore = false;
+    this.gitLogLoadingMore = false;
+    this.gitLogHeadOid = null;
+    this.gitLogRoot = null;
     this.stashCount = 0;
     this.gitLogOpen = false;
+    this.gitLogHeight = readInitialGitLogHeight();
+    this.collapsedLogDrag = null;
     this.selectedCommit = null;
     this.commitLoading = false;
     this.root = null;
@@ -386,7 +429,7 @@ export default class Changes extends View {
     }
   }
 
-  refresh(cx) {
+  refresh(cx, forceFullLog = false) {
     if (this.loading || this.busy) return;
     const { cwd, on } = location(), context = this.viewKey();
     if (context !== this.context) {
@@ -402,6 +445,11 @@ export default class Changes extends View {
         this.gitBranch = null;
         this.gitStatus = null;
         this.gitLog = [];
+        this.gitCommitTotal = 0;
+        this.gitLogHasMore = false;
+        this.gitLogLoadingMore = false;
+        this.gitLogHeadOid = null;
+        this.gitLogRoot = null;
         this.stashCount = 0;
         this.selectedCommit = null;
         this.commitLoading = false;
@@ -437,6 +485,11 @@ export default class Changes extends View {
           this.gitBranch = null;
           this.gitStatus = null;
           this.gitLog = [];
+          this.gitCommitTotal = 0;
+          this.gitLogHasMore = false;
+          this.gitLogLoadingMore = false;
+          this.gitLogHeadOid = null;
+          this.gitLogRoot = null;
           this.stashCount = 0;
           this.selectedCommit = null;
           this.commitLoading = false;
@@ -450,15 +503,49 @@ export default class Changes extends View {
         const [topRootLine = "", topPrefixLine = ""] = String(top.stdout ?? "").replace(/\r\n/g, "\n").split("\n");
         const root = topRootLine.trim(), git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
         const logicalRoot = deriveLogicalRepoRoot(cwd, topPrefixLine.trim());
-        const [statusRes, logRes, stashRes] = await Promise.all([
+        const canIncrementalLog = Boolean(
+          !forceFullLog &&
+          this.gitLogRoot === root &&
+          this.gitLogHeadOid &&
+          Array.isArray(this.gitLog) &&
+          this.gitLog.length > 0,
+        );
+        const logBatch = canIncrementalLog ? GIT_LOG_HEAD_REFRESH_BATCH : GIT_LOG_INITIAL_BATCH;
+        const [statusRes, logRes, countRes, stashRes] = await Promise.all([
           git(["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all"]),
-          git(["log", "-n", "8", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D%x1e"]).catch(() => ({ code: 1, stdout: "", stderr: "" })),
+          git(["log", "-n", String(logBatch), `--format=${GIT_LOG_FORMAT}`]).catch(() => ({ code: 1, stdout: "", stderr: "" })),
+          git(["rev-list", "--count", "HEAD"]).catch(() => ({ code: 1, stdout: "", stderr: "" })),
           git(["stash", "list"]).catch(() => ({ code: 1, stdout: "", stderr: "" })),
         ]);
         if (statusRes.code !== 0) throw new Error(statusRes.stderr);
         const parsed = parseGitStatusV2(statusRes.stdout, { limit: 1000 });
         const hasHead = parsed.branch.hasHead;
-        const gitLog = logRes.code === 0 ? parseGitLog(logRes.stdout) : [];
+        const headOid = parsed.branch.headOid || null;
+        let commitTotal = hasHead && countRes.code === 0 ? parseCommitCount(countRes.stdout) : 0;
+        let gitLog = [];
+        let gitLogHasMore = false;
+        if (hasHead) {
+          if (
+            canIncrementalLog &&
+            headOid &&
+            headOid === this.gitLogHeadOid &&
+            commitTotal === this.gitCommitTotal &&
+            logRes.code === 0
+          ) {
+            const freshTop = parseGitLog(logRes.stdout);
+            const freshByHash = new Map(freshTop.map((c) => [c.hash, c]));
+            gitLog = this.gitLog.map((old) => freshByHash.get(old.hash) ?? old);
+            gitLogHasMore = Boolean(this.gitLogHasMore || (commitTotal > 0 && gitLog.length < commitTotal));
+          } else {
+            let effectiveLogRes = logRes;
+            if (canIncrementalLog && (commitTotal === 0 || commitTotal > logBatch)) {
+              effectiveLogRes = await git(["log", "-n", String(GIT_LOG_INITIAL_BATCH), `--format=${GIT_LOG_FORMAT}`]).catch(() => logRes);
+            }
+            gitLog = effectiveLogRes.code === 0 ? parseGitLog(effectiveLogRes.stdout) : [];
+            if (commitTotal < gitLog.length) commitTotal = gitLog.length;
+            gitLogHasMore = commitTotal > gitLog.length || (commitTotal === 0 && gitLog.length >= GIT_LOG_INITIAL_BATCH);
+          }
+        }
         const stashCount = stashRes.code === 0 ? parseStashCount(stashRes.stdout) : 0;
 
         const stats = {};
@@ -486,6 +573,14 @@ export default class Changes extends View {
         this.gitBranch = parsed.branch;
         this.gitStatus = parsed.status;
         this.gitLog = gitLog;
+        this.gitCommitTotal = commitTotal;
+        this.gitLogHasMore = gitLogHasMore;
+        this.gitLogHeadOid = headOid;
+        this.gitLogRoot = root;
+        if (this.selectedCommit?.hash) {
+          const updatedSelected = gitLog.find((c) => c.hash === this.selectedCommit.hash);
+          if (updatedSelected) this.selectedCommit = updatedSelected;
+        }
         this.stashCount = stashCount;
         this.files = files;
         this.limited = parsed.limited;
@@ -520,6 +615,9 @@ export default class Changes extends View {
       } catch (e) { if (this.viewKey() === context) this.error = String(e); }
       finally {
         this.loading = false;
+        if (this.gitLogOpen && this.gitLogHasMore && this.gitLog.length < GIT_LOG_AUTO_MAX) {
+          this.ensureGitLogLoaded(cx);
+        }
         if (this.pendingOpenRequest && !this.busy) {
           const pending = this.pendingOpenRequest;
           this.pendingOpenRequest = null;
@@ -527,6 +625,69 @@ export default class Changes extends View {
         } else {
           cx.notify();
         }
+      }
+    });
+  }
+
+  ensureGitLogLoaded(cx, manualStep = 0) {
+    if (!this.root || !this.hasHead || !this.gitLogHasMore || this.gitLogLoadingMore) return;
+    const currentLen = Array.isArray(this.gitLog) ? this.gitLog.length : 0;
+    const targetMax = manualStep > 0
+      ? currentLen + manualStep
+      : Math.max(currentLen, GIT_LOG_AUTO_MAX);
+    if (currentLen >= targetMax) return;
+
+    const root = this.root;
+    const on = this.on;
+    const startContext = this.viewKey();
+    const startHead = this.gitLogHeadOid;
+    this.gitLogLoadingMore = true;
+    cx.notify();
+
+    cx.spawn(async (acx) => {
+      try {
+        while (
+          this.viewKey() === startContext &&
+          this.root === root &&
+          this.gitLogHeadOid === startHead &&
+          this.gitLogOpen &&
+          this.gitLogHasMore &&
+          this.gitLog.length < targetMax
+        ) {
+          const skip = this.gitLog.length;
+          const batch = Math.min(GIT_LOG_MORE_BATCH, targetMax - skip);
+          const res = await exec(
+            "git",
+            [...READ, "log", `--skip=${skip}`, "-n", String(batch), `--format=${GIT_LOG_FORMAT}`],
+            { cwd: root, on },
+          ).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+          if (this.viewKey() !== startContext || this.root !== root || this.gitLogHeadOid !== startHead) break;
+          if (res.code !== 0) break;
+          const page = parseGitLog(res.stdout);
+          if (!page.length) {
+            this.gitLogHasMore = false;
+            break;
+          }
+          const seen = new Set(this.gitLog.map((c) => c.hash));
+          let added = 0;
+          for (const c of page) {
+            if (!seen.has(c.hash)) {
+              seen.add(c.hash);
+              this.gitLog.push(c);
+              added += 1;
+            }
+          }
+          if (this.gitCommitTotal < this.gitLog.length) {
+            this.gitCommitTotal = this.gitLog.length;
+          }
+          if (added === 0 || page.length < batch || (this.gitCommitTotal > 0 && this.gitLog.length >= this.gitCommitTotal)) {
+            this.gitLogHasMore = false;
+          }
+          acx.notify();
+        }
+      } finally {
+        this.gitLogLoadingMore = false;
+        acx.notify();
       }
     });
   }
@@ -564,7 +725,7 @@ export default class Changes extends View {
     if (r.code !== 0) throw new Error(r.stderr || r.stdout);
     const lines = r.stdout ? r.stdout.replace(/\n$/, "").split("\n") : [tr("Empty commit", "空提交")];
     if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash) {
-      this.setLines(lines.slice(0, 1500).map((line) => (line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line)));
+      this.setLines(lines.slice(0, 5000).map((line) => (line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line)));
     }
   }
 
@@ -1802,7 +1963,7 @@ export default class Changes extends View {
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .tooltip(tr("Refresh Git status & log", "刷新 Git 状态与提交记录"))
-              .on_click((_e, clickCx) => this.refresh(clickCx))
+              .on_click((_e, clickCx) => this.refresh(clickCx, true))
               .child("↻"),
           ),
       )
@@ -2034,20 +2195,214 @@ export default class Changes extends View {
       );
   }
 
+  handleGitLogItemClick(itemKey, cx) {
+    if (typeof itemKey !== "string") return;
+    if (itemKey === "__load_more__") {
+      this.ensureGitLogLoaded(cx, GIT_LOG_MANUAL_STEP);
+      return;
+    }
+    if (itemKey.startsWith("commit:")) {
+      const hash = itemKey.slice("commit:".length);
+      const commit = (this.gitLog ?? []).find((c) => c.hash === hash || c.shortHash === hash);
+      if (commit) this.pickCommit(commit, cx);
+    }
+  }
+
+  renderCommitLogItem(c, t) {
+    const accent = t.accent ?? "#3b82f6";
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const active = Boolean(c && this.selectedCommit?.hash && this.selectedCommit.hash === c.hash);
+    const refBadges = formatCommitRefs(c?.refs);
+
+    const rawMsg = typeof c?.message === "string" && c.message.trim()
+      ? c.message.replace(/\r\n/g, "\n").replace(/[\s\n]+$/, "")
+      : String(c?.subject ?? "").replace(/\r\n/g, "\n").replace(/[\s\n]+$/, "");
+    let titleText = c?.title;
+    let bodyText = c?.body;
+    if (titleText === undefined) {
+      const nl = rawMsg.indexOf("\n");
+      titleText = nl < 0 ? rawMsg.trim() : rawMsg.slice(0, nl).trim();
+      bodyText = nl < 0
+        ? ""
+        : rawMsg
+            .slice(nl + 1)
+            .replace(/^(?:[ \t]*\n)+/, "")
+            .replace(/\s+$/, "");
+    }
+    const cleanTitle = untabMultiline(titleText || c?.subject || tr("(no subject)", "(无提交说明)"));
+    const cleanBody = bodyText ? untabMultiline(bodyText) : "";
+
+    const authorLabel = c?.author
+      ? (c.authorEmail ? `${c.author} <${c.authorEmail}>` : c.author)
+      : (c?.authorEmail || "");
+    const metaText = [authorLabel, c?.authorDate, c?.relTime].filter(Boolean).join(" · ");
+
+    return div()
+      .w_full()
+      .min_w(0)
+      .px(6)
+      .py(2)
+      .cursor_pointer()
+      .child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .px(8)
+          .py(6)
+          .gap(4)
+          .rounded(6)
+          .border_1()
+          .border_color(active ? accent : (withAlpha(t.border, "99") ?? t.border))
+          .bg(active ? (withAlpha(accent, "16") ?? t.selected) : (withAlpha(t.raised, "66") ?? t.background))
+          .hover((s) => s.bg(active ? (withAlpha(accent, "22") ?? t.selected) : t.hover))
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .flex_wrap()
+              .items_center()
+              .gap(5)
+              .child(
+                div()
+                  .flex_none()
+                  .px(5)
+                  .py(1)
+                  .rounded(4)
+                  .bg(withAlpha(accent, active ? "28" : "18") ?? t.raised)
+                  .font_family(mono)
+                  .text_size(10.5)
+                  .font_semibold()
+                  .text_color(active ? t.foreground : accent)
+                  .child(c?.shortHash || (c?.hash ? c.hash.slice(0, 7) : "")),
+              )
+              .children(
+                refBadges.map((ref) => {
+                  const badgeColor = ref.kind === "tag"
+                    ? (t.blocked ?? "#f59e0b")
+                    : ref.kind === "head"
+                      ? accent
+                      : t.muted;
+                  return div()
+                    .flex_none()
+                    .px(4)
+                    .py(1)
+                    .rounded(4)
+                    .bg(withAlpha(badgeColor, "1e") ?? t.raised)
+                    .text_size(9.5)
+                    .font_medium()
+                    .text_color(badgeColor)
+                    .whitespace_normal()
+                    .child(ref.label);
+                }),
+              )
+              .child(div().flex_1().min_w(4))
+              .when(Boolean(metaText), (e) =>
+                e.child(
+                  div()
+                    .min_w(0)
+                    .text_size(10)
+                    .line_height("14px")
+                    .text_color(t.dim)
+                    .whitespace_normal()
+                    .child(metaText),
+                ),
+              ),
+          )
+          .child(
+            div()
+              .w_full()
+              .min_w(0)
+              .text_size(11.5)
+              .font_medium()
+              .line_height("17px")
+              .text_color(t.foreground)
+              .whitespace_normal()
+              .child(cleanTitle),
+          )
+          .when(Boolean(cleanBody), (e) =>
+            e.child(
+              div()
+                .w_full()
+                .min_w(0)
+                .pl(8)
+                .py(1)
+                .border_l(2)
+                .border_color(active ? accent : t.border)
+                .font_family(mono)
+                .text_size(11)
+                .line_height("16px")
+                .text_color(t.muted)
+                .whitespace_normal()
+                .child(cleanBody),
+            ),
+          ),
+      );
+  }
+
+  renderGitLogFooterItem(t, loadedCount, totalCount) {
+    const accent = t.accent ?? "#3b82f6";
+    const ratioText = totalCount > loadedCount ? `${loadedCount} / ${totalCount}` : String(loadedCount);
+    const label = this.gitLogLoadingMore
+      ? tr(`Loading commits… (${ratioText})`, `正在加载提交记录… (${ratioText})`)
+      : tr(`Showing ${ratioText} commits · Click to load next ${GIT_LOG_MANUAL_STEP}`, `已加载 ${ratioText} 条提交 · 点击继续加载 ${GIT_LOG_MANUAL_STEP} 条`);
+    return div()
+      .w_full()
+      .min_w(0)
+      .px(6)
+      .py(4)
+      .cursor_pointer()
+      .child(
+        div()
+          .w_full()
+          .px(10)
+          .py(6)
+          .rounded(6)
+          .border_1()
+          .border_color(withAlpha(accent, "44") ?? t.border)
+          .bg(withAlpha(accent, "10") ?? t.raised)
+          .hover((s) => s.bg(withAlpha(accent, "1e") ?? t.hover))
+          .text_center()
+          .text_size(11)
+          .font_medium()
+          .text_color(accent)
+          .whitespace_normal()
+          .child(label),
+      );
+  }
+
   renderGitLog(t) {
     if (!this.root) return null;
     const accent = t.accent ?? "#3b82f6";
     const mono = settings().font_family ?? "JetBrains Mono";
     const commits = this.gitLog ?? [];
     const latest = commits[0];
-    const bodyHeight = commits.length ? Math.min(136, commits.length * 26 + 8) : 32;
+    const totalCount = Math.max(commits.length, Number(this.gitCommitTotal) || 0);
+    const countBadge = totalCount > commits.length ? `${commits.length}/${totalCount}` : String(totalCount);
+    const hasFooter = Boolean(this.gitLogHasMore || this.gitLogLoadingMore);
+    const listCount = commits.length + (hasFooter ? 1 : 0);
+    const draggingCollapsed = Boolean(this.collapsedLogDrag?.moved);
 
     return v_flex()
       .id("chg-git-log")
-      .flex_none()
-      .w_full()
-      .border_t(1)
-      .border_color(t.border)
+      .when(!this.gitLogOpen, (el) => el.flex_none().w_full().relative().border_t(1).border_color(t.border))
+      .when(this.gitLogOpen && draggingCollapsed, (el) => el.h(this.gitLogHeight).flex_none().w_full().min_h(0).relative().border_t(1).border_color(accent))
+      .when(this.gitLogOpen && !draggingCollapsed, (el) => el.size_full().min_h(0).border_t(1).border_color(t.border))
+      .when(!this.gitLogOpen, (el) =>
+        el.child(
+          div()
+            .id("chg-git-log-collapsed-grip")
+            .absolute()
+            .top(-3)
+            .left_0()
+            .right_0()
+            .h(6)
+            .cursor_row_resize()
+            .on_mouse_down("left", (e, cx) => {
+              cx.stop_propagation();
+              this.collapsedLogDrag = { startY: Number(e?.position?.y ?? 0), moved: false };
+            }),
+        ),
+      )
       .child(
         h_flex()
           .id("chg-git-log-toggle")
@@ -2061,6 +2416,7 @@ export default class Changes extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
             this.gitLogOpen = !this.gitLogOpen;
+            if (this.gitLogOpen) this.ensureGitLogLoaded(cx);
             cx.notify();
           })
           .child(svg(`mods/workspace-chrome/chevron-${this.gitLogOpen ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
@@ -2075,7 +2431,7 @@ export default class Changes extends View {
               .bg(t.background)
               .text_size(9.5)
               .text_color(t.dim)
-              .child(String(commits.length)),
+              .child(countBadge),
           )
           .when(!this.gitLogOpen && Boolean(latest), (e) =>
             e
@@ -2094,125 +2450,71 @@ export default class Changes extends View {
                   .truncate()
                   .text_size(10.5)
                   .text_color(t.dim)
-                  .child(latest.subject),
+                  .child(latest.title || latest.subject),
               )
               .child(
                 div()
                   .flex_none()
                   .text_size(10)
                   .text_color(t.dim)
-                  .child(tr("Expand", "展开查看")),
+                  .child(tr("Expand / Drag up", "展开 / 上拉")),
               ),
           )
           .when(this.gitLogOpen || !latest, (e) =>
             e
               .child(div().flex_1())
+              .child(
+                div()
+                  .flex_none()
+                  .w(24)
+                  .h(3)
+                  .rounded(2)
+                  .bg(t.border),
+              )
+              .child(div().flex_1())
               .when(commits.length > 0, (x) =>
-                x.child(div().flex_none().text_size(10).text_color(t.dim).child(tr("Click to inspect diff", "点击查看变更"))),
+                x.child(div().flex_none().text_size(10).text_color(t.dim).child(tr("Drag top edge to resize · Click to inspect diff", "上拉顶部边界调高 · 点击查看变更"))),
               ),
           ),
       )
       .when(this.gitLogOpen, (el) =>
         el.child(
           div()
+            .flex_1()
             .w_full()
-            .h(bodyHeight)
+            .min_h(0)
             .relative()
+            .overflow_hidden()
             .border_t(1)
             .border_color(t.border)
-            .child(
-              v_flex()
-                .id("chg-git-log-list")
-                .absolute()
-                .inset_0()
-                .overflow_y_scroll()
-                .p(4)
-                .gap(2)
-                .when(!commits.length, (e) =>
-                  e.child(div().px(8).py(4).text_size(11).text_color(t.dim).child(tr("No commits yet", "尚无提交记录"))),
+            .when(listCount > 0, (body) =>
+              body
+                .child(
+                  list(
+                    "chg-git-log-list",
+                    listCount,
+                    (i) => {
+                      if (i >= commits.length) return "__load_more__";
+                      const c = commits[i];
+                      return `commit:${c?.hash || c?.shortHash || i}`;
+                    },
+                    (i) => {
+                      if (i >= commits.length) {
+                        return this.renderGitLogFooterItem(t, commits.length, totalCount);
+                      }
+                      const c = commits[i];
+                      if (!c) return div().h(0);
+                      return this.renderCommitLogItem(c, t);
+                    },
+                  )
+                    .on_item_click((itemKey, cx) => this.handleGitLogItemClick(itemKey, cx))
+                    .size_full(),
                 )
-                .children(
-                  commits.map((c) => {
-                    const active = this.selectedCommit?.hash === c.hash;
-                    const primaryRef = formatPrimaryRef(c.refs);
-                    const tip = [
-                      `${c.shortHash}  ${c.subject}`,
-                      c.refs?.length ? `Refs: ${c.refs.join(", ")}` : "",
-                      [c.author, c.relTime].filter(Boolean).join(" · "),
-                      tr("Click to inspect commit diff", "点击查看本次提交的差异"),
-                    ]
-                      .filter(Boolean)
-                      .join("\n");
-                    return h_flex()
-                      .id(`chg-commit-${c.shortHash}`)
-                      .h(24)
-                      .flex_none()
-                      .px(8)
-                      .gap(6)
-                      .items_center()
-                      .rounded(6)
-                      .cursor_pointer()
-                      .when(active, (e) => e.bg(t.selected))
-                      .hover((s) => s.bg(t.hover))
-                      .tooltip(tip)
-                      .on_click((_e, cx) => this.pickCommit(c, cx))
-                      .child(
-                        div()
-                          .flex_none()
-                          .font_family(mono)
-                          .text_size(10.5)
-                          .text_color(active ? t.foreground : accent)
-                          .child(c.shortHash),
-                      )
-                      .when(Boolean(primaryRef), (e) =>
-                        e.child(
-                          div()
-                            .flex_none()
-                            .max_w(90)
-                            .truncate()
-                            .px(4)
-                            .py(1)
-                            .rounded(4)
-                            .bg(withAlpha(accent, "1c") ?? t.raised)
-                            .text_size(9.5)
-                            .font_medium()
-                            .text_color(accent)
-                            .child(primaryRef),
-                        ),
-                      )
-                      .child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .truncate()
-                          .text_size(11.5)
-                          .text_color(t.foreground)
-                          .child(c.subject || tr("(no subject)", "(无提交说明)")),
-                      )
-                      .when(Boolean(c.author), (e) =>
-                        e.child(
-                          div()
-                            .flex_none()
-                            .max_w(72)
-                            .truncate()
-                            .text_size(10)
-                            .text_color(t.dim)
-                            .child(c.author),
-                        ),
-                      )
-                      .when(Boolean(c.relTime), (e) =>
-                        e.child(
-                          div()
-                            .flex_none()
-                            .text_size(10)
-                            .text_color(t.dim)
-                            .child(c.relTime),
-                        ),
-                      );
-                  }),
-                ),
+                .child(Scrollbar.vertical("chg-git-log-list").viewport_from_layout().absolute().inset_0()),
             )
-            .when(commits.length > 5, (e) => e.child(Scrollbar.vertical("chg-git-log-list").absolute().inset_0())),
+            .when(listCount === 0, (body) =>
+              body.child(div().px(12).py(8).text_size(11).text_color(t.dim).child(tr("No commits yet", "尚无提交记录"))),
+            ),
         ),
       );
   }
@@ -2508,7 +2810,60 @@ export default class Changes extends View {
       .when(Boolean(activeComposer), (e) => e.child(this.renderDockedComposer(activeComposer, t)))
       .when(allDrafts.length > 0 || Boolean(this.reviewError), (e) => e.child(this.renderReviewBar(t, allDrafts)));
 
+    const changesSplit = h_resizable("changes-split")
+      .size_full()
+      .flex_1()
+      .min_h(0)
+      .min_w(0)
+      .w_full()
+      .child(
+        resizable_panel()
+          .size(220)
+          .size_range(120, 480)
+          .child(fileListPane),
+      )
+      .child(
+        resizable_panel()
+          .size_range(160)
+          .child(diffDetailPane),
+      );
+    const useVerticalResizable = Boolean(gitLogEl && this.gitLogOpen && !this.collapsedLogDrag?.moved);
+
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+      .when(Boolean(this.collapsedLogDrag), (el) =>
+        el
+          .on_mouse_move((e, cx) => {
+            if (!this.collapsedLogDrag) return;
+            if (e?.pressed_button && e.pressed_button !== "left") {
+              this.collapsedLogDrag = null;
+              cx.notify();
+              return;
+            }
+            const dy = this.collapsedLogDrag.startY - Number(e?.position?.y ?? 0);
+            if (dy > 4 || this.collapsedLogDrag.moved) {
+              this.collapsedLogDrag.moved = true;
+              const nextH = Math.max(MIN_GIT_LOG_HEIGHT, Math.min(MAX_STORED_GIT_LOG_HEIGHT, Math.round(28 + Math.max(0, dy))));
+              this.gitLogHeight = nextH;
+              if (!this.gitLogOpen) {
+                this.gitLogOpen = true;
+                this.ensureGitLogLoaded(cx);
+              }
+              cx.notify();
+            }
+          })
+          .on_mouse_up("left", (_e, cx) => {
+            if (!this.collapsedLogDrag) return;
+            const moved = this.collapsedLogDrag.moved;
+            this.collapsedLogDrag = null;
+            if (moved) {
+              saveGitLogHeight(this.gitLogHeight);
+            } else {
+              this.gitLogOpen = !this.gitLogOpen;
+              if (this.gitLogOpen) this.ensureGitLogLoaded(cx);
+            }
+            cx.notify();
+          }),
+      )
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           if (this.targetPopupOpen) {
@@ -2567,24 +2922,37 @@ export default class Changes extends View {
           .child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)),
       )
       .when(Boolean(gitInfoEl), (el) => el.child(gitInfoEl))
-      .child(
-        h_resizable("changes-split")
-          .flex_1()
-          .min_h(0)
-          .w_full()
-          .child(
-            resizable_panel()
-              .size(220)
-              .size_range(120, 480)
-              .child(fileListPane),
-          )
-          .child(
-            resizable_panel()
-              .size_range(160)
-              .child(diffDetailPane),
-          ),
+      .when(useVerticalResizable, (el) =>
+        el.child(
+          v_resizable("changes-vertical-split")
+            .flex_1()
+            .min_h(0)
+            .w_full()
+            .on_resize((sizes) => {
+              if (Array.isArray(sizes) && typeof sizes[1] === "number") {
+                const nextH = Math.max(MIN_GIT_LOG_HEIGHT, Math.min(MAX_STORED_GIT_LOG_HEIGHT, Math.round(sizes[1])));
+                this.gitLogHeight = nextH;
+                saveGitLogHeight(nextH);
+              }
+            })
+            .child(
+              resizable_panel()
+                .size_range(MIN_CHANGES_TOP_HEIGHT)
+                .child(changesSplit),
+            )
+            .child(
+              resizable_panel()
+                .size(this.gitLogHeight)
+                .size_range(MIN_GIT_LOG_HEIGHT)
+                .child(gitLogEl),
+            ),
+        ),
       )
-      .when(Boolean(gitLogEl), (el) => el.child(gitLogEl))
+      .when(!useVerticalResizable, (el) =>
+        el
+          .child(changesSplit)
+          .when(Boolean(gitLogEl), (x) => x.child(gitLogEl)),
+      )
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).whitespace_normal().child(this.note)))
       .child(h_flex().flex_none().p(10).gap(6).items_center().border_t(1).border_color(t.border)
         .child(

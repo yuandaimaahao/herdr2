@@ -281,11 +281,7 @@ pub fn infer_preferred_protocol(base_url: &str, api_key: Option<&str>) -> AiProt
     AiProtocol::Openai
 }
 
-pub fn protocol_probe_order(
-    base_url: &str,
-    api_key: Option<&str>,
-    remembered: Option<AiProtocol>,
-) -> [AiProtocol; 2] {
+pub fn protocol_probe_order(base_url: &str, api_key: Option<&str>, remembered: Option<AiProtocol>) -> [AiProtocol; 2] {
     let first = remembered.unwrap_or_else(|| infer_preferred_protocol(base_url, api_key));
     [first, first.other()]
 }
@@ -550,11 +546,7 @@ pub fn build_anthropic_payload_candidates(
                 obj.insert("system".into(), json!(system_text));
             }
         }
-        let cache_msg_idx = if with_cache_control && chat_msgs.len() >= 3 {
-            Some(chat_msgs.len() - 2)
-        } else {
-            None
-        };
+        let cache_msg_idx = if with_cache_control && chat_msgs.len() >= 3 { Some(chat_msgs.len() - 2) } else { None };
         let encoded_msgs: Vec<Value> = chat_msgs
             .iter()
             .enumerate()
@@ -741,9 +733,7 @@ pub fn record_winning_variant_for_protocol(
 pub fn is_valid_protocol_response(parsed: &Value, protocol: AiProtocol) -> bool {
     match protocol {
         AiProtocol::Openai => parsed["choices"].as_array().is_some_and(|arr| !arr.is_empty()),
-        AiProtocol::Anthropic => {
-            parsed["content"].as_array().is_some() || parsed["type"].as_str() == Some("message")
-        }
+        AiProtocol::Anthropic => parsed["content"].as_array().is_some() || parsed["type"].as_str() == Some("message"),
     }
 }
 
@@ -760,9 +750,7 @@ pub fn extract_response_content(parsed: &Value, protocol: AiProtocol) -> (String
             if let Some(blocks) = parsed["content"].as_array() {
                 for block in blocks {
                     let is_text = block["type"].as_str().is_none_or(|t| t == "text");
-                    if is_text
-                        && let Some(chunk) = block["text"].as_str()
-                    {
+                    if is_text && let Some(chunk) = block["text"].as_str() {
                         text.push_str(chunk);
                     }
                 }
@@ -965,7 +953,8 @@ pub async fn fetch_ai_models_detailed(base_url: &str, api_key: Option<&str>) -> 
                         let ids = all_model_ids(&resp.body);
                         if !ids.is_empty() {
                             // Only record Anthropic as a strong hint here; Bearer /models is shared by many gateways.
-                            let detected = if proto == AiProtocol::Anthropic { Some(AiProtocol::Anthropic) } else { None };
+                            let detected =
+                                if proto == AiProtocol::Anthropic { Some(AiProtocol::Anthropic) } else { None };
                             return AiModelsResult {
                                 ok: true,
                                 base_url: base,
@@ -1100,7 +1089,8 @@ pub async fn test_ai_connection_detailed(
             let styles = auth_styles_for_protocol(proto, api_key, false);
             let mut auth_failed = false;
             for (s_idx, style) in styles.iter().enumerate() {
-                match http_json_request_with_auth("POST", &url, api_key, *style, Some(&payload), AI_CHAT_TIMEOUT).await {
+                match http_json_request_with_auth("POST", &url, api_key, *style, Some(&payload), AI_CHAT_TIMEOUT).await
+                {
                     Ok(resp) if (200..300).contains(&resp.status) => {
                         let parsed: Value = serde_json::from_str(&resp.body).unwrap_or(Value::Null);
                         if !is_valid_protocol_response(&parsed, proto) {

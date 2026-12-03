@@ -615,9 +615,8 @@ export function apply(ctx, config) {
     let mjs_norm = mjs_path.to_string_lossy().replace('\\', "/");
     let mjs_json = serde_json::to_string(&mjs_norm).map_err(|e| e.to_string())?;
     let exe_json = serde_json::to_string(h2_exe).map_err(|e| e.to_string())?;
-    let patch_yml = format!(
-        "- insert:\n    - id: herdr2-pair\n      name: {mjs_json}\n      config:\n        h2Exe: {exe_json}\n"
-    );
+    let patch_yml =
+        format!("- insert:\n    - id: herdr2-pair\n      name: {mjs_json}\n      config:\n        h2Exe: {exe_json}\n");
     crate::paths::write_atomic(&patch_path, patch_yml.as_bytes()).map_err(|e| e.to_string())?;
     Ok(patch_path)
 }
@@ -665,11 +664,8 @@ fn codex_user_prompt_hook_override(h2_exe: &str) -> Option<String> {
     if exe.contains(['\r', '\n']) {
         return None;
     }
-    let quoted_exe = if exe.chars().any(char::is_whitespace) {
-        format!("\"{}\"", exe.replace('"', "\\\""))
-    } else {
-        exe
-    };
+    let quoted_exe =
+        if exe.chars().any(char::is_whitespace) { format!("\"{}\"", exe.replace('"', "\\\"")) } else { exe };
     let cmd = format!("{quoted_exe} checkpoint hook --source codex --phase pre");
     if !cmd.contains('\'') {
         Some(format!("hooks.UserPromptSubmit=[{{hooks=[{{type='command',command='{cmd}'}}]}}]"))
@@ -808,7 +804,17 @@ fn dsh_patch_insert_index(argv: &[String], cmd_idx: usize) -> Option<usize> {
     }
     if stem == "dsh" {
         match next {
-            Some("plugin" | "headless" | "-V" | "--version" | "--help" | "-h" | "--dump-config" | "--dump-default-config" | "--dump-config-schema") => {
+            Some(
+                "plugin"
+                | "headless"
+                | "-V"
+                | "--version"
+                | "--help"
+                | "-h"
+                | "--dump-config"
+                | "--dump-default-config"
+                | "--dump-config-schema",
+            ) => {
                 return None;
             }
             Some("--profile") if argv.get(cmd_idx + 2).is_some() => return Some(cmd_idx + 3),
@@ -1934,6 +1940,17 @@ fn reset_if_new_cli_session(
     st.pty_prompts.remove(&id);
     if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
         t.turn = 0;
+        // `/clear` / `/new` (or a CLI-kind switch) invalidated the recorded resume target: sync
+        // `saved_cli` to the hook-reported session so stale `--conversation`/`--resume` startup
+        // argv or an old transcript path can never be reused for discovery or auto-resume.
+        if let Some(saved) = t.saved_cli.as_mut() {
+            saved.session_id = new_sid.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            saved.transcript_path = None;
+            if kind_changed {
+                saved.kind = new_kind.to_string();
+            }
+            core.save_pty_soon();
+        }
     }
     if let Some(sid) = new_sid.filter(|s| !s.is_empty())
         && let Some(mut archived) = core.load_archived_cli_session(new_kind, Some(sid), Some(cwd))
@@ -2072,15 +2089,12 @@ pub async fn handle_checkpoint_hook(
                     if zcode {
                         None
                     } else {
-                        tpath
-                            .clone()
-                            .or(tc.cli_transcript_path)
-                            .or_else(|| {
-                                sid.as_deref()
-                                    .or(tc.cli_session_id.as_deref())
-                                    .and_then(|s| find_claude_session_file(&cwd, s))
-                                    .map(|p| p.to_string_lossy().to_string())
-                            })
+                        tpath.clone().or(tc.cli_transcript_path).or_else(|| {
+                            sid.as_deref()
+                                .or(tc.cli_session_id.as_deref())
+                                .and_then(|s| find_claude_session_file(&cwd, s))
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
                     }
                 };
                 let (cur_sturn, _) = match pre_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
@@ -2168,13 +2182,8 @@ pub async fn handle_checkpoint_hook(
                     let _ = capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                         .await;
                 }
-                let pair_ctx = core.pair.take_turn_context(
-                    core,
-                    &addr,
-                    active_sid.as_deref(),
-                    false,
-                    prompt.as_deref(),
-                );
+                let pair_ctx =
+                    core.pair.take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref());
                 let combined_ctx = match (handoff, pair_ctx) {
                     (Some(h), Some(p)) => Some(format!("{h}\n\n{p}")),
                     (Some(h), None) => Some(h),
@@ -2231,14 +2240,12 @@ pub async fn handle_checkpoint_hook(
                             .unwrap_or((None, None)),
                         None => (None, None),
                     };
-                let final_prompt = if prev_active_sturn.is_some()
-                    && session_turn.is_some()
-                    && prev_active_sturn != session_turn
-                {
-                    prompt.or(parsed_prompt).or(prompt_val)
-                } else {
-                    prompt.or(prompt_val).or(parsed_prompt)
-                };
+                let final_prompt =
+                    if prev_active_sturn.is_some() && session_turn.is_some() && prev_active_sturn != session_turn {
+                        prompt.or(parsed_prompt).or(prompt_val)
+                    } else {
+                        prompt.or(prompt_val).or(parsed_prompt)
+                    };
                 let _ = capture_target_checkpoint_with_session_turn(
                     core,
                     TargetKey::Terminal(id),
@@ -2260,11 +2267,8 @@ pub async fn handle_checkpoint_hook(
                     .or_else(|| payload.get("session-id"))
                     .or_else(|| payload.get("thread-id"))
                     .and_then(Value::as_str);
-                let prompt = payload
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(strip_h2_envelope)
-                    .filter(|s| !s.is_empty());
+                let prompt =
+                    payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
                 if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()) {
                     return json!({
                         "injectSteps": [{
@@ -2331,9 +2335,10 @@ pub async fn handle_checkpoint_hook(
                     tc.cli_transcript_path = Some(found.to_string_lossy().to_string());
                 }
                 let needs_baseline = !tc.checkpoints.iter().any(|c| c.turn == 0);
-                let turn_num = tc.active_turn_num.take().unwrap_or_else(|| {
-                    tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1
-                });
+                let turn_num = tc
+                    .active_turn_num
+                    .take()
+                    .unwrap_or_else(|| tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1);
                 tc.active_session_turn = None;
                 let effective_prompt = turn_prompt.or_else(|| tc.active_turn_prompt.take());
                 let resolved_tpath = tc.cli_transcript_path.clone();
@@ -2425,23 +2430,20 @@ pub async fn handle_checkpoint_hook(
                         let mut st = core.lock();
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "agy", cid.as_deref());
                         let tc = core.target_checkpoints(&mut st, &addr);
-                        tpath
-                            .clone()
-                            .or(tc.cli_transcript_path)
-                            .or_else(|| {
-                                cid.as_deref()
-                                    .or(tc.cli_session_id.as_deref())
-                                    .and_then(find_agy_transcript_by_cid)
-                                    .map(|p| p.to_string_lossy().to_string())
-                            })
+                        tpath.clone().or(tc.cli_transcript_path).or_else(|| {
+                            cid.as_deref()
+                                .or(tc.cli_session_id.as_deref())
+                                .and_then(find_agy_transcript_by_cid)
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
                     };
-                    let (cur_sturn, cur_tprompt) =
-                        match pre_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
-                            Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("agy", &p))
-                                .await
-                                .unwrap_or((None, None)),
-                            None => (None, None),
-                        };
+                    let (cur_sturn, cur_tprompt) = match pre_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file())
+                    {
+                        Some(p) => tokio::task::spawn_blocking(move || latest_transcript_user_turn("agy", &p))
+                            .await
+                            .unwrap_or((None, None)),
+                        None => (None, None),
+                    };
                     let incoming_prompt = user_input.clone().or(cur_tprompt);
 
                     // If an earlier user turn remained unclosed (e.g. a background command kept `fullyIdle == false`
@@ -2526,9 +2528,8 @@ pub async fn handle_checkpoint_hook(
                                 && tc.active_session_turn.is_none()
                                 && existing_same_sturn.is_some())
                         {
-                            let next_turn = existing_same_sturn.unwrap_or_else(|| {
-                                tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1
-                            });
+                            let next_turn = existing_same_sturn
+                                .unwrap_or_else(|| tc.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0) + 1);
                             tc.active_turn_num = Some(next_turn);
                             tc.active_session_turn = cur_sturn;
                             if incoming_prompt.is_some() {
@@ -2577,15 +2578,12 @@ pub async fn handle_checkpoint_hook(
                         let mut st = core.lock();
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "agy", cid.as_deref());
                         let tc = core.target_checkpoints(&mut st, &addr);
-                        tpath
-                            .clone()
-                            .or(tc.cli_transcript_path)
-                            .or_else(|| {
-                                cid.as_deref()
-                                    .or(tc.cli_session_id.as_deref())
-                                    .and_then(find_agy_transcript_by_cid)
-                                    .map(|p| p.to_string_lossy().to_string())
-                            })
+                        tpath.clone().or(tc.cli_transcript_path).or_else(|| {
+                            cid.as_deref()
+                                .or(tc.cli_session_id.as_deref())
+                                .and_then(find_agy_transcript_by_cid)
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
                     };
                     let (session_turn, parsed_prompt) =
                         match pre_stop_tpath.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
@@ -2632,14 +2630,12 @@ pub async fn handle_checkpoint_hook(
                             capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                                 .await;
                     }
-                    let final_prompt = if prev_active_sturn.is_some()
-                        && session_turn.is_some()
-                        && prev_active_sturn != session_turn
-                    {
-                        user_input.or(parsed_prompt).or(saved_prompt)
-                    } else {
-                        user_input.or(saved_prompt).or(parsed_prompt)
-                    };
+                    let final_prompt =
+                        if prev_active_sturn.is_some() && session_turn.is_some() && prev_active_sturn != session_turn {
+                            user_input.or(parsed_prompt).or(saved_prompt)
+                        } else {
+                            user_input.or(saved_prompt).or(parsed_prompt)
+                        };
                     let _ = capture_target_checkpoint_with_session_turn(
                         core,
                         TargetKey::Terminal(id),
@@ -3675,6 +3671,104 @@ mod tests {
     }
 
     #[test]
+    fn reset_if_new_cli_session_syncs_saved_cli_to_hook_reported_session() {
+        use crate::paths::Paths;
+        use crate::terminals::{NewTerminal, SavedCliResume};
+
+        let root = crate::test_tmp().join(format!(
+            "h2-savedcli-reset-{}-{}",
+            std::process::id(),
+            crate::platform::random_hex()
+        ));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+        let id = {
+            let mut st = core.lock();
+            st.pty_reg
+                .create(
+                    NewTerminal {
+                        argv: vec!["zsh".into()],
+                        cwd: root.to_string_lossy().to_string(),
+                        cols: 80,
+                        rows: 24,
+                        ..Default::default()
+                    },
+                    1,
+                )
+                .unwrap()
+        };
+        let addr = crate::terminals::address(id);
+        let cwd = root.to_string_lossy().to_string();
+        let saved_cli = |kind: &str, sid: Option<&str>| {
+            Some(SavedCliResume {
+                kind: kind.into(),
+                session_id: sid.map(str::to_string),
+                transcript_path: Some("/tmp/old-transcript.jsonl".into()),
+                cli_argv: vec![kind.into()],
+                wrapper_shell: None,
+            })
+        };
+
+        // `sid_changed` (/clear moves old-sid -> new-sid inside the same CLI): saved_cli follows
+        // the hook-reported ID and drops the stale transcript path.
+        {
+            let mut st = core.lock();
+            {
+                let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+                t.saved_cli = saved_cli("claude", Some("old-sid"));
+            }
+            core.save_target_checkpoints(
+                &mut st,
+                crate::checkpoint::TargetCheckpoints {
+                    addr: addr.clone(),
+                    cli_kind: Some("claude".into()),
+                    cli_session_id: Some("old-sid".into()),
+                    ..Default::default()
+                },
+            );
+            reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "claude", Some("new-sid"));
+            let saved = st.pty_reg.terminals[&id].saved_cli.clone().unwrap();
+            assert_eq!(saved.session_id.as_deref(), Some("new-sid"), "saved_cli must follow the new session ID");
+            assert_eq!(saved.transcript_path, None, "stale transcript path must be cleared");
+            assert_eq!(saved.kind, "claude", "unchanged kind must stay");
+        }
+
+        // `kind_changed` (claude -> codex in the same terminal, no replacement session yet):
+        // saved_cli.kind follows and the session/transcript are cleared.
+        {
+            let mut st = core.lock();
+            {
+                let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+                t.saved_cli = saved_cli("claude", Some("old-claude-sid"));
+            }
+            core.save_target_checkpoints(
+                &mut st,
+                crate::checkpoint::TargetCheckpoints {
+                    addr: addr.clone(),
+                    cli_kind: Some("claude".into()),
+                    cli_session_id: Some("old-claude-sid".into()),
+                    ..Default::default()
+                },
+            );
+            reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "codex", None);
+            let saved = st.pty_reg.terminals[&id].saved_cli.clone().unwrap();
+            assert_eq!(saved.kind, "codex", "saved_cli.kind must follow the new CLI kind");
+            assert_eq!(saved.session_id, None, "no replacement session must clear saved_cli.session_id");
+            assert_eq!(saved.transcript_path, None);
+        }
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn build_rollback_argv_for_terminal_reenters_cli_across_shells_wrappers_and_generic_agents() {
         let dir = crate::test_tmp().join(format!("h2-rb-argv-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4230,11 +4324,8 @@ mod tests {
 
         // User turn #8 starts, initializes Git mid-turn, edits m1.rs, and pauses Stop with fullyIdle=false.
         append_user("开始执行 Milestone 1");
-        let out_init = std::process::Command::new("git")
-            .args(["init", "-b", "main"])
-            .current_dir(&repo)
-            .output()
-            .unwrap();
+        let out_init =
+            std::process::Command::new("git").args(["init", "-b", "main"]).current_dir(&repo).output().unwrap();
         assert!(out_init.status.success());
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

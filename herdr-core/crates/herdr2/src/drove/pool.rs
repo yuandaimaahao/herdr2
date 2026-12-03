@@ -162,9 +162,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                         Entry::ToolCall { status, .. } if status == "completed" || status == "failed"
                     );
                     record_transcript_item(core, &worker_id, attempt_id.clone(), other);
-                    if is_tool_done
-                        && let (Some(w), Some(aid)) = (worker_snap, attempt_id)
-                    {
+                    if is_tool_done && let (Some(w), Some(aid)) = (worker_snap, attempt_id) {
                         maybe_detect_spinning_loop(core, &w, &aid).await;
                     }
                 }
@@ -376,8 +374,7 @@ fn enqueue_text_chunk(
     kind: &'static str,
     text: String,
 ) {
-    let should_flush_prev =
-        pending.get(worker_id).is_some_and(|cur| cur.kind != kind || cur.attempt_id != attempt_id);
+    let should_flush_prev = pending.get(worker_id).is_some_and(|cur| cur.kind != kind || cur.attempt_id != attempt_id);
     if should_flush_prev {
         flush_worker_chunk(core, pending, worker_id);
     }
@@ -386,10 +383,7 @@ fn enqueue_text_chunk(
         cur.text.len() >= COALESCE_MAX_BYTES || cur.first_at.elapsed() >= COALESCE_WINDOW
     } else {
         let len = text.len();
-        pending.insert(
-            worker_id.to_string(),
-            PendingTextChunk { attempt_id, kind, text, first_at: Instant::now() },
-        );
+        pending.insert(worker_id.to_string(), PendingTextChunk { attempt_id, kind, text, first_at: Instant::now() });
         len >= COALESCE_MAX_BYTES
     };
     if flush_now {
@@ -404,10 +398,13 @@ fn apply_worker_usage(
     usage: Option<AcpContextUsage>,
     detail: Option<AcpUsageDetail>,
 ) {
-    let ctx = usage.or_else(|| detail.and_then(|d| d.context));
+    let raw_ctx = usage.or_else(|| detail.and_then(|d| d.context));
     let Some(worker) = core.drove.store.get_worker(worker_id) else {
         return;
     };
+    let prev_ctx = (worker.context.size > 0)
+        .then_some(AcpContextUsage { used: worker.context.used, size: worker.context.size });
+    let ctx = raw_ctx.map(|u| AcpContextUsage::merge(prev_ctx, u));
 
     let raw_input = detail.map_or(0, |d| d.input);
     let raw_output = detail.map_or(0, |d| d.output);
@@ -421,15 +418,11 @@ fn apply_worker_usage(
     let has_explicit_tokens = explicit_input > 0 || explicit_output > 0 || explicit_cache > 0;
     let delta_cost = detail.and_then(|d| d.cost).filter(|c| c.is_finite() && *c > 0.0);
 
-    let ctx_delta = ctx
-        .map(|u| core.drove.advance_worker_usage_watermark(worker_id, u.used))
-        .unwrap_or(0);
+    let ctx_delta = ctx.map(|u| core.drove.advance_worker_usage_watermark(worker_id, u.used)).unwrap_or(0);
 
     let target_attempt_id = resolve_signal_attempt_id(&core.drove, worker_id, Some(&worker), turn_num);
-    let est_out_total = target_attempt_id
-        .as_deref()
-        .map(|aid| core.drove.add_attempt_estimated_output(aid, 0))
-        .unwrap_or(0);
+    let est_out_total =
+        target_attempt_id.as_deref().map(|aid| core.drove.add_attempt_estimated_output(aid, 0)).unwrap_or(0);
 
     let mut attempt_changed = false;
     if let Some(att_id) = target_attempt_id
@@ -457,7 +450,8 @@ fn apply_worker_usage(
                             a.estimated = None;
                         }
                     }
-                } else if ctx_delta > 0 || (est_out_total > a.tokens.output && (was_estimated || a.tokens.output == 0)) {
+                } else if ctx_delta > 0 || (est_out_total > a.tokens.output && (was_estimated || a.tokens.output == 0))
+                {
                     let had_exact =
                         (a.tokens.input > 0 || a.tokens.output > 0 || a.tokens.cache_read > 0) && !was_estimated;
                     if !had_exact {
@@ -519,10 +513,7 @@ fn apply_worker_usage(
         }
         if attempt_changed {
             w.totals.estimated = if any_est_tokens || any_est_cost {
-                Some(UsageEstimate {
-                    tokens: any_est_tokens.then_some(true),
-                    cost: any_est_cost.then_some(true),
-                })
+                Some(UsageEstimate { tokens: any_est_tokens.then_some(true), cost: any_est_cost.then_some(true) })
             } else {
                 None
             };
@@ -673,9 +664,8 @@ pub async fn dispatch_agent_task(
         warm.effort = Some(decision.effort);
         warm.fast = (decision.fast || decision.agent == "codex").then_some(decision.fast);
         warm.totals.attempts += 1;
-        let effective_fork = forked_from_agent
-            .clone()
-            .filter(|src| warm.h2_agent.as_deref() != Some(src.as_str()) && src != &warm.id);
+        let effective_fork =
+            forked_from_agent.clone().filter(|src| warm.h2_agent.as_deref() != Some(src.as_str()) && src != &warm.id);
         if let Some(src_agent) = &effective_fork {
             warm.forked_from = Some(src_agent.clone());
         }
@@ -1257,9 +1247,10 @@ pub async fn close_run_for_coordinator(core: &Arc<Core>, run: &Run) {
         let can_auto_done = !tasks.is_empty()
             && cur.verify.is_none()
             && !has_unhandled
-            && tasks.iter().filter(|t| t.template != Some(true)).all(|t| {
-                matches!(t.status, TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Cancelled)
-            });
+            && tasks
+                .iter()
+                .filter(|t| t.template != Some(true))
+                .all(|t| matches!(t.status, TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Cancelled));
         let _ = core.drove.store.update_run(&run.id, |r| {
             if can_auto_done {
                 r.status = RunStatus::Done;
@@ -1372,10 +1363,7 @@ async fn maybe_detect_spinning_loop(core: &Arc<Core>, worker: &Worker, attempt_i
         .map(|tl| {
             let kind = tl.kind.as_deref().unwrap_or("");
             let title = tl.title.as_deref().unwrap_or("").trim();
-            let failed = matches!(
-                tl.status.as_deref().unwrap_or("").to_ascii_lowercase().as_str(),
-                "failed" | "error"
-            );
+            let failed = matches!(tl.status.as_deref().unwrap_or("").to_ascii_lowercase().as_str(), "failed" | "error");
             (kind, title, failed)
         })
         .filter(|(_, title, _)| !title.is_empty())
@@ -1601,11 +1589,8 @@ async fn resolve_task_fork_context(
     } else {
         let up_task = core.drove.store.find_task_in_run(&run.id, raw_fork)?;
         let attempts = core.drove.store.list_attempts(Some(&run.id), Some(&up_task.id), None);
-        let src_att = attempts
-            .iter()
-            .rev()
-            .find(|a| a.outcome == Some(Outcome::Succeeded))
-            .or_else(|| attempts.last())?;
+        let src_att =
+            attempts.iter().rev().find(|a| a.outcome == Some(Outcome::Succeeded)).or_else(|| attempts.last())?;
         core.drove.store.get_worker(&src_att.worker_id)?.h2_agent?
     };
     crate::api::handoff::build_drove_fork_context(
@@ -1648,12 +1633,7 @@ pub(crate) fn same_acp_adapter_family(a: &str, b: &str) -> bool {
 
 /// Attempts an Antigravity `/swarm`-style in-place model switch on `worker`'s live ACP session
 /// when a 429/quota/capacity error occurs and a healthy fallback model exists on the SAME adapter.
-async fn try_in_place_model_failover(
-    core: &Arc<Core>,
-    worker: &Worker,
-    attempt: &Attempt,
-    err_msg: &str,
-) -> bool {
+async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt: &Attempt, err_msg: &str) -> bool {
     if !is_recoverable_model_or_quota_error(err_msg) {
         return false;
     }
@@ -1680,9 +1660,9 @@ async fn try_in_place_model_failover(
             same_acp_adapter_family(&cand.agent, &worker.agent)
                 && cand.model.as_deref().is_some_and(|m| !m.trim().is_empty())
                 && cand.model != attempt.model
-                && !prior_attempts.iter().any(|pa| {
-                    same_acp_adapter_family(&pa.agent, &cand.agent) && pa.model == cand.model
-                })
+                && !prior_attempts
+                    .iter()
+                    .any(|pa| same_acp_adapter_family(&pa.agent, &cand.agent) && pa.model == cand.model)
                 && super::magpie::quota_exhausted_reason(
                     &cand.agent,
                     cand.model.as_deref(),
@@ -2332,10 +2312,8 @@ pub(super) fn inject_drove_path_env(env: &mut BTreeMap<String, String>) {
         {
             let mut dirs: Vec<std::path::PathBuf> =
                 env.get("PATH").map(|v| std::env::split_paths(v).collect()).unwrap_or_default();
-            let mut nvm_bins: Vec<std::path::PathBuf> = rd
-                .filter_map(|e| e.ok().map(|e| e.path().join("bin")))
-                .filter(|b| b.is_dir())
-                .collect();
+            let mut nvm_bins: Vec<std::path::PathBuf> =
+                rd.filter_map(|e| e.ok().map(|e| e.path().join("bin"))).filter(|b| b.is_dir()).collect();
             nvm_bins.sort();
             nvm_bins.reverse();
             let mut changed = false;
@@ -2419,6 +2397,8 @@ mod tests {
 
         assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 10_000), 10_000);
         assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 10_000), 0);
+        // Transient zero usage_update must not reset the watermark or cause double counting.
+        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 0), 0);
         assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 25_000), 15_000);
         // Compaction / session reset drops used tokens below watermark: count new usage cleanly.
         assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 4_000), 4_000);

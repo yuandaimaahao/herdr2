@@ -110,11 +110,7 @@ pub fn extract_key_findings(data: Option<&Value>, findings: Option<&[ReviewFindi
                         out.push(s.chars().take(180).collect());
                     } else if let Some(obj) = item.as_object() {
                         let sev = obj.get("severity").and_then(Value::as_str).unwrap_or("issue");
-                        let file = obj
-                            .get("file")
-                            .or_else(|| obj.get("path"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("*");
+                        let file = obj.get("file").or_else(|| obj.get("path")).and_then(Value::as_str).unwrap_or("*");
                         let msg = obj
                             .get("message")
                             .or_else(|| obj.get("title"))
@@ -227,13 +223,7 @@ fn format_circuit_history_block(rc: &ReviewCircuit) -> String {
             let phase_tag = if rec.post_handoff { " [主 Agent 接管后终审]" } else { "" };
             let mut line = format!("Round {}{phase_tag} ({}): {}", rec.round, rec.verdict, rec.summary);
             if !rec.key_findings.is_empty() {
-                let items = rec
-                    .key_findings
-                    .iter()
-                    .take(3)
-                    .map(|f| format!("  - {f}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let items = rec.key_findings.iter().take(3).map(|f| format!("  - {f}")).collect::<Vec<_>>().join("\n");
                 line.push('\n');
                 line.push_str(&items);
             }
@@ -284,10 +274,7 @@ pub async fn emit_review_circuit_escalation(
                 subject: subject.clone(),
                 body: Some(body.clone()),
                 options: None,
-                recommend: Some(format!(
-                    "主 Agent 亲自接管修复后，仅执行 1 次 `h2 drove retry {}` 终审复核",
-                    task.key
-                )),
+                recommend: Some(format!("主 Agent 亲自接管修复后，仅执行 1 次 `h2 drove retry {}` 终审复核", task.key)),
                 why: Some(format!(
                     "连续 {} 轮 review 未通过（上限 {} 轮），已转交主 Agent 接管",
                     rc.review_rounds, rc.max_normal_rounds
@@ -323,7 +310,10 @@ pub async fn emit_review_circuit_escalation(
                 category: "review".into(),
                 kind: "review_handoff".into(),
                 status: "warn".into(),
-                title: format!("Review handoff to Coordinator on `{}` (R{}/{})", task.key, rc.review_rounds, rc.max_normal_rounds),
+                title: format!(
+                    "Review handoff to Coordinator on `{}` (R{}/{})",
+                    task.key, rc.review_rounds, rc.max_normal_rounds
+                ),
                 detail: Some(history_block),
                 duration_ms: None,
                 tokens: None,
@@ -366,10 +356,7 @@ pub async fn emit_review_circuit_escalation(
                 recommend: Some(
                     "立即向用户说明当前状态、未通过分歧点与影响，并给出主 Agent 自己的处理建议，等待用户拍板".into(),
                 ),
-                why: Some(format!(
-                    "主 Agent 接管后的终审复核仍未通过（累计 {} 轮），触发硬熔断",
-                    rc.review_rounds
-                )),
+                why: Some(format!("主 Agent 接管后的终审复核仍未通过（累计 {} 轮），触发硬熔断", rc.review_rounds)),
                 raised_by: Some("scheduler".into()),
                 raised_by_worker: worker_id.map(String::from),
                 tag: Some("review_circuit_open".into()),
@@ -432,8 +419,7 @@ pub(super) async fn run_adversarial_review_gate(
     let round = attempt.review_round.as_ref().map(|r| r.round + 1).unwrap_or(1);
 
     let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Review));
-    let _rev_permit =
-        core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
+    let _rev_permit = core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
 
     // 1. Capture candidate patch (`<artifact>.patch`) and tree SHA.
     // On isolated worktrees or post-handoff retries (where Coordinator edits were synced into the
@@ -784,8 +770,7 @@ pub(super) async fn run_adversarial_review_gate(
         );
 
         let rev_work_baseline = super::roles::capture_dirty_baseline(work_cwd);
-        let rev_main_baseline =
-            (work_cwd != run.cwd).then(|| super::roles::capture_dirty_baseline(&run.cwd));
+        let rev_main_baseline = (work_cwd != run.cwd).then(|| super::roles::capture_dirty_baseline(&run.cwd));
 
         let prev_turn = core.lock().reg.agents.get(&spawn_agent_id).map(|a| a.turn).unwrap_or(0);
         let prev_entry_len = core.read_transcript_entries(spawn_agent_id).map(|v| v.len()).unwrap_or(0);
@@ -827,7 +812,15 @@ pub(super) async fn run_adversarial_review_gate(
         // while filtering out concurrent legitimate writes/merges into `run.cwd` by sibling tasks.
         let raw_work_diff = diff_touched_paths(work_cwd, &rev_work_baseline);
         let mut rogue_touched = if work_cwd == run.cwd {
-            filter_concurrent_shared_cwd_changes(core, &run.id, &task.id, &run.cwd, spawn_agent_id, prev_entry_len, raw_work_diff)
+            filter_concurrent_shared_cwd_changes(
+                core,
+                &run.id,
+                &task.id,
+                &run.cwd,
+                spawn_agent_id,
+                prev_entry_len,
+                raw_work_diff,
+            )
         } else {
             raw_work_diff
         };
@@ -1009,7 +1002,8 @@ pub(super) async fn run_adversarial_review_gate(
                 .join("\n")
         })
         .unwrap_or_default();
-    let total_rounds = updated_task_opt.as_ref().and_then(|t| t.review_circuit.as_ref()).map_or(round, |rc| rc.review_rounds);
+    let total_rounds =
+        updated_task_opt.as_ref().and_then(|t| t.review_circuit.as_ref()).map_or(round, |rc| rc.review_rounds);
     let reject_msg = if findings_txt.is_empty() {
         format!("Review round {total_rounds}/{max_rounds} requested changes: {}", parsed.summary)
     } else {
@@ -1072,9 +1066,7 @@ pub(super) async fn run_adversarial_review_gate(
             );
             return Err(ApiErr::new(422, err_code, worker_stop_msg));
         }
-        ReviewCircuitOutcome::ContinueNormal => {
-            Err(ApiErr::new(422, "review_changes_requested", reject_msg))
-        }
+        ReviewCircuitOutcome::ContinueNormal => Err(ApiErr::new(422, "review_changes_requested", reject_msg)),
     }
 }
 
@@ -1123,7 +1115,16 @@ pub fn try_parse_breaker_verdict(raw: &str) -> Option<ReviewVerdict> {
     let is_valid = |v: &ReviewVerdict| {
         matches!(
             v.verdict.trim().to_ascii_lowercase().as_str(),
-            "pass" | "passed" | "approve" | "approved" | "broken" | "fail" | "failed" | "changes_requested" | "reject" | "rejected"
+            "pass"
+                | "passed"
+                | "approve"
+                | "approved"
+                | "broken"
+                | "fail"
+                | "failed"
+                | "changes_requested"
+                | "reject"
+                | "rejected"
         ) && v.summary != "..."
     };
     if let Ok(v) = serde_json::from_str::<ReviewVerdict>(raw.trim())
@@ -1176,44 +1177,32 @@ async fn run_adversarial_breaker_pass(
     let Some((verify_cmd, verify_timeout)) = resolve_breaker_verify_cmd(spec, task) else {
         return Ok(false);
     };
-    let brk_cwd = match super::integrate::create_breaker_worktree(
-        core,
-        run,
-        work_cwd,
-        &format!("{}-r{round}", attempt.id),
-    )
-    .await
-    {
-        Ok(dir) => dir,
-        Err(reason) => {
-            core.drove.store.append_daemon_event(NewDaemonEvent {
-                run_id: Some(run.id.clone()),
-                task_id: Some(task.id.clone()),
-                attempt_id: Some(attempt.id.clone()),
-                worker_id: None,
-                message_id: None,
-                category: "review".into(),
-                kind: "breaker_fallback".into(),
-                status: "warn".into(),
-                title: format!("Breaker worktree unavailable on `{}`, falling back", task.key),
-                detail: Some(reason),
-                duration_ms: None,
-                tokens: None,
-                cost: None,
-            });
-            return Ok(false);
-        }
-    };
-    let _brk_guard = BreakerWorktreeGuard {
-        run_cwd: run.cwd.clone(),
-        wt_dir: std::path::PathBuf::from(&brk_cwd),
-    };
+    let brk_cwd =
+        match super::integrate::create_breaker_worktree(core, run, work_cwd, &format!("{}-r{round}", attempt.id)).await
+        {
+            Ok(dir) => dir,
+            Err(reason) => {
+                core.drove.store.append_daemon_event(NewDaemonEvent {
+                    run_id: Some(run.id.clone()),
+                    task_id: Some(task.id.clone()),
+                    attempt_id: Some(attempt.id.clone()),
+                    worker_id: None,
+                    message_id: None,
+                    category: "review".into(),
+                    kind: "breaker_fallback".into(),
+                    status: "warn".into(),
+                    title: format!("Breaker worktree unavailable on `{}`, falling back", task.key),
+                    detail: Some(reason),
+                    duration_ms: None,
+                    tokens: None,
+                    cost: None,
+                });
+                return Ok(false);
+            }
+        };
+    let _brk_guard = BreakerWorktreeGuard { run_cwd: run.cwd.clone(), wt_dir: std::path::PathBuf::from(&brk_cwd) };
 
-    let allowed_paths = spec
-        .test_paths
-        .clone()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_breaker_test_globs);
+    let allowed_paths = spec.test_paths.clone().filter(|v| !v.is_empty()).unwrap_or_else(default_breaker_test_globs);
     let scope_cfg = RoleConfig {
         label: Some("Breaker".into()),
         summary: None,
@@ -1512,11 +1501,8 @@ async fn run_adversarial_breaker_pass(
             violations.push(format!("(base) {rel}"));
         }
         if !violations.is_empty() {
-            let err_msg = format!(
-                "Breaker `{}` violated test-only scope by modifying: {}",
-                cand.agent,
-                violations.join(", ")
-            );
+            let err_msg =
+                format!("Breaker `{}` violated test-only scope by modifying: {}", cand.agent, violations.join(", "));
             mark_reviewer_attempt_failed(core, run, task, &brk_worker_id, &brk_att_id, &cand.agent, &err_msg);
             continue;
         }
@@ -1528,15 +1514,9 @@ async fn run_adversarial_breaker_pass(
                 || looks_like_provider_error(&assistant_text).is_some()
                 || assistant_text.trim().is_empty())
         {
-            let err_msg = transcript_err
-                .or_else(|| looks_like_provider_error(&assistant_text))
-                .unwrap_or_else(|| {
-                    if timed_out {
-                        "Breaker timed out after 240s".into()
-                    } else {
-                        "Breaker produced empty output".into()
-                    }
-                });
+            let err_msg = transcript_err.or_else(|| looks_like_provider_error(&assistant_text)).unwrap_or_else(|| {
+                if timed_out { "Breaker timed out after 240s".into() } else { "Breaker produced empty output".into() }
+            });
             mark_reviewer_attempt_failed(core, run, task, &brk_worker_id, &brk_att_id, &cand.agent, &err_msg);
             continue;
         }
@@ -1632,10 +1612,8 @@ async fn run_adversarial_breaker_pass(
                 key_findings,
                 Some(&attempt.id),
             );
-            let total_rounds = updated_task_opt
-                .as_ref()
-                .and_then(|t| t.review_circuit.as_ref())
-                .map_or(round, |rc| rc.review_rounds);
+            let total_rounds =
+                updated_task_opt.as_ref().and_then(|t| t.review_circuit.as_ref()).map_or(round, |rc| rc.review_rounds);
             let reject_msg = format!(
                 "Breaker round {total_rounds}/{max_rounds} reproduced a defect in [{}] (`{verify_cmd}` failed; artifact `{brk_art_id}.patch`):\n{}\n\n--- Failure Output ---\n{out_tail}",
                 touched.join(", "),
@@ -1653,7 +1631,8 @@ async fn run_adversarial_breaker_pass(
                     let _ = core.drove.store.update_attempt(&attempt.id, |a| {
                         a.outcome = Some(Outcome::Failed);
                         a.ended_at = Some(now_iso());
-                        a.failure = Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: reject_msg.clone() });
+                        a.failure =
+                            Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: reject_msg.clone() });
                     });
                     mark_worker_idle(core, &author_worker.id);
                     let failed_task = mark_task_failed_and_propagate(core, &run.id, &task.id)
@@ -1678,9 +1657,7 @@ async fn run_adversarial_breaker_pass(
                     );
                     Err(ApiErr::new(422, err_code, worker_stop_msg))
                 }
-                ReviewCircuitOutcome::ContinueNormal => {
-                    Err(ApiErr::new(422, "review_changes_requested", reject_msg))
-                }
+                ReviewCircuitOutcome::ContinueNormal => Err(ApiErr::new(422, "review_changes_requested", reject_msg)),
             };
         }
 
@@ -1734,7 +1711,8 @@ async fn run_adversarial_breaker_pass(
         });
     } else {
         // Hybrid mode: record the passing Breaker round on its own review attempt before static review runs.
-        let pass_summary = format!("Breaker R{round} passed (`{verify_cmd}`); proceeding to static review: {}", parsed.summary);
+        let pass_summary =
+            format!("Breaker R{round} passed (`{verify_cmd}`); proceeding to static review: {}", parsed.summary);
         let round_info = AttemptReview {
             round,
             max_rounds: Some(max_rounds),
@@ -1928,7 +1906,8 @@ fn filter_concurrent_shared_cwd_changes(
                     sibling_owned.push(norm);
                 }
             }
-            let tgt = t.spec.target.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
+            let tgt =
+                t.spec.target.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
             if !tgt.is_empty() && (tgt.contains('/') || tgt.contains('.')) && !tgt.contains(' ') {
                 sibling_owned.push(tgt);
             }
@@ -1960,10 +1939,9 @@ fn filter_concurrent_shared_cwd_changes(
         .filter(|p| !super::roles::is_ephemeral_cache_path(p))
         .filter(|rel| {
             let norm_rel = rel.replace('\\', "/");
-            let claimed_by_sibling = sibling_owned.iter().any(|own| {
-                own == &norm_rel
-                    || norm_rel.strip_prefix(own.as_str()).is_some_and(|r| r.starts_with('/'))
-            });
+            let claimed_by_sibling = sibling_owned
+                .iter()
+                .any(|own| own == &norm_rel || norm_rel.strip_prefix(own.as_str()).is_some_and(|r| r.starts_with('/')));
             if claimed_by_sibling && !mutating_haystack.contains(&format!("{norm_run_cwd}/{norm_rel}")) {
                 return false;
             }
@@ -2192,11 +2170,7 @@ mod tests {
             }],
             prompt: None,
         };
-        let spec = ReviewSpec {
-            different_agent: Some(true),
-            max_rounds: Some(1),
-            ..Default::default()
-        };
+        let spec = ReviewSpec { different_agent: Some(true), max_rounds: Some(1), ..Default::default() };
         let cands = build_reviewer_candidates(&cfg, &spec, "codex", None, &[], &[]);
         assert_eq!(cands.len(), 2);
         assert_eq!(cands[0].agent, "agy");
@@ -2289,10 +2263,7 @@ mod tests {
         // Coordinator edits file before retry baseline is captured (simulating post-handoff worktree sync).
         std::fs::write(dir.join("cache.py"), "x = 2\n").unwrap();
         let cwd_str = dir.to_string_lossy().to_string();
-        let baseline = super::super::roles::DirtyBaseline {
-            tree_sha: git_tree_sha(&cwd_str),
-            ..Default::default()
-        };
+        let baseline = super::super::roles::DirtyBaseline { tree_sha: git_tree_sha(&cwd_str), ..Default::default() };
 
         // Direct baseline diff reports no changes since baseline already contains the synced edit.
         assert_eq!(capture_candidate_patch(&cwd_str, &baseline).trim(), "No workspace changes");
@@ -2505,23 +2476,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("herdr2-patch-iso-{}", super::super::crypto::rand_id("t")));
         std::fs::create_dir_all(&dir).unwrap();
         let cwd = dir.to_str().unwrap();
-        for args in [
-            &["init"][..],
-            &["config", "user.email", "t@drove.local"][..],
-            &["config", "user.name", "Drove"][..],
-        ] {
-            assert!(super::super::bg_std_command("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success());
+        for args in
+            [&["init"][..], &["config", "user.email", "t@drove.local"][..], &["config", "user.name", "Drove"][..]]
+        {
+            assert!(
+                super::super::bg_std_command("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success()
+            );
         }
         std::fs::write(dir.join("committed.txt"), "base\n").unwrap();
         std::fs::write(dir.join("user_dirty.txt"), "clean\n").unwrap();
-        assert!(
-            super::super::bg_std_command("git")
-                .args(["-C", cwd, "add", "."])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(super::super::bg_std_command("git").args(["-C", cwd, "add", "."]).output().unwrap().status.success());
         assert!(
             super::super::bg_std_command("git")
                 .args(["-C", cwd, "commit", "-m", "init"])

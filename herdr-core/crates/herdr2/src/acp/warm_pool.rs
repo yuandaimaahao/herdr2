@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MAX_WARM_SESSIONS: usize = 3;
-const WARM_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_WARM_SESSIONS: usize = 1;
+const WARM_IDLE_TTL: Duration = Duration::from_secs(3 * 60);
 const SLOW_ADAPTER_THRESHOLD: Duration = Duration::from_secs(3);
 
 /// Key uniquely identifying an interchangeable pre-warmed ACP session.
@@ -26,6 +26,7 @@ pub struct WarmKey {
     pub argv: Vec<String>,
     pub cwd: String,
     pub inject_mcp: bool,
+    pub mcp_profile: Option<String>,
     pub dangerously_skip_permissions: bool,
 }
 
@@ -34,7 +35,7 @@ impl WarmKey {
         if has_custom_env
             || spec.resume_session_id.is_some()
             || spec.system_prompt.as_deref().is_some_and(|s| !s.trim().is_empty())
-            || spec.mcp_profile.is_some()
+            || spec.mcp_profile.as_deref() == Some("drove-worker")
             || spec.argv.is_empty()
             || spec.cwd.is_empty()
         {
@@ -44,6 +45,7 @@ impl WarmKey {
             argv: spec.argv.clone(),
             cwd: spec.cwd.clone(),
             inject_mcp: spec.inject_mcp,
+            mcp_profile: spec.mcp_profile.clone(),
             dangerously_skip_permissions: spec.dangerously_skip_permissions,
         })
     }
@@ -74,7 +76,10 @@ impl WarmEntry {
                         match parsed {
                             ParsedUpdate::AvailableCommands(fresh) => self.started.available_commands = fresh,
                             ParsedUpdate::ConfigOptions(fresh) => self.started.config_options = fresh,
-                            ParsedUpdate::Usage(u) => self.started.context_usage = Some(u),
+                            ParsedUpdate::Usage(u) => {
+                                self.started.context_usage =
+                                    Some(crate::acp::proto::AcpContextUsage::merge(self.started.context_usage, u));
+                            }
                             _ => {}
                         }
                     }
@@ -146,9 +151,8 @@ impl WarmPool {
         if is_known_slow_adapter(preset, argv) {
             return true;
         }
-        adapter_quirk_key(argv).is_some_and(|k| {
-            self.inner.lock().unwrap_or_else(|p| p.into_inner()).observed_slow.contains(&k)
-        })
+        adapter_quirk_key(argv)
+            .is_some_and(|k| self.inner.lock().unwrap_or_else(|p| p.into_inner()).observed_slow.contains(&k))
     }
 
     fn take_live_entry(&self, key: &WarmKey) -> Option<WarmEntry> {
@@ -304,7 +308,7 @@ impl WarmPool {
             dangerously_skip_permissions: key.dangerously_skip_permissions,
             config_overrides: BTreeMap::new(),
             inject_mcp: key.inject_mcp,
-            mcp_profile: None,
+            mcp_profile: key.mcp_profile.clone(),
             mcp_exe: mcp_exe.to_string(),
             socket: socket.to_string(),
             handshake_timeout: Some(Duration::from_secs(60)),
@@ -316,13 +320,7 @@ impl WarmPool {
         }
 
         match spawn_session(spec).await {
-            Ok(started) => Ok(WarmEntry {
-                key: key.clone(),
-                started,
-                scope,
-                id_file,
-                created_at: Instant::now(),
-            }),
+            Ok(started) => Ok(WarmEntry { key: key.clone(), started, scope, id_file, created_at: Instant::now() }),
             Err(e) => {
                 let _ = std::fs::remove_file(&id_file);
                 Err(e)

@@ -925,15 +925,7 @@ impl Store {
         let norm_key = key.trim().to_string();
         let post = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let seq = g
-                .data
-                .contracts
-                .iter()
-                .filter(|c| c.run_id == run_id)
-                .map(|c| c.seq)
-                .max()
-                .unwrap_or(0)
-                + 1;
+            let seq = g.data.contracts.iter().filter(|c| c.run_id == run_id).map(|c| c.seq).max().unwrap_or(0) + 1;
             if seq > g.data.next_contract_seq {
                 g.data.next_contract_seq = seq;
             }
@@ -966,8 +958,7 @@ impl Store {
             .filter(|c| match channels {
                 None => true,
                 Some(allowed) => {
-                    c.channel == "main"
-                        || allowed.iter().any(|ch| ch == "*" || ch.trim_start_matches('#') == c.channel)
+                    c.channel == "main" || allowed.iter().any(|ch| ch == "*" || ch.trim_start_matches('#') == c.channel)
                 }
             })
             .cloned()
@@ -1413,11 +1404,7 @@ mod tests {
 
         {
             let g = store.inner.lock().unwrap();
-            assert!(
-                g.items.len() <= MAX_CACHED_WORKER_ITEMS,
-                "in-memory items cache exceeded cap: {}",
-                g.items.len()
-            );
+            assert!(g.items.len() <= MAX_CACHED_WORKER_ITEMS, "in-memory items cache exceeded cap: {}", g.items.len());
             assert!(g.items.contains_key("wrk_busy"), "busy worker must remain pinned in memory cache");
             assert!(!g.items.contains_key("wrk_idle_0"), "oldest idle worker should have been evicted from RAM");
         }

@@ -52,9 +52,18 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
+        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+        #[arg(long)]
+        idle_ttl: Option<u64>,
         /// Auto-bind newly opened main sessions with the default sub-agent.
         #[arg(long)]
         auto_bind: Option<bool>,
+        /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<String>,
+        /// Remove the per-workspace default override for `<DIR>`.
+        #[arg(long, value_name = "DIR")]
+        clear_workspace: Option<String>,
         /// Clear the configured default sub-agent.
         #[arg(long)]
         clear_default: bool,
@@ -94,6 +103,9 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
+        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+        #[arg(long)]
+        idle_ttl: Option<u64>,
         /// Optional system prompt appended to the sub-agent.
         #[arg(long)]
         system_prompt: Option<String>,
@@ -211,6 +223,9 @@ pub enum PairSub {
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
         #[arg(long)]
         dispatch_id: Option<String>,
+        /// Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts.
+        #[arg(long)]
+        force: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -257,7 +272,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
+            idle_ttl,
             auto_bind,
+            workspace,
+            clear_workspace,
             clear_default,
             on,
         } => {
@@ -268,6 +286,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(ab) = auto_bind {
                 params["autoBindNewSessions"] = json!(ab);
             }
+            if let Some(cw) = clear_workspace {
+                params["clearWorkspace"] = json!(cw);
+            }
             let has_sub_fields = agent.is_some()
                 || model.is_some()
                 || effort.is_some()
@@ -276,19 +297,36 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 || sandbox.is_some()
                 || auto_checkpoint.is_some()
                 || auto_sync_context.is_some()
-                || timeout.is_some();
+                || timeout.is_some()
+                || idle_ttl.is_some();
             if has_sub_fields {
                 let mut cur_params = json!({});
                 if let Some(m) = on {
                     cur_params["on"] = json!(m);
                 }
                 let cur = rpc_call(paths, "pair.config.get", cur_params).unwrap_or_else(|_| json!({}));
-                let mut spec: PairSubSpec = cur
-                    .get("defaultSub")
+                let norm_ws = workspace.as_deref().map(crate::pair::store::normalize_workspace_key);
+                let base_val = if let Some(ref wk) = norm_ws {
+                    cur.get("workspaces").and_then(|w| w.get(wk)).or_else(|| cur.get("defaultSub"))
+                } else {
+                    cur.get("defaultSub")
+                };
+                let mut spec: PairSubSpec = base_val
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_else(|| PairSubSpec::with_agent(agent.clone().unwrap_or_default()));
                 if let Some(a) = agent {
-                    spec.agent = a;
+                    if spec.agent != a {
+                        spec.agent = a;
+                        if model.is_none() {
+                            spec.model = None;
+                        }
+                        if effort.is_none() {
+                            spec.effort = None;
+                        }
+                        if fast.is_none() {
+                            spec.fast = None;
+                        }
+                    }
                 }
                 if let Some(m) = model {
                     spec.model = (!m.trim().is_empty()).then_some(m);
@@ -314,7 +352,16 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 if let Some(t) = timeout {
                     spec.dispatch_timeout_sec = t;
                 }
-                params["defaultSub"] = serde_json::to_value(spec).map_err(|e| RpcError::internal(e.to_string()))?;
+                if let Some(ttl) = idle_ttl {
+                    spec.idle_ttl_sec = ttl;
+                }
+                let spec_val = serde_json::to_value(spec).map_err(|e| RpcError::internal(e.to_string()))?;
+                if let Some(ws) = workspace {
+                    params["workspace"] = json!(ws);
+                    params["workspaceSub"] = spec_val;
+                } else {
+                    params["defaultSub"] = spec_val;
+                }
             }
             let r = rpc_call(paths, "pair.config.set", params)?;
             let human = format_config(&r);
@@ -331,6 +378,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
+            idle_ttl,
             system_prompt,
             cwd,
             lazy,
@@ -369,6 +417,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(t) = timeout {
                 params["dispatchTimeoutSec"] = json!(t);
+            }
+            if let Some(ttl) = idle_ttl {
+                params["idleTtlSec"] = json!(ttl);
             }
             if let Some(sp) = system_prompt {
                 params["systemPrompt"] = json!(sp);
@@ -555,8 +606,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Rollback { main, dispatch_id, on } => {
-            let mut params = json!({});
+        PairSub::Rollback { main, dispatch_id, force, on } => {
+            let mut params = json!({ "force": force });
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -570,11 +621,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.rollback", params)?;
+            let mode_tag = if r["surgical"].as_bool() == Some(true) { "surgical reverse diff" } else { "full snapshot" };
             let human = format!(
-                "Rolled back {} to pre-dispatch checkpoint {} (dispatch {})",
+                "Rolled back {} ({mode_tag}) for dispatch {} ({})",
                 r["mainAddr"].as_str().unwrap_or("?"),
-                r["restoredRef"].as_str().unwrap_or("?"),
                 r["dispatchId"].as_str().unwrap_or("?"),
+                r["restoredRef"].as_str().unwrap_or("?"),
             );
             Ok(Out { json: r, human })
         }
@@ -640,6 +692,15 @@ fn format_status(r: &Value) -> String {
     let sub = b["subAddr"].as_str().unwrap_or("lazy");
     let status = b["status"].as_str().unwrap_or("ready");
     let mut lines = vec![format!("{main_a} -> {agent}{model} [sub={sub}, status={status}]")];
+    if let Some(u) = b.get("totalUsage").filter(|v| v.is_object()) {
+        let inp = u["inputTokens"].as_u64().unwrap_or(0);
+        let out = u["outputTokens"].as_u64().unwrap_or(0);
+        let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
+        let ctx_used = u["contextUsed"].as_u64().unwrap_or(0);
+        lines.push(format!(
+            "Sub-agent usage: in={inp} (cached={cached}), out={out}, context_used={ctx_used}"
+        ));
+    }
     if let Some(hist) = b["history"].as_array()
         && let Some(last) = hist.last()
     {
@@ -681,6 +742,25 @@ fn format_dispatch(r: &Value) -> String {
     ));
     if let Some(summary) = r["summary"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("Summary: {summary}"));
+    }
+    if r["circuitBreakerTripped"].as_bool() == Some(true) {
+        lines.push(format!(
+            "Circuit breaker: {} consecutive failed dispatches — rollback and complete directly in main session.",
+            r["consecutiveFailures"].as_u64().unwrap_or(2)
+        ));
+    }
+    if let Some(u) = r.get("usage").filter(|v| v.is_object()) {
+        let inp = u["inputTokens"].as_u64().unwrap_or(0);
+        let out = u["outputTokens"].as_u64().unwrap_or(0);
+        let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
+        let delta_ctx = u["deltaContextTokens"].as_u64().unwrap_or(0);
+        lines.push(format!("Tokens: in={inp} (cached={cached}), out={out}, +context={delta_ctx}"));
+    }
+    if let Some(unhinted) = r["unhintedFiles"].as_array()
+        && !unhinted.is_empty()
+    {
+        let joined: Vec<&str> = unhinted.iter().filter_map(Value::as_str).collect();
+        lines.push(format!("Out-of-hint files: {}", joined.join(", ")));
     }
     if let Some(files) = r["files"].as_array()
         && !files.is_empty()

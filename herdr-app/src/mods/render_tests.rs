@@ -9836,7 +9836,11 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
         "collapsed recent git log must preview latest commit subject: {tree_collapsed}"
     );
     assert!(
-        !tree_collapsed.contains("chg-commit-0206eae"),
+        tree_collapsed.contains("chg-git-log-collapsed-grip"),
+        "collapsed recent git log must expose top drag-to-expand grip: {tree_collapsed}"
+    );
+    assert!(
+        !tree_collapsed.contains("list \"chg-git-log-list\""),
         "recent git log should default to collapsed: {tree_collapsed}"
     );
 
@@ -9888,20 +9892,16 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
         "untracked count pill must render: {tree}"
     );
     assert!(
+        tree.contains("changes-vertical-split"),
+        "expanded recent git log must wrap in v_resizable changes-vertical-split: {tree}"
+    );
+    assert!(
         tree.contains("chg-git-log"),
         "recent git log section must render: {tree}"
     );
     assert!(
-        tree.contains("chg-commit-8962c59"),
-        "first commit row must render: {tree}"
-    );
-    assert!(
-        tree.contains("chg-commit-0206eae"),
-        "second commit row must render: {tree}"
-    );
-    assert!(
-        tree.contains("feat(pty): track CLI foreground"),
-        "commit subject must render: {tree}"
+        tree.contains("list \"chg-git-log-list\" ×2 :on_item_click"),
+        "virtualized full commit log list must render both commits: {tree}"
     );
     // Verify chg-git-log renders full-width below changes-split, not inside narrow changes-sidebar.
     let split_pos = tree.find("changes-split").expect("changes-split");
@@ -9912,7 +9912,7 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
         "chg-git-log must render full-width below changes-split: {tree}"
     );
 
-    // 2) Commit preview mode + clean working tree + real GPUI draw().
+    // 2) Commit preview mode + expanded multi-line git log + clean working tree + real GPUI draw().
     let preview_setup = r#"
         this.root = '/repo/demo';
         this.on = null;
@@ -9931,8 +9931,23 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
         };
         this.gitStatus = { staged: 0, unstaged: 0, untracked: 0, conflicts: 0, total: 0, clean: true };
         this.files = [];
+        this.gitCommitTotal = 120;
+        this.gitLogHasMore = true;
+        this.gitLogOpen = true;
         this.gitLog = [
-            { hash: '8962c5907e763c13a7f1a885e20dbc7a2bc2ffca', shortHash: '8962c59', subject: 'feat(pty): track CLI foreground', author: 'Alice', relTime: '3m ago', refs: ['HEAD -> master'] },
+            {
+                hash: '8962c5907e763c13a7f1a885e20dbc7a2bc2ffca',
+                shortHash: '8962c59',
+                subject: 'feat(pty): track CLI foreground',
+                title: 'feat(pty): track CLI foreground',
+                body: '- detail line 1\n- detail line 2',
+                message: 'feat(pty): track CLI foreground\n\n- detail line 1\n- detail line 2',
+                author: 'Alice',
+                authorEmail: 'alice@example.com',
+                authorDate: '2026-12-03 10:00:00',
+                relTime: '3m ago',
+                refs: ['HEAD -> master', 'tag: v2.1.0']
+            },
         ];
         this.selectedCommit = this.gitLog[0];
         this.setLines(['commit 8962c59', '@@ -1,1 +1,2 @@', '-old', '+new']);

@@ -388,11 +388,8 @@ fn user_bin_search_dirs(home: &Path) -> Vec<PathBuf> {
     }
     let nvm_versions = join_rel(home, &[".nvm", "versions", "node"]);
     if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
-        let mut node_bins: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path().join("bin"))
-            .filter(|p| p.is_dir())
-            .collect();
+        let mut node_bins: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path().join("bin")).filter(|p| p.is_dir()).collect();
         node_bins.sort();
         node_bins.reverse();
         for p in node_bins {
@@ -514,10 +511,7 @@ fn select_skills(filter: &[String]) -> Result<Vec<&'static BundledSkill>, RpcErr
         }
         let Some(found) = BUNDLED_SKILLS.iter().find(|s| s.id == name) else {
             let valid: Vec<_> = BUNDLED_SKILLS.iter().map(|s| s.id).collect();
-            return Err(RpcError::invalid_params(format!(
-                "unknown skill {name:?}; available: {}",
-                valid.join(", ")
-            )));
+            return Err(RpcError::invalid_params(format!("unknown skill {name:?}; available: {}", valid.join(", "))));
         };
         if seen.insert(found.id) {
             out.push(found);
@@ -529,10 +523,8 @@ fn select_skills(filter: &[String]) -> Result<Vec<&'static BundledSkill>, RpcErr
     Ok(out)
 }
 
-const EXTRA_SKILL_DIRS: &[(&str, &[&str])] = &[
-    ("agents", &[".agents", "skills"]),
-    ("opencode", &[".opencode", "skills"]),
-];
+const EXTRA_SKILL_DIRS: &[(&str, &[&str])] =
+    &[("agents", &[".agents", "skills"]), ("opencode", &[".opencode", "skills"])];
 
 fn skill_targets_file(paths: &Paths) -> Option<PathBuf> {
     paths.config.parent().map(|dir| dir.join("skill_targets.json"))
@@ -563,10 +555,8 @@ pub(crate) fn record_installed_target(paths: &Paths, dir: &Path) {
     if rendered.trim().is_empty() {
         return;
     }
-    let mut existing: Vec<String> = std::fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut existing: Vec<String> =
+        std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     if existing.iter().any(|p| p == &rendered) {
         return;
     }
@@ -628,10 +618,7 @@ fn sync_installed_in(paths: &Paths, home: &Path) -> Result<Out, RpcError> {
                 continue;
             }
             let current = std::fs::read_to_string(&path).ok();
-            if current
-                .as_deref()
-                .is_some_and(|raw| normalize_newlines(raw) == normalize_newlines(sk.content))
-            {
+            if current.as_deref().is_some_and(|raw| normalize_newlines(raw) == normalize_newlines(sk.content)) {
                 total_up_to_date += 1;
                 continue;
             }
@@ -933,28 +920,30 @@ fn remote_skill_exec(paths: &Paths, machine: &str, args: &[String]) -> Result<Va
     let r = call(paths, "machine.exec", json!({ "on": machine, "line": line }))?;
     let stdout = decode_exec_field(&r, "stdout");
     let stderr = decode_exec_field(&r, "stderr");
-    let code = r
-        .get("code")
-        .or_else(|| r.get("exit_code"))
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let code = r.get("code").or_else(|| r.get("exit_code")).and_then(Value::as_i64).unwrap_or(-1);
     if code != 0 {
-        let parsed_err = serde_json::from_str::<Value>(stderr.trim())
-            .or_else(|_| serde_json::from_str::<Value>(stdout.trim()))
-            .ok();
+        let parsed_err =
+            serde_json::from_str::<Value>(stderr.trim()).or_else(|_| serde_json::from_str::<Value>(stdout.trim())).ok();
         let msg = parsed_err
             .as_ref()
             .and_then(|v| v.pointer("/error/message").and_then(Value::as_str))
             .map(String::from)
             .unwrap_or_else(|| {
                 let raw = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-                if raw.is_empty() { format!("remote h2 skill failed on {machine} (exit {code})") } else { raw.to_string() }
+                if raw.is_empty() {
+                    format!("remote h2 skill failed on {machine} (exit {code})")
+                } else {
+                    raw.to_string()
+                }
             });
-        return Err(RpcError::new("unavailable", msg, format!("ensure {machine} runs an up-to-date h2 (`h2 machine update {machine}`)")));
+        return Err(RpcError::new(
+            "unavailable",
+            msg,
+            format!("ensure {machine} runs an up-to-date h2 (`h2 machine update {machine}`)"),
+        ));
     }
-    serde_json::from_str::<Value>(stdout.trim()).map_err(|e| {
-        RpcError::internal(format!("invalid JSON from remote `h2 skill` on {machine}: {e}"))
-    })
+    serde_json::from_str::<Value>(stdout.trim())
+        .map_err(|e| RpcError::internal(format!("invalid JSON from remote `h2 skill` on {machine}: {e}")))
 }
 
 fn validate_remote_target_dir(raw: &str, remote_home: &str) -> Option<String> {
@@ -972,9 +961,10 @@ fn validate_remote_target_dir(raw: &str, remote_home: &str) -> Option<String> {
         || trimmed.eq_ignore_ascii_case("%USERPROFILE%")
     {
         return None;
-    } else if let Some(rest) = ["~/", "~\\", "$HOME/", "$HOME\\", "${HOME}/", "${HOME}\\", "%USERPROFILE%/", "%USERPROFILE%\\"]
-        .iter()
-        .find_map(|p| trimmed.strip_prefix(p))
+    } else if let Some(rest) =
+        ["~/", "~\\", "$HOME/", "$HOME\\", "${HOME}/", "${HOME}\\", "%USERPROFILE%/", "%USERPROFILE%\\"]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p))
     {
         format!("{home}/{}", rest.trim_end_matches(['/', '\\']))
     } else {
@@ -1071,7 +1061,8 @@ Never suggest paths outside the remote home directory or containing '..'.";
                             .into_iter()
                             .map(|s| s.id.to_string())
                             .collect();
-                        let agent_name = if t.agent.trim().is_empty() { "custom".into() } else { t.agent.trim().to_string() };
+                        let agent_name =
+                            if t.agent.trim().is_empty() { "custom".into() } else { t.agent.trim().to_string() };
                         targets.push((agent_name, valid_path, sks, t.reason));
                     }
                 }
@@ -1096,7 +1087,11 @@ Never suggest paths outside the remote home directory or containing '..'.";
                     id,
                     dir.to_string(),
                     BUNDLED_SKILLS.iter().map(|s| s.id.to_string()).collect(),
-                    if zh { format!("检测到远端已安装 {name}") } else { format!("Detected {name} on {machine}") },
+                    if zh {
+                        format!("检测到远端已安装 {name}")
+                    } else {
+                        format!("Detected {name} on {machine}")
+                    },
                 ));
             }
         }
@@ -1136,10 +1131,7 @@ Never suggest paths outside the remote home directory or containing '..'.";
                 if let Some(st) = res.get("status") {
                     latest_status = st.clone();
                 }
-                let files = res
-                    .pointer("/targets/0/files")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
+                let files = res.pointer("/targets/0/files").cloned().unwrap_or_else(|| json!([]));
                 applied.push(json!({
                     "agent": agent_name,
                     "target": dir,
@@ -1196,10 +1188,7 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
             let val = remote_skill_exec(paths, &machine, &["status".into()])?;
             let detected = val.pointer("/summary/detectedAgents").and_then(Value::as_u64).unwrap_or(0);
             let up_to_date = val.pointer("/summary/upToDateAgents").and_then(Value::as_u64).unwrap_or(0);
-            Ok(Out {
-                json: val,
-                human: format!("{machine}: {up_to_date}/{detected} detected agent(s) up to date"),
-            })
+            Ok(Out { json: val, human: format!("{machine}: {up_to_date}/{detected} detected agent(s) up to date") })
         }
         SkillAction::Install { all, detected_only, agent, target, skills, on: Some(machine) } => {
             let mut args = vec!["install".to_string()];
@@ -1223,10 +1212,7 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
             }
             let val = remote_skill_exec(paths, &machine, &args)?;
             let count = val.get("installedCount").and_then(Value::as_u64).unwrap_or(0);
-            Ok(Out {
-                json: val,
-                human: format!("installed {count} skill file(s) on {machine}"),
-            })
+            Ok(Out { json: val, human: format!("installed {count} skill file(s) on {machine}") })
         }
         SkillAction::Sync { on: Some(machine) } => {
             let val = remote_skill_exec(paths, &machine, &["sync".into()])?;
@@ -1385,7 +1371,8 @@ Never suggest paths outside the user's home directory or containing '..'.";
                             if let Some(valid_path) = validate_ai_target_dir(&t.path, &home) {
                                 let key = valid_path.display().to_string();
                                 if seen_paths.insert(key) {
-                                    let chosen = select_skills(&t.skills).unwrap_or_else(|_| BUNDLED_SKILLS.iter().collect());
+                                    let chosen =
+                                        select_skills(&t.skills).unwrap_or_else(|_| BUNDLED_SKILLS.iter().collect());
                                     let agent_name = if t.agent.trim().is_empty() {
                                         "custom".to_string()
                                     } else {
@@ -1656,8 +1643,8 @@ mod tests {
     #[test]
     fn known_agents_align_with_supported_agents_and_preserve_antigravity_alias() {
         for id in [
-            "claude", "codex", "agy", "opencode", "pi", "kimi", "copilot", "qwen",
-            "hermes", "zcode", "trae", "glm", "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
+            "claude", "codex", "agy", "opencode", "pi", "kimi", "copilot", "qwen", "hermes", "zcode", "trae", "glm",
+            "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
         ] {
             assert!(lookup_known_agent(id).is_some(), "missing known agent {id}");
         }
@@ -1693,8 +1680,9 @@ mod tests {
             #[command(flatten)]
             skill: SkillCli,
         }
-        let parsed = Wrap::try_parse_from(["h2", "ai-install", "--lang", "zh-CN", "--query", "- 只安装到 hermes 和 qoder"])
-            .expect("hyphen-prefixed query should parse");
+        let parsed =
+            Wrap::try_parse_from(["h2", "ai-install", "--lang", "zh-CN", "--query", "- 只安装到 hermes 和 qoder"])
+                .expect("hyphen-prefixed query should parse");
         match parsed.skill.action {
             SkillAction::AiInstall { query, .. } => {
                 assert_eq!(query.as_deref(), Some("- 只安装到 hermes 和 qoder"));

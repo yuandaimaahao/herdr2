@@ -157,18 +157,8 @@ fn acp_subagent_stays_warm_for_reuse_and_closes_when_parent_is_trashed() {
     // 4. Same lifecycle guarantee for ACP parent `a2` -> ACP child `a3`.
     let parent_acp = s.json(&["run", "--bg", "--name", "parent-acp", "--agent", &spec]);
     assert_eq!(parent_acp["address"], "a2", "{parent_acp}");
-    let child_acp = s.json(&[
-        "run",
-        "--bg",
-        "--name",
-        "child-acp",
-        "--parent",
-        "a2",
-        "--agent",
-        &spec,
-        "--prompt",
-        "nested task",
-    ]);
+    let child_acp =
+        s.json(&["run", "--bg", "--name", "child-acp", "--parent", "a2", "--agent", &spec, "--prompt", "nested task"]);
     assert_eq!(child_acp["address"], "a3", "{child_acp}");
     let _ = s.json(&["wait", "a3"]);
     assert_eq!(get(&s, "a3")["state"], "live");

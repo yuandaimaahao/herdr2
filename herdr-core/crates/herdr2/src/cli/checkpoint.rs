@@ -410,9 +410,14 @@ fn render_list(r: &Value) -> String {
         if ckpts.is_empty() {
             if !has_repo {
                 if let Some(cwd) = r.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    lines.push(format!("  (no checkpoints — `{cwd}` is not a Git repository; run `git init` to enable snapshots)"));
+                    lines.push(format!(
+                        "  (no checkpoints — `{cwd}` is not a Git repository; run `git init` to enable snapshots)"
+                    ));
                 } else {
-                    lines.push("  (no checkpoints — workspace is not a Git repository; run `git init` to enable snapshots)".into());
+                    lines.push(
+                        "  (no checkpoints — workspace is not a Git repository; run `git init` to enable snapshots)"
+                            .into(),
+                    );
                 }
             } else {
                 lines.push("  (no checkpoints)".into());

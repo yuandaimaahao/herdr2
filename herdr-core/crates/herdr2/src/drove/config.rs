@@ -70,10 +70,7 @@ impl DrovePaths {
 
 pub fn load_worker_tokens(paths: &DrovePaths) -> std::collections::HashMap<String, String> {
     let file = paths.worker_tokens_file();
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    std::fs::read_to_string(file).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default()
 }
 
 pub fn save_worker_tokens(paths: &DrovePaths, tokens: &std::collections::HashMap<String, String>) {
@@ -237,17 +234,15 @@ pub fn default_roles() -> BTreeMap<String, RoleConfig> {
                 strengths: Vec::new(),
                 note: None,
             },
-            fallbacks: vec![
-                RoleTarget {
-                    agent: "claude".into(),
-                    model: None,
-                    effort: Effort::High,
-                    fast: false,
-                    context: None,
-                    strengths: Vec::new(),
-                    note: None,
-                },
-            ],
+            fallbacks: vec![RoleTarget {
+                agent: "claude".into(),
+                model: None,
+                effort: Effort::High,
+                fast: false,
+                context: None,
+                strengths: Vec::new(),
+                note: None,
+            }],
             prompt: None,
         },
     );
@@ -1113,7 +1108,8 @@ mod tests {
     #[test]
     fn normalizes_global_and_candidate_routing_notes() {
         let mut cfg = DroveConfig::default();
-        cfg.note = Some("  GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。  ".into());
+        cfg.note =
+            Some("  GLM 相关模型在下午 2:00–6:00 额度按两倍计算，应避免使用，除非没有其他 agent 可用。  ".into());
         cfg.roles.get_mut("coder").unwrap().primary.note = Some("  首选主力  ".into());
         cfg.roles.get_mut("coder").unwrap().fallbacks[0].note = Some("   ".into());
         validate_config(&mut cfg).unwrap();

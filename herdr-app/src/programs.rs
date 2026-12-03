@@ -43,6 +43,9 @@ struct Entry {
     /// How to start it, for an agent people can start from a menu (`knownAgents()`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
+    /// Whether this CLI supports pre-turn Pair Mode context injection hooks as a main agent.
+    #[serde(default, rename = "pairCapable", skip_serializing_if = "Option::is_none")]
+    pair_capable: Option<bool>,
 }
 
 impl Entry {
@@ -52,6 +55,7 @@ impl Entry {
         self.tint = mine.tint.or(self.tint);
         self.tile = mine.tile.or(self.tile.take());
         self.color = mine.color.or(self.color.take());
+        self.pair_capable = mine.pair_capable.or(self.pair_capable);
         if !mine.also.is_empty() {
             self.also = mine.also;
         }
@@ -601,6 +605,7 @@ fn shown(key: &str, e: &Entry, name: Option<&str>, shell: bool, agent: bool) -> 
         "color": e.color,
         "shell": shell,
         "agent": agent,
+        "pairCapable": e.pair_capable.unwrap_or(false),
     })
 }
 

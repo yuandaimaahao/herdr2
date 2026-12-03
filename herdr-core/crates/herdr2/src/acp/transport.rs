@@ -39,11 +39,8 @@ fn extract_auth_methods_hint(data: &Value) -> Option<String> {
                 return Some(s.to_string());
             }
         }
-        if let Some(label) = item
-            .pointer("/_meta/terminal-auth/label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(label) =
+            item.pointer("/_meta/terminal-auth/label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
         {
             return Some(label.to_string());
         }
@@ -433,9 +430,7 @@ fn handle_message(inner: &Inner, inbound_tx: &mpsc::UnboundedSender<Inbound>, ms
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
                 let _ = inbound_tx.send(Inbound::Update(params));
             } else if m == "$/cancel_request" || m == "$/cancelRequest" {
-                if let Some(req_id) =
-                    msg.pointer("/params/requestId").or_else(|| msg.pointer("/params/id")).cloned()
-                {
+                if let Some(req_id) = msg.pointer("/params/requestId").or_else(|| msg.pointer("/params/id")).cloned() {
                     let _ = inbound_tx.send(Inbound::CancelRequest(req_id));
                 }
             }
@@ -491,7 +486,11 @@ mod tests {
 
         assert!(!err.message.contains("terminal-auth"), "must not leak raw authMethods JSON: {}", err.message);
         assert!(!err.message.contains("Error handling request"), "must strip redundant SDK stderr: {}", err.message);
-        assert!(err.message.contains("Start pi in an interactive terminal"), "missing human auth hint: {}", err.message);
+        assert!(
+            err.message.contains("Start pi in an interactive terminal"),
+            "missing human auth hint: {}",
+            err.message
+        );
         assert_eq!(err.hint, "Start pi in an interactive terminal to configure API keys or login");
     }
 }

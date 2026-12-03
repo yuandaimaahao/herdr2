@@ -54,11 +54,31 @@ function statusMeta(status) {
       return { label: tr("Coding…", "编码中…"), color: "#3b82f6" };
     case "blocked":
       return { label: tr("Needs approval", "待确认"), color: "#f59e0b" };
+    case "verify_failed":
+      return { label: tr("Verify failed", "验证未通过"), color: "#f97316" };
+    case "rolled_back":
+      return { label: tr("Rolled back", "已回滚"), color: "#94a3b8" };
+    case "timeout":
+      return { label: tr("Timed out", "超时中断"), color: "#ef4444" };
     case "error":
       return { label: tr("Error", "异常"), color: "#ef4444" };
     default:
       return { label: tr("Ready", "就绪"), color: "#22c55e" };
   }
+}
+
+function formatCompactTokens(n) {
+  const v = Number(n) || 0;
+  if (v <= 0) return "0";
+  if (v < 1000) return `${Math.round(v)}`;
+  if (v < 1_000_000) return `${(v / 1000).toFixed(v < 10_000 ? 1 : 0)}k`;
+  return `${(v / 1_000_000).toFixed(2)}M`;
+}
+
+function normalizeWsKey(cwd) {
+  const s = String(cwd ?? "").trim().replace(/\\/g, "/");
+  const stripped = s.replace(/\/+$/, "");
+  return !stripped && s.startsWith("/") ? "/" : stripped;
 }
 
 /** Matches Rust `acp::model_has_embedded_effort`. */
@@ -195,6 +215,13 @@ export default class PairDialog extends View {
     this.notice = null;
     this.bound = false;
     this.binding = null;
+    this.pairConfig = {};
+    this.autoBindNew = false;
+    this.mainCwd = "";
+    this.hasWorkspaceOverride = false;
+    this.expandedDispatchId = null;
+    this.diffCache = {};
+    this.rollbackConflictId = null;
     this.catalog = {};
 
     this.agent = "codex";
@@ -274,8 +301,9 @@ export default class PairDialog extends View {
     this.error = null;
     cx?.notify?.();
     try {
-      const [statusData, probeRes] = await Promise.all([
+      const [statusData, cfgData, probeRes] = await Promise.all([
         this.mainLocal ? this.callPair(["status", "--main", this.mainLocal]) : Promise.resolve({ bound: false }),
+        this.callPair(["config"]).catch(() => ({})),
         h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
       ]);
 
@@ -308,6 +336,16 @@ export default class PairDialog extends View {
 
       this.bound = Boolean(statusData?.bound);
       this.binding = statusData?.binding ?? null;
+      this.pairConfig = cfgData ?? {};
+      this.autoBindNew = Boolean(cfgData?.autoBindNewSessions);
+      const curTerm = terminals().find((x) => x.address === this.mainFull);
+      this.mainCwd = String(this.binding?.cwd || curTerm?.cwd || "").trim();
+      const normCwd = normalizeWsKey(this.mainCwd);
+      const wsMap = cfgData?.workspaces && typeof cfgData.workspaces === "object" ? cfgData.workspaces : {};
+      this.hasWorkspaceOverride = Boolean(
+        normCwd && Object.keys(wsMap).some((k) => normalizeWsKey(k) === normCwd),
+      );
+
       const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
       if (spec) {
         this.agent = String(spec.agent || "codex");
@@ -331,9 +369,9 @@ export default class PairDialog extends View {
     }
   }
 
-  async doBind(cx, saveAsDefault = false) {
+  async doBind(cx, saveMode = "bind") {
     if (this.busy) return;
-    this.busy = saveAsDefault ? "save_default" : "bind";
+    this.busy = saveMode;
     this.error = null;
     this.notice = null;
     cx.notify();
@@ -352,11 +390,17 @@ export default class PairDialog extends View {
       if (!caps.disableFast) common.push("--fast", String(Boolean(this.fast)));
 
       const fastTag = !caps.disableFast && this.fast ? " ⚡Fast" : "";
-      if (saveAsDefault) {
-        await this.callPair(["config-set", ...common]);
+      if (saveMode === "save_default" || saveMode === true) {
+        await this.callPair(["config-set", "--auto-bind", String(this.autoBindNew), ...common]);
         this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认副 Agent 配置。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
+        }
+      } else if (saveMode === "save_workspace" && this.mainCwd) {
+        await this.callPair(["config-set", "--workspace", this.mainCwd, ...common]);
+        this.notice = tr(`Saved default Pair sub-agent for ${this.mainCwd}.`, `已保存当前工作区 (${this.mainCwd}) 默认副手配置。`);
+        if (typeof notify === "function") {
+          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
         }
       } else {
         const res = await this.callPair(["bind", "--main", this.mainLocal, ...common], 60000);
@@ -374,6 +418,75 @@ export default class PairDialog extends View {
       await this.refresh(cx);
     } catch (e) {
       this.error = String(e?.message || e);
+    } finally {
+      this.busy = null;
+      cx.notify();
+    }
+  }
+
+  async toggleAutoBindNew(cx) {
+    if (this.busy) return;
+    const next = !this.autoBindNew;
+    this.autoBindNew = next;
+    cx.notify();
+    try {
+      await this.callPair(["config-set", "--auto-bind", String(next)]);
+    } catch (e) {
+      this.autoBindNew = !next;
+      this.error = String(e?.message || e);
+      cx.notify();
+    }
+  }
+
+  async toggleHistoryExpand(cx, rec) {
+    if (!rec?.id) return;
+    if (this.expandedDispatchId === rec.id) {
+      this.expandedDispatchId = null;
+      cx.notify();
+      return;
+    }
+    this.expandedDispatchId = rec.id;
+    cx.notify();
+    if (rec.preRef && rec.postRef && !this.diffCache[rec.id]) {
+      this.diffCache[rec.id] = { loading: true, patch: "" };
+      cx.notify();
+      try {
+        const d = await this.callPair(["diff", "--main", this.mainLocal, "--dispatch-id", rec.id]);
+        this.diffCache[rec.id] = { loading: false, patch: String(d?.patch || "") };
+      } catch (e) {
+        this.diffCache[rec.id] = { loading: false, patch: "", error: String(e?.message || e) };
+      }
+      cx.notify();
+    }
+  }
+
+  async doRollbackDispatch(cx, dispatchId = null, force = false) {
+    if (this.busy) return;
+    this.busy = "rollback";
+    this.error = null;
+    this.notice = null;
+    cx.notify();
+    try {
+      const args = ["rollback", "--main", this.mainLocal];
+      if (dispatchId) args.push("--dispatch-id", dispatchId);
+      if (force) args.push("--force");
+      const res = await this.callPair(args);
+      this.rollbackConflictId = null;
+      const msg = tr(
+        `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (surgical)" : ""}.`,
+        `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（增量保留其它修改）" : ""}。`,
+      );
+      this.notice = msg;
+      if (typeof notify === "function") {
+        notify({ title: tr("Pair Mode", "主从协同"), body: msg, level: "info" });
+      }
+      await this.refresh(cx);
+    } catch (e) {
+      const msg = String(e?.message || e);
+      this.error = msg;
+      if (msg.toLowerCase().includes("conflict") || msg.includes("--force")) {
+        this.rollbackConflictId = dispatchId || "__latest__";
+      }
     } finally {
       this.busy = null;
       cx.notify();
@@ -930,28 +1043,158 @@ export default class PairDialog extends View {
               this.sandbox,
               (_e, cx) => { this.sandbox = !this.sandbox; cx.notify(); },
             ),
+          )
+          .child(
+            this.toggleRow(
+              "pair-tg-autobind",
+              tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
+              tr("Lazily bind your default sub-agent to new supported ACP & CLI sessions (spawns on first dispatch).", "新启动的受支持主会话自动关联默认副手（首次派发时按需拉起）。"),
+              this.autoBindNew,
+              (_e, cx) => { this.toggleAutoBindNew(cx); },
+            ),
           ),
       )
+      .when(Boolean(this.binding?.totalUsage || (this.binding?.consecutiveFailures ?? 0) > 0), (el) => {
+        const u = this.binding?.totalUsage ?? {};
+        const inp = Number(u.inputTokens || 0);
+        const out = Number(u.outputTokens || 0);
+        const cached = Number(u.cachedReadTokens || 0);
+        const ctxUsed = Number(u.contextUsed || 0);
+        const fails = Number(this.binding?.consecutiveFailures || 0);
+        const cachePct = inp > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / inp) * 100))}% cache)` : "";
+        const usageText = (inp > 0 || out > 0)
+          ? tr(`Sub-agent tokens: in ${formatCompactTokens(inp)}${cachePct} · out ${formatCompactTokens(out)}`, `副手累计 Token：输入 ${formatCompactTokens(inp)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
+          : ctxUsed > 0
+            ? tr(`Sub-agent context window: ${formatCompactTokens(ctxUsed)}`, `副手当前上下文占用：${formatCompactTokens(ctxUsed)}`)
+            : "";
+        return el.child(
+          h_flex()
+            .px(9)
+            .py(6)
+            .rounded(6)
+            .bg(t.raised)
+            .items_center()
+            .justify_between()
+            .gap(8)
+            .text_size(11.4)
+            .when(Boolean(usageText), (s) => s.child(div().text_color(t.muted).child(usageText)))
+            .when(fails > 0, (s) =>
+              s.child(
+                div()
+                  .text_color(fails >= 2 ? "#ef4444" : "#f97316")
+                  .font_medium()
+                  .child(
+                    fails >= 2
+                      ? tr(`Circuit breaker: ${fails} consecutive failures`, `熔断告警：已连续失败 ${fails} 轮`)
+                      : tr(`${fails} recent failure`, `近期失败 ${fails} 轮`),
+                  ),
+              ),
+            ),
+        );
+      })
       .when(history.length > 0, (el) =>
         el.child(
           v_flex()
             .gap(4)
-            .child(div().text_size(12).text_color(t.muted).child(tr("Recent Dispatches", "近期委派记录")))
+            .child(div().text_size(12).text_color(t.muted).child(tr("Recent Dispatches (click to inspect Diff / Verify)", "近期委派记录（点击展开 Diff / 验证详情）")))
             .children(
-              history.map((rec, i) =>
-                h_flex()
-                  .id(`pair-hist-${i}`)
-                  .px(8)
-                  .py(5)
+              history.map((rec, i) => {
+                const recMeta = statusMeta(rec.status);
+                const expanded = this.expandedDispatchId === rec.id;
+                const dc = this.diffCache[rec.id];
+                const patchPreview = dc?.patch ? String(dc.patch).slice(0, 1600) : "";
+                return v_flex()
+                  .id(`pair-hist-wrap-${i}`)
                   .rounded(6)
                   .bg(t.raised)
-                  .items_center()
-                  .justify_between()
-                  .gap(8)
-                  .text_size(11.6)
-                  .child(div().flex_1().min_w(0).truncate().child(rec.taskTitle || rec.id))
-                  .child(div().flex_none().text_color(t.muted).child(`${(rec.files || []).length}f · ${rec.status}`)),
-              ),
+                  .border_1()
+                  .border_color(expanded ? (t.accent ?? t.border) : t.border)
+                  .child(
+                    h_flex()
+                      .id(`pair-hist-${i}`)
+                      .px(8)
+                      .py(5)
+                      .items_center()
+                      .justify_between()
+                      .gap(8)
+                      .text_size(11.6)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, cx) => {
+                        this.toggleHistoryExpand(cx, rec);
+                      })
+                      .child(div().flex_1().min_w(0).truncate().child(rec.taskTitle || rec.id))
+                      .child(
+                        h_flex()
+                          .flex_none()
+                          .gap(6)
+                          .items_center()
+                          .child(div().text_color(t.muted).child(`${(rec.files || []).length}f`))
+                          .child(div().text_color(recMeta.color).font_medium().child(recMeta.label)),
+                      ),
+                  )
+                  .when(expanded, (exp) =>
+                    exp.child(
+                      v_flex()
+                        .px(8)
+                        .pb(7)
+                        .gap(5)
+                        .border_t(1)
+                        .border_color(t.border)
+                        .text_size(11)
+                        .when(Boolean(rec.summary), (s) => s.child(div().pt(4).text_color(t.muted).child(rec.summary)))
+                        .when(Array.isArray(rec.unhintedFiles) && rec.unhintedFiles.length > 0, (s) =>
+                          s.child(
+                            div()
+                              .text_color("#f97316")
+                              .child(tr(`Out-of-scope files: ${rec.unhintedFiles.join(", ")}`, `越界修改文件：${rec.unhintedFiles.join(", ")}`)),
+                          ),
+                        )
+                        .when(Boolean(rec.verify), (s) =>
+                          s.child(
+                            div()
+                              .px(6)
+                              .py(4)
+                              .rounded(4)
+                              .bg(t.popover)
+                              .text_color(rec.verify?.ok ? "#22c55e" : "#f97316")
+                              .child(`${rec.verify?.ok ? "✓" : "✗"} ${rec.verify?.cmd || ""}${rec.verify?.output ? `\n${String(rec.verify.output).slice(0, 400)}` : ""}`),
+                          ),
+                        )
+                        .when(Boolean(dc?.loading), (s) => s.child(div().text_color(t.dim).child(tr("Loading diff…", "正在加载 Diff…"))))
+                        .when(Boolean(patchPreview), (s) =>
+                          s.child(
+                            div()
+                              .px(6)
+                              .py(4)
+                              .rounded(4)
+                              .bg(t.popover)
+                              .text_color(t.muted)
+                              .child(patchPreview),
+                          ),
+                        )
+                        .when(Boolean(rec.preRef && rec.status !== "rolled_back"), (s) =>
+                          s.child(
+                            h_flex()
+                              .gap(6)
+                              .pt(2)
+                              .child(
+                                this.pill(`pair-hist-rb-${i}`, tr("Rollback This", "回滚此项"), false, (_e, cx) => {
+                                  this.doRollbackDispatch(cx, rec.id, false);
+                                }),
+                              )
+                              .when(this.rollbackConflictId === rec.id, (f) =>
+                                f.child(
+                                  this.pill(`pair-hist-rbf-${i}`, tr("Force Overwrite", "强制覆盖回滚"), true, (_e, cx) => {
+                                    this.doRollbackDispatch(cx, rec.id, true);
+                                  }, "#ef4444"),
+                                ),
+                              ),
+                          ),
+                        ),
+                    ),
+                  );
+              }),
             ),
         ),
       )
@@ -975,8 +1218,15 @@ export default class PairDialog extends View {
               .when(this.bound && hasRollback, (el) =>
                 el.child(
                   this.pill("pair-act-rb", tr("Rollback Last", "回滚上次"), false, (_e, cx) => {
-                    this.doSimpleAction(cx, "rollback", ["rollback", "--main", this.mainLocal], tr("Rolled back last dispatch.", "已回滚上次副手改动。"));
+                    this.doRollbackDispatch(cx, null, false);
                   }),
+                ),
+              )
+              .when(this.rollbackConflictId === "__latest__", (el) =>
+                el.child(
+                  this.pill("pair-act-rbf", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {
+                    this.doRollbackDispatch(cx, null, true);
+                  }, "#ef4444"),
                 ),
               )
               .when(this.bound, (el) =>
@@ -997,9 +1247,21 @@ export default class PairDialog extends View {
           .child(
             h_flex()
               .gap(6)
+              .when(Boolean(this.mainCwd), (el) =>
+                el.child(
+                  this.pill(
+                    "pair-act-ws-def",
+                    this.hasWorkspaceOverride ? tr("Update Dir Default", "更新本目录默认") : tr("Save Dir Default", "设为本目录默认"),
+                    false,
+                    (_e, cx) => {
+                      this.doBind(cx, "save_workspace");
+                    },
+                  ),
+                ),
+              )
               .child(
                 this.pill("pair-act-def", tr("Save Default", "设为默认"), false, (_e, cx) => {
-                  this.doBind(cx, true);
+                  this.doBind(cx, "save_default");
                 }),
               )
               .child(
@@ -1012,7 +1274,7 @@ export default class PairDialog extends View {
                       : tr("Bind Sub-Agent", "绑定副手"),
                   true,
                   (_e, cx) => {
-                    this.doBind(cx, false);
+                    this.doBind(cx, "bind");
                   },
                 ),
               ),

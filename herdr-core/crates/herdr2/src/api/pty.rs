@@ -191,20 +191,31 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
 
 pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Result<TerminalPublic, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
+    let mut wake_parked = false;
     {
         let mut st = core.lock();
+        let is_respawning = st.pty_respawning.contains(&id);
         let t = st.pty_reg.terminals.get_mut(&id).expect("resolved");
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
         t.keep = p.keep;
-        let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let is_trashed = t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        let is_parked = t.reason.as_deref() == Some("parked");
+        let lost = (!p.keep && t.holder.is_none() && !is_trashed && !is_parked && !is_respawning)
+            .then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        if p.keep && !is_trashed && t.holder.is_none() && !is_respawning && is_parked {
+            wake_parked = true;
+        }
         core.emit_pty(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
             core.pty_record_finish(&mut st, id, Exit { code: None, signal: None }, &reason);
             core.changed.notify_waiters();
         }
         core.save_pty(&st);
+    }
+    if wake_parked {
+        let _ = core.core.clone().wake_parked_pty(id).await;
     }
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -213,16 +224,30 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Resul
 
 pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Result<TerminalPublic, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
-    let trashed = {
+    let (trashed, wake_restored) = {
         let mut st = core.lock();
         let was = st.pty_reg.terminals.get(&id).cloned();
+        let was_trashed =
+            was.as_ref().is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
         st.pty_reg.label(id, &labels(&p.labels))?;
         core.save_pty(&st);
         let labels = serde_json::to_value(&st.pty_reg.terminals[&id].labels).unwrap_or_default();
         core.emit_pty_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
-        st.pty_reg.terminals[&id].labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+        let is_respawning = st.pty_respawning.contains(&id);
+        let t = &st.pty_reg.terminals[&id];
+        let now_trashed = t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        let wake_restored = was_trashed
+            && !now_trashed
+            && t.is_live()
+            && (t.keep || t.reason.as_deref() == Some("parked"))
+            && t.holder.is_none()
+            && !is_respawning;
+        (now_trashed, wake_restored)
     };
     if trashed {
+        core.park_pty(id);
+        let addr = crate::terminals::address(id);
+        core.pair.on_session_closed(&core.core, &addr);
         let target = TargetKey::Terminal(id);
         let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
         {
@@ -232,7 +257,9 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
         let _ = core
             .drove
             .pool_tx
-            .send(crate::drove::pool::PoolSignal::SessionClosed { address: crate::terminals::address(id) });
+            .send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
+    } else if wake_restored {
+        let _ = core.core.clone().wake_parked_pty(id).await;
     }
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -310,6 +337,9 @@ pub(super) async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<At
             ),
             "attach from another terminal",
         ));
+    }
+    if !p.observe && core.needs_pty_wake(id) {
+        core.core.clone().wake_parked_pty(id).await?;
     }
     let req = crate::viewers::AttachRequest {
         observe: p.observe,

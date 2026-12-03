@@ -33,7 +33,8 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 /// Strips an optional `h2 ` / `herdr2 ` / `hc ` prefix and build metadata, leaving `X.Y.Z`.
 fn strip_version_prefix(v: &str) -> &str {
     let v = v.trim();
-    let rest = v.strip_prefix("h2 ").or_else(|| v.strip_prefix("herdr2 ")).or_else(|| v.strip_prefix("hc ")).unwrap_or(v);
+    let rest =
+        v.strip_prefix("h2 ").or_else(|| v.strip_prefix("herdr2 ")).or_else(|| v.strip_prefix("hc ")).unwrap_or(v);
     rest.split_whitespace().next().unwrap_or("")
 }
 
@@ -193,10 +194,8 @@ pub(super) fn sync_remote_machines(
 /// Runs `<bin> skill sync --json` using the updated binary on disk so all already-installed
 /// bundled skills are refreshed to the new build's content without installing new agents.
 pub(super) fn attach_skill_sync(bin: &std::path::Path, out: &mut Out) {
-    let Ok(output) = crate::platform::bg_command(bin)
-        .args(["--json", "skill", "sync"])
-        .stdin(std::process::Stdio::null())
-        .output()
+    let Ok(output) =
+        crate::platform::bg_command(bin).args(["--json", "skill", "sync"]).stdin(std::process::Stdio::null()).output()
     else {
         return;
     };
@@ -208,12 +207,8 @@ pub(super) fn attach_skill_sync(bin: &std::path::Path, out: &mut Out) {
     };
     let updated_count = reply["updatedCount"].as_u64().unwrap_or(0);
     if updated_count > 0 {
-        let targets: Vec<&str> = reply["targets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| t["agent"].as_str())
-            .collect();
+        let targets: Vec<&str> =
+            reply["targets"].as_array().into_iter().flatten().filter_map(|t| t["agent"].as_str()).collect();
         if targets.is_empty() {
             out.human.push_str(&format!("; synced {updated_count} installed skill(s)"));
         } else {
@@ -230,11 +225,8 @@ pub(super) fn attach_machine_sync(paths: &Paths, bin: &std::path::Path, out: &mu
     if results.is_empty() {
         return;
     }
-    let updated: Vec<&str> = results
-        .iter()
-        .filter(|r| r["updated"] == true)
-        .filter_map(|r| r["name"].as_str())
-        .collect();
+    let updated: Vec<&str> =
+        results.iter().filter(|r| r["updated"] == true).filter_map(|r| r["name"].as_str()).collect();
     let failed: Vec<String> = results
         .iter()
         .filter(|r| r["ok"] == false)

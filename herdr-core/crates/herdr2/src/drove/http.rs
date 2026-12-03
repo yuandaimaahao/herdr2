@@ -420,9 +420,7 @@ async fn dispatch_http_inner(
                 && query.get("run").is_none());
         let should_proxy_global = (global_drove_endpoint && !core.drove.paths.config_file.exists())
             || (global_ai_endpoint && !core.ai.is_configured() && !core.drove.paths.config_file.exists());
-        if should_proxy_global
-            && let Some(m) = connected_machines(core).into_iter().next()
-        {
+        if should_proxy_global && let Some(m) = connected_machines(core).into_iter().next() {
             return proxy_to_machine(core, &m.name, &req).await;
         }
         // Check resource id containing `<machine>/<id>` or `runId=<machine>/<id>`.
@@ -764,7 +762,11 @@ async fn dispatch_http_inner(
             if !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready)
                 || !core.drove.store.list_attempts(None, Some(&task.id), None).is_empty()
             {
-                return Err(ApiErr::new(409, "invalid_state", "task has already started (pass --in-place to switch a running worker's model)"));
+                return Err(ApiErr::new(
+                    409,
+                    "invalid_state",
+                    "task has already started (pass --in-place to switch a running worker's model)",
+                ));
             }
             let mut assign: Assign =
                 serde_json::from_value(body).map_err(|e| ApiErr::new(400, "invalid_field", e.to_string()))?;
@@ -993,6 +995,7 @@ fn pause_run_http(drove: &DroveRuntime, id: &str) -> Result<Value, ApiErr> {
         r.status = RunStatus::Paused;
         r.pause_reason = Some("user".into());
     });
+    drove.wake_scheduler();
     Ok(json!(updated))
 }
 

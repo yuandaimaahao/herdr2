@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 20
-- **Test Cases**: 95
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 61, `L2-app-sandbox`: 24, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 22, `scripted`: 71
-- **By Priority**: `P0`: 56, `P1`: 31, `P2`: 8
+- **Test Cases**: 98
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 63, `L2-app-sandbox`: 25, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 22, `scripted`: 74
+- **By Priority**: `P0`: 58, `P1`: 32, `P2`: 8
 
 ## Feature Coverage
 
@@ -33,7 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 21 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated | 2 | 11 / 0 / 1 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 5 | 11 / 0 / 1 / 0 |
 
 ## Cases by Feature
 
@@ -303,11 +303,14 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 
 ### F20: 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副）
 
-1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless ACP (`a*`) with lazy spawn, warm reuse, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints, independent verify execution, incremental diff, and rollback.
+1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless ACP (`a*`) with eager/lazy bind, WarmPool claim, idle TTL hibernation, per-turn invisible `<h2-pair>` injection, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints with GC, independent `verify_failed` & 2-round circuit-breaker guardrails, surgical rollback, and token telemetry.
 
 **Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手、懒启动派发、验证、增量 Diff 与一键回滚 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:11, mods:1 |
-| `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:11, mods:1 |
+| `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
+| `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
+| `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |
+| `TC-PAIR-005` | 桌面端 `/pair` 斜杠校验与补全、侧边栏 `pair-pending` 渲染与 `PairDialog` 交互 | `L2-app-sandbox` | `scripted` | `P1` | linux, macos, windows | mods:1 |

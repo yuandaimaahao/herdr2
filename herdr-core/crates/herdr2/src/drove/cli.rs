@@ -649,10 +649,7 @@ fn current_session_id() -> Option<String> {
 }
 
 fn sanitize_session_filename(session: &str) -> String {
-    session
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect()
+    session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
 fn current_run_file(paths: &Paths) -> PathBuf {
@@ -682,17 +679,11 @@ fn save_current_run(paths: &Paths, run_id: &str) -> Option<String> {
 
 fn normalize_dir_str(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(['/', '\\']);
-    std::fs::canonicalize(trimmed)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| trimmed.to_string())
+    std::fs::canonicalize(trimmed).map(|p| p.display().to_string()).unwrap_or_else(|_| trimmed.to_string())
 }
 
 fn run_matches_cwd(run: &Value, cwd_norm: &str) -> bool {
-    run["cwd"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|rcwd| normalize_dir_str(rcwd) == cwd_norm)
+    run["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|rcwd| normalize_dir_str(rcwd) == cwd_norm)
 }
 
 fn run_matches_session(run: &Value, session_id: &str) -> bool {
@@ -840,11 +831,8 @@ fn resolve_run_id(
     } else {
         None
     };
-    let saved_global_run = if on.is_none() && session_id.is_none() {
-        std::fs::read_to_string(current_run_file(paths)).ok()
-    } else {
-        None
-    };
+    let saved_global_run =
+        if on.is_none() && session_id.is_none() { std::fs::read_to_string(current_run_file(paths)).ok() } else { None };
     let cwd = if on.is_none() { std::env::current_dir().ok().map(|p| p.display().to_string()) } else { None };
     let list = proxy_call(paths, on, "GET", "/api/runs", "local=1", None)?;
     let runs = list["runs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -979,11 +967,9 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                     let done = tc["succeeded"].as_u64().unwrap_or(0);
                     let failed = tc["failed"].as_u64().unwrap_or(0);
                     let running = tc["running"].as_u64().unwrap_or(0);
-                    let total: u64 = tc
-                        .as_object()
-                        .map(|m| m.values().filter_map(Value::as_u64).sum())
-                        .unwrap_or(0);
-                    lines.push(format!("{id:<18} {status:<9} {done}/{total} done (run={running} fail={failed})  {obj}"));
+                    let total: u64 = tc.as_object().map(|m| m.values().filter_map(Value::as_u64).sum()).unwrap_or(0);
+                    lines
+                        .push(format!("{id:<18} {status:<9} {done}/{total} done (run={running} fail={failed})  {obj}"));
                 }
             }
             let human = if lines.is_empty() {
@@ -1227,7 +1213,21 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((out, human))
         }
-        DroveAction::Add { run, file, stdin, key, title, change, role, deps, verify, worktree, fork_from, channels, on } => {
+        DroveAction::Add {
+            run,
+            file,
+            stdin,
+            key,
+            title,
+            change,
+            role,
+            deps,
+            verify,
+            worktree,
+            fork_from,
+            channels,
+            on,
+        } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run, ResolveMode::Write)?;
             let mut body = if file.is_some() || stdin {
                 let parsed = read_plan_input(file, stdin)?;
@@ -1495,11 +1495,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             on,
         } => {
             let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
-            let mut patch = if file.is_some() || stdin {
-                read_plan_input(file, stdin)?
-            } else {
-                json!({})
-            };
+            let mut patch = if file.is_some() || stdin { read_plan_input(file, stdin)? } else { json!({}) };
             let obj = patch
                 .as_object_mut()
                 .ok_or_else(|| RpcError::invalid_params("edit patch must be a JSON/YAML object"))?;
@@ -2293,8 +2289,8 @@ mod tests {
             vec!["drove", "retry", "final-review", "--user-override", "--override-reason", "user approved"],
             vec!["drove", "settings", "--section", "roles", "--compact"],
         ] {
-            let parsed = StandaloneCli::try_parse_from(args.clone())
-                .unwrap_or_else(|e| panic!("failed to parse {args:?}: {e}"));
+            let parsed =
+                StandaloneCli::try_parse_from(args.clone()).unwrap_or_else(|e| panic!("failed to parse {args:?}: {e}"));
             assert!(parsed.cmd.is_some());
         }
     }

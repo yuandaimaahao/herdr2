@@ -316,6 +316,7 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
                 ("auto_checkpoint", "autoCheckpoint"),
                 ("auto_sync_context", "autoSyncContext"),
                 ("dispatch_timeout_sec", "dispatchTimeoutSec"),
+                ("idle_ttl_sec", "idleTtlSec"),
                 ("system_prompt", "systemPrompt"),
             ] {
                 if !obj.contains_key(camel)
@@ -386,10 +387,7 @@ fn serve_drove_worker_streams<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn handle_drove_worker_rpc(
-    msg: Value,
-    worker_http: &impl Fn(&str, Value) -> Result<Value, RpcError>,
-) -> Option<Value> {
+fn handle_drove_worker_rpc(msg: Value, worker_http: &impl Fn(&str, Value) -> Result<Value, RpcError>) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let method = msg.get("method").and_then(Value::as_str);
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -430,10 +428,7 @@ fn handle_drove_worker_rpc(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn dispatch_drove_worker_tool(
-    params: &Value,
-    worker_http: &impl Fn(&str, Value) -> Result<Value, RpcError>,
-) -> Value {
+fn dispatch_drove_worker_tool(params: &Value, worker_http: &impl Fn(&str, Value) -> Result<Value, RpcError>) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
@@ -648,9 +643,11 @@ fn drove_worker_http_post(endpoint: &str, mut body: Value) -> Result<Value, RpcE
         "POST {endpoint} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nContent-Type: application/json\r\nx-drove-worker-token: {token}\r\nx-drove-worker-id: {worker_id}\r\nContent-Length: {}\r\n\r\n",
         payload.len()
     );
-    stream.write_all(req.as_bytes()).and_then(|_| stream.write_all(&payload)).and_then(|_| stream.flush()).map_err(
-        |e| RpcError::new("unavailable", format!("failed sending worker HTTP request: {e}"), ""),
-    )?;
+    stream
+        .write_all(req.as_bytes())
+        .and_then(|_| stream.write_all(&payload))
+        .and_then(|_| stream.flush())
+        .map_err(|e| RpcError::new("unavailable", format!("failed sending worker HTTP request: {e}"), ""))?;
 
     let mut raw_resp = Vec::new();
     stream
@@ -677,7 +674,7 @@ fn drove_worker_http_post(endpoint: &str, mut body: Value) -> Result<Value, RpcE
 }
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "h2_run",
             "description": "Start a subordinate ACP agent session (preset or custom command). Child sessions stay warm after a turn and auto-exit when their parent closes; check h2_ls and prefer reusing an existing idle child via h2_send for related follow-up tasks instead of spawning a new session.",
@@ -835,14 +832,20 @@ fn tool_definitions() -> Value {
             }
         },
         cron_tool_definition(),
-        pair_tool_definition()
-    ])
+    ]);
+    let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
+    if !is_pair_sub
+        && let Some(arr) = tools.as_array_mut()
+    {
+        arr.push(pair_tool_definition());
+    }
+    tools
 }
 
 fn pair_tool_definition() -> Value {
     json!({
         "name": "h2_pair",
-        "description": "Collaborate 1-to-1 with your paired headless ACP sub-agent (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Use `action: \"dispatch\"` to delegate concrete implementation, test writing, or compile-fix loops while keeping planning, architecture, and diff review in the main session. Always review the returned `files`, `diffExcerpt`, and `verify` output before reporting completion to the user.",
+        "description": "1-to-1 paired ACP sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt` & `verify`.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
@@ -851,27 +854,30 @@ fn pair_tool_definition() -> Value {
                     "type": "string",
                     "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "rollback", "reset", "config"]
                 },
-                "main": { "type": "string", "description": "Optional main session address (defaults to current session)" },
-                "agent": { "type": "string", "description": "For bind: ACP sub-agent preset (codex, claude, agy, qwen, ...). Omit to use configured default." },
-                "model": { "type": "string", "description": "For bind: optional model override" },
-                "effort": { "type": "string", "description": "For bind: optional reasoning effort override (low, medium, high, xhigh)" },
-                "fast": { "type": "boolean", "description": "For bind: optional fast execution mode toggle for adapters supporting it (e.g. Codex)" },
+                "main": { "type": "string" },
+                "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
+                "model": { "type": "string" },
+                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
+                "fast": { "type": "boolean" },
                 "permissions": { "type": "string", "enum": ["approve-all", "approve-reads", "ask", "deny-all"] },
                 "sandbox": { "type": "boolean" },
-                "task": { "type": "string", "description": "For dispatch: clear, actionable specification for the sub-agent" },
-                "title": { "type": "string", "description": "For dispatch: short title for history/UI display" },
-                "files_hint": { "type": "array", "items": { "type": "string" }, "description": "For dispatch: focus file paths" },
-                "acceptance": { "type": "string", "description": "For dispatch: acceptance criteria" },
-                "constraints": { "type": "string", "description": "For dispatch: guardrails or out-of-scope constraints" },
-                "verify_cmd": { "type": "string", "description": "For dispatch: optional verification command run independently after completion" },
-                "sync_context": { "type": "boolean", "description": "For dispatch: override whether to distill recent main context on first turn" },
-                "wait": { "type": "boolean", "description": "For dispatch: wait for completion (default true)" },
-                "timeout": { "type": "number", "description": "For dispatch: timeout in seconds" },
-                "text": { "type": "string", "description": "For steer: mid-turn steering text" },
-                "interrupt": { "type": "boolean", "description": "For steer: interrupt active turn immediately (default true)" },
-                "dispatch_id": { "type": "string", "description": "For diff/rollback: specific dispatch ID (defaults to latest)" },
-                "path": { "type": "string", "description": "For diff: filter unified diff to one relative file path" },
-                "kill_sub": { "type": "boolean", "description": "For unbind: terminate live sub-agent (default true)" }
+                "lazy": { "type": "boolean" },
+                "idle_ttl_sec": { "type": "integer", "minimum": 0 },
+                "task": { "type": "string", "description": "Actionable task spec for dispatch" },
+                "title": { "type": "string" },
+                "files_hint": { "type": "array", "items": { "type": "string" } },
+                "acceptance": { "type": "string" },
+                "constraints": { "type": "string" },
+                "verify_cmd": { "type": "string", "description": "Independent shell verification command" },
+                "sync_context": { "type": "boolean" },
+                "wait": { "type": "boolean" },
+                "timeout": { "type": "number" },
+                "text": { "type": "string", "description": "Steering guidance text" },
+                "interrupt": { "type": "boolean" },
+                "dispatch_id": { "type": "string" },
+                "path": { "type": "string" },
+                "force": { "type": "boolean", "description": "Force full snapshot overwrite on rollback conflict" },
+                "kill_sub": { "type": "boolean" }
             }
         }
     })
@@ -1002,11 +1008,8 @@ mod tests {
             }
         };
 
-        let list_resp = handle_drove_worker_rpc(
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-            &mock_http,
-        )
-        .unwrap();
+        let list_resp =
+            handle_drove_worker_rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &mock_http).unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 3);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();

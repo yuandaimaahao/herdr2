@@ -67,21 +67,15 @@ mod skill_cli {
 
         // 4. Custom --target with --skills subset writes only the requested skills.
         let custom_dir = s.root.join("custom-skills");
-        let sub = s.json(&[
-            "skill",
-            "install",
-            "--target",
-            custom_dir.to_str().unwrap(),
-            "--skills",
-            "herdr2,drove",
-        ]);
+        let sub = s.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "herdr2,drove"]);
         assert_eq!(sub["installedCount"], 2);
         assert!(custom_dir.join("herdr2/SKILL.md").exists());
         assert!(custom_dir.join("drove/SKILL.md").exists());
         assert!(!custom_dir.join("drove-add/SKILL.md").exists());
 
         // 5. Unknown skill ID is rejected cleanly.
-        let (_, bad) = s.err(&["--json", "skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "nope"]);
+        let (_, bad) =
+            s.err(&["--json", "skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "nope"]);
         assert_eq!(bad["error"]["kind"], "invalid_params");
     }
 
@@ -308,9 +302,15 @@ mod skill_cli {
         assert_eq!(sync1["ok"], true, "sync1: {sync1}");
         assert_eq!(sync1["updatedCount"], 3, "sync1: {sync1}");
         assert_eq!(sync1["upToDateCount"], 1, "drove in .claude was already up to date: {sync1}");
-        assert!(std::fs::read_to_string(s.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2"));
-        assert!(std::fs::read_to_string(custom_dir.join("drove-setup/SKILL.md")).unwrap().contains("name: drove-setup"));
-        assert!(std::fs::read_to_string(s.root.join(".agents/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2"));
+        assert!(
+            std::fs::read_to_string(s.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+        );
+        assert!(
+            std::fs::read_to_string(custom_dir.join("drove-setup/SKILL.md")).unwrap().contains("name: drove-setup")
+        );
+        assert!(
+            std::fs::read_to_string(s.root.join(".agents/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+        );
         // Uninstalled skills & agents remain untouched.
         assert!(!s.root.join(".claude/skills/drove-add/SKILL.md").exists());
         assert!(!custom_dir.join("herdr2/SKILL.md").exists());
@@ -334,7 +334,9 @@ mod skill_cli {
         let rsync = hub.json(&["skill", "sync", "--on", "rohan"]);
         assert_eq!(rsync["ok"], true, "rsync: {rsync}");
         assert_eq!(rsync["updatedCount"], 1, "rsync: {rsync}");
-        assert!(std::fs::read_to_string(rohan.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2"));
+        assert!(
+            std::fs::read_to_string(rohan.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+        );
         assert!(!rohan.root.join(".codex/skills/drove/SKILL.md").exists());
         assert!(!rohan.root.join(".grok/skills").exists());
     }

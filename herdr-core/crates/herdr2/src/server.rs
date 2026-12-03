@@ -73,9 +73,14 @@ pub fn serve() -> io::Result<()> {
         let kept = core.clone();
         tokio::spawn(async move {
             kept.clone().recover_kept(true).await;
+            let mut ticks = 0u32;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 kept.clone().recover_kept(false).await;
+                ticks = ticks.wrapping_add(1);
+                if ticks % 30 == 0 {
+                    kept.sweep_idle_sessions();
+                }
             }
         });
         tokio::spawn(core.clone().watch_foreground());
@@ -89,6 +94,7 @@ pub fn serve() -> io::Result<()> {
         crate::im::start_background(&core);
         crate::acp::adapters::start_background(&core);
         core.warm_pool.start_reaper();
+        crate::pair::PairRuntime::start_reaper(&core);
         tokio::spawn(core.clone().save_when_due());
         let term = platform::termination();
         tokio::pin!(term);

@@ -18,9 +18,9 @@ pub mod ws;
 use crate::events::{Filter, Sink};
 use crate::im::bridge::{BridgeHost, ConversationBridge};
 use crate::im::config::{
-    ImAccountConfig, ImAccountSecret, ImConfig, ImPaths, ImPlatformKind, ImRuntimeStateStore,
-    ImSecretsStore, allocate_account_id, append_diagnostic, is_configured, load_config, load_runtime_state,
-    load_secrets, read_diagnostics, save_config, save_runtime_state, save_secrets,
+    ImAccountConfig, ImAccountSecret, ImConfig, ImPaths, ImPlatformKind, ImRuntimeStateStore, ImSecretsStore,
+    allocate_account_id, append_diagnostic, is_configured, load_config, load_runtime_state, load_secrets,
+    read_diagnostics, save_config, save_runtime_state, save_secrets,
 };
 use crate::im::platform::{
     BotIdentity, ConnectionStatus, ImAccountStatus, InboundEvent, LoginState, PlatformCapabilities, PlatformGateway,
@@ -195,12 +195,7 @@ impl ImRuntime {
 
     pub fn status(&self) -> ImStatusResult {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let accounts = inner
-            .config
-            .accounts
-            .iter()
-            .map(|cfg| build_account_status(cfg, &inner))
-            .collect();
+        let accounts = inner.config.accounts.iter().map(|cfg| build_account_status(cfg, &inner)).collect();
         ImStatusResult {
             config_path: self.paths.config_file.display().to_string(),
             diagnostics_path: self.paths.diagnostics_file.display().to_string(),
@@ -344,7 +339,11 @@ impl ImRuntime {
                 .ok_or_else(|| RpcError::new("not_found", format!("no IM account {id:?}"), ""))?;
             let secret = inner.secrets.accounts.get(id).cloned().unwrap_or_default();
             if !is_configured(&cfg, &secret) {
-                return Err(RpcError::new("config", format!("IM account {id:?} is not configured yet"), "fill credentials or run QR login first"));
+                return Err(RpcError::new(
+                    "config",
+                    format!("IM account {id:?} is not configured yet"),
+                    "fill credentials or run QR login first",
+                ));
             }
             // Stop existing gateway if any and advance generation so its async exit cannot clobber us.
             let live = inner.live.entry(id.to_string()).or_default();
@@ -361,21 +360,20 @@ impl ImRuntime {
 
         let this_status = Arc::clone(self);
         let id_status = id.to_string();
-        let on_status: crate::im::platform::StatusCallback =
-            Arc::new(move |status, err, bot| {
-                let mut inner = this_status.inner.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(entry) = inner.live.get_mut(&id_status) else {
-                    return;
-                };
-                if entry.gateway_gen != my_gen {
-                    return;
-                }
-                entry.status = status;
-                entry.error = err;
-                if bot.is_some() {
-                    entry.bot = bot;
-                }
-            });
+        let on_status: crate::im::platform::StatusCallback = Arc::new(move |status, err, bot| {
+            let mut inner = this_status.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(entry) = inner.live.get_mut(&id_status) else {
+                return;
+            };
+            if entry.gateway_gen != my_gen {
+                return;
+            }
+            entry.status = status;
+            entry.error = err;
+            if bot.is_some() {
+                entry.bot = bot;
+            }
+        });
 
         let gw_res: Result<Arc<dyn PlatformGateway>, String> = match cfg.platform {
             ImPlatformKind::Telegram => {
@@ -419,14 +417,10 @@ impl ImRuntime {
                 )
                 .map(|g| g as Arc<dyn PlatformGateway>)
             }
-            ImPlatformKind::Feishu => feishu::FeishuGateway::spawn(
-                &cfg,
-                &secret,
-                self.paths.clone(),
-                self.inbound_tx.clone(),
-                on_status,
-            )
-            .map(|g| g as Arc<dyn PlatformGateway>),
+            ImPlatformKind::Feishu => {
+                feishu::FeishuGateway::spawn(&cfg, &secret, self.paths.clone(), self.inbound_tx.clone(), on_status)
+                    .map(|g| g as Arc<dyn PlatformGateway>)
+            }
             ImPlatformKind::Qq => {
                 let this_ses = Arc::clone(self);
                 let id_ses = id.to_string();
@@ -461,10 +455,7 @@ impl ImRuntime {
                 } else {
                     gw.stop();
                 }
-                Ok(build_account_status(
-                    inner.config.accounts.iter().find(|a| a.id == id).unwrap(),
-                    &inner,
-                ))
+                Ok(build_account_status(inner.config.accounts.iter().find(|a| a.id == id).unwrap(), &inner))
             }
             Err(err) => {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -521,11 +512,10 @@ impl ImRuntime {
             let cancel_notify = Arc::new(Notify::new());
             live.login_cancel = Some(Arc::clone(&cancel));
             live.login_cancel_notify = Some(Arc::clone(&cancel_notify));
-            live.login = LoginState {
-                phase: "starting".into(),
-                message: Some("正在生成二维码…".into()),
-                ..Default::default()
-            };
+            live.login =
+                LoginState {
+                    phase: "starting".into(), message: Some("正在生成二维码…".into()), ..Default::default()
+                };
             (cfg.platform, cfg.base_url, cfg.domain, cfg.proxy, cancel, cancel_notify, my_login_gen)
         };
 
@@ -560,45 +550,61 @@ impl ImRuntime {
         let cancel_task = Arc::clone(&cancel);
         tokio::spawn(async move {
             match platform {
-                ImPlatformKind::Wechat => match wechat::run_wechat_qr_login(&base_url, Arc::clone(&cancel_task), cancel_notify, on_login).await {
-                    Ok(creds) => {
-                        let still_current = {
-                            let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                            let current = inner.live.get(&acc_id).is_some_and(|l| l.login_gen == my_login_gen);
-                            if current {
-                                if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
-                                    cfg.base_url = creds.base_url;
-                                    cfg.wechat_account_id = creds.account_id;
-                                    cfg.wechat_user_id = creds.user_id.clone();
-                                    if !creds.user_id.is_empty() && !cfg.allow_from.contains(&creds.user_id) {
-                                        cfg.allow_from.push(creds.user_id);
+                ImPlatformKind::Wechat => {
+                    match wechat::run_wechat_qr_login(&base_url, Arc::clone(&cancel_task), cancel_notify, on_login)
+                        .await
+                    {
+                        Ok(creds) => {
+                            let still_current = {
+                                let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
+                                let current = inner.live.get(&acc_id).is_some_and(|l| l.login_gen == my_login_gen);
+                                if current {
+                                    if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == acc_id) {
+                                        cfg.base_url = creds.base_url;
+                                        cfg.wechat_account_id = creds.account_id;
+                                        cfg.wechat_user_id = creds.user_id.clone();
+                                        if !creds.user_id.is_empty() && !cfg.allow_from.contains(&creds.user_id) {
+                                            cfg.allow_from.push(creds.user_id);
+                                        }
                                     }
+                                    let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
+                                    sec.bot_token = creds.bot_token;
+                                    let _ = save_config(&this.paths, &inner.config);
+                                    let _ = save_secrets(&this.paths, &inner.secrets);
                                 }
-                                let sec = inner.secrets.accounts.entry(acc_id.clone()).or_default();
-                                sec.bot_token = creds.bot_token;
-                                let _ = save_config(&this.paths, &inner.config);
-                                let _ = save_secrets(&this.paths, &inner.secrets);
+                                current
+                            };
+                            if still_current {
+                                let _ = this.start_account(&acc_id);
                             }
-                            current
-                        };
-                        if still_current {
-                            let _ = this.start_account(&acc_id);
+                        }
+                        Err(err) => {
+                            if cancel_task.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
+                            if let Some(live) = inner.live.get_mut(&acc_id)
+                                && live.login_gen == my_login_gen
+                            {
+                                live.login = LoginState {
+                                    phase: "error".into(),
+                                    error: Some(err.clone()),
+                                    ..Default::default()
+                                };
+                                append_diagnostic(&this.paths, &acc_id, "warn", &err);
+                            }
                         }
                     }
-                    Err(err) => {
-                        if cancel_task.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        if let Some(live) = inner.live.get_mut(&acc_id)
-                            && live.login_gen == my_login_gen
-                        {
-                            live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
-                            append_diagnostic(&this.paths, &acc_id, "warn", &err);
-                        }
-                    }
-                },
-                ImPlatformKind::Feishu => match feishu::run_feishu_qr_register(&domain, &proxy, Arc::clone(&cancel_task), cancel_notify, on_login).await {
+                }
+                ImPlatformKind::Feishu => match feishu::run_feishu_qr_register(
+                    &domain,
+                    &proxy,
+                    Arc::clone(&cancel_task),
+                    cancel_notify,
+                    on_login,
+                )
+                .await
+                {
                     Ok(reg) => {
                         let still_current = {
                             let mut inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -632,7 +638,8 @@ impl ImRuntime {
                         if let Some(live) = inner.live.get_mut(&acc_id)
                             && live.login_gen == my_login_gen
                         {
-                            live.login = LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
+                            live.login =
+                                LoginState { phase: "error".into(), error: Some(err.clone()), ..Default::default() };
                             append_diagnostic(&this.paths, &acc_id, "warn", &err);
                         }
                     }
@@ -670,7 +677,12 @@ impl ImRuntime {
         Ok(LoginState::idle())
     }
 
-    pub fn mutate_allowlist(&self, id: &str, action: &str, sender_id: Option<&str>) -> Result<ImAccountStatus, RpcError> {
+    pub fn mutate_allowlist(
+        &self,
+        id: &str,
+        action: &str,
+        sender_id: Option<&str>,
+    ) -> Result<ImAccountStatus, RpcError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let idx = inner
             .config
@@ -680,19 +692,29 @@ impl ImRuntime {
             .ok_or_else(|| RpcError::new("not_found", format!("no IM account {id:?}"), ""))?;
         match action {
             "add" => {
-                let s = sender_id.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| RpcError::invalid_params("missing sender_id"))?;
+                let s = sender_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| RpcError::invalid_params("missing sender_id"))?;
                 if !inner.config.accounts[idx].allow_from.iter().any(|x| x == s) {
                     inner.config.accounts[idx].allow_from.push(s.to_string());
                 }
             }
             "rm" | "remove" => {
-                let s = sender_id.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| RpcError::invalid_params("missing sender_id"))?;
+                let s = sender_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| RpcError::invalid_params("missing sender_id"))?;
                 inner.config.accounts[idx].allow_from.retain(|x| x != s);
             }
             "clear" => {
                 inner.config.accounts[idx].allow_from.clear();
             }
-            other => return Err(RpcError::invalid_params(format!("unknown allowlist action {other:?}; use add, rm, or clear"))),
+            other => {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown allowlist action {other:?}; use add, rm, or clear"
+                )));
+            }
         }
         save_config(&self.paths, &inner.config)?;
         let cfg = inner.config.accounts[idx].clone();
@@ -705,23 +727,20 @@ impl ImRuntime {
             if !inner.config.accounts.iter().any(|a| a.id == id) {
                 return Err(RpcError::new("not_found", format!("no IM account {id:?}"), ""));
             }
-            let gw = inner
-                .live
-                .get(id)
-                .and_then(|l| l.gateway.clone())
-                .ok_or_else(|| RpcError::new("unavailable", format!("IM account {id:?} is not online"), "start the account first"))?;
-            let peer = inner
-                .rt_state
-                .accounts
-                .get(id)
-                .and_then(|s| s.last_peer_id.clone())
-                .ok_or_else(|| RpcError::new("invalid_state", "no peer has messaged this bot yet", "send a message to the bot first to establish a peer"))?;
+            let gw = inner.live.get(id).and_then(|l| l.gateway.clone()).ok_or_else(|| {
+                RpcError::new("unavailable", format!("IM account {id:?} is not online"), "start the account first")
+            })?;
+            let peer = inner.rt_state.accounts.get(id).and_then(|s| s.last_peer_id.clone()).ok_or_else(|| {
+                RpcError::new(
+                    "invalid_state",
+                    "no peer has messaged this bot yet",
+                    "send a message to the bot first to establish a peer",
+                )
+            })?;
             (gw, peer)
         };
         let body = text.unwrap_or("🤖 **Herdr2 IM 机器人测试消息**：连接正常！发送 `/help` 查看全部指令。");
-        gw.send_text(&peer, body, SendOpts::default())
-            .await
-            .map_err(|e| RpcError::new("unavailable", e, ""))?;
+        gw.send_text(&peer, body, SendOpts::default()).await.map_err(|e| RpcError::new("unavailable", e, ""))?;
         Ok(peer)
     }
 
@@ -775,11 +794,7 @@ impl BridgeHost for ImRuntime {
 
     fn is_peer_target_pinned(&self, account_id: &str, peer_id: &str) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        inner
-            .rt_state
-            .accounts
-            .get(account_id)
-            .is_some_and(|st| st.pinned_peers.contains(peer_id))
+        inner.rt_state.accounts.get(account_id).is_some_and(|st| st.pinned_peers.contains(peer_id))
     }
 
     fn last_peer_id(&self, account_id: &str) -> Option<String> {
@@ -809,12 +824,7 @@ impl BridgeHost for ImRuntime {
         Ok(inner.config.workspaces.clone())
     }
 
-    fn update_account_defaults(
-        &self,
-        account_id: &str,
-        preset: Option<Option<String>>,
-        model: Option<Option<String>>,
-    ) {
+    fn update_account_defaults(&self, account_id: &str, preset: Option<Option<String>>, model: Option<Option<String>>) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let mut preset_changed = false;
         if let Some(cfg) = inner.config.accounts.iter_mut().find(|a| a.id == account_id) {
@@ -844,12 +854,7 @@ impl BridgeHost for ImRuntime {
     }
 
     fn gateway(&self, account_id: &str) -> Option<Arc<dyn PlatformGateway>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .live
-            .get(account_id)
-            .and_then(|l| l.gateway.clone())
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).live.get(account_id).and_then(|l| l.gateway.clone())
     }
 
     fn always_notify_account_ids(&self) -> Vec<String> {
@@ -1002,12 +1007,20 @@ fn build_account_status(cfg: &ImAccountConfig, inner: &ImInner) -> ImAccountStat
 }
 
 fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImAccountPatch) {
-    if let Some(v) = &patch.name && !v.trim().is_empty() {
+    if let Some(v) = &patch.name
+        && !v.trim().is_empty()
+    {
         cfg.name = v.trim().to_string();
     }
-    if let Some(v) = patch.enabled { cfg.enabled = v; }
-    if let Some(v) = &patch.allow_from { cfg.allow_from = v.clone(); }
-    if let Some(v) = patch.group_auto_approve { cfg.group_auto_approve = v; }
+    if let Some(v) = patch.enabled {
+        cfg.enabled = v;
+    }
+    if let Some(v) = &patch.allow_from {
+        cfg.allow_from = v.clone();
+    }
+    if let Some(v) = patch.group_auto_approve {
+        cfg.group_auto_approve = v;
+    }
     if let Some(v) = &patch.default_executor {
         let clean = v.trim().to_ascii_lowercase();
         if matches!(clean.as_str(), "acp" | "cli") {
@@ -1039,32 +1052,68 @@ fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImA
     if cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort) {
         cfg.default_effort = None;
     }
-    if let Some(v) = patch.stream_reply { cfg.stream_reply = v; }
-    if let Some(v) = patch.show_activity { cfg.show_activity = v; }
-    if let Some(v) = patch.changes_digest { cfg.changes_digest = v; }
-    if let Some(v) = patch.steer_mode { cfg.steer_mode = v; }
-    if let Some(v) = patch.always_notify_ask { cfg.always_notify_ask = v; }
-    if let Some(v) = patch.max_message_chars { cfg.max_message_chars = (v >= 200).then_some(v); }
-    if let Some(v) = patch.digest_interval_sec { cfg.digest_interval_sec = v; }
-    if let Some(v) = patch.approval_timeout_sec { cfg.approval_timeout_sec = v.max(30); }
-    if let Some(v) = &patch.app_id { cfg.app_id = v.trim().to_string(); }
-    if let Some(v) = &patch.app_secret && !v.trim().is_empty() {
+    if let Some(v) = patch.stream_reply {
+        cfg.stream_reply = v;
+    }
+    if let Some(v) = patch.show_activity {
+        cfg.show_activity = v;
+    }
+    if let Some(v) = patch.changes_digest {
+        cfg.changes_digest = v;
+    }
+    if let Some(v) = patch.steer_mode {
+        cfg.steer_mode = v;
+    }
+    if let Some(v) = patch.always_notify_ask {
+        cfg.always_notify_ask = v;
+    }
+    if let Some(v) = patch.max_message_chars {
+        cfg.max_message_chars = (v >= 200).then_some(v);
+    }
+    if let Some(v) = patch.digest_interval_sec {
+        cfg.digest_interval_sec = v;
+    }
+    if let Some(v) = patch.approval_timeout_sec {
+        cfg.approval_timeout_sec = v.max(30);
+    }
+    if let Some(v) = &patch.app_id {
+        cfg.app_id = v.trim().to_string();
+    }
+    if let Some(v) = &patch.app_secret
+        && !v.trim().is_empty()
+    {
         sec.app_secret = v.trim().to_string();
     }
-    if let Some(v) = &patch.bot_token && !v.trim().is_empty() {
+    if let Some(v) = &patch.bot_token
+        && !v.trim().is_empty()
+    {
         sec.bot_token = v.trim().to_string();
     }
-    if let Some(v) = &patch.domain && !v.trim().is_empty() {
+    if let Some(v) = &patch.domain
+        && !v.trim().is_empty()
+    {
         cfg.domain = v.trim().to_ascii_lowercase();
     }
-    if let Some(v) = patch.sync_slash_commands { cfg.sync_slash_commands = v; }
-    if let Some(v) = &patch.base_url && !v.trim().is_empty() {
+    if let Some(v) = patch.sync_slash_commands {
+        cfg.sync_slash_commands = v;
+    }
+    if let Some(v) = &patch.base_url
+        && !v.trim().is_empty()
+    {
         cfg.base_url = v.trim().trim_end_matches('/').to_string();
     }
-    if let Some(v) = patch.markdown_support { cfg.markdown_support = v; }
-    if let Some(v) = patch.require_mention_in_group { cfg.require_mention_in_group = v; }
-    if let Some(v) = &patch.proxy { cfg.proxy = v.trim().to_string(); }
-    if let Some(v) = &patch.api_base && !v.trim().is_empty() {
+    if let Some(v) = patch.markdown_support {
+        cfg.markdown_support = v;
+    }
+    if let Some(v) = patch.require_mention_in_group {
+        cfg.require_mention_in_group = v;
+    }
+    if let Some(v) = &patch.proxy {
+        cfg.proxy = v.trim().to_string();
+    }
+    if let Some(v) = &patch.api_base
+        && !v.trim().is_empty()
+    {
         cfg.api_base = v.trim().trim_end_matches('/').to_string();
     }
 }
@@ -1084,10 +1133,7 @@ mod tests {
         let uniq = format!(
             "herdr2-im-test-{label}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
         );
         let root = std::env::temp_dir().join(uniq);
         std::fs::create_dir_all(&root).expect("create temp test dir");
@@ -1133,9 +1179,7 @@ mod tests {
     async fn cancel_login_stays_idle_and_does_not_clobber_with_error() {
         let (_dir, paths) = test_paths("cancel-qr");
         let rt = ImRuntime::start(&paths);
-        let acc = rt
-            .add_account(ImPlatformKind::Feishu, ImAccountPatch::default(), false)
-            .expect("add feishu");
+        let acc = rt.add_account(ImPlatformKind::Feishu, ImAccountPatch::default(), false).expect("add feishu");
 
         // Point proxy at an unreachable local port so any network attempt cannot succeed,
         // or cancel immediately right after spawning.
@@ -1182,14 +1226,7 @@ mod tests {
 
         // Unrelated setting change (e.g. streamReply) must keep existing session binding
         let unchanged = rt
-            .update_account(
-                &acc.id,
-                ImAccountPatch {
-                    stream_reply: Some(false),
-                    ..Default::default()
-                },
-                false,
-            )
+            .update_account(&acc.id, ImAccountPatch { stream_reply: Some(false), ..Default::default() }, false)
             .expect("update stream_reply");
         assert_eq!(unchanged.active_target.as_deref(), Some("a1"));
         assert_eq!(rt.active_target(&acc.id, "ou_user1").as_deref(), Some("a1"));
@@ -1198,10 +1235,7 @@ mod tests {
         let switched = rt
             .update_account(
                 &acc.id,
-                ImAccountPatch {
-                    default_preset: Some("codex".into()),
-                    ..Default::default()
-                },
+                ImAccountPatch { default_preset: Some("codex".into()), ..Default::default() },
                 false,
             )
             .expect("update preset");
@@ -1214,10 +1248,7 @@ mod tests {
         let switched_mode = rt
             .update_account(
                 &acc.id,
-                ImAccountPatch {
-                    default_executor: Some("cli".into()),
-                    ..Default::default()
-                },
+                ImAccountPatch { default_executor: Some("cli".into()), ..Default::default() },
                 false,
             )
             .expect("update executor");
@@ -1229,10 +1260,7 @@ mod tests {
         let switched_machine = rt
             .update_account(
                 &acc.id,
-                ImAccountPatch {
-                    default_machine: Some("devbox".into()),
-                    ..Default::default()
-                },
+                ImAccountPatch { default_machine: Some("devbox".into()), ..Default::default() },
                 false,
             )
             .expect("update machine");

@@ -1894,9 +1894,8 @@ fn drove_ai_model_params_persist_clear_and_fallback_when_options_rejected() {
         snap["run"]["name"] == "Model Params Verified"
     });
 
-    let std_resp = s
-        .connect()
-        .call(1, "ai.complete", json!({ "tier": "standard", "userPrompt": "Verify standard tier effort" }));
+    let std_resp =
+        s.connect().call(1, "ai.complete", json!({ "tier": "standard", "userPrompt": "Verify standard tier effort" }));
     assert_eq!(std_resp["result"]["content"], "Model Params Verified", "{std_resp}");
 
     let bodies = seen_bodies.lock().unwrap().clone();
@@ -2577,7 +2576,8 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
         "objective: Test routing note\ntasks:\n  - key: api\n    title: Implement backend API\n    role: coder\n    tags: [后端]\n    spec:\n      target: api.rs\n      change: \"SH:herdr2 drove worker done --outcome done --summary \\\"api ok\\\"\"\n      acceptance: done\n",
     )
     .unwrap();
-    let planned = s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
+    let planned =
+        s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
     let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     assert_eq!(waited["settled"], json!(true), "wait result: {waited}");
@@ -3308,18 +3308,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         "--change",
         "SH:echo 'emitting assistant stream tokens before done'\nSH:sleep 0.1 && printf 'a\\n' > a.txt && herdr2 drove worker done --outcome done --summary \"a ok\"",
     ]);
-    s.json(&[
-        "drove",
-        "add",
-        "--run",
-        &run_id,
-        "--key",
-        "obsolete_mid",
-        "--deps",
-        "step_a",
-        "--change",
-        "SH:exit 1",
-    ]);
+    s.json(&["drove", "add", "--run", &run_id, "--key", "obsolete_mid", "--deps", "step_a", "--change", "SH:exit 1"]);
     s.json(&[
         "drove",
         "add",
@@ -3334,7 +3323,8 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
     ]);
 
     // 2. Cycle guard: making `step_a` depend on `step_c` must fail with `dependency_cycle`.
-    let cyc = s.cmd().args(["--json", "drove", "edit", "step_a", "--run", &run_id, "--deps", "step_c"]).output().unwrap();
+    let cyc =
+        s.cmd().args(["--json", "drove", "edit", "step_a", "--run", &run_id, "--deps", "step_c"]).output().unwrap();
     assert!(!cyc.status.success(), "cycle edit must be rejected");
     assert!(
         String::from_utf8_lossy(&cyc.stderr).contains("dependency_cycle"),
@@ -3381,13 +3371,8 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         used_any_tok >= 1
     });
 
-    let patched_budget = http_req(
-        port,
-        "PATCH",
-        &format!("/api/runs/{run_id}"),
-        &auth,
-        Some(&json!({ "budget": { "tokens": 1 } })),
-    );
+    let patched_budget =
+        http_req(port, "PATCH", &format!("/api/runs/{run_id}"), &auth, Some(&json!({ "budget": { "tokens": 1 } })));
     assert_eq!(patched_budget.status, 200, "patch budget: {}", patched_budget.body);
 
     s.json(&[
@@ -3422,11 +3407,9 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
 
     let repo = s.root.join("post_merge_repo");
     std::fs::create_dir_all(&repo).unwrap();
-    for args in [
-        &["init"][..],
-        &["config", "user.email", "t@drove.local"][..],
-        &["config", "user.name", "Drove Test"][..],
-    ] {
+    for args in
+        [&["init"][..], &["config", "user.email", "t@drove.local"][..], &["config", "user.name", "Drove Test"][..]]
+    {
         assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
     }
     std::fs::write(repo.join("api.txt"), "v1\n").unwrap();
@@ -3621,12 +3604,8 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
     assert_eq!(contracts[0]["key"], "auth-v2");
     assert_eq!(contracts[0]["channel"], "api");
 
-    let ro_worker = shown["workers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["role"] == "researcher")
-        .expect("researcher worker");
+    let ro_worker =
+        shown["workers"].as_array().unwrap().iter().find(|w| w["role"] == "researcher").expect("researcher worker");
     let ro_addr = ro_worker["h2Agent"].as_str().unwrap();
     let ro_hist = s.json(&["read", "--lines", "200", ro_addr])["text"].as_str().unwrap().to_string();
     assert!(ro_hist.contains("read_tool=selected:allow-once"), "readonly read should auto-approve: {ro_hist}");
@@ -3723,7 +3702,8 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     });
     let plan_file = s.root.join("foreach-retry-plan.json");
     std::fs::write(&plan_file, serde_json::to_vec(&plan).unwrap()).unwrap();
-    let started = s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
+    let started =
+        s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
     // Wait for `emit_mods` to fail, `static_touch#1/#2` to succeed, and `dyn_check`/`final_join` to cascade to `skipped`.
@@ -3757,7 +3737,8 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     let w2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(w2["settled"], true, "w2 should settle all tasks to succeeded: {w2}");
     let snap2 = s.json(&["drove", "show", &run_id]);
-    for key in ["static_touch#1", "static_touch#2", "emit_mods", "dyn_check", "dyn_check#1", "dyn_check#2", "final_join"]
+    for key in
+        ["static_touch#1", "static_touch#2", "emit_mods", "dyn_check", "dyn_check#1", "dyn_check#2", "final_join"]
     {
         let t = snap2["tasks"].as_array().unwrap().iter().find(|t| t["key"] == key).unwrap_or_else(|| {
             panic!("missing task `{key}` in {snap2}");

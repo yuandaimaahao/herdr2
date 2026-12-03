@@ -165,10 +165,7 @@ pub async fn prepare_task_worktree(
             for hint in &aosp_hints {
                 cmd.args(["--hint", hint]);
             }
-            let out = cmd
-                .current_dir(&run_cwd)
-                .output()
-                .map_err(|e| format!("spawn harness worktree add: {e}"))?;
+            let out = cmd.current_dir(&run_cwd).output().map_err(|e| format!("spawn harness worktree add: {e}"))?;
             if !out.status.success() {
                 return Err(format!("harness worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
             }
@@ -459,7 +456,8 @@ pub(super) async fn merge_and_finalize_worktree(
                 refresh_worktree_with_latest_main(&run_cwd_rb, &wt_rb, &files_rb, &wt_patch);
             })
             .await;
-            let tail: String = vres.combined_output.chars().rev().take(1600).collect::<String>().chars().rev().collect();
+            let tail: String =
+                vres.combined_output.chars().rev().take(1600).collect::<String>().chars().rev().collect();
             core.drove.store.append_daemon_event(super::store::NewDaemonEvent {
                 run_id: Some(run.id.clone()),
                 task_id: Some(task.id.clone()),
@@ -589,12 +587,8 @@ fn refresh_worktree_with_latest_main(run_cwd: &str, wt_dir: &str, changed_files:
                 if std::fs::write(&f_o, &ours).is_ok()
                     && std::fs::write(&f_b, &base).is_ok()
                     && std::fs::write(&f_t, &theirs).is_ok()
-                    && let Ok(out) = super::bg_std_command("git")
-                        .args(["merge-file", "-p"])
-                        .arg(&f_o)
-                        .arg(&f_b)
-                        .arg(&f_t)
-                        .output()
+                    && let Ok(out) =
+                        super::bg_std_command("git").args(["merge-file", "-p"]).arg(&f_o).arg(&f_b).arg(&f_t).output()
                 {
                     let _ = std::fs::write(&dst, out.stdout);
                 }
@@ -634,11 +628,7 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
             } else {
                 err_txt
             };
-            return Err(ApiErr::new(
-                422,
-                "merge_conflict",
-                format!("Harness worktree merge failed: {detail}"),
-            ));
+            return Err(ApiErr::new(422, "merge_conflict", format!("Harness worktree merge failed: {detail}")));
         }
         let mut outcome = MergeOutcome::default();
         if let Some(val) = parse_last_json_object(&String::from_utf8_lossy(&merge_out.stdout)) {
@@ -932,20 +922,15 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
     if is_aosp_harness(run_cwd) {
         let bin = Path::new(run_cwd).join("bin/harness");
         let wt_str = wt_dir.display().to_string();
-        let out = super::bg_std_command(&bin)
-            .args(["worktree", "remove", "--force", &wt_str])
-            .current_dir(run_cwd)
-            .output();
+        let out =
+            super::bg_std_command(&bin).args(["worktree", "remove", "--force", &wt_str]).current_dir(run_cwd).output();
         // Fallback for older aosp-harness templates that do not yet recognize `--force`.
         if let Ok(o) = &out
             && !o.status.success()
         {
             let stderr = String::from_utf8_lossy(&o.stderr);
             if stderr.contains("unrecognized") || stderr.contains("unknown") {
-                let _ = super::bg_std_command(&bin)
-                    .args(["worktree", "remove", &wt_str])
-                    .current_dir(run_cwd)
-                    .output();
+                let _ = super::bg_std_command(&bin).args(["worktree", "remove", &wt_str]).current_dir(run_cwd).output();
             }
         }
         if wt_dir.exists() {
@@ -976,10 +961,8 @@ pub(super) async fn create_breaker_worktree(
     }
     let run_cwd = run.cwd.clone();
     let src_cwd = source_cwd.to_string();
-    let safe_tag: String = tag
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
+    let safe_tag: String =
+        tag.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
     let wt_dir = core
         .drove
         .paths
@@ -1011,10 +994,7 @@ pub(super) async fn create_breaker_worktree(
             .output()
             .map_err(|e| format!("spawn git worktree add (breaker): {e}"))?;
         if !out.status.success() {
-            return Err(format!(
-                "git worktree add (breaker) failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            return Err(format!("git worktree add (breaker) failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
         Ok(wt_str)
     })
@@ -1024,11 +1004,7 @@ pub(super) async fn create_breaker_worktree(
 
 /// Copies passing regression test edits from `brk_cwd` into `candidate_cwd` when
 /// `review.keepRegressionTests` is enabled, without mutating `.git/index`.
-pub(super) fn copy_breaker_tests_into_candidate(
-    brk_cwd: &str,
-    candidate_cwd: &str,
-    touched_rel_paths: &[String],
-) {
+pub(super) fn copy_breaker_tests_into_candidate(brk_cwd: &str, candidate_cwd: &str, touched_rel_paths: &[String]) {
     for rel in touched_rel_paths {
         if super::roles::is_ephemeral_cache_path(rel) {
             continue;
@@ -1175,10 +1151,8 @@ fn find_nested_unborn_git_dirs(origin_cwd: &str) -> Vec<String> {
 pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePreflightOk, DroveWorktreeBlocker> {
     if is_aosp_harness(origin_cwd) {
         let bin = Path::new(origin_cwd).join("bin/harness");
-        let Ok(out) = super::bg_std_command(bin)
-            .args(["worktree", "preflight", "--json"])
-            .current_dir(origin_cwd)
-            .output()
+        let Ok(out) =
+            super::bg_std_command(bin).args(["worktree", "preflight", "--json"]).current_dir(origin_cwd).output()
         else {
             return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
         };
@@ -1212,14 +1186,7 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
                 .and_then(serde_json::Value::as_array)
                 .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).map(String::from).collect())
                 .unwrap_or_default();
-            return Err(DroveWorktreeBlocker {
-                code,
-                cwd: origin_cwd.to_string(),
-                message,
-                fix_hint,
-                op,
-                files,
-            });
+            return Err(DroveWorktreeBlocker { code, cwd: origin_cwd.to_string(), message, fix_hint, op, files });
         }
         let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
         return Err(DroveWorktreeBlocker {
@@ -1794,7 +1761,10 @@ mod tests {
         );
         let status = run_git(&["status", "--porcelain"]);
         assert!(status.contains(" M test_unified.py"), "index must remain unstaged: {status:?}");
-        assert!(!status.contains("M  test_unified.py") && !status.contains("MM test_unified.py"), "index polluted: {status:?}");
+        assert!(
+            !status.contains("M  test_unified.py") && !status.contains("MM test_unified.py"),
+            "index polluted: {status:?}"
+        );
         assert!(status.contains("?? new_test.py"), "new file should stay untracked, not staged: {status:?}");
 
         // Now test non-overlapping concurrent edits in BOTH main working tree and a second worktree.
@@ -1804,8 +1774,10 @@ mod tests {
         run_git(&["worktree", "add", "--detach", wt2_str, &snap2]);
 
         // Concurrent edit to top of file in main workspace, bottom of file in worktree.
-        std::fs::write(repo.join("test_unified.py"), "line1_main_concurrent\nline2_mlbb\nline3\nline4_unit_test\n").unwrap();
-        std::fs::write(wt2_dir.join("test_unified.py"), "line1\nline2_mlbb\nline3\nline4_unit_test\nline5_wt2\n").unwrap();
+        std::fs::write(repo.join("test_unified.py"), "line1_main_concurrent\nline2_mlbb\nline3\nline4_unit_test\n")
+            .unwrap();
+        std::fs::write(wt2_dir.join("test_unified.py"), "line1\nline2_mlbb\nline3\nline4_unit_test\nline5_wt2\n")
+            .unwrap();
         let merged2 = merge_worktree_blocking(cwd, wt2_str, false).unwrap();
         assert_eq!(merged2, vec!["test_unified.py".to_string()]);
         assert_eq!(
@@ -1813,7 +1785,10 @@ mod tests {
             "line1_main_concurrent\nline2_mlbb\nline3\nline4_unit_test\nline5_wt2\n"
         );
         let status2 = run_git(&["status", "--porcelain"]);
-        assert!(status2.contains(" M test_unified.py") && !status2.contains("MM "), "3-way merge must not touch index: {status2:?}");
+        assert!(
+            status2.contains(" M test_unified.py") && !status2.contains("MM "),
+            "3-way merge must not touch index: {status2:?}"
+        );
 
         // True overlapping conflict must fail cleanly with 422 without leaving conflict markers in main.
         let snap3 = snapshot_working_tree_commit(cwd, &wt_parent).unwrap();

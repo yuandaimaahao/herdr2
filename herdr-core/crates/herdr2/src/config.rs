@@ -56,6 +56,19 @@ pub struct Config {
     pub agents: BTreeMap<String, Vec<String>>,
     /// Maximum concurrent scheduled cron jobs executing in parallel (default 4).
     pub cron_max_parallel: Option<usize>,
+    /// Maximum saved CLI agent terminals eagerly resumed on daemon startup; remaining sessions
+    /// stay parked and wake on attach/send/restore (default 1).
+    pub max_eager_cli_recoveries: Option<usize>,
+    /// Maximum kept ACP sessions eagerly resumed on daemon startup; remaining sessions stay
+    /// parked and wake on prompt/config/restore (default 2).
+    pub max_eager_acp_recoveries: Option<usize>,
+    /// Seconds an unattached idle CLI agent terminal stays alive before parking (default 1800; 0 disables).
+    pub pty_idle_park_secs: Option<u64>,
+    /// Seconds an idle ACP session stays alive in RAM before parking its OS process (default 600; 0 disables).
+    pub acp_idle_park_secs: Option<u64>,
+    /// Whether headless sub-agents (`h2 run` children, Pair workers, WarmPool) inherit user-global
+    /// MCP servers instead of restricting to injected `herdr2` MCP (default false).
+    pub subagent_inherit_user_mcp: Option<bool>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -107,6 +120,28 @@ impl Config {
         self.inject_mcp.unwrap_or(true)
     }
 
+    pub fn max_eager_cli_recoveries(&self) -> usize {
+        self.max_eager_cli_recoveries.unwrap_or(1)
+    }
+
+    pub fn max_eager_acp_recoveries(&self) -> usize {
+        self.max_eager_acp_recoveries.unwrap_or(2)
+    }
+
+    pub fn pty_idle_park_duration(&self) -> Option<Duration> {
+        let secs = self.pty_idle_park_secs.unwrap_or(1800);
+        (secs > 0).then(|| Duration::from_secs(secs))
+    }
+
+    pub fn acp_idle_park_duration(&self) -> Option<Duration> {
+        let secs = self.acp_idle_park_secs.unwrap_or(600);
+        (secs > 0).then(|| Duration::from_secs(secs))
+    }
+
+    pub fn subagent_inherit_user_mcp(&self) -> bool {
+        self.subagent_inherit_user_mcp.unwrap_or(false)
+    }
+
     pub fn validate(&self) -> Result<(), RpcError> {
         for (name, argv) in &self.agents {
             crate::acp::presets::check_preset_command(name, argv)?;
@@ -129,11 +164,7 @@ impl Config {
 }
 
 fn invalid(message: String) -> RpcError {
-    let hint = if cfg!(windows) {
-        r"fix %APPDATA%\herdr2\config.toml"
-    } else {
-        "fix ~/.config/herdr2/config.toml"
-    };
+    let hint = if cfg!(windows) { r"fix %APPDATA%\herdr2\config.toml" } else { "fix ~/.config/herdr2/config.toml" };
     RpcError::new("config", message, hint)
 }
 
@@ -186,11 +217,8 @@ fn format_toml_string(s: &str) -> String {
 }
 
 fn upsert_top_level_toml_key(content: &str, key: &str, formatted_value: Option<&str>) -> String {
-    let mut lines: Vec<String> = if content.is_empty() {
-        Vec::new()
-    } else {
-        content.lines().map(str::to_string).collect()
-    };
+    let mut lines: Vec<String> =
+        if content.is_empty() { Vec::new() } else { content.lines().map(str::to_string).collect() };
 
     // Find the first `[table]` header; top-level keys must live above it.
     let first_table_idx = lines
@@ -383,11 +411,7 @@ claude = ["my-claude-acp", "--flag"]
         let dir = std::env::temp_dir().join(format!("herdr2-cfg-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("config.toml");
-        std::fs::write(
-            &path,
-            "# user comment\nshell = [\"zsh\"]\n\n[agents]\nclaude = [\"my-claude-acp\"]\n",
-        )
-        .unwrap();
+        std::fs::write(&path, "# user comment\nshell = [\"zsh\"]\n\n[agents]\nclaude = [\"my-claude-acp\"]\n").unwrap();
 
         let cfg = update_acp_config(
             &path,

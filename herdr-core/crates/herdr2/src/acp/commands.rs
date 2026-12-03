@@ -193,10 +193,7 @@ pub(crate) fn discover_commands_with_home(
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 fn cmd(name: &str, description: &str, input_hint: Option<&str>) -> AcpAvailableCommand {

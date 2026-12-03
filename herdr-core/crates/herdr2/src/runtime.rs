@@ -313,9 +313,6 @@ impl Core {
                     }
                     let _ = crate::status::reset(a);
                 }
-                if let Ok(t) = load_transcript(&self.paths.state, &address(id)) {
-                    st.transcripts.insert(id, t);
-                }
             } else {
                 self.record_finish(&mut st, id, Exit::default(), "stopped_by_restart");
             }
@@ -380,6 +377,11 @@ impl Core {
     /// Appends one structured entry to the agent's transcript and notifies output watchers.
     pub fn record_transcript(&self, st: &mut State, id: u32, entry: Entry) {
         let addr = address(id);
+        if !st.transcripts.contains_key(&id)
+            && let Ok(existing) = load_transcript(&self.paths.state, &addr)
+        {
+            st.transcripts.insert(id, existing);
+        }
         let _ = append_disk(&self.paths.state, &addr, &entry);
         let payload = serde_json::to_value(&entry).unwrap_or_default();
         let snippet = match &entry {
@@ -1075,9 +1077,7 @@ impl Core {
                 }
                 _ => {
                     st.pending_questions.insert(id, pending);
-                    return Err(RpcError::invalid_params(
-                        "pass --answer <TEXT>, --content <JSON>, or --cancel",
-                    ));
+                    return Err(RpcError::invalid_params("pass --answer <TEXT>, --content <JSON>, or --cancel"));
                 }
             };
             let summary = crate::acp::proto::summarize_elicitation_answer(&pending.question, &resolved_content);
@@ -1129,7 +1129,7 @@ impl Core {
             .map_err(|e| RpcError::internal(format!("cannot read transcript of {}: {e}", address(id))))?;
         let rendered = t.render(lines, last);
         let mut st = self.lock();
-        if st.reg.agents.contains_key(&id) {
+        if st.sessions.contains_key(&id) {
             st.transcripts.entry(id).or_insert(t);
         }
         Ok(rendered)
@@ -1145,7 +1145,7 @@ impl Core {
             .map_err(|e| RpcError::internal(format!("cannot read transcript of {}: {e}", address(id))))?;
         let entries = t.entries().to_vec();
         let mut st = self.lock();
-        if st.reg.agents.contains_key(&id) {
+        if st.sessions.contains_key(&id) {
             st.transcripts.entry(id).or_insert(t);
         }
         Ok(entries)
@@ -1197,6 +1197,9 @@ impl Core {
             a.news += 1;
             a.told_parent = false;
         } else {
+            let addr = crate::agents::address(id);
+            st.transcripts.remove(&id);
+            st.checkpoints.remove(&addr);
             self.news(st, id);
             let target = TargetKey::Agent(id);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(target));
@@ -1204,7 +1207,7 @@ impl Core {
             let _ = self
                 .drove
                 .pool_tx
-                .send(crate::drove::pool::PoolSignal::SessionClosed { address: crate::agents::address(id) });
+                .send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
         }
         if let Some(wid) = st.reg.agents.get(&id).and_then(|a| a.labels.get("drove.worker")) {
             let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::AgentExited {
@@ -1238,6 +1241,8 @@ impl Core {
         st.inboxes.remove(&id);
         st.pending_perms.remove(&id);
         st.pending_questions.remove(&id);
+        st.digest_last_ai.remove(&id);
+        st.output_watch.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(transcript_path(&self.paths.state, &was.address));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
@@ -1272,17 +1277,24 @@ impl Core {
         Arc::clone(st.ckpt_locks.entry(key).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
     }
 
+    pub fn target_checkpoints_ref<'a>(
+        &self,
+        st: &'a mut State,
+        addr: &str,
+    ) -> &'a crate::checkpoint::TargetCheckpoints {
+        if !st.checkpoints.contains_key(addr) {
+            let path = self.checkpoint_path(addr);
+            let mut tc: crate::checkpoint::TargetCheckpoints = crate::paths::read_state(&path).unwrap_or_default();
+            if tc.addr.is_empty() {
+                tc.addr = addr.to_string();
+            }
+            st.checkpoints.insert(addr.to_string(), tc);
+        }
+        st.checkpoints.get(addr).expect("just inserted")
+    }
+
     pub fn target_checkpoints(&self, st: &mut State, addr: &str) -> crate::checkpoint::TargetCheckpoints {
-        if let Some(tc) = st.checkpoints.get(addr) {
-            return tc.clone();
-        }
-        let path = self.checkpoint_path(addr);
-        let mut tc: crate::checkpoint::TargetCheckpoints = crate::paths::read_state(&path).unwrap_or_default();
-        if tc.addr.is_empty() {
-            tc.addr = addr.to_string();
-        }
-        st.checkpoints.insert(addr.to_string(), tc.clone());
-        tc
+        self.target_checkpoints_ref(st, addr).clone()
     }
 
     fn session_checkpoints_dir(&self, cli_kind: &str) -> std::path::PathBuf {
