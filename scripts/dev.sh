@@ -93,6 +93,10 @@ case "$CMD" in
     if [[ "$MODE" == "release" ]]; then
       CARGO_PROFILE_FLAG="--release"
       PROFILE_DIR="release"
+      # Override herdr-core's single-threaded fat LTO / codegen-units=1 for fast
+      # multi-core local hot-sync builds (official releases still use release-local.sh).
+      export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}"
+      export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
     else
       CARGO_PROFILE_FLAG=""
       PROFILE_DIR="debug"
