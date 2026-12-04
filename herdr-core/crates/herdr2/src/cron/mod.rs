@@ -225,6 +225,8 @@ impl CronRuntime {
             (true, CronJobState::Scheduled, None, None, Some(next_ms))
         };
 
+        let notify_im_on = normalize_notify_im_on(p.notify_im_on)?;
+
         let mut job = CronJob {
             id,
             seq: 0,
@@ -255,6 +257,9 @@ impl CronRuntime {
             continuity: p.continuity,
             context_from: p.context_from.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             timeout_secs: p.timeout_secs,
+            notify_im_account: clean_opt(p.notify_im_account),
+            notify_im_peer: clean_opt(p.notify_im_peer),
+            notify_im_on,
             enabled,
             state,
             paused_at_ms,
@@ -449,6 +454,15 @@ impl CronRuntime {
             }
             if let Some(to) = p.timeout_secs {
                 job.timeout_secs = Some(to);
+            }
+            if let Some(acc) = p.notify_im_account {
+                job.notify_im_account = clean_opt(Some(acc));
+            }
+            if let Some(peer) = p.notify_im_peer {
+                job.notify_im_peer = clean_opt(Some(peer));
+            }
+            if let Some(policy) = p.notify_im_on {
+                job.notify_im_on = normalize_notify_im_on(Some(policy))?;
             }
 
             validate_execution_target(
@@ -1123,6 +1137,8 @@ impl CronRuntime {
                     output_preview: Some(preview),
                     trashed_at_ms: None,
                     trashed_at: None,
+                    im_notified: None,
+                    im_notify_error: None,
                 };
                 inner.store.runs.push(rec.clone());
                 if let Some(j) = inner.store.jobs.get_mut(idx) {
@@ -1418,6 +1434,8 @@ impl CronRuntime {
             output_preview: None,
             trashed_at_ms: None,
             trashed_at: None,
+            im_notified: None,
+            im_notify_error: None,
         };
 
         let (cancel_tx, cancel_rx) = watch::channel(None);
@@ -1511,6 +1529,34 @@ impl CronRuntime {
                 let _ = guard.store.save_runs();
             }
 
+            if should_notify_im(&job, record_bg.status) {
+                let message = format_cron_im_notification(&job, &record_bg, &outcome.output);
+                match core_bg
+                    .im
+                    .send_message(job.notify_im_account.as_deref(), job.notify_im_peer.as_deref(), &message)
+                    .await
+                {
+                    Ok(_) => {
+                        record_bg.im_notified = Some(true);
+                        record_bg.im_notify_error = None;
+                    }
+                    Err(err) => {
+                        record_bg.im_notified = Some(false);
+                        record_bg.im_notify_error = Some(if err.hint.is_empty() {
+                            err.message
+                        } else {
+                            format!("{} ({})", err.message, err.hint)
+                        });
+                    }
+                }
+                let mut guard = this.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(existing) = guard.store.runs.iter_mut().rev().find(|r| r.run_id == run_id_bg) {
+                    existing.im_notified = record_bg.im_notified;
+                    existing.im_notify_error = record_bg.im_notify_error.clone();
+                }
+                let _ = guard.store.save_runs();
+            }
+
             this.notify_change(&core_bg);
             (record_bg, outcome.output)
         });
@@ -1566,7 +1612,85 @@ fn make_missed_record(job: &CronJob, scheduled_ms: u64, now: u64, tz: &TimeZone,
         output_preview: None,
         trashed_at_ms: None,
         trashed_at: None,
+        im_notified: None,
+        im_notify_error: None,
     }
+}
+
+fn normalize_notify_im_on(v: Option<String>) -> Result<Option<String>, RpcError> {
+    let Some(raw) = clean_opt(v) else { return Ok(None) };
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "always" | "failure" | "off" => Ok(Some(lower)),
+        "never" => Ok(Some("off".into())),
+        "error" => Ok(Some("failure".into())),
+        _ => Err(RpcError::invalid_params(format!(
+            "invalid notify_im_on {raw:?}; expected \"always\", \"failure\", or \"off\""
+        ))),
+    }
+}
+
+pub(crate) fn should_notify_im(job: &CronJob, status: CronRunStatus) -> bool {
+    if job.notify_im_account.is_none() && job.notify_im_peer.is_none() {
+        return false;
+    }
+    match job.notify_im_on.as_deref().unwrap_or("always") {
+        "off" | "never" => false,
+        "failure" | "error" => matches!(status, CronRunStatus::Failed | CronRunStatus::Timeout),
+        _ => true,
+    }
+}
+
+pub(crate) fn format_cron_im_notification(job: &CronJob, record: &CronRunRecord, raw_output: &str) -> String {
+    let (icon, status_label) = match record.status {
+        CronRunStatus::Completed => ("✅", "已完成"),
+        CronRunStatus::Failed => ("❌", "失败"),
+        CronRunStatus::Timeout => ("⏱️", "超时"),
+        CronRunStatus::Cancelled => ("🚫", "已取消"),
+        CronRunStatus::Missed => ("⚠️", "错过触发"),
+        CronRunStatus::Running => ("🔄", "运行中"),
+    };
+    let seq_tag = if job.seq > 0 { format!("#{} ", job.seq) } else { String::new() };
+    let dur = record.duration_ms.map(|ms| {
+        let secs = ms / 1000;
+        if secs >= 60 { format!("{}m{}s", secs / 60, secs % 60) } else { format!("{secs}s") }
+    });
+    let mut lines = vec![format!("{icon} **任务 {seq_tag}{}** — {status_label}", job.name)];
+    let mut meta = vec![format!("Run `{}`", record.run_id)];
+    if let Some(d) = dur {
+        meta.push(format!("耗时 {d}"));
+    }
+    if let Some(fin) = &record.finished_at {
+        meta.push(fin.clone());
+    }
+    lines.push(meta.join(" · "));
+    if let Some(err) = &record.error
+        && !err.trim().is_empty()
+    {
+        lines.push(format!("**错误**：{}", err.trim()));
+    }
+
+    let cleaned = crate::im::formatting::clean_terminal_output(raw_output);
+    let body_src =
+        if !cleaned.trim().is_empty() { cleaned } else { crate::im::formatting::sanitize_terminal_text(raw_output) };
+    let body_trimmed = body_src.trim();
+    if !body_trimmed.is_empty() {
+        const MAX_NOTIFY_CHARS: usize = 3200;
+        let char_count = body_trimmed.chars().count();
+        let excerpt = if char_count > MAX_NOTIFY_CHARS {
+            let head: String = body_trimmed.chars().take(MAX_NOTIFY_CHARS).collect();
+            format!("{head}\n…（输出较长已截断，完整记录见日志）")
+        } else {
+            body_trimmed.to_string()
+        };
+        lines.push(String::new());
+        lines.push(excerpt);
+    }
+    if let Some(path) = &record.output_path {
+        lines.push(String::new());
+        lines.push(format!("日志：`{path}`"));
+    }
+    lines.join("\n")
 }
 
 fn clean_opt(v: Option<String>) -> Option<String> {
@@ -1673,4 +1797,139 @@ pub fn start_background(core: &Arc<Core>) {
         }
         cron.running.store(false, Ordering::SeqCst);
     });
+}
+
+#[cfg(test)]
+mod notify_tests {
+    use super::*;
+    use crate::cron::types::{CronAgentKind, CronSchedule, CronScheduleKind};
+    use std::collections::BTreeMap;
+
+    fn sample_job(account: Option<&str>, peer: Option<&str>, on: Option<&str>) -> CronJob {
+        CronJob {
+            id: "ctest1".into(),
+            seq: 4,
+            name: "Daily Sync".into(),
+            schedule: CronSchedule {
+                kind: CronScheduleKind::Cron,
+                display: "0 2 * * *".into(),
+                expr: Some("0 2 * * *".into()),
+                every_secs: None,
+                run_at_ms: None,
+                run_at: None,
+            },
+            timezone: None,
+            repeat_times: None,
+            repeat_completed: 0,
+            grace_minutes: None,
+            catch_up: true,
+            kind: CronAgentKind::Cli,
+            agent: Some("claude".into()),
+            argv: Vec::new(),
+            line: None,
+            prompt: String::new(),
+            cwd: None,
+            model: None,
+            effort: None,
+            mode: None,
+            permissions: None,
+            system_prompt: None,
+            no_mcp: false,
+            env: BTreeMap::new(),
+            labels: BTreeMap::new(),
+            target: None,
+            keep_session: false,
+            reuse_session: false,
+            continuity: false,
+            context_from: Vec::new(),
+            timeout_secs: None,
+            notify_im_account: account.map(str::to_string),
+            notify_im_peer: peer.map(str::to_string),
+            notify_im_on: on.map(str::to_string),
+            enabled: true,
+            state: CronJobState::Scheduled,
+            paused_at_ms: None,
+            paused_reason: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            next_run_at_ms: None,
+            next_run_at: None,
+            last_run_at_ms: None,
+            last_run_at: None,
+            last_status: None,
+            last_run_id: None,
+            last_error: None,
+            last_output_path: None,
+            last_output_preview: None,
+            warm_target: None,
+            running: false,
+            active_run_id: None,
+            active_target: None,
+        }
+    }
+
+    #[test]
+    fn should_notify_im_respects_target_and_policy() {
+        let none_job = sample_job(None, None, None);
+        assert!(!should_notify_im(&none_job, CronRunStatus::Completed));
+        assert!(!should_notify_im(&none_job, CronRunStatus::Failed));
+
+        let always_job = sample_job(None, Some("oc_123"), None);
+        assert!(should_notify_im(&always_job, CronRunStatus::Completed));
+        assert!(should_notify_im(&always_job, CronRunStatus::Failed));
+
+        let fail_job = sample_job(Some("feishu"), Some("oc_123"), Some("failure"));
+        assert!(!should_notify_im(&fail_job, CronRunStatus::Completed));
+        assert!(should_notify_im(&fail_job, CronRunStatus::Failed));
+        assert!(should_notify_im(&fail_job, CronRunStatus::Timeout));
+
+        let off_job = sample_job(Some("feishu"), Some("oc_123"), Some("off"));
+        assert!(!should_notify_im(&off_job, CronRunStatus::Failed));
+    }
+
+    #[test]
+    fn normalize_notify_im_on_validates_values() {
+        assert_eq!(normalize_notify_im_on(None).unwrap(), None);
+        assert_eq!(normalize_notify_im_on(Some("  ".into())).unwrap(), None);
+        assert_eq!(normalize_notify_im_on(Some("ALWAYS".into())).unwrap().as_deref(), Some("always"));
+        assert_eq!(normalize_notify_im_on(Some("error".into())).unwrap().as_deref(), Some("failure"));
+        assert_eq!(normalize_notify_im_on(Some("never".into())).unwrap().as_deref(), Some("off"));
+        assert!(normalize_notify_im_on(Some("bogus".into())).is_err());
+    }
+
+    #[test]
+    fn format_cron_im_notification_includes_header_and_body() {
+        let job = sample_job(Some("feishu"), Some("oc_123"), Some("always"));
+        let rec = CronRunRecord {
+            run_id: "r123".into(),
+            job_id: job.id.clone(),
+            job_seq: Some(4),
+            job_name: job.name.clone(),
+            trigger: CronTrigger::Scheduled,
+            status: CronRunStatus::Completed,
+            kind: CronAgentKind::Cli,
+            agent: Some("claude".into()),
+            target: Some("t1".into()),
+            scheduled_at_ms: None,
+            started_at_ms: 0,
+            started_at: "2026-12-04T02:00:00+08:00".into(),
+            finished_at_ms: Some(12_000),
+            finished_at: Some("2026-12-04T02:00:12+08:00".into()),
+            duration_ms: Some(12_000),
+            exit_reason: None,
+            error: None,
+            output_path: Some("/tmp/run.md".into()),
+            output_preview: None,
+            trashed_at_ms: None,
+            trashed_at: None,
+            im_notified: None,
+            im_notify_error: None,
+        };
+        let msg = format_cron_im_notification(&job, &rec, "Sync finished: 3 repos updated.");
+        assert!(msg.contains("任务 #4 Daily Sync"));
+        assert!(msg.contains("已完成"));
+        assert!(msg.contains("耗时 12s"));
+        assert!(msg.contains("Sync finished: 3 repos updated."));
+        assert!(msg.contains("/tmp/run.md"));
+    }
 }

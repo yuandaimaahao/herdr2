@@ -6,6 +6,7 @@ use crate::paths::Paths;
 use crate::rpc::RpcError;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
+use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -158,6 +159,22 @@ pub enum ImCmd {
         id: String,
         #[arg(long)]
         text: Option<String>,
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Send a message through an online Herdr2 IM bot (e.g. Feishu) to a chat/user or last active peer.
+    Send {
+        /// Message text (pass `-` or pipe stdin, or use `--text-file`).
+        text: Option<String>,
+        /// IM bot account ID (e.g. `feishu`). Defaults to auto-selecting an online bot (preferring Feishu).
+        #[arg(long, short = 'a', alias = "id")]
+        account: Option<String>,
+        /// Target peer/chat ID (e.g. Feishu `oc_...` chat_id or `ou_...` open_id). Defaults to last active peer.
+        #[arg(long, alias = "peer")]
+        to: Option<String>,
+        /// Read message text from a UTF-8 file instead of an inline argument.
+        #[arg(long, value_name = "FILE")]
+        text_file: Option<PathBuf>,
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
@@ -474,6 +491,50 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             let r = call("im.account.test", params)?;
             let peer = r["peerId"].as_str().unwrap_or("-").to_string();
             Ok(Out { json: r, human: format!("Test message sent to {peer}") })
+        }
+        ImCmd::Send { text, account, to, text_file, on } => {
+            let body = if let Some(path) = text_file {
+                std::fs::read_to_string(&path)
+                    .map_err(|e| RpcError::new("usage", format!("cannot read {}: {e}", path.display()), ""))?
+            } else if let Some(t) = text {
+                if t == "-" {
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .map_err(|e| RpcError::new("usage", format!("failed reading stdin: {e}"), ""))?;
+                    buf
+                } else {
+                    t
+                }
+            } else if !std::io::stdin().is_terminal() {
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| RpcError::new("usage", format!("failed reading stdin: {e}"), ""))?;
+                buf
+            } else {
+                return Err(RpcError::invalid_params(
+                    "missing message text (pass text argument, --text-file <FILE>, or pipe stdin)",
+                ));
+            };
+            let mut params = json!({ "text": body });
+            if let Some(acc) = account {
+                params["accountId"] = json!(acc);
+            }
+            if let Some(peer) = to {
+                params["peerId"] = json!(peer);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = call("im.send", params)?;
+            let human = format!(
+                "Sent via {} to {} ({} chunk(s))",
+                r["accountId"].as_str().unwrap_or("-"),
+                r["peerId"].as_str().unwrap_or("-"),
+                r["chunksSent"].as_u64().unwrap_or(1)
+            );
+            Ok(Out { json: r, human })
         }
         ImCmd::Logs { lines, on } => {
             let mut params = json!({ "lines": lines });

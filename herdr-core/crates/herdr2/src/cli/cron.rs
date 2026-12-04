@@ -127,6 +127,15 @@ pub enum CronSub {
         /// Per-run execution timeout in seconds (`0` = unlimited, default 600).
         #[arg(long)]
         timeout: Option<u64>,
+        /// Herdr2 IM bot account ID (e.g. `feishu` or `auto`) to auto-notify after runs.
+        #[arg(long = "notify-im", value_name = "ACCOUNT")]
+        notify_im: Option<String>,
+        /// IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for post-run notifications (defaults to last active peer).
+        #[arg(long = "notify-im-peer", value_name = "PEER_ID")]
+        notify_im_peer: Option<String>,
+        /// When to auto-notify via IM: `always` (default when IM target set), `failure`, or `off`.
+        #[arg(long = "notify-im-on", value_name = "always|failure|off")]
+        notify_im_on: Option<String>,
         /// Create paused without scheduling `next_run_at`.
         #[arg(long)]
         paused: bool,
@@ -191,6 +200,15 @@ pub enum CronSub {
         catch_up: Option<CatchUpArg>,
         #[arg(long)]
         timeout: Option<u64>,
+        /// Set Herdr2 IM bot account ID for post-run notifications (pass `""` to clear).
+        #[arg(long = "notify-im", value_name = "ACCOUNT")]
+        notify_im: Option<String>,
+        /// Set IM peer/chat ID for post-run notifications (pass `""` to clear).
+        #[arg(long = "notify-im-peer", value_name = "PEER_ID")]
+        notify_im_peer: Option<String>,
+        /// Set IM notification policy: `always`, `failure`, or `off` (pass `""` to clear).
+        #[arg(long = "notify-im-on", value_name = "always|failure|off")]
+        notify_im_on: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -421,6 +439,9 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             grace_minutes,
             catch_up,
             timeout,
+            notify_im,
+            notify_im_peer,
+            notify_im_on,
             paused,
             paused_reason,
             on,
@@ -489,6 +510,15 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             if let Some(v) = timeout {
                 params["timeout_secs"] = json!(v);
             }
+            if let Some(v) = notify_im {
+                params["notify_im_account"] = json!(v);
+            }
+            if let Some(v) = notify_im_peer {
+                params["notify_im_peer"] = json!(v);
+            }
+            if let Some(v) = notify_im_on {
+                params["notify_im_on"] = json!(v);
+            }
             if let Some(v) = paused_reason {
                 params["paused_reason"] = json!(v);
             }
@@ -525,6 +555,9 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             grace_minutes,
             catch_up,
             timeout,
+            notify_im,
+            notify_im_peer,
+            notify_im_on,
             on,
             argv,
         } => {
@@ -600,6 +633,15 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             }
             if let Some(v) = timeout {
                 params["timeout_secs"] = json!(v);
+            }
+            if let Some(v) = notify_im {
+                params["notify_im_account"] = json!(v);
+            }
+            if let Some(v) = notify_im_peer {
+                params["notify_im_peer"] = json!(v);
+            }
+            if let Some(v) = notify_im_on {
+                params["notify_im_on"] = json!(v);
             }
             if let Some(m) = on {
                 params["on"] = json!(m);
@@ -922,6 +964,16 @@ fn render_job_detail(j: &Value) -> String {
     }
     if let Some(cwd) = j["cwd"].as_str() {
         lines.push(format!("CWD:      {cwd}"));
+    }
+    let notify_acc = j["notify_im_account"].as_str().filter(|s| !s.is_empty());
+    let notify_peer = j["notify_im_peer"].as_str().filter(|s| !s.is_empty());
+    if notify_acc.is_some() || notify_peer.is_some() {
+        let on_policy = j["notify_im_on"].as_str().unwrap_or("always");
+        lines.push(format!(
+            "IM Notify: account={} peer={} on={on_policy}",
+            notify_acc.unwrap_or("auto"),
+            notify_peer.unwrap_or("<last-peer>")
+        ));
     }
     if let Some(prompt) = j["prompt"].as_str().filter(|s| !s.is_empty()) {
         lines.push(format!("Prompt:   {prompt}"));

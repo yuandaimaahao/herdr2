@@ -248,6 +248,17 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             }
             ("agent.answer", Value::Object(obj))
         }
+        "h2_im_send" => {
+            let mut obj = args.as_object().cloned().unwrap_or_default();
+            for (snake, camel) in [("account_id", "accountId"), ("peer_id", "peerId")] {
+                if !obj.contains_key(camel)
+                    && let Some(v) = obj.remove(snake)
+                {
+                    obj.insert(camel.into(), v);
+                }
+            }
+            ("im.send", Value::Object(obj))
+        }
         "h2_cron" => {
             let mut obj = args.as_object().cloned().unwrap_or_default();
             let action = obj.remove("action").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
@@ -832,6 +843,7 @@ fn tool_definitions() -> Value {
             }
         },
         cron_tool_definition(),
+        im_send_tool_definition(),
     ]);
     let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
     if !is_pair_sub && let Some(arr) = tools.as_array_mut() {
@@ -911,6 +923,9 @@ fn cron_tool_definition() -> Value {
         "grace_minutes": { "type": "integer" },
         "catch_up": { "type": "boolean" },
         "timeout_secs": { "type": "integer" },
+        "notify_im_account": { "type": "string", "description": "Optional Herdr2 IM bot account ID (e.g. 'feishu' or 'auto') to notify after runs" },
+        "notify_im_peer": { "type": "string", "description": "Optional IM peer/chat ID (e.g. Feishu 'oc_...' or 'ou_...') to notify after runs (defaults to account's last active peer)" },
+        "notify_im_on": { "type": "string", "enum": ["always", "failure", "off"], "description": "When to auto-send IM run notification: 'always' (default when IM target set), 'failure' (failed/timeout only), or 'off'" },
         "paused": { "type": "boolean" },
         "run_now": { "type": "boolean" },
         "wait": { "type": "boolean" },
@@ -929,6 +944,23 @@ fn cron_tool_definition() -> Value {
             "type": "object",
             "required": ["action"],
             "properties": props
+        }
+    })
+}
+
+fn im_send_tool_definition() -> Value {
+    json!({
+        "name": "h2_im_send",
+        "description": "Send a message via Herdr2's own native IM Bot channel (Feishu/Lark, etc.). Automatically splits long Markdown messages. Prefer this over external scripts or credentials.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": { "type": "string", "description": "Message text to send (Markdown supported)" },
+                "account_id": { "type": "string", "description": "Optional IM bot account ID (e.g. 'feishu' or 'auto'); defaults to auto-selecting an online bot preferring Feishu" },
+                "peer_id": { "type": "string", "description": "Optional target chat/user ID (e.g. Feishu chat_id 'oc_...' or open_id 'ou_...'); defaults to the bot's last active peer" },
+                "on": { "type": "string", "description": "Optional target remote machine name (`h2 machine ls`)" }
+            }
         }
     })
 }
@@ -959,10 +991,11 @@ mod tests {
         let (_, json_part) = text.split_once("\r\n\r\n").unwrap();
         let list: Value = serde_json::from_str(json_part).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         assert!(tools.iter().any(|t| t["name"] == "h2_handoff"));
         assert!(tools.iter().any(|t| t["name"] == "h2_answer"));
         assert!(tools.iter().any(|t| t["name"] == "h2_cron"));
+        assert!(tools.iter().any(|t| t["name"] == "h2_im_send"));
         assert!(tools.iter().any(|t| t["name"] == "h2_pair"));
     }
 
@@ -981,11 +1014,30 @@ mod tests {
         });
         let resp = handle_json_rpc(req, &call).unwrap();
         assert_eq!(resp["result"]["isError"], false);
-        let seen = seen.borrow();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, "agent.send");
-        assert_eq!(seen[0].1["agent"], "a1");
-        assert_eq!(seen[0].1["steer"], true);
+        {
+            let seen_ref = seen.borrow();
+            assert_eq!(seen_ref.len(), 1);
+            assert_eq!(seen_ref[0].0, "agent.send");
+            assert_eq!(seen_ref[0].1["agent"], "a1");
+            assert_eq!(seen_ref[0].1["steer"], true);
+        }
+
+        let im_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "h2_im_send",
+                "arguments": { "account_id": "feishu", "peer_id": "oc_123", "text": "hello" }
+            }
+        });
+        let im_resp = handle_json_rpc(im_req, &call).unwrap();
+        assert_eq!(im_resp["result"]["isError"], false);
+        let seen_ref = seen.borrow();
+        assert_eq!(seen_ref[1].0, "im.send");
+        assert_eq!(seen_ref[1].1["accountId"], "feishu");
+        assert_eq!(seen_ref[1].1["peerId"], "oc_123");
+        assert_eq!(seen_ref[1].1["text"], "hello");
     }
 
     #[test]

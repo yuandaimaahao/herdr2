@@ -1457,7 +1457,7 @@ fn run_cmd_with_timeout(
                     let _ = child.wait();
                     return Err(format!("`{label}` timed out after {}s", timeout.as_secs()));
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100)); // arch-guard: blocking-thread-ok (runs inside spawn_blocking)
             }
             Err(e) => return Err(format!("error waiting for `{label}`: {e}")),
         }

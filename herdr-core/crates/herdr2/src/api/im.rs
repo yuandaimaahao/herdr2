@@ -3,7 +3,7 @@
 use super::Ctx;
 use crate::im::config::ImPlatformKind;
 use crate::im::platform::{ImAccountStatus, LoginState};
-use crate::im::{ImAccountPatch, ImStatusResult};
+use crate::im::{ImAccountPatch, ImSendResult, ImStatusResult};
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,21 @@ pub struct ImTestResult {
     pub peer_id: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImSendParams {
+    /// Target IM account ID (e.g. `feishu`), or omit / `"auto"` to pick an online bot (preferring Feishu).
+    #[serde(default, alias = "id", alias = "account_id", skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Target peer/chat ID (e.g. Feishu `oc_...` chat_id or `ou_...` open_id). Defaults to the account's last active peer.
+    #[serde(default, alias = "to", alias = "peer_id", skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    /// Message text (Markdown supported; long messages are automatically split across chunks).
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImLogsParams {
@@ -151,6 +166,10 @@ pub(super) async fn im_account_allowlist(core: Ctx<'_>, p: ImAllowlistParams) ->
 pub(super) async fn im_account_test(core: Ctx<'_>, p: ImTestParams) -> Result<ImTestResult, RpcError> {
     let peer_id = core.im.send_test_message(&p.id, p.text.as_deref()).await?;
     Ok(ImTestResult { ok: true, peer_id })
+}
+
+pub(super) async fn im_send(core: Ctx<'_>, p: ImSendParams) -> Result<ImSendResult, RpcError> {
+    core.im.send_message(p.account_id.as_deref(), p.peer_id.as_deref(), &p.text).await
 }
 
 pub(super) async fn im_logs(core: Ctx<'_>, p: ImLogsParams) -> Result<ImLogsResult, RpcError> {

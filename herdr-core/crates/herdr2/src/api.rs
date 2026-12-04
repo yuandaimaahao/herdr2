@@ -437,6 +437,9 @@ methods! { Ctx<'_>;
     "im.account.test" => im_account_test, ImTestParams => ImTestResult,
         "Send a test message to the last active peer of an online IM Bot account.",
         errors ["not_found", "invalid_state", "unavailable", "machine_unknown"];
+    "im.send" => im_send, ImSendParams => crate::im::ImSendResult,
+        "Send a message through an online Herdr2 IM Bot (Feishu/Lark, etc.) to a specific chat/user or last active peer.",
+        errors ["invalid_params", "not_found", "invalid_state", "unavailable", "machine_unknown"];
     "im.logs" => im_logs, ImLogsParams => ImLogsResult,
         "Read recent IM diagnostics log lines.",
         errors ["machine_unknown", "unavailable"];

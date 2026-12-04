@@ -46,6 +46,18 @@ pub struct ImStatusResult {
     pub workspaces: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImSendResult {
+    pub ok: bool,
+    pub account_id: String,
+    pub platform: ImPlatformKind,
+    pub peer_id: String,
+    pub chunks_sent: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImAccountPatch {
@@ -722,26 +734,109 @@ impl ImRuntime {
     }
 
     pub async fn send_test_message(&self, id: &str, text: Option<&str>) -> Result<String, RpcError> {
-        let (gw, peer) = {
+        let body = text.unwrap_or("🤖 **Herdr2 IM 机器人测试消息**：连接正常！发送 `/help` 查看全部指令。");
+        let res = self.send_message(Some(id), None, body).await?;
+        Ok(res.peer_id)
+    }
+
+    /// Sends a proactive message through a configured, online Herdr2 IM bot gateway.
+    ///
+    /// - `account_id`: explicit IM account ID, or `None` / `"auto"` to pick an online bot
+    ///   (preferring Feishu when multiple accounts are online).
+    /// - `peer_id`: explicit chat/user ID (e.g. Feishu `oc_...` / `ou_...`), or `None` to fall
+    ///   back to the account's `last_peer_id`.
+    /// - Automatically splits long messages using the account's `effective_max_chars()`.
+    pub async fn send_message(
+        &self,
+        account_id: Option<&str>,
+        peer_id: Option<&str>,
+        text: &str,
+    ) -> Result<ImSendResult, RpcError> {
+        if text.trim().is_empty() {
+            return Err(RpcError::invalid_params("message text cannot be empty"));
+        }
+        let explicit_account = account_id.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+        let explicit_peer = peer_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let (resolved_id, platform, max_chars, gw, peer) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if !inner.config.accounts.iter().any(|a| a.id == id) {
-                return Err(RpcError::new("not_found", format!("no IM account {id:?}"), ""));
-            }
-            let gw = inner.live.get(id).and_then(|l| l.gateway.clone()).ok_or_else(|| {
-                RpcError::new("unavailable", format!("IM account {id:?} is not online"), "start the account first")
-            })?;
-            let peer = inner.rt_state.accounts.get(id).and_then(|s| s.last_peer_id.clone()).ok_or_else(|| {
+            let cfg = if let Some(id) = explicit_account {
+                inner
+                    .config
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .ok_or_else(|| RpcError::new("not_found", format!("no IM account {id:?}"), ""))?
+                    .clone()
+            } else {
+                let online: Vec<&ImAccountConfig> = inner
+                    .config
+                    .accounts
+                    .iter()
+                    .filter(|a| inner.live.get(&a.id).is_some_and(|l| l.gateway.is_some()))
+                    .collect();
+                if online.is_empty() {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "no online IM bot account available",
+                        "configure and start a bot via `h2 im add feishu` or Settings -> IM Bots",
+                    ));
+                }
+                let picked = online.iter().copied().find(|a| a.platform == ImPlatformKind::Feishu).unwrap_or(online[0]);
+                picked.clone()
+            };
+
+            let gw = inner.live.get(&cfg.id).and_then(|l| l.gateway.clone()).ok_or_else(|| {
                 RpcError::new(
-                    "invalid_state",
-                    "no peer has messaged this bot yet",
-                    "send a message to the bot first to establish a peer",
+                    "unavailable",
+                    format!("IM account {:?} is not online", cfg.id),
+                    "start the account first via `h2 im start <id>`",
                 )
             })?;
-            (gw, peer)
+
+            let peer = if let Some(p) = explicit_peer {
+                p.to_string()
+            } else {
+                inner.rt_state.accounts.get(&cfg.id).and_then(|s| s.last_peer_id.clone()).ok_or_else(|| {
+                    RpcError::new(
+                        "invalid_state",
+                        format!("no peer has messaged IM account {:?} yet", cfg.id),
+                        "pass --to <peer_id> (e.g. Feishu chat_id oc_...) or message the bot first",
+                    )
+                })?
+            };
+
+            (cfg.id.clone(), cfg.platform, cfg.effective_max_chars(), gw, peer)
         };
-        let body = text.unwrap_or("🤖 **Herdr2 IM 机器人测试消息**：连接正常！发送 `/help` 查看全部指令。");
-        gw.send_text(&peer, body, SendOpts::default()).await.map_err(|e| RpcError::new("unavailable", e, ""))?;
-        Ok(peer)
+
+        let chunks = crate::im::formatting::split_for_im(text, max_chars);
+        let chunks = if chunks.is_empty() { vec![text.to_string()] } else { chunks };
+        let mut last_msg_id: Option<String> = None;
+        let mut sent = 0usize;
+        for chunk in &chunks {
+            let mid = gw.send_text(&peer, chunk, SendOpts::default()).await.map_err(|e| {
+                append_diagnostic(&self.paths, &resolved_id, "warn", &format!("proactive send to {peer} failed: {e}"));
+                RpcError::new("unavailable", e, "")
+            })?;
+            if mid.is_some() {
+                last_msg_id = mid;
+            }
+            sent += 1;
+        }
+        append_diagnostic(
+            &self.paths,
+            &resolved_id,
+            "info",
+            &format!("sent proactive message to {peer} ({sent} chunk(s))"),
+        );
+        Ok(ImSendResult {
+            ok: true,
+            account_id: resolved_id,
+            platform,
+            peer_id: peer,
+            chunks_sent: sent,
+            message_id: last_msg_id,
+        })
     }
 
     pub fn diagnostics(&self, lines: usize) -> Vec<String> {
@@ -1308,5 +1403,95 @@ mod tests {
             .expect("update embedded model");
         assert_eq!(embedded.config.default_model.as_deref(), Some("gemini-4-carbon-high"));
         assert!(embedded.config.default_effort.is_none());
+    }
+
+    struct StubGateway {
+        kind: ImPlatformKind,
+        sent: Mutex<Vec<(String, String)>>,
+    }
+
+    impl PlatformGateway for StubGateway {
+        fn kind(&self) -> ImPlatformKind {
+            self.kind
+        }
+        fn capabilities(&self) -> PlatformCapabilities {
+            default_capabilities(self.kind, 3800)
+        }
+        fn send_text<'a>(
+            &'a self,
+            peer_id: &'a str,
+            text: &'a str,
+            _opts: SendOpts,
+        ) -> crate::im::platform::BoxFuture<'a, Result<Option<String>, String>> {
+            let p = peer_id.to_string();
+            let t = text.to_string();
+            Box::pin(async move {
+                let mut g = self.sent.lock().unwrap();
+                g.push((p, t));
+                Ok(Some(format!("om_{}", g.len())))
+            })
+        }
+        fn send_typing<'a>(&'a self, _peer_id: &'a str, _active: bool) -> crate::im::platform::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn send_media<'a>(
+            &'a self,
+            _peer_id: &'a str,
+            _path: &'a std::path::Path,
+            _caption: Option<&'a str>,
+        ) -> crate::im::platform::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) {}
+    }
+
+    #[tokio::test]
+    async fn send_message_auto_selects_feishu_and_splits_long_text() {
+        let (_dir, paths) = test_paths("send-message");
+        let rt = ImRuntime::start(&paths);
+
+        // Empty text rejected before account lookup.
+        assert_eq!(rt.send_message(None, None, "   ").await.unwrap_err().kind, "invalid_params");
+        // No online accounts rejected.
+        assert_eq!(rt.send_message(None, Some("oc_1"), "hi").await.unwrap_err().kind, "unavailable");
+
+        let acc = rt
+            .add_account(
+                ImPlatformKind::Feishu,
+                ImAccountPatch { max_message_chars: Some(250), ..Default::default() },
+                false,
+            )
+            .expect("add feishu");
+
+        let stub = Arc::new(StubGateway { kind: ImPlatformKind::Feishu, sent: Mutex::new(Vec::new()) });
+        {
+            let mut inner = rt.inner.lock().unwrap();
+            inner.live.insert(
+                acc.id.clone(),
+                LiveAccount { status: ConnectionStatus::Online, gateway: Some(stub.clone()), ..Default::default() },
+            );
+        }
+
+        // No last_peer_id and no explicit peer -> invalid_state.
+        assert_eq!(rt.send_message(None, None, "hello").await.unwrap_err().kind, "invalid_state");
+
+        // Explicit peer + auto account selection + chunk splitting.
+        let long = "a".repeat(600);
+        let res = rt.send_message(Some("auto"), Some("oc_target"), &long).await.expect("send");
+        assert!(res.ok);
+        assert_eq!(res.account_id, acc.id);
+        assert_eq!(res.platform, ImPlatformKind::Feishu);
+        assert_eq!(res.peer_id, "oc_target");
+        assert!(res.chunks_sent >= 2);
+        assert!(res.message_id.is_some());
+
+        // Falls back to last_peer_id when peer omitted.
+        rt.remember_peer(&acc.id, "oc_last");
+        let res2 = rt.send_message(None, None, "ping").await.expect("send to last peer");
+        assert_eq!(res2.peer_id, "oc_last");
+        assert_eq!(res2.chunks_sent, 1);
+
+        let sent = stub.sent.lock().unwrap();
+        assert_eq!(sent.last().unwrap(), &("oc_last".to_string(), "ping".to_string()));
     }
 }

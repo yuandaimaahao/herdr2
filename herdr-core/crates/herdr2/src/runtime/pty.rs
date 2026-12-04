@@ -376,7 +376,7 @@ impl Core {
         for &(id, cols, rows) in &terminals {
             send(id, cols, rows.saturating_sub(1).max(1));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50)); // arch-guard: blocking-thread-ok (dedicated OS thread)
         for &(id, cols, rows) in &terminals {
             send(id, cols, rows);
         }

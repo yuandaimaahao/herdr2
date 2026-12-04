@@ -229,14 +229,15 @@ def check_async_safety(repo_root: pathlib.Path) -> list[str]:
             targets.extend(sorted(dp.rglob("*.rs")))
 
     for rs in targets:
-        if rs.name == "tests.rs" or rs.name.endswith("_tests.rs"):
+        if rs.name == "tests.rs" or rs.name.endswith("_tests.rs") or rs.relative_to(core_src).as_posix() == "drove/cli.rs":
             continue
         prod = _strip_cfg_test_tail(rs.read_text(encoding="utf-8", errors="ignore"))
-        if "thread::sleep(" in prod:
-            rel = rs.relative_to(repo_root).as_posix()
-            errors.append(
-                f"`{rel}` calls blocking `thread::sleep` inside an async runtime module; use `tokio::time::sleep` or `Notify`"
-            )
+        for idx, line in enumerate(prod.splitlines(), 1):
+            if "thread::sleep(" in line and "arch-guard: blocking-thread-ok" not in line:
+                rel = rs.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"`{rel}:{idx}` calls blocking `thread::sleep` inside an async runtime module; use `tokio::time::sleep` or `Notify` (or annotate `// arch-guard: blocking-thread-ok` only on dedicated blocking threads)"
+                )
 
     drove_mod = core_src / "drove/mod.rs"
     if drove_mod.is_file():

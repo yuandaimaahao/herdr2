@@ -254,6 +254,15 @@ pub struct CronJob {
     /// Per-run execution timeout in seconds (`0` = unlimited; omitted = 600s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Optional Herdr2 IM bot account ID (e.g. `feishu` or `auto`) for automatic post-run notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_account: Option<String>,
+    /// Optional IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for automatic post-run notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_peer: Option<String>,
+    /// Post-run IM notification trigger policy: `always` (default when IM target is set), `failure`, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_on: Option<String>,
 
     /// Authoritative runnable switch.
     #[serde(default = "default_true")]
@@ -356,6 +365,12 @@ pub struct CronRunRecord {
     /// Formatted ISO-8601 timestamp when this run was moved to the recycle bin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<String>,
+    /// Whether post-run IM notification succeeded (`Some(true)`), failed (`Some(false)`), or was not configured (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub im_notified: Option<bool>,
+    /// Error detail if post-run IM notification failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub im_notify_error: Option<String>,
 }
 
 impl CronRunRecord {
@@ -475,6 +490,15 @@ pub struct CronCreateParams {
     /// Per-run execution timeout in seconds (`0` = unlimited; default 600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Optional Herdr2 IM bot account ID (e.g. `feishu` or `auto`) for automatic post-run notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_account: Option<String>,
+    /// Optional IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for automatic post-run notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_peer: Option<String>,
+    /// Post-run IM notification trigger policy: `always`, `failure`, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_on: Option<String>,
     /// Create in paused state without arming `next_run_at`.
     #[serde(default)]
     pub paused: bool,
@@ -554,6 +578,15 @@ pub struct CronEditParams {
     pub catch_up: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Set IM notification account ID (pass empty string `""` to clear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_account: Option<String>,
+    /// Set IM notification peer/chat ID (pass empty string `""` to clear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_peer: Option<String>,
+    /// Set IM notification policy: `always`, `failure`, or `off` (pass empty string `""` to clear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_im_on: Option<String>,
     /// Target remote machine (`h2 machine ls`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
