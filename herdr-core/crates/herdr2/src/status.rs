@@ -298,6 +298,42 @@ pub fn reset_terminal(t: &mut Terminal) -> Change {
     reset_target(t)
 }
 
+/// Parks a live PTY terminal: plain shells reset their status, whereas saved CLI agents
+/// settle active runs into `idle` while preserving their `app` and completion state so clients
+/// continue recognizing them as live agents while hibernated.
+pub fn park_terminal(t: &mut Terminal) -> Change {
+    if t.saved_cli.is_none() {
+        return reset_target(t);
+    }
+    if let Some(prev) = t.status.clone() {
+        if matches!(prev.state.as_str(), "working" | "blocked" | "starting" | "error") {
+            let report = StatusReport {
+                state: "idle",
+                kind: None,
+                progress: None,
+                id: String::new(),
+                app: prev.app,
+                title: prev.title,
+                message: String::new(),
+            };
+            let mut ch = apply_target(t, &report);
+            if !t.records.is_empty() {
+                t.records.clear();
+                ch.status = true;
+            }
+            return ch;
+        }
+        let had_records = !t.records.is_empty();
+        t.records.clear();
+        t.working_since = None;
+        return Change { status: had_records, ..Default::default() };
+    }
+    let had_records = !t.records.is_empty();
+    t.records.clear();
+    t.working_since = None;
+    Change { status: had_records, ..Default::default() }
+}
+
 /// Concatenates all assistant text chunks emitted during `turn_num`.
 pub fn acp_turn_assistant_text(entries: &[crate::transcript::Entry], turn_num: u64) -> String {
     use crate::transcript::Entry;
@@ -966,5 +1002,67 @@ mod tests {
             },
         ];
         assert!(detect_acp_turn_needs_user_input(&answered_and_done, 1).is_none());
+    }
+
+    #[test]
+    fn park_terminal_preserves_saved_cli_status_and_resets_plain_shells() {
+        use crate::terminals::{NewTerminal, Registry as TermRegistry, SavedCliResume};
+
+        let mut reg = TermRegistry::default();
+        let plain_id = reg
+            .create(NewTerminal { argv: vec!["/bin/zsh".into()], cwd: "/tmp".into(), ..Default::default() }, 0)
+            .unwrap();
+        let plain = reg.terminals.get_mut(&plain_id).unwrap();
+        apply_target(
+            plain,
+            &StatusReport { app: "custom".into(), ..StatusReport::root("idle") },
+        );
+        let ch = park_terminal(plain);
+        assert!(ch.status);
+        assert!(plain.status.is_none(), "plain shell resets status on park");
+
+        let cli_id = reg
+            .create(NewTerminal { argv: vec!["/bin/zsh".into()], cwd: "/tmp".into(), ..Default::default() }, 0)
+            .unwrap();
+        let cli = reg.terminals.get_mut(&cli_id).unwrap();
+        cli.saved_cli = Some(SavedCliResume {
+            kind: "claude".into(),
+            session_id: Some("s1".into()),
+            transcript_path: None,
+            cli_argv: vec!["claude".into()],
+            wrapper_shell: Some("/bin/zsh".into()),
+        });
+        apply_target(
+            cli,
+            &StatusReport { app: "claude-code".into(), ..StatusReport::root("working") },
+        );
+        apply_target(
+            cli,
+            &StatusReport { app: "claude-code".into(), ..StatusReport::root("done") },
+        );
+        cli.work_ms = Some(4200);
+        cli.total_work_ms = 9800;
+        let ch_idle = park_terminal(cli);
+        assert!(!ch_idle.status);
+        assert_eq!(cli.status.as_ref().map(|s| s.state.as_str()), Some("done"));
+        assert_eq!(cli.status.as_ref().map(|s| s.app.as_str()), Some("claude-code"));
+        assert_eq!(cli.turn, 1);
+        assert_eq!(cli.work_ms, Some(4200));
+        assert_eq!(cli.total_work_ms, 9800);
+
+        // Parking a blocked CLI settles it into idle while preserving its app identity.
+        apply_target(
+            cli,
+            &StatusReport {
+                kind: Some("question"),
+                app: "claude-code".into(),
+                ..StatusReport::root("blocked")
+            },
+        );
+        let ch_blocked = park_terminal(cli);
+        assert!(ch_blocked.status);
+        assert_eq!(cli.status.as_ref().map(|s| s.state.as_str()), Some("idle"));
+        assert_eq!(cli.status.as_ref().map(|s| s.app.as_str()), Some("claude-code"));
+        assert_eq!(cli.status.as_ref().and_then(|s| s.kind.as_deref()), None);
     }
 }

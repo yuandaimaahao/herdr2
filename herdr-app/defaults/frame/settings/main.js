@@ -1,7 +1,7 @@
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, TextareaState } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, TextareaState } from "gpui-base";
 import { theme, fonts, updates, settings, layouts, layout, spaces, keys, shared, setShared, appHome, readTextFile, writeTextFile, props, closeOverlay, notify, checking } from "herdr";
 import { parseKeysDoc, formatChord, findActionLabel } from "./shortcuts_model.js";
 import { I, SECTIONS } from "./catalog.js";
@@ -35,6 +35,9 @@ export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
     this.section = SECTIONS().some((s) => s.id === asked) ? asked : "look";
+    this.sectionScrollHandles = Object.fromEntries(
+      SECTIONS().map((s) => [s.id, typeof ScrollHandle?.new === "function" ? ScrollHandle.new() : null]),
+    );
     this.picking = null; // "font" | "ui_font" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: this.tr("Type to search fonts", "输入字体名称搜索") });
@@ -423,6 +426,9 @@ export default class Settings extends View {
     this.syncExternalKeysChange(cx);
     this.syncUpdateCheck(cx);
     const t = theme();
+    const activeSection = SECTIONS().some((s) => s.id === this.section) ? this.section : "look";
+    const bodyId = `st-body-${activeSection}`;
+    const bodyScroll = this.sectionScrollHandles?.[activeSection] ?? null;
     const nav = v_flex()
       .flex_none()
       .w(190)
@@ -540,9 +546,10 @@ export default class Settings extends View {
           .h_full()
           .child(
             div()
-              .id("st-body")
+              .id(bodyId)
               .size_full()
               .overflow_y_scroll()
+              .when(Boolean(bodyScroll), (el) => el.track_scroll(bodyScroll))
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
               .child(
@@ -552,31 +559,31 @@ export default class Settings extends View {
                   .px(28)
                   .py(22)
                   .child(
-                    this.section === "look"
+                    activeSection === "look"
                       ? this.look(t, cx)
-                      : this.section === "keyboard"
+                      : activeSection === "keyboard"
                         ? this.keyboard(t, cx)
-                      : this.section === "machines"
+                      : activeSection === "machines"
                         ? this.machines(t)
-                      : this.section === "ai"
+                      : activeSection === "ai"
                         ? this.ai(t, cx)
-                      : this.section === "agents"
+                      : activeSection === "agents"
                         ? this.agents(t, cx)
-                      : this.section === "drove"
+                      : activeSection === "drove"
                         ? this.drove(t, cx)
-                      : this.section === "im"
+                      : activeSection === "im"
                         ? this.im(t, cx)
-                      : this.section === "skills"
+                      : activeSection === "skills"
                         ? this.skills(t, cx)
-                      : this.section === "alerts"
+                      : activeSection === "alerts"
                         ? this.alerts(t)
-                      : this.section === "updates"
+                      : activeSection === "updates"
                         ? this.updates(t, cx)
                         : this.look(t, cx),
                   ),
               ),
           )
-          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
+          .child(Scrollbar.vertical(bodyId).mode("always").absolute().inset_0()),
       )
       .when(Boolean(this.updateModal), (el) => el.child(this.renderUpdateModal(t, cx)));
   }

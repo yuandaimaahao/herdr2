@@ -294,10 +294,18 @@ impl EventLines {
                 .into();
                 if kind == EventKind::Lost {
                     t["pid"] = Value::Null;
+                    if !data["argv"].is_null() {
+                        t["argv"] = data["argv"].clone();
+                    }
+                    if !data["cwd"].is_null() {
+                        t["cwd"] = data["cwd"].clone();
+                    }
                 }
-                if is_agent && kind == EventKind::Finished {
+                if !is_agent || kind == EventKind::Finished {
                     t["pending_permission"] = Value::Null;
                     t["pending_question"] = Value::Null;
+                }
+                if is_agent && kind == EventKind::Finished {
                     t["inbox_len"] = json!(0);
                     t["inbox"] = json!([]);
                     t["paused_inbox"] = json!([]);
@@ -471,5 +479,59 @@ mod tests {
             live["agents"][0]["context_usage"]["used"], 1200,
             "zero usage must not erase non-zero watermark"
         );
+    }
+
+    #[test]
+    fn lost_event_updates_parked_argv_and_cwd_and_clears_foreground() {
+        let mut lines = EventLines::new(&json!({
+            "seq": 10,
+            "terminals": [{
+                "address": "t2",
+                "state": "live",
+                "pid": 4210,
+                "argv": ["/bin/zsh"],
+                "cwd": "/home/u",
+                "foreground": { "pid": 4299, "name": "claude", "argv": ["claude"], "cwd": "/home/u/Work/ProjB" },
+                "status": { "state": "idle", "app": "claude-code" },
+                "reported": true,
+                "turn": 3,
+                "pending_permission": { "title": "Run bash" }
+            }],
+            "agents": []
+        }));
+        let parked = format!(
+            "{}\n",
+            json!({
+                "method": "event",
+                "params": {
+                    "seq": 11,
+                    "type": "lost",
+                    "terminal": "t2",
+                    "data": {
+                        "reason": "parked",
+                        "exit_code": null,
+                        "signal": null,
+                        "finished_ms": null,
+                        "argv": ["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "claude"],
+                        "cwd": "/home/u/Work/ProjB"
+                    }
+                }
+            })
+        );
+        let pushed = lines.push(parked.as_bytes());
+        assert!(pushed.terminals);
+        let t2 = &lines.live()["terminals"][0];
+        assert_eq!(t2["state"], "live");
+        assert_eq!(t2["reason"], "parked");
+        assert!(t2["pid"].is_null());
+        assert!(t2.get("foreground").is_none());
+        assert!(t2["pending_permission"].is_null());
+        assert_eq!(t2["cwd"], "/home/u/Work/ProjB");
+        assert_eq!(
+            t2["argv"],
+            json!(["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "claude"])
+        );
+        assert_eq!(t2["status"]["app"], "claude-code");
+        assert_eq!(t2["turn"], 3);
     }
 }

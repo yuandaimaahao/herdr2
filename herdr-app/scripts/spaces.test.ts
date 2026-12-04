@@ -563,4 +563,19 @@ test("locked space with an open agent keeps its folder even when a terminal tab 
   const panes = [{ tab: "tb-sh", focused: true, cwd: "/work/ProjB" }];
   expect(place(lockedSpace, panes)).toBe("/work/ProjA");
   expect(place(unlockedSpace, panes)).toBe("/work/ProjB");
+
+  // Inactive split workspace: `focused` is false on all panes until clicked, so `tab_focused`
+  // must resolve the active tab's focused pane right away instead of drifting to the first pane.
+  const inactiveSplitSpace = {
+    id: "sp-split",
+    folder: "/work/StaleInit",
+    locked: false,
+    active: false,
+    tabs: [{ id: "tb-split", active: true }],
+  };
+  const splitPanes = [
+    { tab: "tb-split", focused: false, tab_focused: false, cwd: "/work/LeftRepo" },
+    { tab: "tb-split", focused: false, tab_focused: true, cwd: "/work/RightRepo" },
+  ];
+  expect(place(inactiveSplitSpace, splitPanes)).toBe("/work/RightRepo");
 });

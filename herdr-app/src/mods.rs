@@ -23,15 +23,12 @@ mod render_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 
-/// The frame's own mods (welcome, ...): the app's, not the person's. Written
-/// from the binary on every start, so no edit or broken mod can break them.
-/// Loaded as `frame-<name>`.
+/// Shipped frame mods (`frame-<name>`), rewritten on startup.
 pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
-/// Shared ES helper modules (`@herdr/shared/*`) written from the binary on
-/// every start alongside `frame/`.
+/// Shared ES helper modules (`@herdr/shared/*`), rewritten on startup.
 pub fn shared_dir() -> PathBuf {
     app_dir().join("shared")
 }
@@ -797,6 +794,10 @@ pub fn publish_spaces(v: Value) -> bool {
 }
 pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
+}
+#[cfg(test)]
+pub fn spaces() -> Value {
+    SNAPSHOT.with(|s| s.borrow().spaces.clone())
 }
 #[cfg(test)]
 pub fn agents() -> Value {

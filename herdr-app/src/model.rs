@@ -390,13 +390,13 @@ impl Model {
                 }
             } else {
                 let active_folder = p.active_tab().and_then(|c| {
-                    let focused = c.focused_pane().and_then(|id| c.root.find(&id)).filter(|n| n.terminal().is_some());
+                    let focused = c.focused_pane().and_then(|id| c.root.find(&id)).filter(|n| n.any_terminal().is_some());
                     focused
                         .and_then(folder_of)
-                        .or_else(|| c.root.terminals().into_iter().find_map(folder_of))
+                        .or_else(|| c.root.panes().into_iter().find_map(folder_of))
                 });
                 active_folder
-                    .or_else(|| p.tabs.iter().flat_map(|c| c.root.terminals()).find_map(folder_of))
+                    .or_else(|| p.tabs.iter().flat_map(|c| c.root.panes()).find_map(folder_of))
                     .unwrap_or_else(|| p.folder.clone())
             }
         };

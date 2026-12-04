@@ -385,4 +385,124 @@ impl AppWindow {
             .detach();
         }
     }
+
+    pub(super) fn is_parked_terminal_record(r: &Value) -> bool {
+        r.get("reason").and_then(Value::as_str) == Some("parked")
+            && r.get("pid").is_none_or(Value::is_null)
+    }
+
+    /// Normalizes one listed PTY terminal record (`status`, `program`, `report`, `raw_title`, `title`),
+    /// tracking PID-scoped child shells (`shell_child_seen`) and preserving agent identity & metadata
+    /// across idle `"parked"` transitions even when a remote/legacy core omits CLI argv or status.
+    pub(super) fn normalize_listed_terminal(&mut self, obj: &mut serde_json::Map<String, Value>) -> Option<String> {
+        let addr = obj.get("address").and_then(Value::as_str).map(str::to_owned);
+        let term_pid = obj.get("pid").and_then(Value::as_u64);
+        let fg_pid = obj.get("foreground").and_then(|f| f.get("pid")).and_then(Value::as_u64);
+        if let Some(a) = &addr {
+            match term_pid {
+                Some(tp) => {
+                    if self.shell_child_seen.get(a).is_some_and(|&prev_tp| prev_tp != tp) {
+                        self.shell_child_seen.remove(a);
+                    }
+                    if let Some(fp) = fg_pid
+                        && tp != fp
+                    {
+                        self.shell_child_seen.insert(a.clone(), tp);
+                    }
+                }
+                None => {
+                    self.shell_child_seen.remove(a);
+                }
+            }
+        }
+        let child_seen = addr
+            .as_deref()
+            .zip(term_pid)
+            .is_some_and(|(a, tp)| self.shell_child_seen.get(a) == Some(&tp));
+        let is_parked = obj.get("reason").and_then(Value::as_str) == Some("parked") && term_pid.is_none();
+        let is_trashed_obj = obj
+            .get("labels")
+            .and_then(|l| l.get("herdr.trashed"))
+            .is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.trim().is_empty()));
+        if term_pid.is_none()
+            && obj.get("foreground").is_none_or(Value::is_null)
+            && obj.get("state").and_then(Value::as_str) == Some("live")
+            && let Some(a) = addr.as_deref()
+            && let Some(prev) = self.live.get(a)
+        {
+            let prev_spawn_cwd = prev.get("cwd").and_then(Value::as_str).map(str::trim);
+            let prev_live_cwd = self
+                .cwds
+                .get(a)
+                .map(String::as_str)
+                .or_else(|| prev.pointer("/foreground/cwd").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let cur_cwd = obj.get("cwd").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+            if let Some(live_cwd) = prev_live_cwd
+                && (cur_cwd.is_empty() || Some(cur_cwd) == prev_spawn_cwd)
+            {
+                obj.insert("cwd".into(), json!(live_cwd));
+            }
+        }
+        let mut report = obj.remove("status").unwrap_or(Value::Null);
+        let mut word = report
+            .get("state")
+            .cloned()
+            .unwrap_or_else(|| if report.is_string() { report.clone() } else { Value::Null });
+        let argv = effective_running_argv(obj, child_seen);
+        let mut prog = program_of(&report, argv.as_ref());
+        if is_parked
+            && !is_trashed_obj
+            && let Some(prev) = addr.as_deref().and_then(|a| self.live.get(a))
+            && prev.pointer("/program/agent").and_then(Value::as_bool) == Some(true)
+        {
+            if prog.get("agent").and_then(Value::as_bool) != Some(true) {
+                prog = prev["program"].clone();
+            }
+            if report.is_null() {
+                if let Some(mut prev_rep) = prev.get("report").filter(|r| !r.is_null()).cloned() {
+                    if prev_rep
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| matches!(s, "working" | "blocked" | "starting" | "error"))
+                        && let Some(ro) = prev_rep.as_object_mut()
+                    {
+                        ro.insert("state".into(), json!("idle"));
+                        ro.remove("kind");
+                        ro.remove("progress");
+                    }
+                    word = prev_rep.get("state").cloned().unwrap_or_else(|| json!("idle"));
+                    report = prev_rep;
+                } else if word.is_null() {
+                    word = json!("idle");
+                }
+            }
+            for key in ["semantic_title", "micro_summary", "work_ms", "total_work_ms"] {
+                if obj.get(key).is_none_or(Value::is_null)
+                    && let Some(pv) = prev.get(key).filter(|v| !v.is_null())
+                {
+                    obj.insert(key.into(), pv.clone());
+                }
+            }
+            if obj.get("title").and_then(Value::as_str).is_none_or(str::is_empty)
+                && let Some(pt) = prev
+                    .get("raw_title")
+                    .or_else(|| prev.get("title"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            {
+                obj.insert("title".into(), json!(pt));
+            }
+        }
+        obj.insert("status".into(), word);
+        obj.insert("program".into(), prog);
+        obj.insert("report".into(), report);
+        if let Some(raw_title) = obj.get("title").and_then(Value::as_str).map(str::to_owned) {
+            let shown = crate::terminal::shown_title(&raw_title).into_owned();
+            obj.insert("raw_title".into(), raw_title.into());
+            obj.insert("title".into(), shown.into());
+        }
+        addr
+    }
 }

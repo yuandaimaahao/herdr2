@@ -54,7 +54,7 @@ function place(s, ps) {
   if (s.locked && s.folder) return s.folder;
   const activeTab = (s.tabs ?? []).find((c) => c.active)?.id;
   if (activeTab) {
-    const active = ps.find((p) => p.tab === activeTab && p.focused && p.cwd)
+    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && p.cwd)
       ?? ps.find((p) => p.tab === activeTab && p.cwd);
     if (active?.cwd) return active.cwd;
   }

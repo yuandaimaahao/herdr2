@@ -555,5 +555,33 @@ fn recovery_shell_parity_for_remote_dispatcher_linux_flags_non_posix_and_git_bas
     assert_eq!(extract_interactive_shell(&git_bash).as_deref(), Some(r"C:\Program Files\Git\bin\bash.exe"));
     assert_eq!(extract_interactive_shell(&[r"C:\Program Files\Git\bin\bash.exe".into(), "script.sh".into()]), None);
 
+    // 6. `parked_cli_argv` wraps bare shell terminals with the saved CLI command while leaving
+    //    already-wrapped CLI terminals untouched.
+    let zsh_shell = vec!["/bin/zsh".to_string()];
+    let saved_claude = crate::terminals::SavedCliResume {
+        kind: "claude".into(),
+        session_id: Some("sid-42".into()),
+        transcript_path: None,
+        cli_argv: vec!["claude".into(), "--dangerously-skip-permissions".into()],
+        wrapper_shell: Some("/bin/zsh".into()),
+    };
+    let wrapped_parked = parked_cli_argv(&zsh_shell, &saved_claude).expect("bare shell gets wrapped CLI argv");
+    assert_eq!(PtyCliKind::detect(&wrapped_parked), PtyCliKind::Claude);
+    assert!(
+        parked_cli_argv(&wrapped_parked, &saved_claude).is_none(),
+        "already-wrapped CLI argv must stay as-is"
+    );
+
+    let pwsh_shell = vec!["pwsh.exe".to_string(), "-NoLogo".to_string()];
+    let saved_codex = crate::terminals::SavedCliResume {
+        kind: "codex".into(),
+        session_id: None,
+        transcript_path: None,
+        cli_argv: vec!["codex".into()],
+        wrapper_shell: Some("pwsh.exe".into()),
+    };
+    let pwsh_parked = parked_cli_argv(&pwsh_shell, &saved_codex).expect("pwsh bare shell gets wrapped CLI argv");
+    assert_eq!(PtyCliKind::detect(&pwsh_parked), PtyCliKind::Codex);
+
     let _ = std::fs::remove_dir_all(root);
 }

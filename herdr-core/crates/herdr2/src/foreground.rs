@@ -733,6 +733,17 @@ impl Core {
             last_cli_probe.retain(|id, _| live.contains(id));
             for id in live {
                 let pgid = self.foreground(id).await;
+                if pgid <= 0 {
+                    let still_attached = self
+                        .lock()
+                        .pty_reg
+                        .terminals
+                        .get(&id)
+                        .is_some_and(|t| t.is_live() && t.holder.is_some() && t.pid.is_some());
+                    if still_attached {
+                        continue;
+                    }
+                }
                 let now = (pgid > 0).then(|| about(pgid)).flatten();
                 let needs_cli_sid = {
                     let mut st = self.lock();

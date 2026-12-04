@@ -406,10 +406,20 @@ impl Registry {
                     "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
-            if let Some(f) = &t.foreground {
+            if let Some(f) = &t.foreground
+                && !f.cwd.is_empty()
+            {
                 t.last_cwd = Some(f.cwd.clone());
             }
             if pending {
+                if let Some(cwd) = t
+                    .last_cwd
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| t.reported_cwd.as_deref().filter(|s| !s.is_empty()))
+                {
+                    t.cwd = cwd.to_owned();
+                }
                 t.schedule_restart(now_ms);
                 t.pid = None;
                 t.holder = None;
@@ -506,6 +516,22 @@ impl Serialize for Public {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut value = serde_json::to_value(&self.0).map_err(serde::ser::Error::custom)?;
         if let Some(fields) = value.as_object_mut() {
+            if self.0.foreground.is_none()
+                && let Some(cwd) = self
+                    .0
+                    .last_cwd
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| self.0.reported_cwd.as_deref().filter(|p| !p.is_empty()))
+            {
+                fields.insert("cwd".into(), serde_json::Value::String(cwd.to_owned()));
+            }
+            if self.0.reason.as_deref() == Some("parked")
+                && let Some(ref sc) = self.0.saved_cli
+                && let Some(wrapped) = crate::pty_adapters::parked_cli_argv(&self.0.argv, sc)
+            {
+                fields.insert("argv".into(), serde_json::json!(wrapped));
+            }
             PRIVATE.iter().for_each(|k| drop(fields.remove(*k)));
         }
         value.serialize(s)
@@ -637,5 +663,43 @@ mod tests {
         let old = r.expired(RETAIN_MS + 100);
         assert_eq!(old.len(), 100);
         assert!(!old.contains(&live));
+    }
+
+    #[test]
+    fn public_parked_or_lost_terminal_exposes_latest_cwd_and_wrapped_cli_argv() {
+        let mut r = Registry::default();
+        let id = r
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into()],
+                    cwd: "/home/u/OldInitialSpace".into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        {
+            let t = r.terminals.get_mut(&id).unwrap();
+            t.reason = Some("parked".into());
+            t.last_cwd = Some("/home/u/Work/ActualProject".into());
+            t.saved_cli = Some(SavedCliResume {
+                kind: "claude".into(),
+                session_id: Some("sid-1".into()),
+                transcript_path: None,
+                cli_argv: vec!["claude".into()],
+                wrapper_shell: Some("/bin/zsh".into()),
+            });
+        }
+        let pub_json = serde_json::to_value(Public(r.terminals[&id].clone())).unwrap();
+        assert_eq!(pub_json["cwd"], serde_json::json!("/home/u/Work/ActualProject"));
+        assert!(pub_json.get("last_cwd").is_none());
+        assert_eq!(
+            pub_json["argv"]
+                .as_array()
+                .and_then(|a| a.last())
+                .and_then(|v| v.as_str()),
+            Some("claude")
+        );
     }
 }

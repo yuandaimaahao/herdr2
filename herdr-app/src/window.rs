@@ -818,8 +818,8 @@ pub struct AppWindow {
     ended_acp: HashMap<String, Value>,
     /// Deterministic order matching the last `terminals_listed` batch.
     live_order: Vec<String>,
-    /// PTY addresses that have hosted a child PID different from their root shell PID.
-    shell_child_seen: HashSet<String>,
+    /// PTY addresses mapped to the root shell PID that has hosted a distinct child foreground PID.
+    shell_child_seen: HashMap<String, u64>,
     /// Live CLI agent PTYs already routed for their observed cwd, cleared when returning to shell.
     routed_cli_agents: HashMap<String, String>,
     /// Headless ACP agent currently shown inside the `terminal-peek` dialog overlay.
@@ -1009,7 +1009,7 @@ impl AppWindow {
             live: HashMap::new(),
             ended_acp: HashMap::new(),
             live_order: Vec::new(),
-            shell_child_seen: HashSet::new(),
+            shell_child_seen: HashMap::new(),
             routed_cli_agents: HashMap::new(),
             peeked_agent: None,
             side_panel_auto_hidden: false,
@@ -1679,18 +1679,6 @@ impl AppWindow {
                 self.written_layout = text;
                 self.layout_file_ok = false;
                 self.report_layout(&e.to_string());
-            }
-        }
-    }
-
-    /// Live folders used for unnamed spaces; not restart state.
-    fn note_pane_folders(&mut self) {
-        let panes: Vec<(String, String)> =
-            self.model.tabs().flat_map(|c| c.root.terminals()).filter_map(|n| Some((n.id.clone(), n.terminal()?.to_owned()))).collect();
-        self.model.pane_folders.retain(|p, _| panes.iter().any(|(id, _)| id == p));
-        for (pane, addr) in panes {
-            if let Some(cwd) = self.cwds.get(&addr) {
-                self.model.pane_folders.insert(pane, cwd.clone());
             }
         }
     }
@@ -2883,6 +2871,7 @@ impl AppWindow {
 
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
+        self.note_pane_folders();
         let _ = self.sync_locked_space_folders(true);
         let m = &self.model;
         let home = home();
@@ -2900,7 +2889,7 @@ impl AppWindow {
                         .filter_map(|n| n.any_terminal().map(str::to_owned))
                         .find(|a| m.folder_info.contains_key(a) && (is_acp_addr(a) || self.is_agent_pty(a)))
                 } else {
-                    p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane))
+                    p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.any_address_of(&pane))
                 };
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
                 model::space_json(m, p, i, branch.as_deref(), &home)
@@ -3051,6 +3040,7 @@ impl AppWindow {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
+                    let tab_focused = ctx.focused_pane().as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     if let Some(addr) = p.acp_terminal() {
                         let (_, a, title, pinned, custom_name, app, cwd, context_usage) = acp_meta(addr);
@@ -3081,7 +3071,7 @@ impl AppWindow {
                             "working_since": working_since,
                             "work_ms": work_ms,
                             "total_work_ms": total_work_ms,
-                            "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                            "focused": focused, "tab_focused": tab_focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         }));
                         // Never emit unlisted ACP tabs (e.g. finished agents awaiting `check_closed`)
                         // as transient ghost rows in the Agents sidebar.
@@ -3119,7 +3109,7 @@ impl AppWindow {
                     }
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "focused": focused, "tab_focused": tab_focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -3150,12 +3140,17 @@ impl AppWindow {
                     let manual_status = a.and_then(|a| a.manual_status.clone());
                     let (pane_status_source, pane_status_kind, pane_status_reason) =
                         self.status_presentation_meta(addr, pane_status);
+                    let pane_cwd = self
+                        .cwds
+                        .get(addr)
+                        .cloned()
+                        .or_else(|| live_rec.and_then(|r| self.agent_live_cwd(addr, r)));
                     panes.push(json!({
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(),
                         "custom_name": custom_name,
                         "semantic_title": semantic_title,
                         "micro_summary": micro_summary,
-                        "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
+                        "cwd": pane_cwd, "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": pane_status,
                         "manual_status": manual_status,
                         "status_source": pane_status_source,
@@ -3168,7 +3163,7 @@ impl AppWindow {
                         "working_since": working_since,
                         "work_ms": work_ms,
                         "total_work_ms": total_work_ms,
-                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "focused": focused, "tab_focused": tab_focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                     }));
                     if self.closing_terminals.contains_key(addr) || self.live.get(addr).is_some_and(is_trashed_record) {
                         continue;
@@ -3601,29 +3596,7 @@ impl AppWindow {
         let mut order = Vec::new();
         for mut t in v.get("terminals").and_then(Value::as_array).cloned().unwrap_or_default() {
             let Some(obj) = t.as_object_mut() else { continue };
-            let addr = obj.get("address").and_then(Value::as_str).map(str::to_owned);
-            if let (Some(a), Some(tp), Some(fp)) = (
-                &addr,
-                obj.get("pid").and_then(Value::as_u64),
-                obj.get("foreground").and_then(|f| f.get("pid")).and_then(Value::as_u64),
-            ) && tp != fp
-            {
-                self.shell_child_seen.insert(a.clone());
-            }
-            let child_seen = addr.as_deref().is_some_and(|a| self.shell_child_seen.contains(a));
-            let report = obj.remove("status").unwrap_or(Value::Null);
-            let word = report.get("state").cloned().unwrap_or_else(|| if report.is_string() { report.clone() } else { Value::Null });
-            obj.insert("status".into(), word);
-            let argv = effective_running_argv(obj, child_seen);
-            obj.insert("program".into(), program_of(&report, argv.as_ref()));
-            obj.insert("report".into(), report);
-            // Preserve the raw title (with spinner/status markers) for non-7501 status inference.
-            if let Some(raw_title) = obj.get("title").and_then(Value::as_str).map(str::to_owned) {
-                let shown = crate::terminal::shown_title(&raw_title).into_owned();
-                obj.insert("raw_title".into(), raw_title.into());
-                obj.insert("title".into(), shown.into());
-            }
-            if let Some(a) = addr {
+            if let Some(a) = self.normalize_listed_terminal(obj) {
                 order.push(a.clone());
                 live.insert(a, Value::Object(obj.clone()));
             }
@@ -3700,7 +3673,7 @@ impl AppWindow {
         }
         self.live = live;
         self.live_order = order;
-        self.shell_child_seen.retain(|a| self.live.contains_key(a));
+        self.shell_child_seen.retain(|a, _| self.live.contains_key(a));
         self.manual_statuses.retain(|a, _| self.live.contains_key(a));
         self.blocked_holds.retain(|a, _| self.live.contains_key(a));
         self.user_action_at.retain(|a, _| self.live.contains_key(a));
@@ -3788,7 +3761,9 @@ impl AppWindow {
             let is_acp = is_acp_addr(&addr)
                 || self.live.get(&addr).and_then(|r| r.get("acp")).and_then(Value::as_bool) == Some(true);
             let is_agent_prog = self.live.get(&addr).and_then(|r| r.pointer("/program/agent")).and_then(Value::as_bool) == Some(true);
+            let is_parked = self.live.get(&addr).is_some_and(Self::is_parked_terminal_record);
             let is_shell_prog = !is_acp
+                && !is_parked
                 && !is_agent_prog
                 && self.live.get(&addr).and_then(|r| r.pointer("/program/shell")).and_then(Value::as_bool) == Some(true);
             if !is_acp && is_agent_prog {
@@ -4319,10 +4294,11 @@ impl AppWindow {
                 .get("foreground")
                 .and_then(|f| f.get("cwd"))
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 // (a pid on another machine means nothing here)
                 .or_else(|| rec.get("pid").and_then(Value::as_u64).filter(|_| !addr.contains('/')).and_then(crate::process_cwd::read).map(|p| p.to_string_lossy().into_owned()))
-                .or_else(|| rec.get("cwd").and_then(Value::as_str).map(str::to_owned));
+                .or_else(|| rec.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned));
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
             let last = self.folders_checked.get_mut(addr);
@@ -4341,6 +4317,8 @@ impl AppWindow {
         // Refresh unnamed spaces when a terminal moves.
         if moved {
             self.save();
+            self.publish(cx);
+            cx.notify();
         }
         // Once per machine and folder, however many terminals are there.
         for ((on, cwd), addrs) in todo {
@@ -9596,12 +9574,24 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 fn effective_running_argv(rec: &serde_json::Map<String, Value>, child_seen: bool) -> Option<Value> {
     let term_pid = rec.get("pid").and_then(Value::as_u64);
     let fg_pid = rec.get("foreground").and_then(|f| f.get("pid")).and_then(Value::as_u64);
-    if child_seen
-        && term_pid.is_some()
-        && fg_pid == term_pid
-        && let Some(fg0) = rec.get("foreground").and_then(|f| f.get("argv")).and_then(|a| a.get(0)).and_then(Value::as_str)
-    {
-        return Some(json!([fg0]));
+    if term_pid.is_some() && fg_pid == term_pid {
+        if child_seen {
+            if let Some(fg0) = rec
+                .get("foreground")
+                .and_then(|f| f.get("argv"))
+                .and_then(|a| a.get(0))
+                .and_then(Value::as_str)
+            {
+                return Some(json!([fg0]));
+            }
+        } else if let Some(launch_argv) = rec.get("argv").filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
+            && program_of(&Value::Null, Some(launch_argv))
+                .get("agent")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Some(launch_argv.clone());
+        }
     }
     running_argv(rec).cloned()
 }

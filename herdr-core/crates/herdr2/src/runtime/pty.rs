@@ -588,8 +588,15 @@ impl Core {
         }
         st.pty_reg.finish(id, exit.code, exit.signal, reason, now_ms());
         let finished_ms = st.pty_reg.terminals.get(&id).and_then(|t| t.finished_ms);
-        let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.pty_reg.terminals[&id].is_live();
+        let lost_cwd = pending.then(|| st.pty_reg.terminals[&id].cwd.clone());
+        let end = serde_json::json!({
+            "reason": reason,
+            "exit_code": exit.code,
+            "signal": exit.signal,
+            "finished_ms": finished_ms,
+            "cwd": lost_cwd,
+        });
         self.emit_pty(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
             let t = st.pty_reg.terminals.get_mut(&id).expect("lost");

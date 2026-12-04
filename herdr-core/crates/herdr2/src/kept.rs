@@ -293,13 +293,28 @@ impl Core {
             for v in st.viewers.remove(&id).unwrap_or_default() {
                 v.conn.with(|out| out.finish(v.channel, br#"{"reason":"parked"}"#));
             }
-            let (old_instance, scope, change) = {
+            let (old_instance, scope, change, parked_argv, parked_cwd) = {
                 let t = st.pty_reg.terminals.get_mut(&id).expect("checked live terminal");
-                if let Some(f) = &t.foreground {
+                if let Some(f) = &t.foreground
+                    && !f.cwd.is_empty()
+                {
                     t.last_cwd = Some(f.cwd.clone());
+                    t.cwd = f.cwd.clone();
+                } else if let Some(last_cwd) = t
+                    .last_cwd
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| t.reported_cwd.as_deref().filter(|p| !p.is_empty()))
+                {
+                    t.cwd = last_cwd.to_owned();
                 }
                 if t.saved_cli.is_none() && extracted_cli.is_some() {
                     t.saved_cli = extracted_cli;
+                }
+                if let Some(ref sc) = t.saved_cli
+                    && let Some(wrapped) = crate::pty_adapters::parked_cli_argv(&t.argv, sc)
+                {
+                    t.argv = wrapped;
                 }
                 let old_inst = t.holder.take();
                 let scope = t.scope.clone();
@@ -310,15 +325,25 @@ impl Core {
                 t.signal = None;
                 t.restart_after_ms = 0;
                 t.reason = Some("parked".into());
-                let change = crate::status::reset_terminal(t);
-                (old_inst, scope, change)
+                t.pending_permission = None;
+                t.pending_question = None;
+                t.pending_perm_keys = None;
+                let change = crate::status::park_terminal(t);
+                (old_inst, scope, change, t.argv.clone(), t.cwd.clone())
             };
             self.pty_status_changed(&mut st, id, change);
             self.emit_pty(
                 &mut st,
                 "lost",
                 id,
-                serde_json::json!({"reason": "parked", "exit_code": null, "signal": null, "finished_ms": null}),
+                serde_json::json!({
+                    "reason": "parked",
+                    "exit_code": null,
+                    "signal": null,
+                    "finished_ms": null,
+                    "argv": parked_argv,
+                    "cwd": parked_cwd,
+                }),
             );
             st.checkpoints.remove(&addr);
             self.save_pty(&st);
@@ -482,9 +507,10 @@ impl Core {
             t.holder = Some(instance);
             t.cwd = cwd.clone();
             t.template = None;
+            t.status = None;
+            t.records.clear();
             t.reported = false;
             t.working_since = None;
-            t.work_ms = None;
             t.status_ms = None;
             t.full_screen = false;
             t.win32_input = false;
@@ -514,6 +540,7 @@ impl Core {
                 });
                 if !plan.resumed_existing {
                     t.turn = 0;
+                    t.work_ms = None;
                     t.total_work_ms = 0;
                     t.semantic_title = None;
                     t.micro_summary = None;
@@ -545,6 +572,7 @@ impl Core {
                 t.argv = shell;
                 t.saved_cli = None;
                 t.turn = 0;
+                t.work_ms = None;
                 t.total_work_ms = 0;
                 t.semantic_title = None;
                 t.micro_summary = None;
@@ -1414,20 +1442,35 @@ impl Core {
                 if startup && item.saved_cli.is_some() {
                     if eager_cli_count >= max_eager_cli {
                         let id = item.id;
+                        let mut parked_argv = serde_json::Value::Null;
+                        let parked_cwd = item.cwd.clone();
                         if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
                             t.saved_cli = item.saved_cli;
+                            if let Some(ref sc) = t.saved_cli
+                                && let Some(wrapped) = crate::pty_adapters::parked_cli_argv(&t.argv, sc)
+                            {
+                                t.argv = wrapped;
+                            }
                             t.cwd = item.cwd;
                             t.pid = None;
                             t.holder = None;
                             t.program_started_ms = None;
                             t.restart_after_ms = 0;
                             t.reason = Some("parked".into());
+                            parked_argv = serde_json::json!(t.argv);
                         }
                         self.emit_pty(
                             &mut st,
                             "lost",
                             id,
-                            serde_json::json!({"reason": "parked", "exit_code": null, "signal": null, "finished_ms": null}),
+                            serde_json::json!({
+                                "reason": "parked",
+                                "exit_code": null,
+                                "signal": null,
+                                "finished_ms": null,
+                                "argv": parked_argv,
+                                "cwd": parked_cwd,
+                            }),
                         );
                         parked_any = true;
                         continue;
@@ -1597,76 +1640,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::agents::{NewAgent, Registry};
-
-    #[test]
-    fn retries_back_off_forever_and_reset_only_after_a_stable_program() {
-        let mut reg = Registry::default();
-        let id = reg.create(NewAgent { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
-        let a = reg.agents.get_mut(&id).unwrap();
-        for delay in [1500, 3000, 6000, 12_000, 30_000, 60_000, 60_000] {
-            a.schedule_restart(100_000);
-            assert_eq!(a.restart_delay_ms, delay);
-            assert_eq!(a.restart_after_ms, 100_000 + delay);
-        }
-        a.program_started_ms = Some(90_001);
-        a.schedule_restart(100_000);
-        assert_eq!(a.restart_delay_ms, 60_000, "a short-lived program does not reset retries");
-        a.program_started_ms = Some(90_000);
-        a.schedule_restart(100_000);
-        assert_eq!(a.restart_delay_ms, 1500);
-        a.schedule_restart(100_000);
-        assert_eq!(a.restart_delay_ms, 3000);
-        assert!(a.is_live());
-    }
-
-    #[test]
-    fn restore_cli_sessions_config_defaults_on_and_can_be_disabled() {
-        let default_cfg = crate::config::Config::default();
-        assert!(default_cfg.restore_cli_sessions());
-        assert!(!default_cfg.restore_screen.unwrap_or(false));
-
-        let off: crate::config::Config = toml::from_str("restore_cli_sessions = false\n").unwrap();
-        assert!(!off.restore_cli_sessions());
-        assert!(!off.restore_screen.unwrap_or(false));
-    }
-
-    #[test]
-    fn detects_missing_drove_worktree_and_bwrap_bind_paths() {
-        use super::{is_permanent_missing_path_error, missing_unrecoverable_workspace_path};
-        let mut reg = Registry::default();
-        let id = reg
-            .create(
-                NewAgent {
-                    argv: vec![
-                        "bwrap".into(),
-                        "--bind".into(),
-                        "/nonexistent/drove/worktrees/run_x/w1".into(),
-                        "/work".into(),
-                    ],
-                    cwd: "/nonexistent/drove/worktrees/run_x/w1".into(),
-                    keep: true,
-                    ..Default::default()
-                },
-                0,
-            )
-            .unwrap();
-        let a = reg.agents.get_mut(&id).unwrap();
-        assert!(missing_unrecoverable_workspace_path(a).is_some());
-
-        a.cwd = "/tmp".into();
-        // Still catches missing --bind source path in bwrap argv!
-        assert_eq!(missing_unrecoverable_workspace_path(a).as_deref(), Some("/nonexistent/drove/worktrees/run_x/w1"));
-
-        let id2 = reg
-            .create(NewAgent { argv: vec!["codex".into()], cwd: "/tmp".into(), keep: true, ..Default::default() }, 0)
-            .unwrap();
-        let normal = reg.agents.get(&id2).unwrap();
-        assert!(missing_unrecoverable_workspace_path(normal).is_none());
-
-        assert!(is_permanent_missing_path_error(
-            "bwrap: Can't find source path /home/u/.local/state/herdr2/default/drove/worktrees/run_1/w: No such file or directory"
-        ));
-    }
-}
+mod tests;

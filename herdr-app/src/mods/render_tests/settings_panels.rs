@@ -857,3 +857,253 @@ fn settings_im_page_renders_agent_machine_model_effort_cwd_within_bounds(cx: &mu
     assert!(!tree.contains("im-plat-telegram"), "telegram tab should stay hidden: {tree}");
 }
 
+#[gpui::test]
+fn settings_ai_and_agents_scroll_independently(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px};
+    use std::ops::Deref as _;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+
+    let wrapper_dir = staged.0.clone();
+    std::fs::write(
+        wrapper_dir.join("main.js"),
+        r#"import Real from './frame/settings/main.js';
+import { div } from 'gpui-kit';
+import { setShared } from 'herdr';
+export default class SettingsScrollProbe extends Real {
+  init(p, cx) {
+    super.init(p, cx);
+    this.aiStatus = {
+      enabled: true,
+      configured: true,
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      effort: 'low',
+      contextWindow: '64k',
+      maxTokens: 1024,
+      switches: {
+        ptyStatusArbitration: true,
+        notesDigest: true,
+        promptCacheEnabled: true,
+        redactSecrets: true,
+      },
+      usage: {
+        totalCalls: 12,
+        localCacheHits: 5,
+        sessionsReused: 3,
+        activeSessions: 1,
+        inputTokens: 18000,
+        cachedInputTokens: 14000,
+        outputTokens: 900,
+        cacheHitRatio: 0.777,
+        promptCacheAutoDegraded: true,
+        opMetrics: {
+          pty_status: { calls: 6, localCacheHits: 4, failures: 0, parseErrors: 0, lowConfidenceRejects: 1, totalLatencyMs: 2400 },
+          notes_digest: { calls: 4, localCacheHits: 1, failures: 0, parseErrors: 0, lowConfidenceRejects: 0, totalLatencyMs: 1100 },
+          drove_review: { calls: 2, localCacheHits: 0, failures: 0, parseErrors: 0, lowConfidenceRejects: 0, totalLatencyMs: 900 },
+        },
+      },
+    };
+    this.droveData = {
+      config: { roles: {}, ai: { enabled: true } },
+      aiStatus: this.aiStatus,
+      agents: {
+        fullProbe: true,
+        agents: [
+          { id: 'claude', installed: true, models: ['claude-sonnet-4-6'] },
+          { id: 'codex', installed: true, models: ['gpt-5.4'] },
+          { id: 'agy', installed: true, models: ['gemini-4-neon-high'] },
+          { id: 'opencode', installed: true, models: ['opencode-default'] },
+          { id: 'kimi', installed: false, models: [] },
+          { id: 'qwen', installed: false, models: [] },
+          { id: 'grok', installed: false, models: [] },
+          { id: 'copilot', installed: false, models: [] },
+        ],
+      },
+    };
+  }
+  render(cx) {
+    const base = super.render(cx);
+    return div().size_full().relative().child(base).child(
+      div()
+        .id("test-st-probe")
+        .absolute()
+        .top(0)
+        .left(0)
+        .w(8)
+        .h(8)
+        .on_click(() => {
+          setShared("test.settingsScroll", {
+            section: this.section,
+            aiOff: this.sectionScrollHandles?.ai?.offset?.() ?? null,
+            aiMax: this.sectionScrollHandles?.ai?.max_offset?.() ?? null,
+            agentsOff: this.sectionScrollHandles?.agents?.offset?.() ?? null,
+            agentsMax: this.sectionScrollHandles?.agents?.max_offset?.() ?? null,
+          });
+        })
+    ).child(
+      div()
+        .id("test-st-goto-agents")
+        .absolute()
+        .top(0)
+        .left(10)
+        .w(8)
+        .h(8)
+        .on_click((_e, cx) => {
+          this.section = "agents";
+          cx.notify();
+        })
+    ).child(
+      div()
+        .id("test-st-goto-ai")
+        .absolute()
+        .top(0)
+        .left(20)
+        .w(8)
+        .h(8)
+        .on_click((_e, cx) => {
+          this.section = "ai";
+          cx.notify();
+        })
+    );
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut values = fixture(
+        true,
+        json!({ "section": "ai" }),
+        updates("current", "current"),
+    );
+    values.get_mut("settings").unwrap()["language"] = json!("zh-CN");
+
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-settings-scroll.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(values, calls.clone()))
+            .unwrap(),
+    );
+
+    let runtime = staged.runtime();
+    let win = cx.add_window(|window, cx| {
+        RootedView(runtime.try_load(&wrapper_dir, window, cx).unwrap())
+    });
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    let pump = |visual: &mut VisualTestContext| {
+        for _ in 0..4 {
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+    };
+    let read_probe = |visual: &mut VisualTestContext| -> serde_json::Value {
+        visual.simulate_click(point(px(4.), px(4.)), Modifiers::default());
+        visual.run_until_parked();
+        calls
+            .borrow()
+            .shared
+            .get("test.settingsScroll")
+            .cloned()
+            .expect("probe button should populate test.settingsScroll")
+    };
+
+    pump(&mut visual);
+    let before = read_probe(&mut visual);
+    assert_eq!(before["section"], "ai");
+    assert!(
+        before["aiMax"]["y"].as_f64().unwrap_or(0.0) > 50.0,
+        "AI section must overflow vertically to test scrolling: {before}"
+    );
+    assert_eq!(before["aiOff"]["y"].as_f64().unwrap_or(99.0), 0.0);
+    assert_eq!(before["agentsOff"]["y"].as_f64().unwrap_or(99.0), 0.0);
+
+    // 1. Scroll down inside AI Assistant ("AI 助手") body area (x > 190px sidebar).
+    let body_pt = point(px(420.), px(300.));
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: body_pt,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-240.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    pump(&mut visual);
+    let after_ai_scroll = read_probe(&mut visual);
+    let ai_y = after_ai_scroll["aiOff"]["y"].as_f64().unwrap_or(0.0);
+    assert!(
+        ai_y < -50.0,
+        "AI section should have scrolled down: {after_ai_scroll}"
+    );
+    assert_eq!(
+        after_ai_scroll["agentsOff"]["y"].as_f64().unwrap_or(99.0),
+        0.0,
+        "scrolling AI section must not affect Agents & ACP scroll handle: {after_ai_scroll}"
+    );
+
+    // 2. Switch to Agents & ACP ("智能体与 ACP") and verify it starts at top (y = 0).
+    visual.simulate_click(point(px(14.), px(4.)), Modifiers::default());
+    pump(&mut visual);
+    let on_agents = read_probe(&mut visual);
+    assert_eq!(on_agents["section"], "agents");
+    assert!(
+        on_agents["agentsMax"]["y"].as_f64().unwrap_or(0.0) > 50.0,
+        "Agents & ACP section must overflow vertically to test scrolling: {on_agents}"
+    );
+    assert_eq!(
+        on_agents["agentsOff"]["y"].as_f64().unwrap_or(99.0),
+        0.0,
+        "Agents & ACP must remain at y=0 after AI section scrolled: {on_agents}"
+    );
+    assert_eq!(
+        on_agents["aiOff"]["y"].as_f64().unwrap_or(0.0),
+        ai_y,
+        "AI section scroll position must be preserved when switching away: {on_agents}"
+    );
+
+    // 3. Scroll down inside Agents & ACP to a different position and verify AI is unchanged.
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: body_pt,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    pump(&mut visual);
+    let after_agents_scroll = read_probe(&mut visual);
+    let agents_y = after_agents_scroll["agentsOff"]["y"].as_f64().unwrap_or(0.0);
+    assert!(
+        agents_y < -40.0,
+        "Agents & ACP should have scrolled down independently: {after_agents_scroll}"
+    );
+    assert_eq!(
+        after_agents_scroll["aiOff"]["y"].as_f64().unwrap_or(0.0),
+        ai_y,
+        "scrolling Agents & ACP must not affect AI section offset: {after_agents_scroll}"
+    );
+
+    // 4. Switch back to AI Assistant and verify its previous scroll offset is intact.
+    visual.simulate_click(point(px(24.), px(4.)), Modifiers::default());
+    pump(&mut visual);
+    let back_on_ai = read_probe(&mut visual);
+    assert_eq!(back_on_ai["section"], "ai");
+    assert_eq!(
+        back_on_ai["aiOff"]["y"].as_f64().unwrap_or(0.0),
+        ai_y,
+        "switching back to AI must keep AI's own scroll offset: {back_on_ai}"
+    );
+    assert_eq!(
+        back_on_ai["agentsOff"]["y"].as_f64().unwrap_or(0.0),
+        agents_y,
+        "switching back to AI must keep Agents & ACP's own scroll offset: {back_on_ai}"
+    );
+}
+
+

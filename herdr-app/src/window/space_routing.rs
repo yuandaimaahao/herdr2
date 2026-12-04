@@ -1,6 +1,29 @@
 use super::*;
 
 impl AppWindow {
+    /// Synchronizes `model.pane_folders` from known live terminal/ACP `cwds` (or core records)
+    /// across all panes before `publish()` or `save()` computes unnamed workspace names.
+    pub(super) fn note_pane_folders(&mut self) {
+        let panes: Vec<(String, String)> = self
+            .model
+            .tabs()
+            .flat_map(|c| c.root.panes())
+            .filter_map(|n| Some((n.id.clone(), n.any_terminal()?.to_owned())))
+            .collect();
+        self.model.pane_folders.retain(|p, _| panes.iter().any(|(id, _)| id == p));
+        for (pane, addr) in panes {
+            let cwd = self
+                .cwds
+                .get(&addr)
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .or_else(|| self.live.get(&addr).and_then(|r| self.agent_live_cwd(&addr, r)));
+            if let Some(cwd) = cwd {
+                self.model.pane_folders.insert(pane, cwd);
+            }
+        }
+    }
+
     pub(super) fn space_matches_worktree(&self, pr: &model::Space, wt_path: &str, machine: Option<&str>) -> bool {
         if pr.machine.as_deref() != machine {
             return false;
@@ -653,6 +676,9 @@ impl AppWindow {
                 best.map(|(_, path)| path)
             };
 
+            if agent_entries.is_empty() {
+                continue;
+            }
             let agent_folder = pick_best_agent_folder(true).or_else(|| pick_best_agent_folder(false));
             let sp_folder_non_home =
                 !sp_folder.is_empty() && !model::is_home_like_folder(&sp_folder, &local_home, is_remote);

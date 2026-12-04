@@ -542,8 +542,13 @@ impl AppWindow {
             }
             let is_agent = rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true);
             let is_reported = rec.get("reported").and_then(Value::as_bool) == Some(true);
+            let is_parked = rec.get("reason").and_then(Value::as_str) == Some("parked")
+                && rec.get("pid").is_none_or(Value::is_null);
             if is_reported {
-                let core_state = rec.pointer("/report/state").and_then(Value::as_str);
+                let core_state = rec
+                    .pointer("/report/state")
+                    .and_then(Value::as_str)
+                    .or_else(|| (is_agent && is_parked).then_some("idle"));
                 let core_kind = rec.pointer("/report/kind").and_then(Value::as_str);
                 let arbitrate_reported_blocked = core_state == Some("blocked")
                     && !matches!(core_kind, Some("permission" | "auth"))

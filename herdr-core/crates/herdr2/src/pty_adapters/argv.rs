@@ -665,6 +665,35 @@ pub fn terminal_shell_executable(argv: &[String]) -> Option<String> {
         .or_else(|| extract_cmd_cli_argv(argv).map(|(sh, _)| sh))
 }
 
+/// Builds a shell-wrapped CLI `argv` when `current_argv` is a bare shell (no detectable CLI command)
+/// and `saved` records an active CLI agent session, so parked terminals preserve their CLI identity
+/// on public snapshots and event streams while their OS process is hibernated.
+pub(crate) fn parked_cli_argv(
+    current_argv: &[String],
+    saved: &crate::terminals::SavedCliResume,
+) -> Option<Vec<String>> {
+    let kind = PtyCliKind::from_str_name(&saved.kind);
+    if kind == PtyCliKind::Generic || PtyCliKind::detect(current_argv) != PtyCliKind::Generic {
+        return None;
+    }
+    let root_shell = terminal_shell_executable(current_argv);
+    let wrapper_shell = saved
+        .wrapper_shell
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "sh")
+        .or_else(|| root_shell.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .or_else(|| saved.wrapper_shell.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("/bin/sh");
+    let cli_argv = if !saved.cli_argv.is_empty() {
+        saved.cli_argv.clone()
+    } else {
+        vec![kind.as_str().to_string()]
+    };
+    let login = cfg!(target_os = "macos") || shell_flags_use_login(current_argv);
+    Some(wrap_cli_in_shell_with_login(wrapper_shell, cli_argv, login))
+}
+
 pub(super) fn non_empty_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
 }

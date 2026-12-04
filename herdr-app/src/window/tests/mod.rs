@@ -3,6 +3,7 @@ pub(super) use gpui::prelude::*;
 
 mod agents_and_worktrees;
 mod assets_and_launch;
+mod idle_parked_agents;
 mod layouts_and_overlays;
 mod panes_and_models;
 mod spaces_and_pair;
