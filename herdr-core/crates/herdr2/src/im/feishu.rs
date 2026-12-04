@@ -9,10 +9,11 @@
 
 use super::feishu_cards::{
     build_agent_list_card, build_approval_card, build_ask_card, build_collapsible_terminal_card, build_markdown_card,
+    has_feishu_rich_markdown, normalize_feishu_markdown,
 };
 use crate::im::config::{ImAccountConfig, ImAccountSecret, ImPaths, ImPlatformKind, append_diagnostic};
 use crate::im::feishu_pb::{PbFrame, PbHeader};
-use crate::im::formatting::{has_markdown_table, normalize_feishu_markdown, render_qr_payload, split_for_im};
+use crate::im::formatting::{markdown_to_plain_text, render_qr_payload, split_for_im};
 use crate::im::platform::{
     AgentListItem, ApprovalPrompt, AskPrompt, BotIdentity, BoxFuture, ConnectionStatus, InboundAction,
     InboundActionKind, InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities,
@@ -1070,6 +1071,7 @@ struct FeishuStream {
     peer_id: String,
     thread_id: Option<String>,
     seq: AtomicU32,
+    stream_closed: AtomicBool,
 }
 
 /// Splits normalized Markdown into a UTF-8 byte-bounded prefix for a Feishu CardKit streaming
@@ -1148,8 +1150,12 @@ pub(crate) fn split_feishu_stream_body(text: &str, max_bytes: usize) -> (String,
 
 impl FeishuStream {
     async fn push_content(&self, content: &str) -> Result<(), String> {
+        if self.stream_closed.load(Ordering::Relaxed) {
+            return Err("streaming mode is closed".into());
+        }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.gw
+        if let Err(err) = self
+            .gw
             .api_json(
                 reqwest::Method::PUT,
                 &format!("/open-apis/cardkit/v1/cards/{}/elements/stream_md/content", self.card_id),
@@ -1159,7 +1165,13 @@ impl FeishuStream {
                     "uuid": format!("c_{}_{seq}", self.card_id),
                 })),
             )
-            .await?;
+            .await
+        {
+            if err.contains("300309") || err.contains("streaming mode is closed") {
+                self.stream_closed.store(true, Ordering::Relaxed);
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -1203,6 +1215,9 @@ impl FeishuStream {
 impl StreamSession for FeishuStream {
     fn update<'a>(&'a self, full_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            if self.stream_closed.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let content = normalize_feishu_markdown(full_text);
             let (head, overflow) = split_feishu_stream_body(&content, FEISHU_STREAM_CARD_MAX_BYTES);
             let body = if overflow.is_some() {
@@ -1210,7 +1225,11 @@ impl StreamSession for FeishuStream {
             } else {
                 head
             };
-            self.push_content(&body).await
+            match self.push_content(&body).await {
+                Ok(()) => Ok(()),
+                Err(_) if self.stream_closed.load(Ordering::Relaxed) => Ok(()),
+                Err(err) => Err(err),
+            }
         })
     }
 
@@ -1301,7 +1320,7 @@ impl PlatformGateway for FeishuGateway {
                 return Ok(Some(mid));
             }
             let normalized = normalize_feishu_markdown(text);
-            if has_markdown_table(&normalized) {
+            if has_feishu_rich_markdown(&normalized) {
                 let card = build_markdown_card(&normalized);
                 if let Ok(mid) = self.send_im_message(peer_id, "interactive", card, &opts).await {
                     return Ok(Some(mid));
@@ -1316,7 +1335,8 @@ impl PlatformGateway for FeishuGateway {
             match self.send_im_message(peer_id, "post", post, &opts).await {
                 Ok(mid) => Ok(Some(mid)),
                 Err(_) => {
-                    let mid = self.send_im_message(peer_id, "text", json!({ "text": text }), &opts).await?;
+                    let plain = markdown_to_plain_text(&normalized);
+                    let mid = self.send_im_message(peer_id, "text", json!({ "text": plain }), &opts).await?;
                     Ok(Some(mid))
                 }
             }
@@ -1425,6 +1445,7 @@ impl PlatformGateway for FeishuGateway {
                 peer_id: peer_id.to_string(),
                 thread_id: opts.thread_id,
                 seq: AtomicU32::new(1),
+                stream_closed: AtomicBool::new(false),
             }) as Box<dyn StreamSession>))
         })
     }

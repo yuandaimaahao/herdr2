@@ -175,6 +175,7 @@ impl Core {
         let (out, recovered) =
             if recovering { relay.feed_to_ground(screen, bytes) } else { (relay.feed(screen, bytes), None) };
         let win32_input = relay.win32_input.take();
+        let osc7577_bodies = relay.take_osc7577();
         if let Some(watchers) = pty_output_watch.get_mut(&id).filter(|_| !scrolling) {
             watchers.retain(|w| w.send(out.clone()).is_ok());
         }
@@ -239,6 +240,14 @@ impl Core {
         }
         if !reports.is_empty() {
             self.report_status(st, id, &reports);
+        }
+        if !osc7577_bodies.is_empty() {
+            let resume_cfg = crate::config::delivery(&self.paths.config).resume;
+            if let Some(t) = st.pty_reg.terminals.get_mut(&id)
+                && crate::resume::apply_terminal_osc7577(t, &resume_cfg, &osc7577_bodies, crate::runtime::now_ms())
+            {
+                self.save_pty_soon();
+            }
         }
         if let Some(title) = title {
             let track_cli_title = {

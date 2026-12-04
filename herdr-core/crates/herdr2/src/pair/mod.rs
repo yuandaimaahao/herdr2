@@ -5,16 +5,19 @@
 //! optional first-turn distilled context sync, independent verify execution, incremental diff
 //! extraction, one-click rollback, and reactive label mirroring onto the parent session.
 
+pub(crate) mod prompts;
 pub mod store;
+pub(crate) mod telemetry;
 pub mod types;
+pub(crate) mod verify;
 
 use crate::api::run::{PairCliSpawnSpec, PairSpawnSpec, spawn_pair_agent, spawn_pair_cli_terminal};
 use crate::checkpoint::{self, CheckpointFileStat};
 use crate::paths::Paths;
-use crate::permissions::{PublicPermission, PublicPermissionOption, PublicQuestion, PublicQuestionItem};
+use crate::permissions::{PublicPermission, PublicPermissionOption};
 use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey, now_ms};
-use crate::wait::{WaitResult, WaitSpec};
+use prompts::*;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -26,7 +29,9 @@ use store::{
     config_path_from_core_config, load_config, load_state, resolve_default_sub, save_config, save_state,
     state_path_from_state_dir,
 };
+use telemetry::{extract_cli_sub_post_turn, wait_while_sub_working};
 use types::*;
+use verify::*;
 
 const VERIFY_TIMEOUT_SECS: u64 = 120;
 const LIVENESS_HEARTBEAT_SECS: u64 = 30;
@@ -50,12 +55,24 @@ struct PairInner {
 }
 
 #[derive(Clone, Debug, Default)]
-struct SubTurnOutcome {
+pub(crate) struct SubTurnOutcome {
     usage: PairTokenUsage,
     cancelled: bool,
     /// Preferred concise reply excerpt (e.g. final assistant block) for `summary`,
     /// avoiding intermediate tool-preface narration from earlier in the turn.
     summary_reply: Option<String>,
+}
+
+/// Last `<h2-pair>` context injected via a `PreInvocation` hook, keyed by main session:
+/// such hooks fire on every tool step / background wakeup inside one user turn (Antigravity),
+/// so the per-turn context must be deduplicated down to one injection per real turn advance.
+#[derive(Clone, Debug, Default)]
+struct PreInvDedup {
+    session_id: Option<String>,
+    session_turn: Option<u64>,
+    prompt: Option<String>,
+    binding_epoch: u64,
+    urgent_flags: (bool, bool),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -106,6 +123,7 @@ pub struct PairRuntime {
     dispatch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sub_usage_turns: Mutex<HashMap<(u32, u64), SubTurnOutcome>>,
     steer_sync: Mutex<HashMap<String, SteerSync>>,
+    pre_inv_dedup: Mutex<HashMap<String, PreInvDedup>>,
     event_seq: AtomicU64,
 }
 
@@ -126,6 +144,7 @@ impl PairRuntime {
             dispatch_locks: Mutex::new(HashMap::new()),
             sub_usage_turns: Mutex::new(HashMap::new()),
             steer_sync: Mutex::new(HashMap::new()),
+            pre_inv_dedup: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(0),
         }))
     }
@@ -554,6 +573,7 @@ impl PairRuntime {
             }
         };
 
+        self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
         let mut gc_target: Option<(String, String)> = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -901,6 +921,7 @@ impl PairRuntime {
             self.persist_state_locked(&inner.state);
             (updated, kill_old, old_cwd_refs)
         };
+        self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
         if let Some((old_cwd, refs)) = old_cwd_refs {
             spawn_delete_pair_refs(old_cwd, refs);
@@ -986,6 +1007,7 @@ impl PairRuntime {
             }
             r
         };
+        self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
         let mut killed_sub = None;
         if p.kill_sub {
@@ -1055,6 +1077,7 @@ impl PairRuntime {
             self.persist_state_locked(&inner.state);
             (old, snapshot)
         };
+        self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
         let mut killed_sub = None;
         if let Some(sub_addr) = old_sub
@@ -1362,8 +1385,28 @@ impl PairRuntime {
                 (true, false) => 6 * 1024,
                 (false, false) => 3 * 1024,
             };
-            if let Some(envelope) =
-                crate::api::handoff::build_pair_sync_context(core, &main_addr, &binding.cwd, max_bytes).await
+            // Task-focused context distillation: a concise task+files hint steers the Core AI
+            // summary toward conventions/decisions relevant to this dispatch (never the full task).
+            let task_head: String = p.task.trim().chars().take(240).collect();
+            let mut focus_hint = String::new();
+            if !task_head.is_empty() {
+                focus_hint.push_str(&task_head);
+            }
+            if !p.files_hint.is_empty() {
+                if !focus_hint.is_empty() {
+                    focus_hint.push_str(" — ");
+                }
+                focus_hint.push_str(&format!("Files: {}", p.files_hint.join(", ")));
+            }
+            let focus_hint = (!focus_hint.is_empty()).then_some(focus_hint);
+            if let Some(envelope) = crate::api::handoff::build_pair_sync_context(
+                core,
+                &main_addr,
+                &binding.cwd,
+                max_bytes,
+                focus_hint.as_deref(),
+            )
+            .await
             {
                 context_sections.push(envelope);
                 synced_now = true;
@@ -1409,7 +1452,16 @@ impl PairRuntime {
         };
 
         // 4. Send structured task prompt to sub-agent (`a*` ACP inbox or `t*` PTY input).
-        let mut prompt = build_dispatch_prompt(&dispatch_id, &context_prefix, &p);
+        let workspace_notice = detect_workspace_conflicts(core, &main_addr, Some(&sub_addr), &binding.cwd);
+        let (inferred_files, inferred_acceptance) = enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await;
+        let mut prompt = build_dispatch_prompt(
+            &dispatch_id,
+            &context_prefix,
+            &p,
+            workspace_notice.as_deref(),
+            &inferred_files,
+            inferred_acceptance.as_deref(),
+        );
         let after_turn = match sub_target {
             TargetKey::Agent(sub_id) => match core.send(sub_id, &prompt, false, None, Some(&main_addr)).await {
                 Ok(s) => s.after_turn,
@@ -1501,6 +1553,7 @@ impl PairRuntime {
                                 sub_reply,
                                 files: Vec::new(),
                                 unhinted_files: Vec::new(),
+                                reverted_unhinted_files: Vec::new(),
                                 diff_excerpt: String::new(),
                                 diff_truncated: false,
                                 verify: None,
@@ -1589,6 +1642,10 @@ impl PairRuntime {
             task: p.task.clone(),
             files_hint: p.files_hint.clone(),
             verify_cmd: p.verify_cmd.clone(),
+            strict_files: p.strict_files,
+            auto_fix: p.auto_fix,
+            acceptance: p.acceptance.clone(),
+            constraints: p.constraints.clone(),
             pre_ref: pre_ref.clone(),
             checkpoint_skipped,
             pre_context_used,
@@ -1609,6 +1666,7 @@ impl PairRuntime {
                 post_ref: None,
                 files: Vec::new(),
                 unhinted_files: Vec::new(),
+                reverted_unhinted_files: Vec::new(),
                 verify: None,
                 usage: None,
                 status: "dispatching".into(),
@@ -1629,6 +1687,7 @@ impl PairRuntime {
                 sub_reply: String::new(),
                 files: Vec::new(),
                 unhinted_files: Vec::new(),
+                reverted_unhinted_files: Vec::new(),
                 diff_excerpt: String::new(),
                 diff_truncated: false,
                 verify: None,
@@ -1957,6 +2016,13 @@ impl PairRuntime {
             return None;
         }
 
+        // Probe sibling-session workspace contention BEFORE taking `inner`
+        // (never lock `inner` while holding `core.lock()`).
+        let workspace_notice = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.state.bindings.get(local).map(|b| (b.sub_addr.clone(), b.cwd.clone()))
+        }
+        .and_then(|(sub, cwd)| detect_workspace_conflicts(core, main_addr, sub.as_deref(), &cwd));
         let mut kill_stale_sub: Option<TargetKey> = None;
         let mut updated_labels: Option<PairBinding> = None;
         let out = {
@@ -1992,7 +2058,7 @@ impl PairRuntime {
                 }
                 let snap = b.clone();
                 self.persist_state_locked(&inner.state);
-                build_full_pair_context(&snap, is_acp)
+                build_full_pair_context(&snap, is_acp, workspace_notice.as_deref())
             } else {
                 let mut need_persist = sid_changed;
                 if b.injected_session_id.is_none()
@@ -2001,7 +2067,7 @@ impl PairRuntime {
                     b.injected_session_id = Some(sid.to_string());
                     need_persist = true;
                 }
-                let anchor = build_micro_pair_anchor(b, is_acp);
+                let anchor = build_micro_pair_anchor(b, is_acp, workspace_notice.as_deref());
                 if need_persist {
                     self.persist_state_locked(&inner.state);
                 }
@@ -2016,6 +2082,72 @@ impl PairRuntime {
         }
         if let Some(tk) = kill_stale_sub {
             spawn_kill_sub_target(core, tk);
+        }
+        out
+    }
+
+    /// Pair context for `PreInvocation` hooks that fire on every tool step / background wakeup inside
+    /// one user turn (Antigravity `agy`): deduplicates per session/turn/prompt so `<h2-pair>` is
+    /// injected once per real turn advance, while slash commands, pending unbinds, binding changes
+    /// or urgent state (blocked / circuit breaker) still re-inject immediately.
+    pub fn take_pre_invocation_context(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        session_id: Option<&str>,
+        session_turn: Option<u64>,
+        user_prompt: Option<&str>,
+    ) -> Option<String> {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_prompt = user_prompt.map(str::trim).filter(|s| !s.is_empty());
+        let slash_or_unbind = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            clean_prompt.and_then(classify_session_slash_cmd).is_some()
+                || inner.state.pending_unbind_notices.contains(local)
+        };
+        if slash_or_unbind {
+            self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+            return self.take_turn_context(core, main_addr, session_id, false, user_prompt);
+        }
+        let (cur_epoch, urgent, needs_full) = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let b = inner.state.bindings.get(local)?;
+            (
+                b.binding_epoch,
+                (b.status == PairStatus::Blocked, b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT),
+                b.full_spec_injected_epoch < b.binding_epoch,
+            )
+        };
+        let prev = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
+        if let Some(ref prev) = prev
+            && !needs_full
+            && prev.session_id.as_deref() == clean_sid
+            && prev.binding_epoch == cur_epoch
+            && prev.urgent_flags == urgent
+        {
+            let turn_advanced = match (prev.session_turn, session_turn) {
+                (Some(ps), Some(cs)) => cs > ps,
+                _ => false,
+            };
+            if !turn_advanced && (clean_prompt.is_none() || prev.prompt.as_deref() == clean_prompt) {
+                return None;
+            }
+        }
+        let prev_prompt = prev.clone().and_then(|p| p.prompt);
+        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt);
+        if out.is_some() {
+            let mut map = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner());
+            map.insert(
+                local.to_string(),
+                PreInvDedup {
+                    session_id: clean_sid.map(str::to_string),
+                    session_turn,
+                    prompt: clean_prompt.map(str::to_string).or(prev_prompt),
+                    binding_epoch: cur_epoch,
+                    urgent_flags: urgent,
+                },
+            );
         }
         out
     }
@@ -2037,107 +2169,6 @@ fn current_target_turn(core: &Core, main_addr: &str) -> u64 {
         Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).map_or(0, |t| t.turn),
         None => 0,
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionSlashKind {
-    Reset,
-    Compact,
-}
-
-fn classify_session_slash_cmd(raw: &str) -> Option<SessionSlashKind> {
-    let first_tok = raw.split_whitespace().next()?;
-    if first_tok.eq_ignore_ascii_case("/clear")
-        || first_tok.eq_ignore_ascii_case("/new")
-        || first_tok.eq_ignore_ascii_case("/reset")
-    {
-        return Some(SessionSlashKind::Reset);
-    }
-    if first_tok.eq_ignore_ascii_case("/compact") {
-        return Some(SessionSlashKind::Compact);
-    }
-    None
-}
-
-fn format_sub_spec_brief(spec: &PairSubSpec) -> String {
-    let base = if spec.agent.trim().is_empty() {
-        spec.argv.first().map(String::as_str).unwrap_or("custom").to_string()
-    } else {
-        spec.agent.clone()
-    };
-    let core = match spec.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(m) => format!("{base} ({m})"),
-        None => base,
-    };
-    match spec.kind {
-        PairSubKind::Cli => format!("{core} [cli]"),
-        PairSubKind::Acp => core,
-    }
-}
-
-fn build_unbound_pair_notice() -> String {
-    "<h2-pair event=\"unbound\">\n\
-     Paired sub-agent is no longer bound to this session. Handle all file edits, tests, and verification directly in this session; do not invoke pair dispatch.\n\
-     </h2-pair>"
-        .into()
-}
-
-fn build_full_pair_context(b: &PairBinding, is_acp: bool) -> String {
-    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
-    let how_to_call = if is_acp {
-        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `task`, `files_hint` (1-3 cohesive files per dispatch), `acceptance`, `constraints`, and `verify_cmd` (use `action: \"diff\"` or `\"rollback\"` as needed)."
-    } else {
-        "Run `h2 pair dispatch --stdin --files 'a,b' --acceptance '...' --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; use `h2 pair diff` / `h2 pair rollback` as needed)."
-    };
-    let last_note = b
-        .history
-        .last()
-        .map(|r| format!("\nLast dispatch: {} ({}) — {}", r.id, r.status, r.task_title))
-        .unwrap_or_default();
-    let sub_plane = match b.spec.kind {
-        PairSubKind::Cli => "A dedicated background CLI sub-agent",
-        PairSubKind::Acp => "A dedicated headless ACP sub-agent",
-    };
-    format!(
-        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         {sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
-         1. EXPLORE LOCALLY FIRST: Use your own read/search tools first to locate target files, types, and interfaces. Never blind-dispatch vague research.\n\
-         2. DELEGATION GATE (before editing files):\n\
-            - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
-            - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops (keep each dispatch scoped to 1-3 cohesive files).\n\
-         3. HOW TO DISPATCH: {how_to_call} Do NOT edit workspace files concurrently while a dispatch is running.\n\
-         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{last_note}\n\
-         </h2-pair>",
-        main = b.main_addr,
-        status = b.status.as_str(),
-    )
-}
-
-fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool) -> String {
-    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
-    let call_hint = if is_acp {
-        "MCP `h2_pair` (`action: \"dispatch\"`)"
-    } else {
-        "`h2 pair dispatch --stdin` (single-quote CLI flags)"
-    };
-    let blocked_note =
-        if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
-    let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
-        format!(
-            " [CIRCUIT BREAKER: {} consecutive failed dispatches — rollback and complete this subtask directly in main]",
-            b.consecutive_failures
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1-3 cohesive files per dispatch) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.\n\
-         </h2-pair>",
-        status = b.status.as_str(),
-    )
 }
 
 fn validate_sub_spec(spec: &PairSubSpec) -> Result<(), RpcError> {
@@ -2371,55 +2402,6 @@ fn pair_checkpoint_ref(session_slug: &str, main_addr: &str, dispatch_id: &str, p
     )
 }
 
-fn summarize_title(task: &str) -> String {
-    let first_line = task.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Pair task");
-    let mut out: String = first_line.chars().take(64).collect();
-    if first_line.chars().count() > 64 {
-        out.push('…');
-    }
-    out
-}
-
-fn build_dispatch_prompt(dispatch_id: &str, context_prefix: &str, p: &PairDispatchParams) -> String {
-    let mut sections = Vec::new();
-    if !context_prefix.trim().is_empty() {
-        sections.push(context_prefix.trim().to_string());
-    }
-    let mut body = format!("[Pair Dispatch {dispatch_id}]\nTask:\n{}", p.task.trim());
-    if !p.files_hint.is_empty() {
-        body.push_str("\n\nFocus files:\n");
-        for f in &p.files_hint {
-            let t = f.trim();
-            if !t.is_empty() {
-                body.push_str(&format!("- {t}\n"));
-            }
-        }
-    }
-    if let Some(acc) = p.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let (capped, trunc) = truncate_utf8(acc, MAX_SPEC_FIELD_BYTES);
-        body.push_str(&format!("\n\nAcceptance criteria:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
-    }
-    if let Some(cons) = p.constraints.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let (capped, trunc) = truncate_utf8(cons, MAX_SPEC_FIELD_BYTES);
-        body.push_str(&format!("\n\nConstraints:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
-    }
-    if p.verify_cmd.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
-        body.push_str(
-            "\n\nExecution rules: The main session has already explored the codebase. Read ONLY the targeted sections of Focus files and apply edits immediately; avoid broad repo-wide searches unless diagnosing a compiler or test error. The harness will automatically run the configured `--verify` command right after your turn, so avoid redundant repeated test runs once edits look clean. When finished, reply concisely with: (1) what you changed, (2) files touched, and (3) any caveats.",
-        );
-    } else {
-        body.push_str(
-            "\n\nExecution rules: The main session has already explored the codebase. Read ONLY the targeted sections of Focus files and apply edits immediately; avoid broad repo-wide searches unless diagnosing a compiler or test error. When finished, reply concisely with: (1) what you changed, (2) files touched, and (3) any caveats or tests run.",
-        );
-    }
-    sections.push(body);
-    sections.join("\n\n")
-}
-
-fn flatten_prompt_for_line_cli(prompt: &str) -> String {
-    prompt.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ")
-}
-
 enum CliReadyOutcome {
     Ready,
     StartupDialog(String),
@@ -2564,248 +2546,11 @@ async fn wait_for_cli_dispatch_ready(core: &Arc<Core>, sub_tid: u32, use_quiet: 
     }
 }
 
-fn is_lockfile_path(path: &str) -> bool {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    matches!(
-        base,
-        "Cargo.lock"
-            | "package-lock.json"
-            | "pnpm-lock.yaml"
-            | "yarn.lock"
-            | "bun.lock"
-            | "bun.lockb"
-            | "poetry.lock"
-            | "uv.lock"
-            | "go.sum"
-            | "Gemfile.lock"
-            | "composer.lock"
-    )
-}
-
-fn build_review_diff_excerpt(raw_patch: &str, max_bytes: usize) -> (String, bool) {
-    if raw_patch.is_empty() {
-        return (String::new(), false);
-    }
-    let mut out = String::new();
-    let mut truncated = false;
-    let mut skipped_lockfiles = Vec::new();
-
-    for section in split_diff_sections(raw_patch) {
-        if let Some(path) = diff_section_path(section)
-            && is_lockfile_path(&path)
-        {
-            skipped_lockfiles.push(path);
-            continue;
-        }
-        if out.len() + section.len() > max_bytes {
-            let rem = max_bytes.saturating_sub(out.len());
-            if rem > 64 {
-                let (part, _) = truncate_utf8(section, rem);
-                out.push_str(&part);
-            }
-            truncated = true;
-            break;
-        }
-        out.push_str(section);
-    }
-    if !skipped_lockfiles.is_empty() {
-        out.push_str(&format!(
-            "\n# [omitted lockfile diffs: {}; inspect with `h2 pair diff --path <file>`]\n",
-            skipped_lockfiles.join(", ")
-        ));
-    }
-    (out, truncated)
-}
-
-fn split_diff_sections(patch: &str) -> Vec<&str> {
-    let mut starts = Vec::new();
-    let mut offset = 0usize;
-    for line in patch.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            starts.push(offset);
-        }
-        offset += line.len();
-    }
-    if starts.is_empty() {
-        return vec![patch];
-    }
-    let mut sections = Vec::with_capacity(starts.len());
-    for (i, &start) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).copied().unwrap_or(patch.len());
-        sections.push(&patch[start..end]);
-    }
-    sections
-}
-
-fn diff_section_path(section: &str) -> Option<String> {
-    let first = section.lines().next()?;
-    let rest = first.strip_prefix("diff --git ")?;
-    let b_part = rest.split(" b/").nth(1)?;
-    Some(b_part.trim().to_string())
-}
-
-fn filter_patch_for_path(patch: &str, target: &str) -> String {
-    let norm = target.trim().trim_start_matches("./");
-    let mut out = String::new();
-    for section in split_diff_sections(patch) {
-        if diff_section_path(section).is_some_and(|p| p == norm) {
-            out.push_str(section);
-        }
-    }
-    out
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
-    if s.len() <= max_bytes {
-        return (s.to_string(), false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    (s[..end].to_string(), true)
-}
-
 fn dispatch_elapsed_ms(created_ms: u64, started_at: Instant, finished_ms: u64) -> u64 {
     if finished_ms >= created_ms { finished_ms - created_ms } else { started_at.elapsed().as_millis() as u64 }
 }
 
-async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult {
-    let started = Instant::now();
-    let started_ms = now_ms();
-    let mut command = if cfg!(windows) {
-        let mut c = crate::platform::bg_tokio_command("cmd");
-        c.args(["/C", cmd]);
-        c
-    } else {
-        let mut c = crate::platform::bg_tokio_command("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    // Merge stdout & stderr into a single chronological OS pipe so compiler diagnostics and test
-    // output appear in their natural order (e.g. Cargo's `Compiling ... Finished ...` before `running N tests`).
-    let merged_pipe = std::io::pipe().ok().and_then(|(reader, writer)| {
-        let writer_err = writer.try_clone().ok()?;
-        Some((reader, writer, writer_err))
-    });
-    if let Some((reader, writer_out, writer_err)) = merged_pipe {
-        command.stdout(std::process::Stdio::from(writer_out)).stderr(std::process::Stdio::from(writer_err));
-        let mut child = match command.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("failed to spawn verify command: {e}"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-                };
-            }
-        };
-        // Drop parent's inherited command writer handles so EOF is observed once child exits.
-        drop(command);
-        let read_task = tokio::task::spawn_blocking(move || {
-            use std::io::Read as _;
-            let mut r = reader;
-            let mut buf = Vec::new();
-            let _ = r.read_to_end(&mut buf);
-            buf
-        });
-        match tokio::time::timeout(Duration::from_secs(VERIFY_TIMEOUT_SECS), child.wait()).await {
-            Ok(Ok(status)) => {
-                let raw_bytes = tokio::time::timeout(Duration::from_secs(2), read_task)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or_default();
-                let combined = String::from_utf8_lossy(&raw_bytes);
-                let (output, truncated) = tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: status.code(),
-                    ok: status.success(),
-                    output,
-                    truncated,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-                };
-            }
-            Ok(Err(e)) => {
-                let _ = child.kill().await;
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("verify wait failed: {e}"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-                };
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("verify command timed out after {VERIFY_TIMEOUT_SECS}s"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-                };
-            }
-        }
-    }
-    match tokio::time::timeout(Duration::from_secs(VERIFY_TIMEOUT_SECS), command.output()).await {
-        Ok(Ok(out)) => {
-            let mut combined = String::from_utf8_lossy(&out.stderr).to_string();
-            let out_str = String::from_utf8_lossy(&out.stdout);
-            if !out_str.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&out_str);
-            }
-            let (output, truncated) = tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
-            PairVerifyResult {
-                cmd: cmd.to_string(),
-                exit_code: out.status.code(),
-                ok: out.status.success(),
-                output,
-                truncated,
-                duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-            }
-        }
-        Ok(Err(e)) => PairVerifyResult {
-            cmd: cmd.to_string(),
-            exit_code: None,
-            ok: false,
-            output: format!("failed to spawn verify command: {e}"),
-            truncated: false,
-            duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-        },
-        Err(_) => PairVerifyResult {
-            cmd: cmd.to_string(),
-            exit_code: None,
-            ok: false,
-            output: format!("verify command timed out after {VERIFY_TIMEOUT_SECS}s"),
-            truncated: false,
-            duration_ms: dispatch_elapsed_ms(started_ms, started, now_ms()),
-        },
-    }
-}
-
-fn tail_truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
-    if s.len() <= max_bytes {
-        return (s.to_string(), false);
-    }
-    let mut start = s.len().saturating_sub(max_bytes);
-    while start < s.len() && !s.is_char_boundary(start) {
-        start += 1;
-    }
-    (format!("…(truncated)\n{}", &s[start..]), true)
-}
-
-struct DispatchFinalizeCtx {
+pub(crate) struct DispatchFinalizeCtx {
     core: Arc<Core>,
     main_addr: String,
     sub_target: TargetKey,
@@ -2819,6 +2564,10 @@ struct DispatchFinalizeCtx {
     task: String,
     files_hint: Vec<String>,
     verify_cmd: Option<String>,
+    strict_files: bool,
+    auto_fix: bool,
+    acceptance: Option<String>,
+    constraints: Option<String>,
     pre_ref: Option<String>,
     checkpoint_skipped: bool,
     pre_context_used: u64,
@@ -2828,353 +2577,10 @@ struct DispatchFinalizeCtx {
     started_at: Instant,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SubActivityWatermark {
-    transcript_entries: usize,
-    last_entry_bytes: usize,
-    last_entry_ts: u64,
-    usage_tokens: u64,
-    status_ms: Option<u64>,
-    pty_printed: u64,
-    pty_output_elapsed_ms: Option<u64>,
-}
-
-fn sample_sub_activity(core: &Core, target: TargetKey, after_turn: u64) -> (SubActivityWatermark, Option<u32>) {
-    let usage_tok = match target {
-        TargetKey::Agent(id) => {
-            let map = core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-            map.get(&(id, after_turn.saturating_add(1)))
-                .or_else(|| map.get(&(id, after_turn)))
-                .map_or(0, |o| o.usage.input_tokens + o.usage.output_tokens + o.usage.context_used)
-        }
-        TargetKey::Terminal(_) => 0,
-    };
-    let st = core.lock();
-    match target {
-        TargetKey::Agent(id) => {
-            let (entries_len, last_bytes, last_ts) = st
-                .transcripts
-                .get(&id)
-                .map(|tr| {
-                    let entries = tr.entries();
-                    let last = entries.last();
-                    let bytes = last.map_or(0, |e| match e {
-                        crate::transcript::Entry::Assistant { text, .. }
-                        | crate::transcript::Entry::Thought { text, .. }
-                        | crate::transcript::Entry::User { text, .. }
-                        | crate::transcript::Entry::Stderr { text, .. } => text.len(),
-                        crate::transcript::Entry::ToolCall { title, detail, status, .. } => {
-                            title.len() + detail.as_ref().map_or(0, String::len) + status.len()
-                        }
-                        crate::transcript::Entry::Plan { items, .. } => items.len(),
-                        crate::transcript::Entry::Error { message, .. } => message.len(),
-                        _ => 0,
-                    });
-                    let ts = last.map_or(0, crate::transcript::Entry::ts_ms);
-                    (entries.len(), bytes, ts)
-                })
-                .unwrap_or((0, 0, 0));
-            let a = st.reg.agents.get(&id);
-            let pid = a.and_then(|a| a.pid);
-            let status_ms = a.and_then(|a| a.status_ms);
-            (
-                SubActivityWatermark {
-                    transcript_entries: entries_len,
-                    last_entry_bytes: last_bytes,
-                    last_entry_ts: last_ts,
-                    usage_tokens: usage_tok,
-                    status_ms,
-                    pty_printed: 0,
-                    pty_output_elapsed_ms: None,
-                },
-                pid,
-            )
-        }
-        TargetKey::Terminal(id) => {
-            let t = st.pty_reg.terminals.get(&id);
-            let pid = t.and_then(|t| t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok()).or(t.pid));
-            let out_seq = st.output_seq.get(&id).copied().unwrap_or(0);
-            let status_ms = t.and_then(|t| t.status_ms);
-            let out_age = st.last_output.get(&id).map(|inst| inst.elapsed().as_millis() as u64);
-            (
-                SubActivityWatermark {
-                    transcript_entries: 0,
-                    last_entry_bytes: 0,
-                    last_entry_ts: 0,
-                    usage_tokens: 0,
-                    status_ms,
-                    pty_printed: out_seq,
-                    pty_output_elapsed_ms: out_age,
-                },
-                pid,
-            )
-        }
-    }
-}
-
-fn pid_has_active_children(pid: Option<u32>) -> bool {
-    let Some(root_pid) = pid.filter(|&p| p > 0) else {
-        return false;
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let tasks_dir = format!("/proc/{root_pid}/task");
-        if let Ok(entries) = std::fs::read_dir(tasks_dir) {
-            for ent in entries.flatten() {
-                if let Ok(children) = std::fs::read_to_string(ent.path().join("children"))
-                    && children.split_whitespace().next().is_some()
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = root_pid;
-        false
-    }
-}
-
-/// Universal Pair Mode liveness waiter:
-/// - NEVER imposes a total wall-clock execution limit while the sub-agent is actively working!
-/// - Resets the stall clock whenever streaming thoughts/text, tool calls, usage, PTY output, or status advance.
-/// - In default mode (`stall_timeout_secs <= 0.0`), also treats live child subprocesses (e.g. a quiet `cargo build`)
-///   as active work and only triggers `"timeout"` after `DEAD_STALL_WATCHDOG_SECS` of complete dead silence.
-/// - When an explicit positive `--timeout <secs>` is passed, treats `<secs>` as the inactivity stall window
-///   (resetting whenever new output/tool/token activity is observed, and timing out after `<secs>` of zero activity).
-async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitResult {
-    let explicit_stall = (ctx.stall_timeout_secs > 0.0).then(|| Duration::from_secs_f64(ctx.stall_timeout_secs));
-    let stall_limit = explicit_stall.unwrap_or(Duration::from_secs(DEAD_STALL_WATCHDOG_SECS));
-    let base_slice = match explicit_stall {
-        Some(d) => d.min(Duration::from_secs(LIVENESS_HEARTBEAT_SECS)),
-        None => Duration::from_secs(LIVENESS_HEARTBEAT_SECS),
-    };
-    let waiter = TargetKey::parse(&ctx.main_addr);
-    let (mut prev_mark, _) = sample_sub_activity(&ctx.core, ctx.sub_target, ctx.after_turn);
-    let mut initial_pty_seq = prev_mark.pty_printed;
-    let mut last_progress_at = Instant::now();
-    let mut current_after_turn = ctx.after_turn;
-    let mut ai_working_continuations = 0u32;
-    let (_, mut seen_steer_gen, _) = ctx.core.pair.steer_state(&ctx.main_addr);
-
-    loop {
-        let unreported_pty = match ctx.sub_target {
-            TargetKey::Terminal(tid) => ctx.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| !t.reported),
-            TargetKey::Agent(_) => false,
-        };
-        let slice_dur = if unreported_pty { base_slice.min(Duration::from_millis(1200)) } else { base_slice };
-        let wait_res = ctx
-            .core
-            .wait(
-                ctx.sub_target,
-                WaitSpec { output: None, timeout: Some(slice_dur), after_turn: Some(current_after_turn) },
-                waiter,
-            )
-            .await;
-
-        if wait_res.ended || wait_res.reason != "timeout" {
-            // Coordinate with concurrent `h2 pair steer` calls: an interrupt-mode steer (`Esc` + new text)
-            // momentarily drops a CLI sub-agent to `idle` while delivering the follow-up prompt. Wait for
-            // any in-flight steer to finish and continue waiting for the steered turn instead of finalizing
-            // prematurely with an empty post-checkpoint!
-            let (mut steer_in_flight, mut steer_gen, mut steer_turn) = ctx.core.pair.steer_state(&ctx.main_addr);
-            if steer_in_flight > 0 {
-                let steer_deadline = Instant::now() + Duration::from_secs(5);
-                while steer_in_flight > 0 && Instant::now() < steer_deadline {
-                    if !is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    (steer_in_flight, steer_gen, steer_turn) = ctx.core.pair.steer_state(&ctx.main_addr);
-                }
-            }
-            if steer_gen != seen_steer_gen && is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
-                seen_steer_gen = steer_gen;
-                if let Some(t) = steer_turn {
-                    current_after_turn = current_after_turn.max(t);
-                }
-                // Give the sub-agent a brief window to transition back to `working` on the steered turn.
-                let resume_deadline = Instant::now() + Duration::from_millis(500);
-                while Instant::now() < resume_deadline {
-                    let working_now = match ctx.sub_target {
-                        TargetKey::Terminal(tid) => ctx
-                            .core
-                            .lock()
-                            .pty_reg
-                            .terminals
-                            .get(&tid)
-                            .and_then(|t| t.status.as_ref())
-                            .is_some_and(|s| s.state == "working"),
-                        TargetKey::Agent(aid) => ctx
-                            .core
-                            .lock()
-                            .reg
-                            .agents
-                            .get(&aid)
-                            .and_then(|a| a.status.as_ref())
-                            .is_some_and(|s| s.state == "working"),
-                    };
-                    if working_now {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                let (cur_mark, _) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
-                prev_mark = cur_mark;
-                initial_pty_seq = prev_mark.pty_printed;
-                last_progress_at = Instant::now();
-                continue;
-            }
-
-            // False-idle arbitration for unhooked CLI sub-agents (`t*`):
-            // if an unhooked CLI went briefly silent (`idle`) while compiling or thinking, ask Nano Core AI
-            // before prematurely declaring the dispatch finished.
-            if let TargetKey::Terminal(tid) = ctx.sub_target
-                && wait_res.status.as_deref() == Some("idle")
-                && ai_working_continuations < 6
-                && ctx.core.ai.status_arbitration_enabled()
-            {
-                let (unhooked, raw_title, tail_lines, cur_turn) = {
-                    let st = ctx.core.lock();
-                    let kind = st
-                        .pty_reg
-                        .terminals
-                        .get(&tid)
-                        .map(|t| crate::pty_adapters::PtyCliKind::detect(&t.argv))
-                        .unwrap_or(crate::pty_adapters::PtyCliKind::Generic);
-                    let is_unhooked = !matches!(
-                        kind,
-                        crate::pty_adapters::PtyCliKind::Claude
-                            | crate::pty_adapters::PtyCliKind::Codex
-                            | crate::pty_adapters::PtyCliKind::Agy
-                            | crate::pty_adapters::PtyCliKind::Dsh
-                    );
-                    let title = st.pty_reg.terminals.get(&tid).map(|t| t.title.clone()).unwrap_or_default();
-                    let turn = st.pty_reg.terminals.get(&tid).map_or(current_after_turn, |t| t.turn);
-                    let lines: Vec<String> = st
-                        .screens
-                        .get(&tid)
-                        .map(|s| {
-                            let txt = crate::stitch::text(&s.screen_rows());
-                            let all: Vec<String> = txt.lines().map(str::to_string).collect();
-                            all[all.len().saturating_sub(20)..].to_vec()
-                        })
-                        .unwrap_or_default();
-                    (is_unhooked, title, lines, turn)
-                };
-                if unhooked && !tail_lines.is_empty() {
-                    let verdict = crate::ai::classify_terminal_state(
-                        &ctx.core.ai,
-                        crate::ai::ClassifyTerminalStateParams {
-                            on: None,
-                            program: Some(ctx.sub_agent_name.clone()),
-                            raw_title,
-                            tail_lines,
-                            last_user_prompt: Some(ctx.task_title.clone()),
-                            language: None,
-                        },
-                    )
-                    .await;
-                    if verdict.accepted && verdict.state.as_deref() == Some("working") {
-                        ai_working_continuations += 1;
-                        current_after_turn = cur_turn;
-                        last_progress_at = Instant::now();
-                        tokio::time::sleep(Duration::from_millis(800)).await;
-                        continue;
-                    }
-                }
-            }
-            return wait_res;
-        }
-
-        let live = is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv);
-        if !live {
-            return wait_res;
-        }
-
-        let (cur_mark, sub_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, ctx.after_turn);
-
-        // Unhooked CLI PTY sub-agents (`t.reported == false`, e.g. `kiro`, `qoder`, `crush`, `amp`, `opencode`)
-        // never emit OSC 7501 or hook status transitions: once they have produced turn output, settled quiet for
-        // >= 2.2s, and have zero active child subprocesses, arbitrate via Nano AI (if enabled) and settle cleanly.
-        if let TargetKey::Terminal(tid) = ctx.sub_target
-            && unreported_pty
-            && cur_mark.pty_printed > initial_pty_seq
-            && cur_mark.pty_output_elapsed_ms.is_some_and(|ms| ms >= 2200)
-            && !pid_has_active_children(sub_pid)
-        {
-            if ai_working_continuations < 6 && ctx.core.ai.status_arbitration_enabled() {
-                let (raw_title, tail_lines) = {
-                    let st = ctx.core.lock();
-                    let title = st.pty_reg.terminals.get(&tid).map(|t| t.title.clone()).unwrap_or_default();
-                    let lines: Vec<String> = st
-                        .screens
-                        .get(&tid)
-                        .map(|s| {
-                            let txt = crate::stitch::text(&s.screen_rows());
-                            let all: Vec<String> = txt.lines().map(str::to_string).collect();
-                            all[all.len().saturating_sub(20)..].to_vec()
-                        })
-                        .unwrap_or_default();
-                    (title, lines)
-                };
-                if !tail_lines.is_empty() {
-                    let verdict = crate::ai::classify_terminal_state(
-                        &ctx.core.ai,
-                        crate::ai::ClassifyTerminalStateParams {
-                            on: None,
-                            program: Some(ctx.sub_agent_name.clone()),
-                            raw_title,
-                            tail_lines,
-                            last_user_prompt: Some(ctx.task_title.clone()),
-                            language: None,
-                        },
-                    )
-                    .await;
-                    if verdict.accepted && verdict.state.as_deref() == Some("working") {
-                        ai_working_continuations += 1;
-                        initial_pty_seq = cur_mark.pty_printed;
-                        prev_mark = cur_mark;
-                        last_progress_at = Instant::now();
-                        continue;
-                    }
-                }
-            }
-            return ctx.core.wait_result(ctx.sub_target, true, "status", Some(Some("idle".into())));
-        }
-
-        let pty_recently_printed =
-            cur_mark.pty_output_elapsed_ms.is_some_and(|ms| Duration::from_millis(ms) < slice_dur);
-        let mark_advanced = cur_mark.transcript_entries != prev_mark.transcript_entries
-            || cur_mark.last_entry_bytes != prev_mark.last_entry_bytes
-            || cur_mark.last_entry_ts != prev_mark.last_entry_ts
-            || cur_mark.usage_tokens != prev_mark.usage_tokens
-            || cur_mark.status_ms != prev_mark.status_ms
-            || cur_mark.pty_printed != prev_mark.pty_printed
-            || pty_recently_printed;
-
-        if mark_advanced {
-            prev_mark = cur_mark;
-            last_progress_at = Instant::now();
-            continue;
-        }
-
-        // In default unlimited mode (`explicit_stall.is_none()`), a live child subprocess under an ACP/PTY
-        // sub-agent (e.g. a quiet multi-minute `cargo test` or build) counts as active work.
-        if explicit_stall.is_none() && pid_has_active_children(sub_pid) {
-            last_progress_at = Instant::now();
-            continue;
-        }
-
-        if last_progress_at.elapsed() >= stall_limit {
-            return wait_res;
-        }
-    }
-}
-
-async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedMutexGuard<()>) -> PairDispatchResult {
+async fn finalize_dispatch(
+    mut ctx: DispatchFinalizeCtx,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+) -> PairDispatchResult {
     let wait_res = wait_while_sub_working(&ctx).await;
 
     let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
@@ -3209,33 +2615,44 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         }
     }
 
-    let (sub_reply_raw, pending_permission, pending_question, sub_live, post_ctx_usage, turn_outcome) =
-        match ctx.sub_target {
-            TargetKey::Agent(sub_id) => {
-                let outcome = {
-                    let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-                    map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
-                        .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
-                        .unwrap_or_default()
-                };
-                let st = ctx.core.lock();
-                let reply = st.transcripts.get(&sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
-                let a = st.reg.agents.get(&sub_id);
-                (
-                    reply,
-                    a.and_then(|a| a.pending_permission.clone()),
-                    a.and_then(|a| a.pending_question.clone()),
-                    a.is_some_and(is_acp_sub_healthy),
-                    a.and_then(|a| a.context_usage),
-                    outcome,
-                )
-            }
-            TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await,
-        };
-    let (sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
+    let (
+        sub_reply_raw,
+        mut pending_permission,
+        mut pending_question,
+        mut sub_live,
+        mut post_ctx_usage,
+        mut turn_outcome,
+        mut turn_entries,
+    ) = match ctx.sub_target {
+        TargetKey::Agent(sub_id) => {
+            let outcome = {
+                let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
+                map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
+                    .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
+                    .unwrap_or_default()
+            };
+            let st = ctx.core.lock();
+            let tr = st.transcripts.get(&sub_id);
+            let reply = tr.map(|t| t.render(None, true).0).unwrap_or_default();
+            let turn_entries = tr.map(|t| t.entries().to_vec()).unwrap_or_default();
+            let a = st.reg.agents.get(&sub_id);
+            (
+                reply,
+                a.and_then(|a| a.pending_permission.clone()),
+                a.and_then(|a| a.pending_question.clone()),
+                a.is_some_and(is_acp_sub_healthy),
+                a.and_then(|a| a.context_usage),
+                outcome,
+                turn_entries,
+            )
+        }
+        TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await,
+    };
+    let (mut sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
 
+    let mut fix_usage = PairTokenUsage::default();
     let is_cancelled = !is_timeout && turn_outcome.cancelled;
-    let is_blocked = !is_timeout
+    let mut is_blocked = !is_timeout
         && !is_cancelled
         && (wait_res.status.as_deref() == Some("blocked")
             || pending_permission.is_some()
@@ -3244,38 +2661,187 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         && !is_cancelled
         && (wait_res.status.as_deref() == Some("error") || (!sub_live && wait_res.exit_code != Some(0)));
 
+    // 1-round unambiguous-question auto-reply: when the sub blocks on a question the task spec can
+    // answer confidently, clear it, reply once, keep waiting, and refresh the post-turn state once.
+    if is_blocked
+        && !is_timeout
+        && !is_cancelled
+        && !is_error
+        && sub_live
+        && pending_permission.is_none()
+        && let Some(q) = pending_question.clone()
+        && let Some(ans) = draft_unambiguous_question_answer(
+            &ctx.core.ai,
+            &ctx.task,
+            ctx.acceptance.as_deref(),
+            ctx.constraints.as_deref(),
+            &q,
+        )
+        .await
+    {
+        match ctx.sub_target {
+            TargetKey::Agent(id) => {
+                if let Some(a) = ctx.core.lock().reg.agents.get_mut(&id) {
+                    a.pending_question = None;
+                }
+            }
+            TargetKey::Terminal(tid) => {
+                if let Some(t) = ctx.core.lock().pty_reg.terminals.get_mut(&tid) {
+                    t.pending_question = None;
+                }
+            }
+        }
+        let answer_text = format!("[Pair answer] {ans}");
+        let sent = match ctx.sub_target {
+            TargetKey::Agent(id) => {
+                ctx.core.send(id, &answer_text, false, None, Some(&ctx.main_addr)).await.ok().map(|s| s.after_turn)
+            }
+            TargetKey::Terminal(tid) => ctx.core.pty_send(tid, &answer_text, false, None).await.ok().map(|s| s.turn),
+        };
+        if let Some(new_after_turn) = sent {
+            ctx.after_turn = new_after_turn;
+            let _ = wait_while_sub_working(&ctx).await;
+            let fresh_wait = ctx.core.wait_result(ctx.sub_target, true, "status", None);
+            match ctx.sub_target {
+                TargetKey::Agent(sub_id) => {
+                    let outcome = {
+                        let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
+                        map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
+                            .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
+                            .unwrap_or_default()
+                    };
+                    fix_usage.accumulate(&outcome.usage);
+                    if let Some(sr) = outcome.summary_reply.clone() {
+                        let sr = sr.trim();
+                        if !sr.is_empty() {
+                            sub_reply =
+                                truncate_utf8(format!("{}\n\n{}", sub_reply.trim(), sr).trim(), MAX_SUB_REPLY_BYTES).0;
+                        }
+                    }
+                    turn_outcome = outcome;
+                    let st = ctx.core.lock();
+                    if let Some(tr) = st.transcripts.get(&sub_id) {
+                        turn_entries.extend(tr.entries().iter().cloned());
+                    }
+                    let a = st.reg.agents.get(&sub_id);
+                    pending_permission = a.and_then(|a| a.pending_permission.clone());
+                    pending_question = a.and_then(|a| a.pending_question.clone());
+                    sub_live = a.is_some_and(is_acp_sub_healthy);
+                    post_ctx_usage = a.and_then(|a| a.context_usage);
+                }
+                TargetKey::Terminal(sub_tid) => {
+                    let (r2, p2, q2, live2, u2, o2, e2) =
+                        extract_cli_sub_post_turn(&ctx, sub_tid, &fresh_wait, is_timeout).await;
+                    if !r2.trim().is_empty() {
+                        sub_reply =
+                            truncate_utf8(format!("{}\n\n{}", sub_reply.trim(), r2.trim()).trim(), MAX_SUB_REPLY_BYTES)
+                                .0;
+                    }
+                    pending_permission = p2;
+                    pending_question = q2;
+                    sub_live = live2;
+                    post_ctx_usage = u2;
+                    fix_usage.accumulate(&o2.usage);
+                    turn_outcome = o2;
+                    turn_entries.extend(e2);
+                }
+            }
+            is_blocked = pending_permission.is_some() || pending_question.is_some();
+        }
+    }
+
     // Capture post-dispatch checkpoint & diff (even on timeout/cancelled/error if pre_ref exists, so main can inspect/rollback).
     let mut post_ref: Option<String> = None;
     let mut files: Vec<CheckpointFileStat> = Vec::new();
     let mut diff_excerpt = String::new();
     let mut diff_truncated = false;
-    if let Some(ref pre) = ctx.pre_ref {
-        let cwd_bg = ctx.cwd.clone();
-        let pre_bg = pre.clone();
-        let post_name = pair_checkpoint_ref(&ctx.session_slug, &ctx.main_addr, &ctx.dispatch_id, "post");
-        if let Ok(Some((post, diff))) =
-            tokio::task::spawn_blocking(move || -> Option<(String, checkpoint::CheckpointDiff)> {
-                let repo = checkpoint::probe_repo(Path::new(&cwd_bg))?;
-                checkpoint::capture_checkpoint(&repo, &post_name).ok()?;
-                let d = checkpoint::diff_checkpoints(&repo, 0, 1, &pre_bg, &post_name).ok()?;
-                Some((post_name, d))
-            })
-            .await
-        {
-            post_ref = Some(post);
-            files = diff.files;
-            let (excerpt, trunc) = build_review_diff_excerpt(&diff.patch, MAX_DIFF_EXCERPT_BYTES);
-            diff_excerpt = excerpt;
-            diff_truncated = trunc || diff.truncated;
-        }
+    if let Some(ref pre) = ctx.pre_ref
+        && let Some((post, fl, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
+    {
+        post_ref = Some(post);
+        files = fl;
+        diff_excerpt = excerpt;
+        diff_truncated = trunc;
     }
 
-    let unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+    let mut unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+    let mut reverted_unhinted_files: Vec<String> = Vec::new();
 
-    // Run optional independent verification command when the turn completed without block/timeout/cancelled/error.
+    // Run optional independent verification when the turn completed without block/timeout/cancelled/error:
+    // revert collateral files, deduplicate a cleanly self-verified turn, then allow ONE auto-fix retry round.
     let verify = if !is_blocked && !is_timeout && !is_error && !is_cancelled {
         if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(run_verify_command(&ctx.cwd, cmd).await)
+            revert_collateral(
+                &ctx,
+                &mut post_ref,
+                &mut files,
+                &mut diff_excerpt,
+                &mut diff_truncated,
+                &mut unhinted_files,
+                &mut reverted_unhinted_files,
+            )
+            .await;
+            let created_floor = ctx.created_ms.saturating_sub(2_000);
+            if sub_already_verified_cleanly(&turn_entries, cmd, created_floor) {
+                Some(PairVerifyResult {
+                    cmd: cmd.to_string(),
+                    exit_code: Some(0),
+                    ok: true,
+                    output: String::new(),
+                    truncated: false,
+                    duration_ms: 0,
+                    auto_retried: false,
+                    skipped_duplicate: true,
+                    digest: None,
+                })
+            } else {
+                let mut v = run_verify_command(&ctx.cwd, cmd).await;
+                if !v.ok {
+                    v.digest = distill_verify_failure(&ctx.core.ai, cmd, &v.output).await;
+                    if ctx.auto_fix
+                        && sub_live
+                        && should_auto_retry_verify(&v)
+                        && let Some(new_after_turn) = send_self_fix_prompt(&ctx, cmd, &v).await
+                    {
+                        ctx.after_turn = new_after_turn;
+                        let _ = wait_while_sub_working(&ctx).await;
+                        merge_fix_reply_and_usage(
+                            &ctx,
+                            &mut sub_reply,
+                            &mut fix_usage,
+                            &mut sub_live,
+                            &mut turn_entries,
+                        )
+                        .await;
+                        if let Some(ref pre) = ctx.pre_ref
+                            && let Some((post, fl, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
+                        {
+                            post_ref = Some(post);
+                            files = fl;
+                            diff_excerpt = excerpt;
+                            diff_truncated = trunc;
+                            unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+                        }
+                        revert_collateral(
+                            &ctx,
+                            &mut post_ref,
+                            &mut files,
+                            &mut diff_excerpt,
+                            &mut diff_truncated,
+                            &mut unhinted_files,
+                            &mut reverted_unhinted_files,
+                        )
+                        .await;
+                        let mut v2 = run_verify_command(&ctx.cwd, cmd).await;
+                        v2.auto_retried = true;
+                        if !v2.ok {
+                            v2.digest = distill_verify_failure(&ctx.core.ai, cmd, &v2.output).await;
+                        }
+                        v = v2;
+                    }
+                }
+                Some(v)
+            }
         } else {
             None
         }
@@ -3303,8 +2869,9 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         _ => PairStatus::Ready,
     };
 
-    // Assemble per-turn token usage telemetry.
+    // Assemble per-turn token usage telemetry (including any verify auto-fix round).
     let mut turn_usage = turn_outcome.usage;
+    turn_usage.accumulate(&fix_usage);
     if let Some(post_ctx) = post_ctx_usage {
         turn_usage.context_used = post_ctx.used;
         turn_usage.context_size = post_ctx.size;
@@ -3319,6 +2886,12 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
     let mut consecutive_failures = 0u32;
     let mut evicted_refs = Vec::new();
     let mut final_summary = String::new();
+
+    let summary_source = turn_outcome.summary_reply.clone().unwrap_or_else(|| sub_reply.clone());
+    let summary_line = match compact_sub_summary(&ctx.core.ai, &summary_source, &files).await {
+        Some(compact) => Some(compact),
+        None => pick_meaningful_reply_line(&summary_source),
+    };
 
     ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
         b.status = next_pair_status;
@@ -3336,14 +2909,14 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         }
         consecutive_failures = b.consecutive_failures;
         let breaker_tripped = consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT;
-        let summary_source = turn_outcome.summary_reply.as_deref().unwrap_or(&sub_reply);
         final_summary = build_dispatch_summary(
             status_str,
             &files,
             &unhinted_files,
             verify.as_ref(),
             breaker_tripped,
-            summary_source,
+            summary_line.as_deref(),
+            &reverted_unhinted_files,
         );
 
         if !sub_live {
@@ -3366,6 +2939,7 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
             post_ref: post_ref.clone(),
             files: files.clone(),
             unhinted_files: unhinted_files.clone(),
+            reverted_unhinted_files: reverted_unhinted_files.clone(),
             verify: verify.clone(),
             usage: usage_opt.clone(),
             status: status_str.into(),
@@ -3401,6 +2975,7 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         sub_reply,
         files,
         unhinted_files,
+        reverted_unhinted_files,
         diff_excerpt,
         diff_truncated,
         verify,
@@ -3413,64 +2988,6 @@ async fn finalize_dispatch(ctx: DispatchFinalizeCtx, _guard: tokio::sync::OwnedM
         pending_permission,
         pending_question,
         elapsed_ms,
-    }
-}
-
-fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[String]) -> Vec<String> {
-    let clean_hints: Vec<String> = hints
-        .iter()
-        .map(|h| h.trim().replace('\\', "/").trim_start_matches("./").trim_matches('/').to_string())
-        .filter(|h| !h.is_empty())
-        .collect();
-    if clean_hints.is_empty() || files.is_empty() {
-        return Vec::new();
-    }
-    files
-        .iter()
-        .map(|f| f.path.trim().replace('\\', "/").trim_start_matches("./").to_string())
-        .filter(|path| !clean_hints.iter().any(|hint| file_matches_hint(path, hint)))
-        .collect()
-}
-
-fn file_matches_hint(path: &str, hint: &str) -> bool {
-    if path == hint {
-        return true;
-    }
-    if path.strip_prefix(hint).is_some_and(|rest| rest.starts_with('/')) {
-        return true;
-    }
-    if !hint.contains('/') && !hint.contains('*') && !hint.contains('?') {
-        return path.rsplit('/').next() == Some(hint);
-    }
-    if hint.contains('*') || hint.contains('?') {
-        return glob_matches(hint.as_bytes(), path.as_bytes());
-    }
-    false
-}
-
-fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
-    if pat.is_empty() {
-        return text.is_empty();
-    }
-    if pat.starts_with(b"**") {
-        let mut rest = &pat[2..];
-        if rest.first() == Some(&b'/') {
-            rest = &rest[1..];
-        }
-        if glob_matches(rest, text) {
-            return true;
-        }
-        return !text.is_empty() && glob_matches(pat, &text[1..]);
-    }
-    match pat[0] {
-        b'*' => {
-            if glob_matches(&pat[1..], text) {
-                return true;
-            }
-            !text.is_empty() && text[0] != b'/' && glob_matches(pat, &text[1..])
-        }
-        b'?' => !text.is_empty() && text[0] != b'/' && glob_matches(&pat[1..], &text[1..]),
-        ch => !text.is_empty() && text[0] == ch && glob_matches(&pat[1..], &text[1..]),
     }
 }
 
@@ -3507,44 +3024,6 @@ fn spawn_delete_all_pair_refs(cwd: String, session_slug: String, main_addr: Stri
             }
         });
     }
-}
-
-fn build_dispatch_summary(
-    status: &str,
-    files: &[CheckpointFileStat],
-    unhinted_files: &[String],
-    verify: Option<&PairVerifyResult>,
-    breaker_tripped: bool,
-    sub_reply: &str,
-) -> String {
-    let mut parts = Vec::new();
-    match status {
-        "done" | "verify_failed" => parts.push(format!("{} file(s) changed", files.len())),
-        "blocked" => parts.push("sub-agent blocked awaiting approval/answer".into()),
-        "timeout" => parts.push("dispatch timed out (sub-agent stalled/interrupted)".into()),
-        "cancelled" => parts.push("dispatch cancelled (interrupted)".into()),
-        _ => parts.push("sub-agent encountered an error".into()),
-    }
-    if !unhinted_files.is_empty() {
-        parts.push(format!("{} file(s) outside files_hint ({})", unhinted_files.len(), unhinted_files.join(", ")));
-    }
-    if let Some(v) = verify {
-        parts.push(if v.ok {
-            "verify passed".into()
-        } else if let Some(code) = v.exit_code {
-            format!("verify failed (exit {code})")
-        } else {
-            "verify failed".into()
-        });
-    }
-    if breaker_tripped {
-        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — rollback and finish in main session".into());
-    }
-    if let Some(first) = sub_reply.lines().map(str::trim).find(|l| !l.is_empty()) {
-        let brief: String = first.chars().take(120).collect();
-        parts.push(brief);
-    }
-    parts.join(" · ")
 }
 
 fn is_trashed(labels: &BTreeMap<String, String>) -> bool {
@@ -3683,288 +3162,6 @@ fn collect_live_pair_sub_targets(
     out
 }
 
-/// Extracts post-turn reply, synthesized permission/question prompt (via Core AI when blocked),
-/// liveness, and structured/distilled token telemetry for a background PTY CLI sub-agent (`t*`).
-async fn extract_cli_sub_post_turn(
-    ctx: &DispatchFinalizeCtx,
-    sub_tid: u32,
-    wait_res: &WaitResult,
-    is_timeout: bool,
-) -> (
-    String,
-    Option<PublicPermission>,
-    Option<PublicQuestion>,
-    bool,
-    Option<crate::acp::proto::AcpContextUsage>,
-    SubTurnOutcome,
-) {
-    // Brief flush window if the PTY process just exited.
-    let just_exited = ctx.core.lock().pty_reg.terminals.get(&sub_tid).is_some_and(|t| !t.is_live());
-    if just_exited {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    let (
-        snap_opt,
-        pinned_tr_path,
-        pinned_kind,
-        raw_screen,
-        raw_title,
-        sub_live,
-        existing_status,
-        status_msg,
-        exit_code,
-        exit_signal,
-        last_interrupt_ms,
-    ) = {
-        let mut st = ctx.core.lock();
-        let screen_txt = st
-            .screens
-            .get(&sub_tid)
-            .map(|s| crate::stitch::text(&s.screen_rows()))
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| ctx.core.screen_text(&st, sub_tid))
-            .unwrap_or_default();
-        let (snap, tr_path, tr_kind) = if let Some(t) = st.pty_reg.terminals.get(&sub_tid).cloned() {
-            let mut s = crate::pty_transcript::snapshot_from_terminal(&t, None);
-            crate::pty_transcript::populate_session_affinity(&mut s, &t.address, &ctx.core, &mut st);
-            let tc = ctx.core.target_checkpoints(&mut st, &t.address);
-            if s.agent_hint.is_none() {
-                s.agent_hint = tc.cli_kind.clone();
-            }
-            (Some(s), tc.cli_transcript_path, tc.cli_kind)
-        } else {
-            (None, None, None)
-        };
-        let t = st.pty_reg.terminals.get(&sub_tid);
-        let live = t.is_some_and(|t| is_pty_sub_healthy(t, ctx.custom_argv));
-        let title = t.map(|t| t.title.clone()).unwrap_or_default();
-        let st_state = t.and_then(|t| t.status.as_ref().map(|s| s.state.clone()));
-        let st_msg = t.and_then(|t| t.status.as_ref().map(|s| s.msg.clone())).unwrap_or_default();
-        let e_code = t.and_then(|t| t.exit_code);
-        let e_sig = t.and_then(|t| t.signal);
-        let int_ms = st.pty_interrupted_ms.get(&sub_tid).copied();
-        (snap, tr_path, tr_kind, screen_txt, title, live, st_state, st_msg, e_code, e_sig, int_ms)
-    };
-
-    // 1. Prefer deterministic structured JSONL transcript extraction (`claude`, `codex`, `agy`, `qwen`, `grok`, `pi`, `cursor`, `zcode`).
-    let mut transcript_reply: Option<String> = None;
-    let mut summary_reply_hint: Option<String> = None;
-    let mut post_ctx_usage: Option<crate::acp::proto::AcpContextUsage> = None;
-    if snap_opt.is_some() || pinned_tr_path.is_some() {
-        let created_floor = ctx.created_ms.saturating_sub(2_000);
-        let agent_name_fallback = ctx.sub_agent_name.clone();
-        if let Ok((entries, meta)) = tokio::task::spawn_blocking(move || {
-            if let Some(ref tp) = pinned_tr_path {
-                let p = Path::new(tp);
-                if p.is_file() {
-                    let hint = pinned_kind.as_deref().or(Some(agent_name_fallback.as_str()));
-                    let res = crate::pty_transcript::extract_transcript_from_path(p, hint);
-                    if !res.0.is_empty() || res.1.is_some() {
-                        return res;
-                    }
-                }
-            }
-            match snap_opt {
-                Some(snap) => crate::pty_transcript::extract_transcript(&snap),
-                None => (Vec::new(), None),
-            }
-        })
-        .await
-        {
-            if let Some(m) = meta {
-                post_ctx_usage = m.context_usage;
-            }
-            let recent_assistant: Vec<&str> = entries
-                .iter()
-                .rev()
-                .take_while(|e| !matches!(e, crate::transcript::Entry::User { .. }))
-                .filter_map(|e| match e {
-                    crate::transcript::Entry::Assistant { text, ts_ms, .. }
-                        if !text.trim().is_empty() && (*ts_ms == 0 || *ts_ms >= created_floor) =>
-                    {
-                        Some(text.trim())
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !recent_assistant.is_empty() {
-                // `recent_assistant` is in reverse chronological order, so index 0 is the final
-                // assistant message block (ideal for concise summary rather than opening narration).
-                summary_reply_hint = Some(recent_assistant[0].to_string());
-                let mut chronological = recent_assistant;
-                chronological.reverse();
-                transcript_reply = Some(chronological.join("\n\n"));
-            }
-        }
-    }
-
-    // 2. Check / arbitrate interactive `blocked` prompts on live CLI sub-agents (`[y/n]` permissions or clarifying questions).
-    let mut pending_perm: Option<PublicPermission> = None;
-    let mut pending_q: Option<PublicQuestion> = None;
-    let mut effective_blocked =
-        wait_res.status.as_deref() == Some("blocked") || existing_status.as_deref() == Some("blocked");
-    let mut blocked_kind: Option<String> = None;
-    let mut blocked_summary: Option<String> = (!status_msg.trim().is_empty()).then(|| status_msg.clone());
-    let mut inferred_keys: (Option<String>, Option<String>) = (None, None);
-
-    if !is_timeout && sub_live {
-        let lines: Vec<String> = raw_screen.lines().map(str::to_string).collect();
-        let tail_lines = lines[lines.len().saturating_sub(20)..].to_vec();
-        if !tail_lines.is_empty() && ctx.core.ai.status_arbitration_enabled() {
-            let verdict = crate::ai::classify_terminal_state(
-                &ctx.core.ai,
-                crate::ai::ClassifyTerminalStateParams {
-                    on: None,
-                    program: Some(ctx.sub_agent_name.clone()),
-                    raw_title,
-                    tail_lines,
-                    last_user_prompt: Some(ctx.task_title.clone()),
-                    language: None,
-                },
-            )
-            .await;
-            if verdict.accepted && verdict.state.as_deref() == Some("blocked") {
-                effective_blocked = true;
-                blocked_kind = verdict.kind;
-                if verdict.summary.is_some() {
-                    blocked_summary = verdict.summary;
-                }
-                inferred_keys = (verdict.approve_key, verdict.deny_key);
-            }
-        }
-        // Heuristic `[y/n]` fallback when Core AI is disabled/unconfigured:
-        // triggers either when the terminal explicitly reported `blocked` or when its last visible line ends with `[y/n]` / `(y/n)`.
-        if inferred_keys.0.is_none() {
-            let bottom = crate::ai::strip_tui_chrome_fallback(&raw_screen, 6);
-            let last_lower =
-                bottom.lines().last().unwrap_or("").trim_end_matches([':', '>', '?', ' ']).to_ascii_lowercase();
-            let bottom_lower = bottom.to_ascii_lowercase();
-            let trailing_yn = last_lower.ends_with("[y/n]") || last_lower.ends_with("(y/n)");
-            if trailing_yn || (effective_blocked && (bottom_lower.contains("[y/n]") || bottom_lower.contains("(y/n)")))
-            {
-                effective_blocked = true;
-                blocked_kind.get_or_insert_with(|| "permission".into());
-                inferred_keys = (Some("y".into()), Some("n".into()));
-            }
-        }
-    }
-
-    if !is_timeout && sub_live && effective_blocked {
-        let prompt_desc = blocked_summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-            let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 4);
-            if tail.is_empty() {
-                format!("CLI sub-agent {} is awaiting interactive input", ctx.sub_addr)
-            } else {
-                tail.lines().last().unwrap_or("Awaiting confirmation").chars().take(120).collect()
-            }
-        });
-        let req_id = format!("pty-{}", ctx.dispatch_id);
-        if blocked_kind.as_deref() == Some("question") {
-            let pq = PublicQuestion {
-                request_id: req_id,
-                session_id: ctx.sub_addr.clone(),
-                tool_call_id: None,
-                title: prompt_desc.clone(),
-                questions: vec![PublicQuestionItem {
-                    id: "answer".into(),
-                    header: None,
-                    question: prompt_desc,
-                    multi_select: false,
-                    required: true,
-                    allow_custom: true,
-                    custom_field_id: None,
-                    other_sentinel: None,
-                    field_type: "text".into(),
-                    default_value: None,
-                    options: Vec::new(),
-                }],
-            };
-            if let Some(t) = ctx.core.lock().pty_reg.terminals.get_mut(&sub_tid) {
-                t.pending_question = Some(pq.clone());
-            }
-            pending_q = Some(pq);
-        } else {
-            let mut options = Vec::new();
-            if let Some(ref ok_k) = inferred_keys.0 {
-                options.push(PublicPermissionOption {
-                    option_id: ok_k.clone(),
-                    name: format!("Approve ({ok_k})"),
-                    kind: "allow_once".into(),
-                });
-            }
-            if let Some(ref no_k) = inferred_keys.1 {
-                options.push(PublicPermissionOption {
-                    option_id: no_k.clone(),
-                    name: format!("Deny ({no_k})"),
-                    kind: "reject_once".into(),
-                });
-            }
-            let pp = PublicPermission {
-                request_id: req_id,
-                session_id: ctx.sub_addr.clone(),
-                title: prompt_desc,
-                kind: blocked_kind.or_else(|| Some("permission".into())),
-                options,
-            };
-            if let Some(t) = ctx.core.lock().pty_reg.terminals.get_mut(&sub_tid) {
-                t.pending_permission = Some(pp.clone());
-                t.pending_perm_keys = Some(inferred_keys);
-            }
-            pending_perm = Some(pp);
-        }
-    }
-
-    // 3. Fallback to Core AI `pair_cli_digest` (or 0ms TUI-chrome stripper) when no structured JSONL transcript exists.
-    let mut outcome = SubTurnOutcome { summary_reply: summary_reply_hint, ..SubTurnOutcome::default() };
-    // Detect external `h2 interrupt` cancellation (excluding internal `pair steer` interrupts).
-    if !is_timeout
-        && sub_live
-        && pending_perm.is_none()
-        && pending_q.is_none()
-        && let Some(int_ms) = last_interrupt_ms
-        && int_ms >= ctx.created_ms
-        && ctx.core.pair.last_steer_interrupt_ms(&ctx.main_addr).is_none_or(|s| int_ms > s.saturating_add(200))
-    {
-        outcome.cancelled = true;
-    }
-
-    let mut final_reply = if let Some(clean) = transcript_reply {
-        clean
-    } else if !sub_live {
-        // When the CLI process exited/crashed (e.g. non-zero exit code), extract deterministic tail
-        // diagnostics from the persisted screen snapshot so errors are never hidden behind an empty reply.
-        let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 10);
-        let exit_tag = match (exit_code, exit_signal) {
-            (Some(c), _) => format!("exit_code={c}"),
-            (None, Some(sig)) => format!("signal={sig}"),
-            _ => "exited".into(),
-        };
-        if tail.trim().is_empty() {
-            format!("CLI sub-agent {} terminated ({exit_tag})", ctx.sub_addr)
-        } else {
-            format!("CLI sub-agent {} terminated ({exit_tag}):\n{}", ctx.sub_addr, tail.trim())
-        }
-    } else {
-        let distilled =
-            crate::ai::distill_cli_pair_reply(&ctx.core.ai, Some(&ctx.sub_agent_name), &ctx.task, &raw_screen, None)
-                .await;
-        if let Some(toks) = distilled.tokens_used {
-            outcome.usage.context_used = toks;
-        }
-        if let Some(cost) = distilled.cost_usd {
-            outcome.usage.cost_usd = Some(cost);
-        }
-        distilled.reply
-    };
-
-    if !sub_live && final_reply.trim().is_empty() {
-        final_reply = format!("CLI sub-agent {} exited unexpectedly (exit_code={:?})", ctx.sub_addr, exit_code);
-    }
-
-    (final_reply, pending_perm, pending_q, sub_live, post_ctx_usage, outcome)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3997,16 +3194,51 @@ Quick safety check: Is this a project you created or one you trust?
             output: "AssertionError".into(),
             truncated: false,
             duration_ms: 42,
+            auto_retried: false,
+            skipped_duplicate: false,
+            digest: None,
         };
-        let summary =
-            build_dispatch_summary("verify_failed", &[], &[], Some(&failed), false, "Final summary line\nDetails");
+        let summary = build_dispatch_summary(
+            "verify_failed",
+            &[],
+            &[],
+            Some(&failed),
+            false,
+            Some("Final summary line\nDetails"),
+            &[],
+        );
         assert!(summary.contains("verify failed (exit 1)"), "summary: {summary}");
         assert!(!summary.contains("Some("), "must not leak Option Debug format: {summary}");
         assert!(summary.contains("Final summary line"), "summary: {summary}");
 
         let failed_none = PairVerifyResult { exit_code: None, ..failed };
-        let summary_none = build_dispatch_summary("verify_failed", &[], &[], Some(&failed_none), false, "");
+        let summary_none = build_dispatch_summary("verify_failed", &[], &[], Some(&failed_none), false, Some(""), &[]);
         assert!(summary_none.contains("verify failed"), "summary: {summary_none}");
         assert!(!summary_none.contains("None"), "summary: {summary_none}");
+    }
+
+    #[test]
+    fn build_dispatch_summary_reports_dedupe_autofix_and_reverts() {
+        let passed = PairVerifyResult {
+            cmd: "cargo test".into(),
+            exit_code: Some(0),
+            ok: true,
+            output: String::new(),
+            truncated: false,
+            duration_ms: 0,
+            auto_retried: false,
+            skipped_duplicate: true,
+            digest: None,
+        };
+        let summary = build_dispatch_summary("done", &[], &[], Some(&passed), false, None, &[]);
+        assert!(summary.contains("verify passed (deduped)"), "summary: {summary}");
+
+        let fixed = PairVerifyResult { auto_retried: true, skipped_duplicate: false, ..passed };
+        let summary = build_dispatch_summary("done", &[], &[], Some(&fixed), false, None, &[]);
+        assert!(summary.contains("verify passed (after 1 auto-fix)"), "summary: {summary}");
+
+        let reverted = vec!["vendor/x.js".to_string(), "node_modules/y.js".to_string()];
+        let summary = build_dispatch_summary("done", &[], &[], None, false, None, &reverted);
+        assert!(summary.contains("reverted 2 collateral file(s)"), "summary: {summary}");
     }
 }

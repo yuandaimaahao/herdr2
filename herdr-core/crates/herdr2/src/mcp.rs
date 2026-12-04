@@ -322,6 +322,8 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
                 ("files_hint", "filesHint"),
                 ("verify_cmd", "verifyCmd"),
                 ("sync_context", "syncContext"),
+                ("strict_files", "strictFiles"),
+                ("auto_fix", "autoFix"),
                 ("dispatch_id", "dispatchId"),
                 ("kill_sub", "killSub"),
                 ("auto_checkpoint", "autoCheckpoint"),

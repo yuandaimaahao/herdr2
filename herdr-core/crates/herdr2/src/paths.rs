@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Where one core keeps its socket and state. `H2_SESSION` names an isolated core.
+#[derive(Clone, Debug)]
 pub struct Paths {
     pub socket: PathBuf,
     pub holder_socket: PathBuf,

@@ -816,6 +816,7 @@ features:
         - im.account.test
         - im.account.update
         - im.logs
+        - im.send
         - im.status
       app_commands: []
       mods: []

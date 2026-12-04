@@ -26,6 +26,10 @@ fn default_one() -> u64 {
     1
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn default_timeout_sec() -> u64 {
     DEFAULT_DISPATCH_TIMEOUT_SEC
 }
@@ -228,6 +232,15 @@ pub struct PairVerifyResult {
     #[serde(default)]
     pub truncated: bool,
     pub duration_ms: u64,
+    /// `true` when Core sent one automatic self-fix prompt and re-ran verification after it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_retried: bool,
+    /// `true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skipped_duplicate: bool,
+    /// Optional AI-distilled 1-2 sentence root cause of a failed verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// Historical record of one delegated task execution.
@@ -248,6 +261,9 @@ pub struct PairDispatchRecord {
     /// Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
+    /// Collateral files (outside `files_hint`) reverted by Core before independent verification.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverted_unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,6 +525,12 @@ pub struct PairDispatchParams {
     /// Wait for the sub-agent turn to settle (default true).
     #[serde(default = "default_true")]
     pub wait: bool,
+    /// Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).
+    #[serde(default)]
+    pub strict_files: bool,
+    /// Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).
+    #[serde(default = "default_true")]
+    pub auto_fix: bool,
     /// Optional timeout override in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
@@ -532,6 +554,9 @@ pub struct PairDispatchResult {
     /// Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
+    /// Collateral files (outside `files_hint`) reverted by Core before independent verification.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverted_unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub diff_excerpt: String,
     #[serde(default)]

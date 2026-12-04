@@ -17,6 +17,7 @@ mod render;
 mod shell_probe;
 mod space_close;
 mod space_routing;
+mod splits;
 mod status_arbitration;
 mod status_digests;
 #[cfg(test)]
@@ -4396,7 +4397,10 @@ impl AppWindow {
                 self.chrome.remove_slot(block);
                 return self.sync(window, cx);
             }
-            if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+            if closed
+                && self.model.address_of(block).as_deref() == Some(t.address.as_str())
+                && !(why == "exited" && self.has_keep_open_label(&t.address))
+            {
                 let addr = t.address.clone();
                 let sp_id = self.model.space_of(block).map(|s| s.id.clone());
                 let was_agent = self.is_closing_workspace_agent(&addr, None);
@@ -4505,6 +4509,11 @@ impl AppWindow {
     /// picks its own shell. `stay`: `argv` is an agent in a shell that stays
     /// (`agent_argv`), else a program its shell becomes (`split_argv`).
     fn spawn(&mut self, argv: Option<Vec<String>>, stay: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+        self.spawn_ext(argv, stay, false, cwd, follow, space, ctx, on, size, window)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_ext(&mut self, argv: Option<Vec<String>>, stay: bool, keep_open: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let local_space = crate::mirror::local(space, on);
@@ -4514,6 +4523,9 @@ impl AppWindow {
             "herdr.tab": crate::mirror::local(ctx, on),
             "herdr.seen": "0",
         });
+        if keep_open {
+            labels["herdr.keep_open"] = "1".into();
+        }
         // A split's wrapper shows it only when it can't start the program (`remote_shell::cannot_start`).
         if !stay && !argv.is_empty() {
             use std::hash::{BuildHasher, Hasher};
@@ -4533,6 +4545,14 @@ impl AppWindow {
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
             self.cwds.insert(addr.clone(), cwd.clone());
+        }
+        if keep_open {
+            self.live
+                .entry(addr.clone())
+                .or_insert_with(|| json!({ "address": addr, "labels": {} }))
+                .as_object_mut()
+                .and_then(|o| o.entry("labels").or_insert_with(|| json!({})).as_object_mut())
+                .map(|l| l.insert("herdr.keep_open".into(), json!("1")));
         }
         Ok((addr, cwd))
     }
@@ -4575,6 +4595,9 @@ impl AppWindow {
     /// An agent with its first message, in a shell that stays when the agent exits
     /// (on another machine: that machine's shell).
     fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, shell_override: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
+        if shell_override.is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) {
+            return argv.filter(|a| !a.is_empty()).map(|cmd| append_cli_agent_task(cmd, task));
+        }
         argv.filter(|a| !a.is_empty()).map(|cmd| {
             let cmd = append_cli_agent_task(cmd, task);
             if on.is_some() {
@@ -4593,6 +4616,9 @@ impl AppWindow {
     /// A split's program, in your shell (for your PATH) that then becomes it: the
     /// pane ends with it, keeping its exit code. Elsewhere (PowerShell, nushell) as given.
     fn split_argv(cmd: Vec<String>, shell_override: Option<&str>, on: Option<&str>) -> Vec<String> {
+        if shell_override.is_some_and(|s| s.trim().eq_ignore_ascii_case("none")) {
+            return cmd;
+        }
         if on.is_some() {
             return crate::remote_shell::exec(cmd);
         }
@@ -4711,21 +4737,7 @@ impl AppWindow {
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
     fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, shell: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
-        if self.model.space(&space).is_none() {
-            return Err(format!("no space {space:?}"));
-        }
-        let follow = folder.is_none();
-        let on = self.machine_of(&space);
-        let folder = normalize_requested_folder(folder, on.as_deref()).unwrap_or_else(|| self.folder_for(&space));
-        let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
-        let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let argv = Self::agent_argv(argv.clone(), task, shell.as_deref(), on.as_deref())
-            .or(argv)
-            .or_else(|| Self::resolve_local_shell_argv(shell.as_deref(), on.as_deref()));
-        let (addr, _) = self.spawn(argv, true, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
-        Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+        self.new_tab_ext(space, name, folder, argv, task, shell, focus, false, false, window)
     }
 
     /// Starts an ACP agent directly inside a dedicated tab and optionally focuses it.
@@ -4839,59 +4851,6 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
-    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, shell: Option<String>, window: &Window) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
-        let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
-        let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
-        let target_addr = self.model.any_address_of(&target);
-        let follow = folder.is_none();
-        let cwd = folder.unwrap_or_else(|| {
-            target_addr
-                .as_ref()
-                .and_then(|a| {
-                    self.cwds.get(a).cloned().or_else(|| {
-                        self.live
-                            .get(a)
-                            .and_then(|r| r.get("cwd"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    })
-                })
-                .unwrap_or(fallback)
-        });
-        // A split stays on the machine of the pane it splits (else its space's).
-        let on = target_addr.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
-        let new = self.model.fresh_id_on("p", on.as_deref());
-        let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
-        root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
-        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
-            .and_then(|_| self.initial_size(&root, &new, window));
-        let argv = argv
-            .filter(|a| !a.is_empty())
-            .map(|a| Self::split_argv(a, shell.as_deref(), on.as_deref()))
-            .or_else(|| Self::resolve_local_shell_argv(shell.as_deref(), on.as_deref()));
-        let (addr, _) = self.spawn(argv, false, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.model.split(&target, axis, &new, &addr);
-        Ok(json!({ "pane": new, "terminal": addr }))
-    }
-
-    /// A mod as a pane beside the target (a viewer next to the shell).
-    fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
-        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
-        if self.model.tab_of(&target).is_none() {
-            return Err(format!("no pane {target:?}"));
-        }
-        if !self.folders.contains_key(&name) {
-            return Err(format!("no mod {name:?} in mods/"));
-        }
-        let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
-        self.require_document(machine.as_deref())?;
-        let new = self.model.fresh_id_on("p", machine.as_deref());
-        self.model.split_with(&target, axis, Node::block(new.clone(), Content::Mod { name, props }));
-        Ok(json!({ "pane": new }))
-    }
-
     /// Ask only whether a missing terminal is closed. Core owns restarting it.
     fn check_closed(&mut self, missing: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_closed = true;
@@ -4971,8 +4930,13 @@ impl AppWindow {
                 let is_acp_spawn_failed = is_acp_addr(&addr)
                     && result.as_ref().is_ok_and(|v| v["reason"].as_str() == Some("spawn_failed"));
                 let closed = match &result {
-                    Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed"))
-                        || (is_acp_addr(&addr) && v["state"] == "finished"),
+                    Ok(v) => {
+                        let keep_open = !user_closing
+                            && v["reason"].as_str() == Some("exited")
+                            && v.pointer("/labels/herdr.keep_open").and_then(Value::as_str) == Some("1");
+                        (!keep_open && matches!(v["reason"].as_str(), Some("exited" | "killed")))
+                            || (is_acp_addr(&addr) && v["state"] == "finished")
+                    }
                     Err(e) => crate::hc::error_kind(e) == Some("not_found"),
                 };
                 if closed {
@@ -5992,18 +5956,7 @@ impl AppWindow {
                 }
             }
             // ---- panes
-            "pane.split" => {
-                let axis = match Self::arg(a, "direction") {
-                    Some("right") => Axis::Row,
-                    Some("down") => Axis::Column,
-                    other => return self.fail(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
-                };
-                let r = match Self::owned(a, "mod") {
-                    Some(name) => self.split_mod(Self::owned(a, "pane"), axis, name, a.get("props").cloned().unwrap_or(Value::Null)),
-                    None => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, Self::owned(a, "shell"), window),
-                };
-                self.answer(r);
-            }
+            "pane.split" => self.handle_pane_split(a, window),
             "pane.close" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to close") };
                 let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
@@ -6150,28 +6103,7 @@ impl AppWindow {
                 }
             }
             // ---- terminals
-            "terminal.open" => {
-                let argv = Self::argv(a);
-                let shell = Self::owned(a, "shell");
-                let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), shell, window),
-                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), shell, window),
-                    _ => {
-                        let name = Self::owned(a, "name")
-                            .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
-                            .or_else(|| shell.as_deref().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto")).map(|s| match s.to_ascii_lowercase().as_str() {
-                                "powershell" => "PowerShell".to_owned(),
-                                "pwsh" => "PowerShell 7".to_owned(),
-                                "git-bash" => "Git Bash".to_owned(),
-                                "cmd" => "CMD".to_owned(),
-                                _ => s.to_owned(),
-                            }))
-                            .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, shell, true, window)
-                    }
-                };
-                self.answer(r);
-            }
+            "terminal.open" => self.handle_terminal_open(a, window),
             "terminal.keep" => {
                 let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), Self::arg(a, "place").unwrap_or("tab"), window, cx);
                 self.answer(r);
@@ -9166,7 +9098,8 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
         "pane.split" | "pane.close" | "pane.detach" | "pane.zoom" | "pane.swap" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
-        "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
+        "terminal.open" => matches!(AppWindow::arg(args, "place"), Some("right" | "down" | "left" | "up" | "below" | "above")) && AppWindow::arg(args, "pane").is_none(),
+        "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
     }
 }

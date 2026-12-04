@@ -111,11 +111,16 @@ impl Core {
                     {
                         continue;
                     }
+                    // ACP agents may stream background `session/update`s (status stays "idle") while the
+                    // transcript keeps moving; the latest transcript entry timestamp counts as activity.
+                    let transcript_last_ms =
+                        st.transcripts.get(&id).and_then(|tr| tr.entries().last()).map(crate::transcript::Entry::ts_ms);
                     let last_ms = a
                         .status_ms
                         .into_iter()
                         .chain(a.program_started_ms)
                         .chain(a.seen_ms)
+                        .chain(transcript_last_ms)
                         .max()
                         .unwrap_or(a.created_ms);
                     if now.saturating_sub(last_ms) >= ttl_ms {

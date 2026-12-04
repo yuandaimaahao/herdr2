@@ -588,7 +588,7 @@ async fn start_pty(
             display.apply(&mut screen);
         }
         st.screens.insert(id, screen);
-        let (mut env, scope) = terminal_env(core, id, &cwd, env);
+        let (mut env, scope, osc7577_token) = terminal_env(core, id, &cwd, env);
         if let Some(dark) = p.display.as_ref().and_then(|d| d.is_dark()) {
             env.entry("COLORFGBG".into()).or_insert_with(|| if dark { "15;0".into() } else { "0;15".into() });
         }
@@ -609,6 +609,7 @@ async fn start_pty(
         {
             let term = st.pty_reg.terminals.get_mut(&id).expect("just created");
             term.scope = Some(scope);
+            term.osc7577_token = Some(osc7577_token);
             term.argv = argv.clone();
             term.restart_env = p.env;
             term.holder = Some(instance);
@@ -713,13 +714,15 @@ pub(crate) fn terminal_env(
     id: u32,
     cwd: &str,
     mut env: BTreeMap<String, String>,
-) -> (BTreeMap<String, String>, String) {
+) -> (BTreeMap<String, String>, String, String) {
     env.insert("H2_TERMINAL_ID".into(), crate::terminals::address(id));
     env.insert("H2_TERMINAL_SOCKET".into(), core.paths.socket.display().to_string());
     let scope = crate::sweep::token();
     env.insert(crate::sweep::VAR.into(), scope.clone());
+    let osc7577_token = crate::resume::generate_token();
+    env.insert(crate::resume::TOKEN_ENV.into(), osc7577_token.clone());
     env.insert("PWD".into(), cwd.into());
-    (env, scope)
+    (env, scope, osc7577_token)
 }
 
 /// Core environment prepared for PTY terminal programs (`TERM`, `COLORTERM`, `TERM_PROGRAM`).
@@ -730,7 +733,8 @@ pub(crate) fn pty_child_env(
     let mut env: BTreeMap<String, String> = base
         .into_iter()
         .filter(|(k, _)| {
-            !IDENTITY_VARS.contains(&k.as_str()) && ![crate::sweep::VAR, crate::sweep::RUNTIME].contains(&k.as_str())
+            !IDENTITY_VARS.contains(&k.as_str())
+                && ![crate::sweep::VAR, crate::sweep::RUNTIME, crate::resume::TOKEN_ENV].contains(&k.as_str())
         })
         .collect();
     env.insert("TERM".into(), "xterm-256color".into());
@@ -822,7 +826,7 @@ pub(crate) async fn spawn_pair_cli_pty(
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
         screen.set_xtversion(&identity);
         st.screens.insert(id, screen);
-        let (mut env, scope) = terminal_env(core, id, &cwd, env);
+        let (mut env, scope, osc7577_token) = terminal_env(core, id, &cwd, env);
         if cfg!(windows) {
             prepare_windows_pty_env(&argv, &mut env);
         }
@@ -852,6 +856,7 @@ pub(crate) async fn spawn_pair_cli_pty(
         {
             let term = st.pty_reg.terminals.get_mut(&id).expect("just created");
             term.scope = Some(scope);
+            term.osc7577_token = Some(osc7577_token);
             term.argv = argv;
             term.title = title;
             term.restart_env = extra_env;

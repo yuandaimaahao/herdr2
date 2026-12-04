@@ -194,7 +194,7 @@ pub(super) fn is_remote_shell_dispatcher(argv: &[String], sh_idx: usize) -> bool
 }
 
 /// Returns true when a shell command's option flags (before any `-c`/command) request a login shell (`-l`/`--login`).
-pub(super) fn shell_flags_use_login(argv: &[String]) -> bool {
+pub(crate) fn shell_flags_use_login(argv: &[String]) -> bool {
     let mut i = 1;
     while i < argv.len() {
         let arg = argv[i].as_str();

@@ -270,6 +270,104 @@ fn sweep_idle_sessions_skips_reclaim_when_memory_abundant_and_evicts_lru_under_p
 }
 
 #[tokio::test]
+async fn sweep_idle_acp_park_honors_latest_transcript_entry_activity() {
+    use crate::acp::transport::Transport;
+    use crate::acp::{SessionCommand, SessionHandle};
+    use crate::platform::{
+        SystemMemory,
+        memory::{GIB, MIB},
+    };
+    use crate::transcript::Entry;
+
+    let root = crate::test_tmp().join(format!("h2-acp-sweep-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    std::fs::write(&paths.config, "pty_idle_park_secs = 60\nacp_idle_park_secs = 60\n").unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let mem = || Some(SystemMemory { total_bytes: 16 * GIB, available_bytes: 1024 * MIB });
+
+    let now = crate::runtime::now_ms();
+    let stale_ms = now.saturating_sub(120_000); // 2x past the 60s ACP park TTL
+    let fresh_ms = now.saturating_sub(5_000); // recent background `session/update` activity
+
+    let (streaming, silent, waiters) = {
+        let mut st = core.lock();
+        let mk = |st: &mut crate::runtime::State| -> (u32, crate::acp::transport::ChildWaiter) {
+            let id = st
+                .reg
+                .create(NewAgent { argv: vec!["acp-agent".into()], keep: true, ..Default::default() }, 1)
+                .unwrap();
+            let a = st.reg.agents.get_mut(&id).unwrap();
+            a.pid = Some(2000 + id);
+            a.status_ms = Some(stale_ms);
+            let (cmd_tx, _rx) = tokio::sync::mpsc::unbounded_channel::<SessionCommand>();
+            let (transport, waiter, _inbound) = Transport::spawn(&["cat".into()], &Default::default(), "/").unwrap();
+            st.sessions.insert(id, SessionHandle { cmd_tx, transport, token: 1 });
+            (id, waiter)
+        };
+        let (streaming, w1) = mk(&mut st);
+        let (silent, w2) = mk(&mut st);
+        let waiters = vec![w1, w2];
+        // `streaming` is spontaneously emitting background follow-ups: its latest transcript
+        // entry is fresh even though `status` stayed "idle" and `status_ms` is past the TTL.
+        st.transcripts.entry(streaming).or_default().push(Entry::ToolCall {
+            turn: 1,
+            id: "tc-1".into(),
+            title: "background follow-up".into(),
+            tool_kind: None,
+            status: "in_progress".into(),
+            detail: None,
+            attachments: vec![],
+            ts_ms: fresh_ms,
+        });
+        (streaming, silent, waiters)
+    };
+
+    let parked = core.sweep_idle_sessions_with_memory(mem);
+    assert_eq!(parked, 1, "only the silent agent (no fresh transcript entry) is parked");
+    {
+        let st = core.lock();
+        assert!(st.sessions.contains_key(&streaming), "fresh transcript activity must keep the ACP session warm");
+        assert_ne!(st.reg.agents[&streaming].reason.as_deref(), Some("parked"));
+        assert!(st.reg.agents[&streaming].pid.is_some());
+        assert_eq!(st.reg.agents[&silent].reason.as_deref(), Some("parked"));
+        assert!(st.reg.agents[&silent].pid.is_none());
+        assert!(!st.sessions.contains_key(&silent));
+    }
+
+    // Once the streaming agent's transcript also goes past the TTL, it parks like any idle agent.
+    {
+        let mut st = core.lock();
+        st.transcripts.entry(streaming).or_default().push(Entry::Assistant {
+            turn: 1,
+            text: "background chunk".into(),
+            attachments: vec![],
+            ts_ms: stale_ms,
+        });
+    }
+    let parked = core.sweep_idle_sessions_with_memory(mem);
+    assert_eq!(parked, 1);
+    {
+        let st = core.lock();
+        assert_eq!(st.reg.agents[&streaming].reason.as_deref(), Some("parked"));
+        assert!(st.reg.agents[&streaming].pid.is_none());
+        assert!(!st.sessions.contains_key(&streaming));
+    }
+
+    for waiter in waiters {
+        let _ = waiter.wait().await;
+    }
+    core.flush_saved().await.unwrap();
+    drop(core);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn spawn_parked_pty_preallocates_screen_immediately_before_holder_wake() {
     let root =
         crate::test_tmp().join(format!("h2-fast-pty-screen-{}-{}", std::process::id(), crate::platform::random_hex()));
@@ -307,6 +405,152 @@ async fn spawn_parked_pty_preallocates_screen_immediately_before_holder_wake() {
     // Synchronously pre-populates `st.screens` before returning so concurrent UI attach never sees missing screen.
     core.clone().spawn_parked_pty(id);
     assert!(core.lock().screens.contains_key(&id), "screen must be ready synchronously on spawn_parked_pty");
+
+    core.stop.notify_waiters();
+    core.lock().stopping = true;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn osc7577_and_detect_rules_persist_privately_and_plan_shell_wrapped_recovery() {
+    use base64::Engine as _;
+    let root = crate::test_tmp().join(format!("h2-osc7577-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    std::fs::write(
+        &paths.config,
+        r#"
+[resume]
+enabled = true
+
+[resume.rules.ssh]
+detect = true
+command = ["ssh", "*"]
+flags = { "-A" = "keep", "-p" = { action = "keep", values = 1 } }
+"#,
+    )
+    .unwrap();
+    let workdir = root.join("proj");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let core = Core::start(paths.clone(), crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+    // 1) OSC 7577 streaming report via `core.output`
+    let token = crate::resume::generate_token();
+    let id_osc = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into()],
+                    cwd: workdir.display().to_string(),
+                    keep: true,
+                    cols: 120,
+                    rows: 36,
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        st.screens.insert(id, ghostty_vt::Terminal::new(120, 36, 64 * 1024));
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.pid = Some(std::process::id());
+        t.holder = Some("holder-1".into());
+        t.osc7577_token = Some(token.clone());
+        id
+    };
+
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+    let now_secs = crate::runtime::now_ms() / 1000;
+    let my_pid = std::process::id();
+    let session_vim = workdir.join("session.vim").display().to_string();
+    let body_prefix = format!(
+        "pid={my_pid}:time={now_secs}:argv={},{},{}:cwd={}",
+        b64("nvim"),
+        b64("-S"),
+        b64(&session_vim),
+        b64(&workdir.display().to_string()),
+    );
+    let mac = crate::resume::compute_osc7577_mac(body_prefix.as_bytes(), &token);
+    let seq = format!("\x1b]7577;{body_prefix}:mac={mac}\x1b\\");
+    {
+        let mut st = core.lock();
+        // Feed in two split chunks to exercise streaming boundary reassembly.
+        let mid = seq.len() / 2;
+        core.output(&mut st, id_osc, &seq.as_bytes()[..mid]);
+        core.output(&mut st, id_osc, &seq.as_bytes()[mid..]);
+    }
+
+    {
+        let mut st = core.lock();
+        let pub_val = serde_json::to_value(crate::terminals::Public(st.pty_reg.terminals[&id_osc].clone())).unwrap();
+        assert!(pub_val.get("osc7577_token").is_none(), "token must never appear in Public JSON");
+        assert!(pub_val.get("saved_resume").is_none(), "saved_resume must stay private");
+
+        // Simulate daemon/holder restart (`holder_lost`) and verify recovery plan wraps `nvim -S ...` in `/bin/zsh`.
+        st.pty_reg.finish(id_osc, None, None, "holder_lost", crate::runtime::now_ms());
+        let cfg = crate::config::load(&paths.config).unwrap();
+        let shell = vec!["/bin/zsh".to_string()];
+        let mut env = std::collections::BTreeMap::new();
+        let t = st.pty_reg.terminals.get_mut(&id_osc).unwrap();
+        let (spawn_cwd, resumed) =
+            crate::resume::prepare_fallback_spawn(t, &cfg.resume, workdir.display().to_string(), &shell, &mut env);
+        assert!(resumed);
+        assert_eq!(spawn_cwd, workdir.display().to_string());
+        assert!(t.argv.contains(&"nvim".to_string()) && t.argv.contains(&session_vim), "argv={:?}", t.argv);
+    }
+
+    // 2) Declarative `detect = true` rule via `on_foreground_poll` + 2s grace window
+    {
+        let cfg = crate::config::load(&paths.config).unwrap();
+        let mut st = core.lock();
+        let id_det = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into()],
+                    cwd: workdir.display().to_string(),
+                    keep: true,
+                    cols: 120,
+                    rows: 36,
+                    ..Default::default()
+                },
+                20,
+            )
+            .unwrap();
+        let t = st.pty_reg.terminals.get_mut(&id_det).unwrap();
+        let fg = crate::foreground::Foreground {
+            pid: my_pid as i32,
+            name: "ssh".into(),
+            argv: vec!["ssh".into(), "-A".into(), "-p".into(), "2222".into(), "devbox".into()],
+            cwd: workdir.display().to_string(),
+        };
+        assert!(crate::resume::on_foreground_poll(t, &cfg.resume, Some(&fg), false, false, 10_000));
+        // User drops to root shell briefly right before logout (t=10_500ms < 2000ms grace): record survives!
+        let shell_fg = crate::foreground::Foreground {
+            pid: 1,
+            name: "zsh".into(),
+            argv: vec!["/bin/zsh".into()],
+            cwd: workdir.display().to_string(),
+        };
+        let _ = crate::resume::on_foreground_poll(t, &cfg.resume, Some(&shell_fg), true, false, 10_500);
+        let plan =
+            crate::resume::plan_program_recovery(t, &cfg.resume, &workdir.display().to_string(), &["/bin/zsh".into()])
+                .expect("grace window preserves ssh resume for logout/shutdown");
+        assert_eq!(plan.program_argv, vec!["ssh", "-A", "-p", "2222", "devbox"]);
+
+        // Staying at shell root past 2000ms grace window clears the detected record cleanly.
+        let _ = crate::resume::on_foreground_poll(t, &cfg.resume, Some(&shell_fg), true, false, 13_000);
+        assert!(
+            crate::resume::plan_program_recovery(t, &cfg.resume, &workdir.display().to_string(), &["/bin/zsh".into()])
+                .is_none()
+        );
+    }
 
     core.stop.notify_waiters();
     core.lock().stopping = true;

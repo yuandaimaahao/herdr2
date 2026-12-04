@@ -180,6 +180,14 @@ pub struct Terminal {
     /// Active CLI agent session metadata used to resume after host reboot/restart (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_cli: Option<SavedCliResume>,
+    /// Active per-terminal `OSC7577_TOKEN` secret for verifying OSC 7577 reports (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub osc7577_token: Option<String>,
+    /// Accepted OSC 7577 and declarative `detect` resume records (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub saved_resume: Option<crate::resume::SavedResumeState>,
     /// Synthesized interactive permission prompt detected on a PTY CLI session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permission: Option<crate::permissions::PublicPermission>,
@@ -372,6 +380,8 @@ impl Registry {
                 semantic_title: None,
                 micro_summary: None,
                 saved_cli: None,
+                osc7577_token: None,
+                saved_resume: None,
                 pending_permission: None,
                 pending_question: None,
                 pending_perm_keys: None,
@@ -425,6 +435,8 @@ impl Registry {
                 t.holder = None;
             } else {
                 t.saved_cli = None;
+                t.osc7577_token = None;
+                t.saved_resume = None;
             }
             t.exit_code = code;
             t.signal = signal;
@@ -509,6 +521,8 @@ const PRIVATE: &[&str] = &[
     "restart_delay_ms",
     "program_started_ms",
     "saved_cli",
+    "osc7577_token",
+    "saved_resume",
 ];
 
 /// A terminal as clients see it (API results, events): its facts, without

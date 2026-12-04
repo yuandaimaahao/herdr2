@@ -1628,6 +1628,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("im login-cancel", "im.account.login.cancel"),
     ("im allowlist", "im.account.allowlist"),
     ("im test", "im.account.test"),
+    ("im send", "im.send"),
     ("im logs", "im.logs"),
     ("pair config", "pair.config.get"),
     ("pair config-set", "pair.config.set"),

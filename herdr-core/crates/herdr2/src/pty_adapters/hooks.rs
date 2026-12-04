@@ -687,14 +687,14 @@ pub async fn handle_checkpoint_hook(
                             tc.active_turn_num = Some(next_turn);
                             tc.active_session_turn = cur_sturn;
                             if incoming_prompt.is_some() {
-                                tc.active_turn_prompt = incoming_prompt;
+                                tc.active_turn_prompt = incoming_prompt.clone();
                             }
                         } else {
                             if tc.active_session_turn.is_none() && cur_sturn.is_some() {
                                 tc.active_session_turn = cur_sturn;
                             }
                             if tc.active_turn_prompt.is_none() && incoming_prompt.is_some() {
-                                tc.active_turn_prompt = incoming_prompt;
+                                tc.active_turn_prompt = incoming_prompt.clone();
                             }
                         }
                         let needs = !tc.checkpoints.iter().any(|c| c.turn == 0);
@@ -710,9 +710,16 @@ pub async fn handle_checkpoint_hook(
                         let mut st = core.lock();
                         core.target_checkpoints(&mut st, &addr).cli_session_id
                     });
-                    if let Some(pair_ctx) =
-                        core.pair.take_turn_context(core, &addr, active_cid.as_deref(), false, user_input.as_deref())
-                    {
+                    // PreInvocation fires on every tool step / background wakeup inside one user turn
+                    // (Antigravity): the PairRuntime dedups per session/turn/prompt, injecting the
+                    // `<h2-pair>` context once per real turn advance (urgent state still re-injects).
+                    if let Some(pair_ctx) = core.pair.take_pre_invocation_context(
+                        core,
+                        &addr,
+                        active_cid.as_deref(),
+                        cur_sturn,
+                        incoming_prompt.as_deref(),
+                    ) {
                         return json!({
                             "injectSteps": [{
                                 "systemMessage": {

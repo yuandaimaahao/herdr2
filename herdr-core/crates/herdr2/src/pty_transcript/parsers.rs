@@ -155,11 +155,22 @@ pub(super) fn parse_claude_jsonl_with_settings(path: &Path, settings: Option<&Va
         }
         if v.get("isSidechain").and_then(Value::as_bool) == Some(true)
             || v.get("isMeta").and_then(Value::as_bool) == Some(true)
+            || v.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+            || v.get("isVisibleInTranscriptOnly").and_then(Value::as_bool) == Some(true)
         {
             continue;
         }
         let ts_ms = v.get("timestamp").and_then(Value::as_str).map(parse_ts_ms).unwrap_or(0);
         match v.get("type").and_then(Value::as_str) {
+            Some("system") => {
+                if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+                    entries.push(Entry::Thought {
+                        turn,
+                        text: "[compacted] 上下文已自动压缩，继续执行中…".to_string(),
+                        ts_ms,
+                    });
+                }
+            }
             Some("user") => {
                 let Some(content) = v.pointer("/message/content") else {
                     continue;
@@ -760,6 +771,31 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     if size > 0 {
                         meta.context_usage = Some(AcpContextUsage { used, size });
                     }
+                } else if ev_type == Some("context_compacted") {
+                    let already_marked = matches!(
+                        entries.last(),
+                        Some(Entry::Thought { text, .. }) if text.starts_with("[compacted]")
+                    );
+                    if !already_marked {
+                        entries.push(Entry::Thought {
+                            turn,
+                            text: "[compacted] 上下文已自动压缩，继续执行中…".to_string(),
+                            ts_ms,
+                        });
+                    }
+                }
+            }
+            Some("compacted") => {
+                let already_marked = matches!(
+                    entries.last(),
+                    Some(Entry::Thought { text, .. }) if text.starts_with("[compacted]")
+                );
+                if !already_marked {
+                    entries.push(Entry::Thought {
+                        turn,
+                        text: "[compacted] 上下文已自动压缩，继续执行中…".to_string(),
+                        ts_ms,
+                    });
                 }
             }
             Some("response_item") => {

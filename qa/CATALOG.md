@@ -35,7 +35,7 @@
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
 | `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 6 | 12 / 0 / 2 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
-| `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 15 / 0 / 0 / 0 |
+| `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -345,4 +345,4 @@ Native multi-platform IM Bot Bridge (`herdr-core/crates/herdr2/src/im/**`, `api/
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-IM-001` | IM 机器人账号生命周期、凭据加密保护与发送者白名单门禁 (im.account.add/update/remove/allowlist/start/stop/test & im.status) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:8 |
-| `TC-IM-002` | IM 扫码授权登录状态机、远端权限/提问卡片回传与日志审计 (im.account.login/status/cancel, im.logs & approval forwarding) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:8 |
+| `TC-IM-002` | IM 扫码授权登录状态机、远端权限/提问卡片回传与日志审计 (im.account.login/status/cancel, im.logs & approval forwarding) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:9 |

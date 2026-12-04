@@ -390,62 +390,7 @@ fn replace_links(input: &str) -> String {
     out
 }
 
-/// Normalizes Markdown for Feishu `post` (`md`) and Card 2.0 rendering:
-/// ensures blank lines around Markdown tables and after blockquotes.
-pub fn normalize_feishu_markdown(text: &str) -> String {
-    let mut out = Vec::new();
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut in_code = false;
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
-            if in_code && trimmed == "```terminal" {
-                let indent = &line[..line.len() - line.trim_start().len()];
-                out.push(format!("{indent}```text"));
-            } else {
-                out.push((*line).to_string());
-            }
-            continue;
-        }
-        if !in_code {
-            let is_table = trimmed.starts_with('|') && trimmed.ends_with('|');
-            let prev_is_table = i > 0 && {
-                let p = lines[i - 1].trim();
-                p.starts_with('|') && p.ends_with('|')
-            };
-            if is_table && !prev_is_table && !out.last().is_none_or(|l: &String| l.trim().is_empty()) {
-                out.push(String::new());
-            }
-            if !is_table && prev_is_table && !trimmed.is_empty() {
-                out.push(String::new());
-            }
-        }
-        out.push((*line).to_string());
-    }
-    out.join("\n")
-}
-
-/// Returns `true` if `text` contains a Markdown pipe table outside fenced code blocks.
-pub fn has_markdown_table(text: &str) -> bool {
-    let mut in_code = false;
-    let lines: Vec<&str> = text.split('\n').collect();
-    for pair in lines.windows(2) {
-        let a = pair[0].trim();
-        let b = pair[1].trim();
-        if a.starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            continue;
-        }
-        if a.contains('|') && b.contains('|') && b.contains("---") {
-            return true;
-        }
-    }
-    false
-}
+pub use super::feishu_cards::{has_markdown_table, normalize_feishu_markdown};
 
 /// Structured result of formatting PTY terminal output for IM delivery.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -560,6 +505,7 @@ pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -
         return String::new();
     }
 
+    let mut redraw_fallback = false;
     let delta_slice: &[&str] = if before_lines.is_empty() {
         &after_lines
     } else {
@@ -602,28 +548,40 @@ pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -
             } else if lcp >= 2 {
                 &after_lines[lcp..]
             } else {
+                redraw_fallback = true; // full-screen redraw defeated anchors and common prefix
                 &after_lines
             }
         }
     };
 
-    // Strip leading echoed prompt lines when `sent_prompt` is provided.
+    // Strip everything above the echoed prompt: scan from the BOTTOM across all lines (TUI redraws
+    // can defeat lcp+anchors and hand us the whole screen) so earlier turns never leak to IM.
     let mut lines: Vec<&str> = delta_slice.to_vec();
     if let Some(prompt) = sent_prompt.map(str::trim).filter(|p| !p.is_empty()) {
         let prompt_first = prompt.lines().next().unwrap_or(prompt).trim();
         let prompt_line_count = prompt.lines().count();
         let mut drop_idx: Option<usize> = None;
-        let scan_limit = lines.len().min(8);
-        for (i, raw) in lines.iter().take(scan_limit).enumerate() {
-            let unwrapped = unwrap_box_sides(raw);
+        for i in (0..lines.len()).rev() {
+            let unwrapped = unwrap_box_sides(lines[i]);
             let stripped = strip_leading_prompt_marker(unwrapped.trim());
             if !stripped.is_empty()
                 && (stripped == prompt_first
                     || stripped == prompt
-                    || (prompt_first.chars().count() >= 6 && stripped.starts_with(prompt_first)))
+                    || (prompt_first.chars().count() >= 4 && stripped.starts_with(prompt_first)))
             {
                 drop_idx = Some((i + prompt_line_count).min(lines.len()));
                 break;
+            }
+        }
+        if drop_idx.is_none() && !before_lines.is_empty() && redraw_fallback {
+            // Full-screen redraw without an echoed prompt: drain above the last prompt-looking line.
+            for i in (0..lines.len()).rev() {
+                let u = unwrap_box_sides(lines[i]).trim();
+                let s = strip_leading_prompt_marker(u);
+                if s.len() < u.len() && !s.is_empty() {
+                    drop_idx = Some(i + 1);
+                    break;
+                }
             }
         }
         if let Some(end) = drop_idx {
@@ -1048,10 +1006,30 @@ fn is_spinner_or_transient_status(trimmed: &str) -> bool {
 }
 
 fn is_tui_chrome_footer(trimmed: &str) -> bool {
-    if trimmed.chars().count() > 140 {
+    let normalized_ws;
+    let s = if trimmed.contains('\u{00a0}') {
+        normalized_ws = trimmed.replace('\u{00a0}', " ");
+        normalized_ws.trim()
+    } else {
+        trimmed
+    };
+    if s.chars().count() > 160 {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = s.to_ascii_lowercase();
+    if (lower.starts_with("model: ") && lower.contains(" | "))
+        || (lower.starts_with("context: ") && (lower.contains(" | cwd:") || lower.contains("%)")))
+        || (s.starts_with('⎇') && s.contains('|'))
+        || ((s.contains("Agent: idle") || s.contains("Agent: working") || s.contains("Agent: blocked"))
+            && s.contains(" | "))
+        || (lower.contains("% rem |") && lower.contains("rem"))
+        || (lower.contains("k/1.0m (")
+            || lower.contains("k/200k (")
+            || (s.contains('↑') && s.contains('↓') && s.contains(" | ")))
+        || lower == "conversation compacted"
+    {
+        return true;
+    }
     let patterns = [
         "? for shortcuts",
         "for shortcuts",

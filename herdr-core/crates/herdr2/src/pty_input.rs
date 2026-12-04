@@ -483,7 +483,15 @@ impl Core {
                     Some(key) => crate::keys::encode(screen, key)?,
                     None => b"\r".to_vec(),
                 };
-                let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
+                let gap = match t.paste_gap_ms {
+                    Some(ms) => Duration::from_millis(ms),
+                    None if screen.dec_mode(2004) && (text.len() > 1024 || text.lines().count() > 15) => {
+                        // Ink (Claude Code et al.) folds big bracketed pastes into a `[Pasted text #N
+                        // +M lines]` chip; give it time to finish folding before `\r` arrives.
+                        Duration::from_millis(380)
+                    }
+                    None => PASTE_GAP,
+                };
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let steps = vec![paste, Step::Pause(gap), Step::Write(submit)];
@@ -507,6 +515,29 @@ impl Core {
             let went =
                 |st: &State| st.pty_reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
             self.wait_for(started_window(), went).await;
+            if !went(&self.lock()) {
+                // Ink TUIs can fold a large bracketed paste and swallow the submit Enter: when the
+                // folded paste chip is still on screen and the turn never advanced, re-submit once.
+                let folded = self.lock().screens.get(&id).is_some_and(|screen| {
+                    let text = crate::stitch::text(&screen.screen_rows());
+                    let lines: Vec<&str> = text.lines().collect();
+                    let start = lines.len().saturating_sub(8);
+                    lines[start..].iter().any(|l| l.contains("[Pasted text #") || l.contains("paste again to expand"))
+                });
+                if folded {
+                    let _: Result<(), RpcError> = self
+                        .type_in(id, Duration::ZERO, false, |st, t| {
+                            let screen = st.screens.get(&id).expect("live terminal has a screen");
+                            let submit = match &t.submit {
+                                Some(key) => crate::keys::encode(screen, key)?,
+                                None => b"\r".to_vec(),
+                            };
+                            Ok(((), vec![Step::Write(submit)]))
+                        })
+                        .await;
+                    self.wait_for(Duration::from_millis(2000), went).await;
+                }
+            }
             let st = self.lock();
             Some(st.pty_reg.terminals.get(&id).is_some_and(|t| t.turn > turn || working(t)))
         } else {

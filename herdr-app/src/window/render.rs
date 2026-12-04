@@ -833,6 +833,8 @@ impl Render for AppWindow {
                     return;
                 }
                 let viewed = this.viewed_addresses();
+                // Typing into an open pane must also begin waking its idle-parked ACP session.
+                this.wake_viewed_parked_agents(&viewed, cx);
                 let done_addrs: Vec<String> = viewed
                     .into_iter()
                     .filter(|addr| this.model.status(addr) == Some("done"))
@@ -850,13 +852,16 @@ impl Render for AppWindow {
                     .iter()
                     .any(|o| (o.kind.modal_keys() || o.kind == OverlayKind::Popup) && o.id != "terminal-peek");
                 if !blocking_overlay
+                    && this.window_active
                     && let Some(addr) = this.agent_address_at(ev.position)
-                    && this.model.status(&addr) == Some("done")
-                    && this.acknowledge_seen(&[addr], cx)
                 {
-                    this.publish(cx);
-                    this.refresh_snapshot_mods(cx);
-                    cx.notify();
+                    // Clicking an open pane wakes its idle-parked ACP session in the background.
+                    this.wake_viewed_parked_agents(std::slice::from_ref(&addr), cx);
+                    if this.model.status(&addr) == Some("done") && this.acknowledge_seen(&[addr], cx) {
+                        this.publish(cx);
+                        this.refresh_snapshot_mods(cx);
+                        cx.notify();
+                    }
                 }
                 if (ev.button == MouseButton::Left || ev.button == MouseButton::Right)
                     && !this.overlays.iter().any(|o| o.kind.modal_keys() || o.kind == OverlayKind::Popup)

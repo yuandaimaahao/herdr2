@@ -73,6 +73,9 @@ pub struct Config {
     /// Whether headless sub-agents (`h2 run` children, Pair workers, WarmPool) inherit user-global
     /// MCP servers instead of restricting to injected `herdr2` MCP (default false).
     pub subagent_inherit_user_mcp: Option<bool>,
+    /// Program Resume Protocol (`OSC 7577`) and declarative `[resume.rules.<name>]` settings.
+    #[serde(default)]
+    pub resume: crate::resume::ResumeConfig,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -150,6 +153,7 @@ impl Config {
         for (name, argv) in &self.agents {
             crate::acp::presets::check_preset_command(name, argv)?;
         }
+        self.resume.validate()?;
         Ok(())
     }
 

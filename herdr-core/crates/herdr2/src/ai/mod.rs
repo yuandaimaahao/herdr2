@@ -36,7 +36,8 @@ pub use digest::{
     generate_commit_message, optimize_cron_schedule, polish_prompt, predict_prompt, refine_agent_digest,
 };
 pub use handoff_ai::{
-    HandoffRecommendParams, HandoffRecommendResult, distill_merge_back, distill_omitted_turns, recommend_handoff,
+    HandoffRecommendParams, HandoffRecommendResult, distill_merge_back, distill_omitted_turns,
+    distill_omitted_turns_focused, recommend_handoff,
 };
 pub use terminal_state::{
     ClassifyTerminalStateParams, ClassifyTerminalStateResult, DistillCliPairReplyResult, classify_acp_turn_state,

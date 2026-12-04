@@ -364,6 +364,18 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         }
         let ts_ms = v.get("created_at").and_then(Value::as_str).map(parse_ts_ms).unwrap_or(0);
         match v.get("type").and_then(Value::as_str) {
+            Some("CHECKPOINT") => {
+                let content = v.get("content").and_then(Value::as_str).unwrap_or("");
+                if v.get("source").and_then(Value::as_str) == Some("SYSTEM")
+                    || content.trim_start().starts_with("# Resuming from a compaction")
+                {
+                    entries.push(Entry::Thought {
+                        turn,
+                        text: "[compacted] 上下文已自动压缩，继续执行中…".to_string(),
+                        ts_ms,
+                    });
+                }
+            }
             Some("USER_INPUT") => {
                 let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
                 let clean = strip_user_request_wrapper(raw);
@@ -486,7 +498,8 @@ pub(crate) fn strip_user_request_wrapper(raw: &str) -> String {
     } else {
         trimmed.to_string()
     };
-    let no_meta = strip_xml_tag_blocks(&extracted, "ADDITIONAL_METADATA");
+    let no_ctx = strip_xml_tag_blocks(&extracted, "CONTEXT_SUMMARY");
+    let no_meta = strip_xml_tag_blocks(&no_ctx, "ADDITIONAL_METADATA");
     let no_sys = strip_xml_tag_blocks(&no_meta, "SYSTEM_MESSAGE");
     no_sys.trim().to_string()
 }

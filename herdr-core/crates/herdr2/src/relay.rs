@@ -46,6 +46,7 @@ pub struct Relay {
     query: u64,
     queries: Vec<(graphics::Key, u64)>,
     unanswered: Vec<u64>,
+    osc7577: crate::resume::Osc7577Scanner,
 }
 
 enum Seq {
@@ -124,6 +125,7 @@ impl Relay {
     /// Feeds program output; returns what viewers should get. Replies the
     /// screen produced are left in it for the caller to send to the program.
     pub fn feed(&mut self, screen: &mut Screen, input: &[u8]) -> Vec<u8> {
+        self.osc7577.push_bytes(input);
         let mut out = Vec::with_capacity(input.len());
         let mut run = 0;
         for (i, &b) in input.iter().enumerate() {
@@ -186,6 +188,7 @@ impl Relay {
     /// A viewer missed a sequence too large to replay. Consume just its tail,
     /// capturing a repaint at ground even if this read also starts another image.
     pub fn feed_to_ground(&mut self, screen: &mut Screen, input: &[u8]) -> (Vec<u8>, Option<(usize, Vec<u8>)>) {
+        self.osc7577.push_bytes(input);
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(input);
         let Some(n) = screen.write_until_ground(&bytes) else {
@@ -196,8 +199,16 @@ impl Relay {
         }
         let paint = screen.paint(0);
         let mut out = bytes[..n].to_vec();
+        // `feed` would push `bytes[n..]` into `osc7577` a second time unless drained or skipped;
+        // save and restore `osc7577` across the tail `feed` since `input` was already scanned above.
+        let scanned = std::mem::take(&mut self.osc7577);
         out.extend(self.feed(screen, &bytes[n..]));
+        self.osc7577 = scanned;
         (out, Some((n, paint)))
+    }
+
+    pub fn take_osc7577(&mut self) -> Vec<Vec<u8>> {
+        self.osc7577.take_bodies()
     }
 
     /// Writes a half-received sequence to the screen (before a snapshot).

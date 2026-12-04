@@ -78,6 +78,7 @@ pub(super) struct PtyWatchEntry {
 pub(super) struct TranscriptCursor {
     pub(super) non_user_len: usize,
     pub(super) disk_turn: u64,
+    pub(super) last_ts_ms: u64,
     pub(super) tail_anchors: Vec<u64>,
 }
 
@@ -145,6 +146,7 @@ pub(super) struct PtyTranscriptDelta {
     pub(super) plan_text: Option<String>,
     pub(super) last_activity: Option<String>,
     pub(super) error_message: Option<String>,
+    pub(super) awaiting_post_tool: bool,
 }
 
 impl PtyTranscriptDelta {
@@ -398,17 +400,19 @@ impl TranscriptCursor {
     pub(super) fn from_entries(entries: &[Entry]) -> Self {
         let mut fps: Vec<u64> = Vec::new();
         let mut disk_turn = 0u64;
+        let mut last_ts_ms = 0u64;
         for e in entries {
             if let Some(fp) = entry_fingerprint(e) {
                 fps.push(fp);
                 if let Some(t) = e.turn() {
                     disk_turn = disk_turn.max(t);
                 }
+                last_ts_ms = last_ts_ms.max(e.ts_ms());
             }
         }
         let non_user_len = fps.len();
         let tail_start = non_user_len.saturating_sub(PTY_MAX_ANCHORS);
-        Self { non_user_len, disk_turn, tail_anchors: fps[tail_start..].to_vec() }
+        Self { non_user_len, disk_turn, last_ts_ms, tail_anchors: fps[tail_start..].to_vec() }
     }
 }
 

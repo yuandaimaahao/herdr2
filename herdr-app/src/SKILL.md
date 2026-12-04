@@ -37,8 +37,15 @@ focused pane.
 ```sh
 herdr2 do space.new --name api --folder /path/to/api
 herdr2 do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
-herdr2 do pane.split --direction right --pane p12
+herdr2 do pane.split --direction right --ratio 30 --pane p12
 herdr2 do agent.focus --terminal t7
+```
+
+To run a build or test in a visible split pane (with a custom split percentage and without stealing focus) while waiting synchronously for its exact exit status:
+
+```sh
+herdr2 run --place down --ratio 25 --focus false --wait -- cargo test
+herdr2 run --place right --ratio 35 --keep-open --wait -- make check
 ```
 
 For a remote space:

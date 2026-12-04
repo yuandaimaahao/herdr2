@@ -683,12 +683,21 @@ impl Core {
                 }
             }
         }
+        let resume_changed = crate::resume::on_foreground_poll(
+            t,
+            &crate::config::delivery(&self.paths.config).resume,
+            now.as_ref(),
+            now_is_shell_root,
+            respawning,
+            crate::runtime::now_ms(),
+        );
         t.foreground = now.clone();
         if change.is_some()
             || foreground_changed
             || turn_reset
             || argv_updated
             || saved_cli_changed
+            || resume_changed
             || digest_cleared
             || title_cleared
         {

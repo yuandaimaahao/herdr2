@@ -591,8 +591,8 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
-- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?, shell?}` (a new
-  terminal, or a mod pane; `argv` starts in your interactive shell, for its PATH, and the
+- Panes: `pane.split {direction: "right" | "down" | "left" | "up", pane?, ratio?, focus?, folder?, keep_open?, argv? | mod?, props?, shell?}` (a new
+  terminal, or a mod pane; `ratio` in `5..=95` sets the new pane's percentage share; `focus: false` keeps focus on the current pane; `keep_open: true` leaves the pane open on screen after `argv` exits; `shell: "none"` runs `argv` directly; otherwise `argv` starts in your interactive shell, for its PATH, and the
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or
   fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?}`,
   `pane.detach {pane?}` (moves a pane out of a split tab into its own tab right after it and selects it), `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
@@ -613,8 +613,8 @@ The main ones:
   `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
-- Terminals: `terminal.open {argv?, folder?, place?, name?, shell?}` (`folder` sets the
-  starting directory for tabs and right/down splits, with or without `argv`; `argv` starts in
+- Terminals: `terminal.open {argv?, folder?, place?, pane?, ratio?, focus?, keep_open?, one_shot?, name?, shell?}` (`folder` sets the
+  starting directory for tabs and right/down/left/up splits, with or without `argv`; `ratio` in `5..=95`, `focus: false`, `keep_open: true`, and `shell: "none"` work as on `pane.split`; `argv` starts in
   your interactive shell wherever it goes: a tab's shell stays after it, a split ends with it;
   only with sh, bash, zsh, dash, ksh or fish: other shells (nushell) and Windows don't give
   `argv` that shell's PATH, and a split there runs `argv` directly), `terminal.kill {terminal}`,

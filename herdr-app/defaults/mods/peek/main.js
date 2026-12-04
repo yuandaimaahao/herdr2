@@ -213,6 +213,7 @@ export default class Peek extends View {
     this.tasksCache = new Map();
     this.loadedOnce = false;
     this.error = null;
+    this.readError = null;
     this.busyAction = false;
     this.interrupting = false;
     this.loading = false;
@@ -758,11 +759,11 @@ export default class Peek extends View {
       }
       if (res.code !== 0) {
         this.lastReadStdout = "";
-        this.error = (res.stderr || res.stdout || "Failed to read transcript").trim();
+        this.readError = (res.stderr || res.stdout || "Failed to read transcript").trim();
       } else {
         const rawStdout = res.stdout || "{}";
         const digest = fastTextDigest(rawStdout);
-        if (digest === this.lastReadStdout && this.loadedOnce && !this.error && !detailUpdated) {
+        if (digest === this.lastReadStdout && this.loadedOnce && !this.readError && !detailUpdated) {
           changed = false;
         } else {
           this.lastReadStdout = digest;
@@ -773,7 +774,7 @@ export default class Peek extends View {
           this.sessionMeta = parsed.session_meta ?? null;
           this.readAvailableCommands = Array.isArray(parsed.available_commands) ? parsed.available_commands : [];
           this.loadedOnce = true;
-          this.error = null;
+          this.readError = null;
           // Precompute conversation items & linkify inside the async task (500ms budget)
           // so the next GPUI render() (50ms budget) hits warm caches.
           const latestTerm = this.term();
@@ -783,7 +784,7 @@ export default class Peek extends View {
       }
     } catch (e) {
       if (myEpoch === this.reloadEpoch) {
-        this.error = e?.message ?? String(e);
+        this.readError = e?.message ?? String(e);
       }
     } finally {
       this.loading = false;
@@ -947,7 +948,7 @@ export default class Peek extends View {
     } finally {
       this.busyAction = false;
       this.cx?.notify();
-      this.scheduleReload(this.cx);
+      if (ok) this.scheduleReload(this.cx);
     }
     return ok;
   }
@@ -7734,6 +7735,7 @@ export default class Peek extends View {
       this.lastDetailTerminal = "";
       this.loadedOnce = false;
       this.error = null;
+      this.readError = null;
       this.lastKey = "";
       this.lastCkptEpoch = "";
       this.lastReadStdout = "";
@@ -8265,6 +8267,7 @@ export default class Peek extends View {
       )
       .child(this.renderComposer(t, k, st, shortCwd, isTab, mono, inboxItems, activeQuestion));
 
+    const bannerError = this.error || this.readError;
     return v_flex()
       .id("acp-peek")
       .size_full()
@@ -8354,7 +8357,7 @@ export default class Peek extends View {
       })
       .when(!isTab, (el) => el.child(modalHeader))
       .when(isSidePanel && sideCandidates.length > 1, (el) => el.child(this.renderSideChatSwitcher(t, sideCandidates, terminal)))
-      .when(Boolean(this.error), (el) =>
+      .when(Boolean(bannerError), (el) =>
         el.child(
           h_flex()
             .id("acp-error-banner")
@@ -8368,10 +8371,11 @@ export default class Peek extends View {
             .bg(withAlpha(t.blocked ?? "#ef4444", "12"))
             .border_b(1)
             .border_color(withAlpha(t.blocked ?? "#ef4444", "55"))
-            .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(t.blocked ?? "#ef4444").child(this.error))
+            .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(t.blocked ?? "#ef4444").child(bannerError))
             .child(
               this.pillButton(t, "acp-error-dismiss", svg(ICONS.x).size(12), (_e, cx) => {
                 this.error = null;
+                this.readError = null;
                 cx.notify();
               }, { h: 22, px: 5 }),
             ),

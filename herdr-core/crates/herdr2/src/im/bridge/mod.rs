@@ -4,7 +4,10 @@
 
 mod commands;
 mod events;
+mod pty_progress;
 mod pty_watch;
+#[cfg(test)]
+mod pty_watch_tests;
 mod session_meta;
 mod sessions;
 #[cfg(test)]
@@ -14,7 +17,7 @@ mod types;
 pub use types::{BridgeHost, ConversationBridge, help_text};
 
 #[allow(unused_imports)]
-use self::{commands::*, events::*, pty_watch::*, session_meta::*, sessions::*, types::*};
+use self::{commands::*, events::*, pty_progress::*, pty_watch::*, session_meta::*, sessions::*, types::*};
 #[allow(unused_imports)]
 use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};
@@ -432,79 +435,117 @@ impl ConversationBridge {
                         payload_text.push_str(&staged_notes.join("\n"));
                     }
                 }
-                let mut baseline = self.capture_local_pty_baseline(tid, &payload_text, use_transcript).await;
-                self.merge_existing_pty_cursor(&cfg.id, &target_addr, &mut baseline);
-                let is_blocked = self
-                    .core
-                    .lock()
-                    .pty_reg
-                    .terminals
-                    .get(&tid)
-                    .and_then(|t| t.status.as_ref())
-                    .is_some_and(|s| s.state == "blocked");
-                match self.core.pty_send(tid, &payload_text, is_blocked, None).await {
-                    Ok(sent) => {
-                        baseline.before_terminal_turn = sent.turn;
-                        baseline.sent_started = sent.started;
-                        let _ = gw.send_typing(&msg.peer_id, true).await;
-                        let bridge = Arc::clone(self);
-                        let cfg_clone = cfg.clone();
-                        let gw_clone = Arc::clone(gw);
-                        let peer = msg.peer_id.clone();
-                        let addr = target_addr.clone();
-                        tokio::spawn(async move {
-                            bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, baseline).await;
-                        });
+                let is_waking = self.core.needs_pty_wake(tid);
+                let precheck_err = {
+                    let st = self.core.lock();
+                    match st.pty_reg.terminals.get(&tid) {
+                        None => Some(format!("终端 `{target_addr}` 不存在")),
+                        Some(t) if !is_waking => t.check_program().err().map(|e| e.message),
+                        Some(_) => None,
                     }
-                    Err(err) => {
-                        let _ = gw
-                            .send_text(
-                                &msg.peer_id,
-                                &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message),
-                                reply_opts,
-                            )
-                            .await;
-                    }
+                };
+                if let Some(err_msg) = precheck_err {
+                    let _ = gw
+                        .send_text(&msg.peer_id, &format!("❌ 发送给终端 `{target_addr}` 失败：{err_msg}"), reply_opts)
+                        .await;
+                    return;
                 }
+                let init_status = format_pty_dispatching_status(&target_addr, is_waking);
+                let mut feedback =
+                    self.begin_pty_turn_feedback(cfg, gw, &msg.peer_id, &target_addr, reply_opts, &init_status).await;
+                let bridge = Arc::clone(self);
+                let cfg_clone = cfg.clone();
+                let gw_clone = Arc::clone(gw);
+                let peer = msg.peer_id.clone();
+                let addr = target_addr.clone();
+                tokio::spawn(async move {
+                    let mut baseline = bridge.capture_local_pty_baseline(tid, &payload_text, use_transcript).await;
+                    bridge.merge_existing_pty_cursor(&cfg_clone.id, &addr, &mut baseline);
+                    let is_blocked = bridge
+                        .core
+                        .lock()
+                        .pty_reg
+                        .terminals
+                        .get(&tid)
+                        .and_then(|t| t.status.as_ref())
+                        .is_some_and(|s| s.state == "blocked");
+                    match bridge.core.pty_send(tid, &payload_text, is_blocked, None).await {
+                        Ok(sent) => {
+                            baseline.before_terminal_turn = sent.turn;
+                            baseline.sent_started = sent.started;
+                            let waiting = format_pty_waiting_status(&addr, 0, sent.started == Some(true));
+                            bridge.push_pty_feedback_status(&cfg_clone, &addr, &mut feedback, &waiting).await;
+                            bridge
+                                .watch_pty_reply_with_feedback(
+                                    &cfg_clone, &gw_clone, &peer, tid, &addr, baseline, feedback,
+                                )
+                                .await;
+                        }
+                        Err(err) => {
+                            bridge
+                                .fail_pty_turn_feedback(
+                                    &cfg_clone,
+                                    &gw_clone,
+                                    &peer,
+                                    &addr,
+                                    feedback,
+                                    &format!("❌ 发送给终端 `{addr}` 失败：{}", err.message),
+                                )
+                                .await;
+                        }
+                    }
+                });
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
                 let use_transcript = matches!(cfg.effective_cli_output_mode(), "auto" | "transcript");
-                let mut baseline = self.capture_remote_pty_baseline(&target_addr, text, use_transcript).await;
-                self.merge_existing_pty_cursor(&cfg.id, &target_addr, &mut baseline);
-                let is_blocked = self
-                    .lookup_mirror_terminal(&target_addr)
-                    .and_then(|rec| rec["status"]["state"].as_str().map(|s| s == "blocked"))
-                    .unwrap_or(false);
-                let mut send_params = json!({ "terminal": target_addr, "text": text });
-                if is_blocked {
-                    send_params["force"] = json!(true);
-                }
-                match self.call_rpc("terminal.send", send_params).await {
-                    Ok(sent) => {
-                        if let Some(t) = sent["turn"].as_u64() {
-                            baseline.before_terminal_turn = t;
+                let init_status = format_pty_dispatching_status(&target_addr, false);
+                let mut feedback =
+                    self.begin_pty_turn_feedback(cfg, gw, &msg.peer_id, &target_addr, reply_opts, &init_status).await;
+                let bridge = Arc::clone(self);
+                let cfg_clone = cfg.clone();
+                let gw_clone = Arc::clone(gw);
+                let peer = msg.peer_id.clone();
+                let addr = target_addr.clone();
+                let sent_text = text.to_string();
+                tokio::spawn(async move {
+                    let mut baseline = bridge.capture_remote_pty_baseline(&addr, &sent_text, use_transcript).await;
+                    bridge.merge_existing_pty_cursor(&cfg_clone.id, &addr, &mut baseline);
+                    let is_blocked = bridge
+                        .lookup_mirror_terminal(&addr)
+                        .and_then(|rec| rec["status"]["state"].as_str().map(|s| s == "blocked"))
+                        .unwrap_or(false);
+                    let mut send_params = json!({ "terminal": addr, "text": sent_text });
+                    if is_blocked {
+                        send_params["force"] = json!(true);
+                    }
+                    match bridge.call_rpc("terminal.send", send_params).await {
+                        Ok(sent) => {
+                            if let Some(t) = sent["turn"].as_u64() {
+                                baseline.before_terminal_turn = t;
+                            }
+                            baseline.sent_started = sent["started"].as_bool();
+                            let waiting = format_pty_waiting_status(&addr, 0, baseline.sent_started == Some(true));
+                            bridge.push_pty_feedback_status(&cfg_clone, &addr, &mut feedback, &waiting).await;
+                            bridge
+                                .watch_remote_pty_reply_with_feedback(
+                                    &cfg_clone, &gw_clone, &peer, &addr, baseline, feedback,
+                                )
+                                .await;
                         }
-                        baseline.sent_started = sent["started"].as_bool();
-                        let _ = gw.send_typing(&msg.peer_id, true).await;
-                        let bridge = Arc::clone(self);
-                        let cfg_clone = cfg.clone();
-                        let gw_clone = Arc::clone(gw);
-                        let peer = msg.peer_id.clone();
-                        let addr = target_addr.clone();
-                        tokio::spawn(async move {
-                            bridge.watch_remote_pty_reply(&cfg_clone, &gw_clone, &peer, &addr, baseline).await;
-                        });
+                        Err(err) => {
+                            bridge
+                                .fail_pty_turn_feedback(
+                                    &cfg_clone,
+                                    &gw_clone,
+                                    &peer,
+                                    &addr,
+                                    feedback,
+                                    &format!("❌ 发送给终端 `{addr}` 失败：{}", err.message),
+                                )
+                                .await;
+                        }
                     }
-                    Err(err) => {
-                        let _ = gw
-                            .send_text(
-                                &msg.peer_id,
-                                &format!("❌ 发送给终端 `{target_addr}` 失败：{}", err.message),
-                                reply_opts,
-                            )
-                            .await;
-                    }
-                }
+                });
             }
             None => {
                 let _ =

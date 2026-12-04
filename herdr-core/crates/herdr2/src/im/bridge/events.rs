@@ -146,7 +146,8 @@ impl ConversationBridge {
                                 cwd.as_deref(),
                                 delta,
                                 Some(&notice),
-                                None,
+                                &mut None,
+                                SendOpts::default(),
                             )
                             .await
                     {
@@ -202,7 +203,8 @@ impl ConversationBridge {
                             cwd.as_deref(),
                             delta,
                             exit_notice.as_deref(),
-                            None,
+                            &mut None,
+                            SendOpts::default(),
                         )
                         .await
                     {

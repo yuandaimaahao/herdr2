@@ -116,6 +116,7 @@ Use the `h2` CLI directly together with your host's shell / background command r
 ## Persistence, recovery, and safety rules
 
 - State lives in `~/.local/state/herdr2/<session>/` (`agents.json`, `transcripts/<addr>.jsonl`), config in `~/.config/herdr2/config.toml` (Windows: `%APPDATA%\herdr2\config.toml`), runtime sockets in `$XDG_RUNTIME_DIR/herdr2/<session>.sock`.
+- Kept PTY terminals automatically set per-spawn `OSC7577_TOKEN` and support both the **Program Resume Protocol (`OSC 7577`)** and declarative **`[resume]` / `[resume.rules.<name>]`** rules (`detect = true`, `command`, `flags`, `dirs`, `except`) in `config.toml` so editors (`nvim`), `ssh`, REPLs, and custom CLIs resume in place across restarts and drop back to an interactive shell when exited.
 - Side-by-side coexistence: `herdr2`/`h2` uses completely separate binaries, env vars (`H2_*`), sockets, and state paths from legacy `herdr-core`/`hc`.
 - Never call `h2 server stop` or `h2 server restart` on a shared session unless requested; tests must use a dedicated `H2_SESSION` and scratch XDG paths.
 - `h2 drove status|web|probe` manages native Drove role-based multi-agent orchestration (Workers appear as `a*` sub-agents).

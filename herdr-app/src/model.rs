@@ -454,21 +454,32 @@ impl Model {
 
     /// Splits `target` (a pane) with a new terminal pane and focuses it.
     pub fn split(&mut self, target: &str, axis: Axis, new_pane: &str, address: &str) -> bool {
-        self.split_with(target, axis, pane(new_pane, address))
+        self.split_with_opts(target, axis, pane(new_pane, address), None, false, true)
     }
 
     /// Splits a pane with any block: a terminal, or a mod (a viewer beside the shell).
     pub fn split_with(&mut self, target: &str, axis: Axis, block: Node) -> bool {
+        self.split_with_opts(target, axis, block, None, false, true)
+    }
+
+    /// Splits `target` with optional `ratio_pct` (`5..=95`), `before` ("left"/"up"), and `focus`.
+    pub fn split_with_opts(&mut self, target: &str, axis: Axis, block: Node, ratio_pct: Option<f32>, before: bool, focus: bool) -> bool {
         let machine = self.space_of(target).and_then(|s| s.machine.clone());
         let container = self.fresh_id_on("s", machine.as_deref());
         let new_pane = block.id.clone();
         let Some(c) = self.tab_of_mut(target) else { return false };
-        if !c.root.split(target, axis, block, container) {
+        if !c.root.split_opts(target, axis, block, container, ratio_pct, before) {
             return false;
         }
-        equalize_split_tree(&mut c.root);
+        if ratio_pct.is_none() {
+            c.root.equalize_parent_of(&new_pane);
+        }
         c.zoomed = None;
-        c.focus(&new_pane);
+        if focus {
+            c.focus(&new_pane);
+        } else if c.focused.is_none() {
+            c.focused = Some(target.to_owned());
+        }
         true
     }
 

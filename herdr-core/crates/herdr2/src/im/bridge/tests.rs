@@ -1038,3 +1038,126 @@ fn session_meta_extracts_transcript_overrides_provider_configs_and_tolerates_mal
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn merge_existing_pty_cursor_advances_stale_or_empty_cursor_to_fresh_baseline() {
+    // Stale/empty cursors never rewind the baseline: the stored cursor is overwritten with the
+    // fresh snapshot so the next delta starts right before this user message.
+    let mut st = BridgeState {
+        turns: HashMap::new(),
+        pty_watchers: HashMap::new(),
+        pty_cursors: HashMap::new(),
+        approvals: HashMap::new(),
+        asks: HashMap::new(),
+        notified_requests: HashMap::new(),
+    };
+
+    let fresh = vec![
+        Entry::User { turn: 1, from: None, text: "t1".into(), attachments: vec![], ts_ms: 1 },
+        Entry::Assistant { turn: 1, text: "r1".into(), attachments: vec![], ts_ms: 2 },
+        Entry::User { turn: 2, from: None, text: "t2".into(), attachments: vec![], ts_ms: 3 },
+        Entry::Assistant { turn: 2, text: "r2".into(), attachments: vec![], ts_ms: 4 },
+    ];
+    let baseline = PtyReplyBaseline {
+        before_screen: "fresh screen".into(),
+        before_cursor: TranscriptCursor::from_entries(&fresh),
+        before_terminal_turn: 7,
+        sent_started: None,
+        sent_prompt: String::new(),
+        cwd: None,
+    };
+    assert_eq!(baseline.before_cursor.non_user_len, 2);
+
+    let key = ("acc".into(), "t1".into());
+    // Empty cursor (fresh session) advances to the fresh baseline.
+    st.pty_cursors.insert(key.clone(), PtyDeliveryCursor::default());
+    upsert_pty_cursor_from_baseline(&mut st, key.clone(), &baseline);
+    let cur = st.pty_cursors.get(&key).unwrap();
+    assert_eq!(cur.transcript.non_user_len, 2);
+    assert_eq!(cur.last_screen, "fresh screen");
+    assert_eq!(cur.last_terminal_turn, 7);
+    assert!(cur.last_blocked_sig.is_none());
+
+    // A stale cursor pointing further back also advances; the baseline itself is never rewound
+    // (pre-fix behavior rewound `before_cursor` to non_user_len 1 here).
+    st.pty_cursors.insert(
+        key.clone(),
+        PtyDeliveryCursor { transcript: TranscriptCursor::from_entries(&fresh[..2]), ..Default::default() },
+    );
+    upsert_pty_cursor_from_baseline(&mut st, key.clone(), &baseline);
+    assert_eq!(st.pty_cursors.get(&key).unwrap().transcript.non_user_len, 2);
+    assert_eq!(baseline.before_cursor.non_user_len, 2);
+}
+
+#[test]
+fn extract_transcript_delta_empty_cursor_returns_only_current_turn_post_tool_reply() {
+    // Empty cursor on a multi-turn transcript: ONLY the current turn's post-tool answer survives.
+    let entries = vec![
+        Entry::User { turn: 1, from: None, text: "turn one".into(), attachments: vec![], ts_ms: 1 },
+        Entry::Assistant { turn: 1, text: "old turn 1 reply".into(), attachments: vec![], ts_ms: 2 },
+        Entry::User { turn: 2, from: None, text: "turn two".into(), attachments: vec![], ts_ms: 3 },
+        Entry::Assistant { turn: 2, text: "Let me check the test.".into(), attachments: vec![], ts_ms: 4 },
+        Entry::ToolCall {
+            turn: 2,
+            id: "tc1".into(),
+            title: "read main.rs".into(),
+            tool_kind: None,
+            status: "completed".into(),
+            detail: None,
+            attachments: vec![],
+            ts_ms: 5,
+        },
+        Entry::Assistant { turn: 2, text: "Fixed the inverted flag.".into(), attachments: vec![], ts_ms: 6 },
+    ];
+    let delta = extract_transcript_delta(&entries, &TranscriptCursor::default());
+    assert_eq!(delta.assistant_text, "Fixed the inverted flag.");
+
+    // In-flight (a tool call ran most recently): only the latest single pre-tool status block.
+    let in_flight = vec![
+        entries[0].clone(),
+        entries[1].clone(),
+        entries[2].clone(),
+        Entry::Assistant { turn: 2, text: "Checking now.".into(), attachments: vec![], ts_ms: 4 },
+        Entry::ToolCall {
+            turn: 2,
+            id: "tc2".into(),
+            title: "run tests".into(),
+            tool_kind: None,
+            status: "running".into(),
+            detail: None,
+            attachments: vec![],
+            ts_ms: 5,
+        },
+    ];
+    let delta2 = extract_transcript_delta(&in_flight, &TranscriptCursor::default());
+    assert_eq!(delta2.assistant_text, "Checking now.");
+
+    // The latest-assistant helper follows the same post-tool rule after the latest User entry.
+    assert_eq!(extract_latest_assistant_from_entries(&entries).as_deref(), Some("Fixed the inverted flag."));
+}
+
+#[test]
+fn extract_pty_delta_strips_earlier_turns_above_sent_prompt_near_bottom() {
+    // Full-screen redraws defeat lcp + anchors: 30+ lines of earlier turns must be drained above
+    // the current `❯ <sent_prompt>` echo near the bottom.
+    let history: Vec<String> = (1..=30).map(|i| format!("old turn line {i}")).collect();
+    let mut after_lines = history.clone();
+    after_lines.push("❯ explain main.rs".into());
+    after_lines.push("The fix is live.".into());
+    after_lines.push("❯ ".into());
+    // Chrome-only before-screen defeats lcp + anchors (full redraw): the bottom-up scan drains
+    let chrome_before = "╭─ box ─╮\n● spinner thinking...\n╰───────╯"; // all 30 history lines + echo
+    let after = after_lines.join("\n");
+    let d1 = extract_pty_delta(chrome_before, &after, Some("explain main.rs"));
+    assert!(!d1.contains("old turn line"), "history leaked: {d1}");
+    assert!(d1.contains("The fix is live."), "current reply lost: {d1}");
+
+    // No echoed prompt at all: drain everything above the last prompt-looking line.
+    let mut stale = history.clone();
+    stale.push("❯ earlier question".into());
+    stale.push("The fix is live.".into());
+    stale.push("❯ ".into());
+    let d2 = extract_pty_delta(chrome_before, &stale.join("\n"), Some("explain main.rs"));
+    assert!(!d2.contains("old turn line"), "history leaked via prompt fallback: {d2}");
+    assert!(d2.contains("The fix is live."), "current reply lost via prompt fallback: {d2}");
+}

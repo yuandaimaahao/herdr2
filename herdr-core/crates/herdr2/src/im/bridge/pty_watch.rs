@@ -128,30 +128,14 @@ impl ConversationBridge {
         });
     }
 
-    /// When a previous watcher was still running (or undelivered output already exists since the
-    /// last delivered cursor), preserve the earlier undelivered cursor so rapid back-to-back
-    /// messages never drop replies produced in between.
+    /// Always advances the stored delivery cursor to the fresh snapshot captured right before this
+    /// user message. Rewinding to an older/empty cursor left by a previous watcher or a recycled
+    /// session would replay historical turns to IM, so the cursor is overwritten instead and both
+    /// `watch_pty_reply` and `on_terminal_event` start strictly from the fresh baseline.
     pub(super) fn merge_existing_pty_cursor(&self, account_id: &str, addr: &str, baseline: &mut PtyReplyBaseline) {
         let key = (account_id.to_string(), addr.to_string());
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(cur) = st.pty_cursors.get(&key) {
-            if st.pty_watchers.contains_key(&key)
-                || cur.transcript.non_user_len < baseline.before_cursor.non_user_len
-                || cur.transcript.disk_turn < baseline.before_cursor.disk_turn
-            {
-                baseline.before_cursor = cur.transcript.clone();
-            }
-        } else {
-            st.pty_cursors.insert(
-                key,
-                PtyDeliveryCursor {
-                    transcript: baseline.before_cursor.clone(),
-                    last_screen: baseline.before_screen.clone(),
-                    last_terminal_turn: baseline.before_terminal_turn,
-                    last_blocked_sig: None,
-                },
-            );
-        }
+        upsert_pty_cursor_from_baseline(&mut st, key, baseline);
     }
 
     pub(super) fn register_pty_watcher(&self, account_id: &str, addr: &str) -> (u64, Arc<AtomicBool>) {
@@ -176,6 +160,139 @@ impl ConversationBridge {
     pub(super) fn has_active_pty_watcher(&self, account_id: &str, addr: &str) -> bool {
         let key = (account_id.to_string(), addr.to_string());
         self.state.lock().unwrap_or_else(|p| p.into_inner()).pty_watchers.contains_key(&key)
+    }
+
+    /// Registers the PTY watcher and immediately sends visible feedback to the IM peer so a CLI
+    /// agent (`t*`) never leaves the user staring at silence during wake/paste/TTFT/tool execution:
+    /// - On streaming platforms (Feishu CardKit 2.0, Telegram, QQ C2C) when `stream_reply` is
+    ///   enabled, immediately opens a streaming session and pushes `initial_status`.
+    /// - Otherwise, if the platform lacks native typing indicators (e.g. Feishu with
+    ///   `stream_reply = false`, or QQ group chat), immediately posts a lightweight text receipt.
+    pub(super) async fn begin_pty_turn_feedback(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        reply_opts: SendOpts,
+        initial_status: &str,
+    ) -> InitialPtyFeedback {
+        let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
+        let caps = gw.capabilities();
+        let _ = gw.send_typing(peer_id, true).await;
+
+        let mut stream: Option<Box<dyn StreamSession>> = None;
+        let mut used_reply_to = false;
+        let mut last_rendered = String::new();
+
+        if cfg.stream_reply && caps.supports_streaming {
+            match gw.start_stream(peer_id, reply_opts.clone()).await {
+                Ok(Some(s)) => {
+                    used_reply_to = true;
+                    if !initial_status.trim().is_empty() {
+                        if let Err(err) = s.update(initial_status).await {
+                            append_diagnostic(
+                                self.host.paths(),
+                                &cfg.id,
+                                "warn",
+                                &format!("initial pty stream update failed for {addr}: {err}"),
+                            );
+                        } else {
+                            last_rendered = initial_status.to_string();
+                        }
+                    }
+                    stream = Some(s);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    append_diagnostic(
+                        self.host.paths(),
+                        &cfg.id,
+                        "warn",
+                        &format!("pty start_stream failed for {addr}: {err}"),
+                    );
+                }
+            }
+        }
+
+        if stream.is_none() && !caps.supports_typing {
+            let ack = initial_status.trim_start_matches('>').trim().replace("**", "");
+            let ack_line =
+                if ack.is_empty() { format!("⏳ 已发送给 CLI `{addr}`，正在处理中…") } else { ack };
+            if gw.send_text(peer_id, &ack_line, reply_opts.clone()).await.is_ok() {
+                used_reply_to = true;
+            }
+        }
+
+        InitialPtyFeedback { watch_id, cancel, stream, reply_opts, used_reply_to, last_rendered }
+    }
+
+    pub(super) async fn push_pty_feedback_status(
+        &self,
+        cfg: &ImAccountConfig,
+        addr: &str,
+        feedback: &mut InitialPtyFeedback,
+        status_md: &str,
+    ) {
+        if status_md.trim().is_empty() || feedback.last_rendered == status_md {
+            return;
+        }
+        if let Some(s) = &feedback.stream {
+            if let Err(err) = s.update(status_md).await {
+                append_diagnostic(
+                    self.host.paths(),
+                    &cfg.id,
+                    "warn",
+                    &format!("pty stream status update failed for {addr}: {err}"),
+                );
+            } else {
+                feedback.last_rendered = status_md.to_string();
+            }
+        }
+    }
+
+    pub(super) async fn fail_pty_turn_feedback(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        mut feedback: InitialPtyFeedback,
+        err_text: &str,
+    ) {
+        let _ = gw.send_typing(peer_id, false).await;
+        let opts = feedback.followup_send_opts();
+        if let Some(s) = feedback.stream.take() {
+            if s.finish(err_text).await.is_err() {
+                let _ = gw.send_text(peer_id, err_text, opts).await;
+            }
+        } else {
+            let _ = gw.send_text(peer_id, err_text, opts).await;
+        }
+        self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
+    }
+
+    async fn cancel_pty_turn_feedback(
+        &self,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        account_id: &str,
+        addr: &str,
+        mut feedback: InitialPtyFeedback,
+        latest_delta: &PtyTranscriptDelta,
+    ) {
+        let _ = gw.send_typing(peer_id, false).await;
+        if let Some(s) = feedback.stream.take() {
+            let preview = if !latest_delta.assistant_text.trim().is_empty() {
+                latest_delta.assistant_text.trim().to_string()
+            } else if let Some(plan) = latest_delta.plan_text.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                plan.to_string()
+            } else {
+                "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
+            };
+            let _ = s.finish(&preview).await;
+        }
+        self.unregister_pty_watcher(account_id, addr, feedback.watch_id);
     }
 
     pub(super) fn commit_pty_cursor(
@@ -233,7 +350,8 @@ impl ConversationBridge {
         cwd: Option<&str>,
         delta: PtyTranscriptDelta,
         blocked_notice: Option<&str>,
-        stream: Option<Box<dyn StreamSession>>,
+        stream: &mut Option<Box<dyn StreamSession>>,
+        send_opts: SendOpts,
     ) -> bool {
         let primary_text = if !delta.assistant_text.trim().is_empty() {
             delta.assistant_text.as_str()
@@ -260,11 +378,14 @@ impl ConversationBridge {
             }
             body.push_str(&digest);
         }
+        if body.trim().is_empty() && !send_files.is_empty() {
+            body = format!("✓ `[{addr}]` 已生成并发送文件。");
+        }
         if body.trim().is_empty() {
             return false;
         }
 
-        let delivered = if let Some(s) = stream {
+        let delivered = if let Some(s) = stream.take() {
             if let Err(err) = s.finish(&body).await {
                 append_diagnostic(
                     self.host.paths(),
@@ -272,12 +393,12 @@ impl ConversationBridge {
                     "warn",
                     &format!("stream finish failed for {addr}, falling back to chunked send: {err}"),
                 );
-                self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await.is_ok()
+                self.send_chunked(cfg, gw, peer_id, &body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &body, SendOpts::default()).await.is_ok()
+            self.send_chunked(cfg, gw, peer_id, &body, send_opts).await.is_ok()
         };
 
         if gw.capabilities().supports_media {
@@ -313,7 +434,22 @@ impl ConversationBridge {
         addr: &str,
         baseline: PtyReplyBaseline,
     ) {
-        let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
+        let initial = format_pty_waiting_status(addr, 0, baseline.sent_started == Some(true));
+        let feedback = self.begin_pty_turn_feedback(cfg, gw, peer_id, addr, SendOpts::default(), &initial).await;
+        self.watch_pty_reply_with_feedback(cfg, gw, peer_id, tid, addr, baseline, feedback).await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn watch_pty_reply_with_feedback(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        tid: u32,
+        addr: &str,
+        baseline: PtyReplyBaseline,
+        mut feedback: InitialPtyFeedback,
+    ) {
         let mode = cfg.effective_cli_output_mode();
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
@@ -322,32 +458,26 @@ impl ConversationBridge {
         let mut last_seen = baseline.before_screen.clone();
         let mut last_change = Instant::now();
         let mut last_heartbeat = Instant::now();
+        let mut last_status_refresh = Instant::now();
+        let mut last_typing_refresh = Instant::now();
         let mut last_transcript_poll = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
         let mut last_stream_at = Instant::now().checked_sub(STREAM_THROTTLE).unwrap_or_else(Instant::now);
-        let mut stream: Option<Box<dyn StreamSession>> = None;
+        let mut retried_stream = feedback.stream.is_some();
         let mut latest_delta = PtyTranscriptDelta::default();
         let mut latest_entries: Vec<Entry> = Vec::new();
         let mut blocked_info: Option<(Option<String>, String)> = None;
         let mut saw_working = baseline.sent_started == Some(true);
         let mut non_working_since: Option<Instant> = None;
         let mut last_turn = baseline.before_terminal_turn;
-        let mut last_reported = false;
 
         loop {
+            if feedback.cancel.load(Ordering::Relaxed) {
+                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(800)).await;
-            if cancel.load(Ordering::Relaxed) {
-                let _ = gw.send_typing(peer_id, false).await;
-                if let Some(s) = stream {
-                    let preview = if latest_delta.has_deliverable() {
-                        latest_delta.assistant_text.as_str().trim().to_string()
-                    } else {
-                        "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
-                    };
-                    if !preview.is_empty() {
-                        let _ = s.finish(&preview).await;
-                    }
-                }
-                self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+            if feedback.cancel.load(Ordering::Relaxed) {
+                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
                 return;
             }
 
@@ -363,7 +493,6 @@ impl ConversationBridge {
                 (t.is_live(), t.reported, t.turn, state, kind, msg, txt)
             };
             last_turn = cur_turn;
-            last_reported = reported;
 
             if state_str == "working" || cur_turn > baseline.before_terminal_turn {
                 saw_working = true;
@@ -390,62 +519,88 @@ impl ConversationBridge {
                 let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
                 if new_delta != latest_delta {
                     latest_delta = new_delta;
-                    latest_entries = entries;
                     last_change = Instant::now();
-                    if cfg.stream_reply
-                        && gw.capabilities().supports_streaming
-                        && last_stream_at.elapsed() >= STREAM_THROTTLE
+                }
+                latest_entries = entries;
+            }
+
+            // Retry opening a stream once if initial start_stream failed transiently and output arrived.
+            if feedback.stream.is_none()
+                && !retried_stream
+                && cfg.stream_reply
+                && gw.capabilities().supports_streaming
+                && latest_delta.has_deliverable()
+            {
+                retried_stream = true;
+                if let Ok(Some(s)) = gw.start_stream(peer_id, feedback.followup_send_opts()).await {
+                    feedback.stream = Some(s);
+                }
+            }
+
+            if feedback.stream.is_some() {
+                let timer_due = last_status_refresh.elapsed() >= PTY_STATUS_REFRESH;
+                if timer_due || last_stream_at.elapsed() >= STREAM_THROTTLE {
+                    let live_screen_cleaned = if latest_delta.assistant_text.trim().is_empty()
+                        && latest_delta.plan_text.is_none()
+                        && latest_delta.last_activity.is_none()
+                        && !raw_mode
+                        && last_seen != baseline.before_screen
                     {
-                        let mut render = String::new();
-                        if cfg.show_activity
-                            && let Some(act) = &latest_delta.last_activity
-                        {
-                            render.push_str(&format!("> _{act}_\n\n"));
+                        let d = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
+                        clean_terminal_output(&d)
+                    } else {
+                        String::new()
+                    };
+                    if let Some(preview) = build_pty_stream_preview(
+                        cfg,
+                        addr,
+                        &latest_delta,
+                        blocked_info.as_ref(),
+                        &live_screen_cleaned,
+                        start.elapsed(),
+                        state_str == "working" || saw_working,
+                        timer_due,
+                    ) && preview != feedback.last_rendered
+                    {
+                        last_stream_at = Instant::now();
+                        if timer_due {
+                            last_status_refresh = Instant::now();
                         }
-                        if !latest_delta.assistant_text.trim().is_empty() {
-                            render.push_str(&latest_delta.assistant_text);
-                        } else if let Some(plan) = &latest_delta.plan_text {
-                            render.push_str(plan);
-                        }
-                        if !render.trim().is_empty() {
-                            last_stream_at = Instant::now();
-                            if stream.is_none()
-                                && let Ok(Some(s)) = gw.start_stream(peer_id, SendOpts::default()).await
-                            {
-                                stream = Some(s);
-                            }
-                            if let Some(s) = &stream
-                                && let Err(err) = s.update(&render).await
-                            {
+                        if let Some(s) = &feedback.stream {
+                            if let Err(err) = s.update(&preview).await {
                                 append_diagnostic(
                                     self.host.paths(),
                                     &cfg.id,
                                     "warn",
                                     &format!("pty stream update failed for {addr}: {err}"),
                                 );
+                            } else {
+                                feedback.last_rendered = preview;
                             }
                         }
                     }
-                } else {
-                    latest_entries = entries;
                 }
-            }
-
-            // Heartbeat progress digest for long-running CLI tasks (matches ACP mode).
-            if cfg.digest_interval_sec > 0 && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec) {
-                last_heartbeat = Instant::now();
-                let elapsed = start.elapsed().as_secs();
-                let activity = latest_delta
-                    .last_activity
-                    .clone()
-                    .unwrap_or_else(|| if state_str == "working" { "执行中".into() } else { "等待输出".into() });
-                let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
-                let _ = gw.send_text(peer_id, &line, SendOpts::default()).await;
+            } else {
+                if gw.capabilities().supports_typing && last_typing_refresh.elapsed() >= PTY_TYPING_REFRESH {
+                    last_typing_refresh = Instant::now();
+                    let _ = gw.send_typing(peer_id, true).await;
+                }
+                if cfg.digest_interval_sec > 0
+                    && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
+                {
+                    last_heartbeat = Instant::now();
+                    let elapsed = start.elapsed().as_secs();
+                    let activity = latest_delta.last_activity.clone().unwrap_or_else(|| {
+                        if state_str == "working" { "执行中".into() } else { "等待输出".into() }
+                    });
+                    let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
+                    let _ = gw.send_text(peer_id, &line, feedback.followup_send_opts()).await;
+                }
             }
 
             let progress = PtyWatchProgress {
                 reported,
-                state_str: state_str.clone(),
+                state_str,
                 cur_turn,
                 before_turn: baseline.before_terminal_turn,
                 saw_working,
@@ -483,9 +638,8 @@ impl ConversationBridge {
             }
         }
 
-        if cancel.load(Ordering::Relaxed) {
-            let _ = gw.send_typing(peer_id, false).await;
-            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+        if feedback.cancel.load(Ordering::Relaxed) {
+            self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
             return;
         }
 
@@ -494,6 +648,7 @@ impl ConversationBridge {
             .as_ref()
             .map(|(kind, msg)| format!("{}:{}:{}", kind.as_deref().unwrap_or(""), msg.trim(), last_turn));
         let blocked_notice = blocked_info.as_ref().map(|(kind, msg)| format_blocked_notice(addr, kind.as_deref(), msg));
+        let send_opts = feedback.followup_send_opts();
 
         // Layer 1: Structured coding-CLI transcript (clean Markdown, streaming, SEND_FILE, git digest).
         if try_transcript && latest_delta.has_deliverable() {
@@ -506,7 +661,8 @@ impl ConversationBridge {
                     baseline.cwd.as_deref(),
                     latest_delta,
                     blocked_notice.as_deref(),
-                    stream,
+                    &mut feedback.stream,
+                    send_opts.clone(),
                 )
                 .await;
             if delivered {
@@ -518,9 +674,9 @@ impl ConversationBridge {
                     Some(last_turn),
                     Some(blocked_sig),
                 );
+                self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
+                return;
             }
-            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
-            return;
         }
 
         // Layer 2: Incremental PTY delta + ANSI/TUI cleaning + smart formatting (+ log attachment if long).
@@ -531,20 +687,21 @@ impl ConversationBridge {
             String::new()
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
-            let cleaned = clean_terminal_output(&delta);
-            if cleaned.trim().is_empty() { clean_terminal_output(&last_seen) } else { cleaned }
+            // An empty cleaned delta means nothing new was said: a TUI chrome/spinner redraw must
+            // never dump the entire historical screen.
+            clean_terminal_output(&delta)
         };
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        let delivered = if let Some(s) = stream {
+        let delivered = if let Some(s) = feedback.stream.take() {
             if s.finish(&formatted.body).await.is_err() {
-                self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+                self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+            self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
         };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
@@ -557,8 +714,7 @@ impl ConversationBridge {
             };
             self.commit_pty_cursor(&cfg.id, addr, next_tc, Some(last_seen), Some(last_turn), Some(blocked_sig));
         }
-        let _ = last_reported;
-        self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+        self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
     }
 
     pub(super) async fn watch_remote_pty_reply(
@@ -569,7 +725,20 @@ impl ConversationBridge {
         addr: &str,
         baseline: PtyReplyBaseline,
     ) {
-        let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
+        let initial = format_pty_waiting_status(addr, 0, baseline.sent_started == Some(true));
+        let feedback = self.begin_pty_turn_feedback(cfg, gw, peer_id, addr, SendOpts::default(), &initial).await;
+        self.watch_remote_pty_reply_with_feedback(cfg, gw, peer_id, addr, baseline, feedback).await;
+    }
+
+    pub(super) async fn watch_remote_pty_reply_with_feedback(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        baseline: PtyReplyBaseline,
+        mut feedback: InitialPtyFeedback,
+    ) {
         let mode = cfg.effective_cli_output_mode();
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
@@ -578,9 +747,11 @@ impl ConversationBridge {
         let mut last_seen = baseline.before_screen.clone();
         let mut last_change = Instant::now();
         let mut last_heartbeat = Instant::now();
+        let mut last_status_refresh = Instant::now();
+        let mut last_typing_refresh = Instant::now();
         let mut last_remote_poll = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
         let mut last_stream_at = Instant::now().checked_sub(STREAM_THROTTLE).unwrap_or_else(Instant::now);
-        let mut stream: Option<Box<dyn StreamSession>> = None;
+        let mut retried_stream = feedback.stream.is_some();
         let mut latest_delta = PtyTranscriptDelta::default();
         let mut latest_entries: Vec<Entry> = Vec::new();
         let mut blocked_info: Option<(Option<String>, String)>;
@@ -589,20 +760,13 @@ impl ConversationBridge {
         let mut last_turn = baseline.before_terminal_turn;
 
         loop {
+            if feedback.cancel.load(Ordering::Relaxed) {
+                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(900)).await;
-            if cancel.load(Ordering::Relaxed) {
-                let _ = gw.send_typing(peer_id, false).await;
-                if let Some(s) = stream {
-                    let preview = if latest_delta.has_deliverable() {
-                        latest_delta.assistant_text.trim().to_string()
-                    } else {
-                        "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
-                    };
-                    if !preview.is_empty() {
-                        let _ = s.finish(&preview).await;
-                    }
-                }
-                self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+            if feedback.cancel.load(Ordering::Relaxed) {
+                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
                 return;
             }
 
@@ -645,38 +809,9 @@ impl ConversationBridge {
                     let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
                     if new_delta != latest_delta {
                         latest_delta = new_delta;
-                        latest_entries = entries;
                         last_change = Instant::now();
-                        if cfg.stream_reply
-                            && gw.capabilities().supports_streaming
-                            && last_stream_at.elapsed() >= STREAM_THROTTLE
-                        {
-                            let mut render = String::new();
-                            if cfg.show_activity
-                                && let Some(act) = &latest_delta.last_activity
-                            {
-                                render.push_str(&format!("> _{act}_\n\n"));
-                            }
-                            if !latest_delta.assistant_text.trim().is_empty() {
-                                render.push_str(&latest_delta.assistant_text);
-                            } else if let Some(plan) = &latest_delta.plan_text {
-                                render.push_str(plan);
-                            }
-                            if !render.trim().is_empty() {
-                                last_stream_at = Instant::now();
-                                if stream.is_none()
-                                    && let Ok(Some(s)) = gw.start_stream(peer_id, SendOpts::default()).await
-                                {
-                                    stream = Some(s);
-                                }
-                                if let Some(s) = &stream {
-                                    let _ = s.update(&render).await;
-                                }
-                            }
-                        }
-                    } else {
-                        latest_entries = entries;
                     }
+                    latest_entries = entries;
                 } else if let Ok(v) = self.call_rpc("terminal.read", json!({ "terminal": addr, "lines": 80 })).await
                     && let Some(txt) = v["text"].as_str()
                     && txt != last_seen
@@ -686,15 +821,70 @@ impl ConversationBridge {
                 }
             }
 
-            if cfg.digest_interval_sec > 0 && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec) {
-                last_heartbeat = Instant::now();
-                let elapsed = start.elapsed().as_secs();
-                let activity = latest_delta
-                    .last_activity
-                    .clone()
-                    .unwrap_or_else(|| if state_str == "working" { "执行中".into() } else { "等待输出".into() });
-                let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
-                let _ = gw.send_text(peer_id, &line, SendOpts::default()).await;
+            if feedback.stream.is_none()
+                && !retried_stream
+                && cfg.stream_reply
+                && gw.capabilities().supports_streaming
+                && latest_delta.has_deliverable()
+            {
+                retried_stream = true;
+                if let Ok(Some(s)) = gw.start_stream(peer_id, feedback.followup_send_opts()).await {
+                    feedback.stream = Some(s);
+                }
+            }
+
+            if feedback.stream.is_some() {
+                let timer_due = last_status_refresh.elapsed() >= PTY_STATUS_REFRESH;
+                if timer_due || last_stream_at.elapsed() >= STREAM_THROTTLE {
+                    let live_screen_cleaned = if latest_delta.assistant_text.trim().is_empty()
+                        && latest_delta.plan_text.is_none()
+                        && latest_delta.last_activity.is_none()
+                        && !raw_mode
+                        && last_seen.trim_end() != baseline.before_screen.trim_end()
+                    {
+                        let d = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
+                        clean_terminal_output(&d)
+                    } else {
+                        String::new()
+                    };
+                    if let Some(preview) = build_pty_stream_preview(
+                        cfg,
+                        addr,
+                        &latest_delta,
+                        blocked_info.as_ref(),
+                        &live_screen_cleaned,
+                        start.elapsed(),
+                        state_str == "working" || saw_working,
+                        timer_due,
+                    ) && preview != feedback.last_rendered
+                    {
+                        last_stream_at = Instant::now();
+                        if timer_due {
+                            last_status_refresh = Instant::now();
+                        }
+                        if let Some(s) = &feedback.stream
+                            && s.update(&preview).await.is_ok()
+                        {
+                            feedback.last_rendered = preview;
+                        }
+                    }
+                }
+            } else {
+                if gw.capabilities().supports_typing && last_typing_refresh.elapsed() >= PTY_TYPING_REFRESH {
+                    last_typing_refresh = Instant::now();
+                    let _ = gw.send_typing(peer_id, true).await;
+                }
+                if cfg.digest_interval_sec > 0
+                    && last_heartbeat.elapsed() >= Duration::from_secs(cfg.digest_interval_sec)
+                {
+                    last_heartbeat = Instant::now();
+                    let elapsed = start.elapsed().as_secs();
+                    let activity = latest_delta.last_activity.clone().unwrap_or_else(|| {
+                        if state_str == "working" { "执行中".into() } else { "等待输出".into() }
+                    });
+                    let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
+                    let _ = gw.send_text(peer_id, &line, feedback.followup_send_opts()).await;
+                }
             }
 
             let progress = PtyWatchProgress {
@@ -739,9 +929,8 @@ impl ConversationBridge {
             }
         }
 
-        if cancel.load(Ordering::Relaxed) {
-            let _ = gw.send_typing(peer_id, false).await;
-            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
+        if feedback.cancel.load(Ordering::Relaxed) {
+            self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
             return;
         }
 
@@ -750,6 +939,7 @@ impl ConversationBridge {
             .as_ref()
             .map(|(kind, msg)| format!("{}:{}:{}", kind.as_deref().unwrap_or(""), msg.trim(), last_turn));
         let blocked_notice = blocked_info.as_ref().map(|(kind, msg)| format_blocked_notice(addr, kind.as_deref(), msg));
+        let send_opts = feedback.followup_send_opts();
 
         // Layer 1: Structured transcript via remote `agent.read`.
         if try_transcript && latest_delta.has_deliverable() {
@@ -762,7 +952,8 @@ impl ConversationBridge {
                     baseline.cwd.as_deref(),
                     latest_delta,
                     blocked_notice.as_deref(),
-                    stream,
+                    &mut feedback.stream,
+                    send_opts.clone(),
                 )
                 .await;
             if delivered {
@@ -774,9 +965,9 @@ impl ConversationBridge {
                     Some(last_turn),
                     Some(blocked_sig),
                 );
+                self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
+                return;
             }
-            self.unregister_pty_watcher(&cfg.id, addr, watch_id);
-            return;
         }
 
         // Layer 2: Fallback to remote `terminal.read` + incremental delta + TUI cleaning + smart formatting.
@@ -793,20 +984,21 @@ impl ConversationBridge {
             String::new()
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &text, Some(&baseline.sent_prompt));
-            let cleaned = clean_terminal_output(&delta);
-            if cleaned.trim().is_empty() { clean_terminal_output(&text) } else { cleaned }
+            // An empty cleaned delta means nothing new was said: a TUI chrome/spinner redraw must
+            // never dump the entire historical screen.
+            clean_terminal_output(&delta)
         };
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        let delivered = if let Some(s) = stream {
+        let delivered = if let Some(s) = feedback.stream.take() {
             if s.finish(&formatted.body).await.is_err() {
-                self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+                self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &formatted.body, SendOpts::default()).await.is_ok()
+            self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
         };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
@@ -819,158 +1011,6 @@ impl ConversationBridge {
             };
             self.commit_pty_cursor(&cfg.id, addr, next_tc, Some(text), Some(last_turn), Some(blocked_sig));
         }
-        self.unregister_pty_watcher(&cfg.id, addr, watch_id);
-    }
-}
-
-pub(super) fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
-    v.get("entries").cloned().and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok()).unwrap_or_default()
-}
-
-pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCursor) -> PtyTranscriptDelta {
-    let non_user: Vec<(&Entry, u64)> = entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
-
-    let slice: Vec<&Entry> = if cursor.non_user_len == 0 && cursor.disk_turn == 0 && cursor.tail_anchors.is_empty() {
-        non_user.iter().map(|(e, _)| *e).collect()
-    } else {
-        let mut anchored_start: Option<usize> = None;
-        let anchor_total = cursor.tail_anchors.len();
-        for k in (1..=anchor_total).rev() {
-            let suffix = &cursor.tail_anchors[anchor_total - k..];
-            if non_user.len() < k {
-                continue;
-            }
-            for idx in (0..=non_user.len() - k).rev() {
-                if (0..k).all(|off| non_user[idx + off].1 == suffix[off]) {
-                    anchored_start = Some(idx + k);
-                    break;
-                }
-            }
-            if anchored_start.is_some() {
-                break;
-            }
-        }
-
-        if let Some(start) = anchored_start {
-            non_user[start..].iter().map(|(e, _)| *e).collect()
-        } else if non_user.len() > cursor.non_user_len {
-            non_user[cursor.non_user_len..].iter().map(|(e, _)| *e).collect()
-        } else if cursor.disk_turn > 0 {
-            non_user.iter().filter_map(|(e, _)| e.turn().is_some_and(|t| t > cursor.disk_turn).then_some(*e)).collect()
-        } else {
-            Vec::new()
-        }
-    };
-
-    let mut assistant_parts: Vec<String> = Vec::new();
-    let mut latest_plan: Option<String> = None;
-    let mut last_activity: Option<String> = None;
-    let mut error_message: Option<String> = None;
-    for entry in slice {
-        match entry {
-            Entry::Assistant { text, .. } => {
-                let t = text.trim();
-                if !t.is_empty() {
-                    assistant_parts.push(t.to_string());
-                }
-            }
-            Entry::Plan { items, .. } => {
-                let lines: Vec<String> =
-                    items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| format!("- {s}")).collect();
-                if !lines.is_empty() {
-                    latest_plan = Some(format!("### 📋 执行计划\n{}", lines.join("\n")));
-                }
-            }
-            Entry::ToolCall { title, status, .. } => {
-                if status == "completed" || status == "done" {
-                    last_activity = None;
-                } else if !title.trim().is_empty() {
-                    last_activity = Some(format!("⚙️ 正在处理：{}", title.trim()));
-                }
-            }
-            Entry::Error { message, .. } if !message.trim().is_empty() => {
-                error_message = Some(message.trim().to_string());
-            }
-            _ => {}
-        }
-    }
-    PtyTranscriptDelta {
-        assistant_text: assistant_parts.join("\n\n"),
-        plan_text: latest_plan,
-        last_activity,
-        error_message,
-    }
-}
-
-/// Decides whether a PTY reply watcher has settled and should flush its reply to IM.
-///
-/// Crucially:
-/// - Never settles while the CLI actively reports `working` (no 90s hard cutoff).
-/// - Gives slow-TTFT / starting CLIs a generous grace period before assuming no output.
-/// - Settles promptly on `blocked` / `error` or after a confirmed turn increment.
-pub(super) fn pty_watch_should_settle(p: &PtyWatchProgress) -> bool {
-    if p.state_str == "working" {
-        return false;
-    }
-    if p.state_str == "blocked" {
-        return p.since_last_change >= Duration::from_millis(1200);
-    }
-    if p.state_str == "error" {
-        return p.since_last_change >= Duration::from_millis(1500);
-    }
-    if p.reported {
-        if p.cur_turn > p.before_turn {
-            return p.since_last_change >= Duration::from_millis(1500)
-                && p.since_non_working.is_some_and(|d| d >= Duration::from_millis(1200));
-        }
-        if p.saw_working {
-            return p.since_last_change >= Duration::from_millis(2500)
-                && p.since_non_working.is_some_and(|d| d >= Duration::from_millis(2000));
-        }
-        if p.has_transcript_output {
-            return p.since_last_change >= Duration::from_secs(3);
-        }
-        return p.elapsed >= Duration::from_secs(20) && p.since_last_change >= Duration::from_secs(3);
-    }
-    if p.has_transcript_output || p.screen_changed {
-        p.since_last_change >= Duration::from_secs(4)
-    } else {
-        p.elapsed >= Duration::from_secs(15)
-    }
-}
-
-pub(super) fn extract_latest_assistant_from_entries(entries: &[Entry]) -> Option<String> {
-    let target_turn = entries.iter().rev().find_map(|e| match e {
-        Entry::Assistant { turn, text, .. } if !text.trim().is_empty() => Some(*turn),
-        _ => None,
-    })?;
-    let mut parts: Vec<&str> = Vec::new();
-    for e in entries {
-        if let Entry::Assistant { turn, text, .. } = e
-            && *turn == target_turn
-        {
-            let t = text.trim();
-            if !t.is_empty() {
-                parts.push(t);
-            }
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
-}
-
-pub(super) fn format_blocked_notice(addr: &str, kind: Option<&str>, msg: &str) -> String {
-    let kind_label = match kind.map(str::trim) {
-        Some("permission") => "权限确认",
-        Some("question") => "交互提问",
-        Some("auth") => "登录/鉴权",
-        _ => "输入确认",
-    };
-    let detail = msg.trim();
-    if detail.is_empty() {
-        format!(
-            "> ⚠️ **`{addr}` 正在等待{kind_label}** — 可直接回复内容继续（如 `y` / `n` / 选项编号），或发 `/raw` 查看原屏。"
-        )
-    } else {
-        format!("> ⚠️ **`{addr}` 正在等待{kind_label}**：{detail}（可直接回复继续，或发 `/raw` 查看原屏）")
+        self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
     }
 }

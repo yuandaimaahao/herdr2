@@ -427,6 +427,7 @@ pub(crate) async fn build_pair_sync_context(
     source: &str,
     cwd: &str,
     max_bytes: usize,
+    focus_hint: Option<&str>,
 ) -> Option<String> {
     let local_source = match source.rsplit_once('/') {
         Some((_, r)) => r.trim(),
@@ -473,8 +474,15 @@ pub(crate) async fn build_pair_sync_context(
 
     if !pkg.omitted_turns.is_empty()
         && core.ai.handoff_distill_enabled()
-        && let Some(summary) =
-            crate::ai::distill_omitted_turns(&core.ai, &src.address, &src.entries, &pkg.omitted_turns, is_zh).await
+        && let Some(summary) = crate::ai::distill_omitted_turns_focused(
+            &core.ai,
+            &src.address,
+            &src.entries,
+            &pkg.omitted_turns,
+            focus_hint,
+            is_zh,
+        )
+        .await
     {
         let src_addr2 = src.address.clone();
         let src_prov2 = src.provider.clone();

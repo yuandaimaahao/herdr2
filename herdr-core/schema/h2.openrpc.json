@@ -2782,6 +2782,27 @@
             "description": "Disable built-in `herdr2` MCP injection on ACP runs.",
             "type": "boolean"
           },
+          "notify_im_account": {
+            "description": "Optional Herdr2 IM bot account ID (e.g. `feishu` or `auto`) for automatic post-run notification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify_im_on": {
+            "description": "Post-run IM notification trigger policy: `always` (default when IM target is set), `failure`, or `off`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify_im_peer": {
+            "description": "Optional IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for automatic post-run notification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "paused_at_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -3125,6 +3146,20 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "im_notified": {
+            "description": "Whether post-run IM notification succeeded (`Some(true)`), failed (`Some(false)`), or was not configured (`None`).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "im_notify_error": {
+            "description": "Error detail if post-run IM notification failed.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -5208,6 +5243,41 @@
         ],
         "type": "string"
       },
+      "ImSendResult": {
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "chunksSent": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "peerId": {
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/ImPlatformKind"
+          }
+        },
+        "required": [
+          "ok",
+          "accountId",
+          "platform",
+          "peerId",
+          "chunksSent"
+        ],
+        "type": "object"
+      },
       "ImStatusResult": {
         "properties": {
           "accounts": {
@@ -5983,6 +6053,13 @@
               "null"
             ]
           },
+          "revertedUnhintedFiles": {
+            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "status": {
             "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
@@ -6114,6 +6191,13 @@
               "string",
               "null"
             ]
+          },
+          "revertedUnhintedFiles": {
+            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "status": {
             "description": "`\"done\" | \"verify_failed\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
@@ -6488,8 +6572,19 @@
       "PairVerifyResult": {
         "description": "Result of an optional independent verification command executed after a dispatch.",
         "properties": {
+          "autoRetried": {
+            "description": "`true` when Core sent one automatic self-fix prompt and re-ran verification after it.",
+            "type": "boolean"
+          },
           "cmd": {
             "type": "string"
+          },
+          "digest": {
+            "description": "Optional AI-distilled 1-2 sentence root cause of a failed verification.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "durationMs": {
             "format": "uint64",
@@ -6508,6 +6603,10 @@
           },
           "output": {
             "type": "string"
+          },
+          "skippedDuplicate": {
+            "description": "`true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.",
+            "type": "boolean"
           },
           "truncated": {
             "default": false,
@@ -8965,7 +9064,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.37"
+    "version": "2.0.38"
   },
   "methods": [
     {
@@ -17195,6 +17294,42 @@
           }
         },
         {
+          "description": "Optional Herdr2 IM bot account ID (e.g. `feishu` or `auto`) for automatic post-run notification.",
+          "name": "notify_im_account",
+          "required": false,
+          "schema": {
+            "description": "Optional Herdr2 IM bot account ID (e.g. `feishu` or `auto`) for automatic post-run notification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Post-run IM notification trigger policy: `always`, `failure`, or `off`.",
+          "name": "notify_im_on",
+          "required": false,
+          "schema": {
+            "description": "Post-run IM notification trigger policy: `always`, `failure`, or `off`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for automatic post-run notification.",
+          "name": "notify_im_peer",
+          "required": false,
+          "schema": {
+            "description": "Optional IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for automatic post-run notification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Target remote machine (`h2 machine ls`).",
           "name": "on",
           "required": false,
@@ -17589,6 +17724,42 @@
           "schema": {
             "type": [
               "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set IM notification account ID (pass empty string `\"\"` to clear).",
+          "name": "notify_im_account",
+          "required": false,
+          "schema": {
+            "description": "Set IM notification account ID (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set IM notification policy: `always`, `failure`, or `off` (pass empty string `\"\"` to clear).",
+          "name": "notify_im_on",
+          "required": false,
+          "schema": {
+            "description": "Set IM notification policy: `always`, `failure`, or `off` (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set IM notification peer/chat ID (pass empty string `\"\"` to clear).",
+          "name": "notify_im_peer",
+          "required": false,
+          "schema": {
+            "description": "Set IM notification peer/chat ID (pass empty string `\"\"` to clear).",
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -20120,6 +20291,99 @@
       }
     },
     {
+      "description": "Send a message through an online Herdr2 IM Bot (Feishu/Lark, etc.) to a specific chat/user or last active peer.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "im.send",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Target IM account ID (e.g. `feishu`), or omit / `\"auto\"` to pick an online bot (preferring Feishu).",
+          "name": "accountId",
+          "required": false,
+          "schema": {
+            "description": "Target IM account ID (e.g. `feishu`), or omit / `\"auto\"` to pick an online bot (preferring Feishu).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Target peer/chat ID (e.g. Feishu `oc_...` chat_id or `ou_...` open_id). Defaults to the account's last active peer.",
+          "name": "peerId",
+          "required": false,
+          "schema": {
+            "description": "Target peer/chat ID (e.g. Feishu `oc_...` chat_id or `ou_...` open_id). Defaults to the account's last active peer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Message text (Markdown supported; long messages are automatically split across chunks).",
+          "name": "text",
+          "required": true,
+          "schema": {
+            "description": "Message text (Markdown supported; long messages are automatically split across chunks).",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ImSendResult"
+        }
+      }
+    },
+    {
       "description": "Read recent IM diagnostics log lines.",
       "errors": [
         {
@@ -20857,6 +21121,16 @@
           }
         },
         {
+          "description": "Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).",
+          "name": "autoFix",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "caller",
           "required": false,
           "schema": {
@@ -20908,6 +21182,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).",
+          "name": "strictFiles",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).",
+            "type": "boolean"
           }
         },
         {

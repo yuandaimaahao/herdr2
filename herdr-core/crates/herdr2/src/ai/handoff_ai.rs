@@ -205,6 +205,20 @@ pub async fn distill_omitted_turns(
     omitted_turns: &[u64],
     is_zh: bool,
 ) -> Option<String> {
+    distill_omitted_turns_focused(ai, source_address, entries, omitted_turns, None, is_zh).await
+}
+
+/// Same distillation biased toward the current Pair task & files: a non-empty `focus_hint` joins the
+/// cache-key fingerprint and is passed as `focus_task`, so Core AI prioritizes conventions /
+/// decisions / rejected approaches relevant to the dispatched task over generic session history.
+pub async fn distill_omitted_turns_focused(
+    ai: &AiRuntime,
+    source_address: &str,
+    entries: &[Entry],
+    omitted_turns: &[u64],
+    focus_hint: Option<&str>,
+    is_zh: bool,
+) -> Option<String> {
     if omitted_turns.is_empty() || !ai.handoff_distill_enabled() {
         return None;
     }
@@ -214,14 +228,22 @@ pub async fn distill_omitted_turns(
         return None;
     }
 
+    let focus = focus_hint.map(str::trim).filter(|s| !s.is_empty()).map(|f| f.chars().take(400).collect::<String>());
     let lang = if is_zh { "zh" } else { "en" };
     let ranges = format_turn_ranges(omitted_turns);
-    let cache_key = format!("handoff_distill:{source_address}:{lang}:{ranges}:{}", fingerprint_hex(&[&excerpt]));
-    let payload = json!({
+    let mut fp: Vec<&str> = vec![excerpt.as_str()];
+    if let Some(f) = focus.as_deref() {
+        fp.push(f);
+    }
+    let cache_key = format!("handoff_distill:{source_address}:{lang}:{ranges}:{}", fingerprint_hex(&fp));
+    let mut payload = json!({
         "source_address": source_address,
         "omitted_turns": ranges,
         "transcript": excerpt,
     });
+    if let Some(f) = focus.as_deref() {
+        payload["focus_task"] = json!(f);
+    }
     let user_prompt = format_op_user_message("handoff_distill", lang, &payload);
     let resp = ai
         .complete(AiCompleteRequest {

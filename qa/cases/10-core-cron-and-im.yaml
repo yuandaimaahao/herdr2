@@ -200,6 +200,7 @@ cases:
         - im.account.login.status
         - im.account.login.cancel
         - im.logs
+        - im.send
         - im.status
         - agent.approve
         - agent.deny

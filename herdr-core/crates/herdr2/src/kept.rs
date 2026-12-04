@@ -434,6 +434,7 @@ impl Core {
         let shell = settings.shell()?;
         let restore_screen = settings.restore_screen.unwrap_or(false);
         let restore_cli_sessions = settings.restore_cli_sessions();
+        let resume_cfg = settings.resume.clone();
         let base_env = crate::platform::program_env_fast().await;
 
         let pending_item = {
@@ -497,6 +498,11 @@ impl Core {
                         sc.transcript_path = tc.cli_transcript_path;
                     }
                 }
+                if let Some(ref sc) = saved_cli
+                    && !crate::resume::is_cli_kind_allowed(&resume_cfg, &sc.kind, &cwd)
+                {
+                    saved_cli = None;
+                }
                 Some((cwd, saved_cli))
             }
         };
@@ -544,9 +550,10 @@ impl Core {
                 return Ok(());
             };
             let env = crate::api::pty_child_env(base_env, t.restart_env.clone());
-            let (mut env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
+            let (mut env, scope, osc7577_token) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
+            t.osc7577_token = Some(osc7577_token);
             t.holder = Some(instance);
             t.cwd = cwd.clone();
             t.template = None;
@@ -612,8 +619,8 @@ impl Core {
                 self.save_target_checkpoints(&mut st, tc);
                 spawn
             } else {
-                t.argv = shell;
-                t.saved_cli = None;
+                let (spawn_cwd, has_prog) =
+                    crate::resume::prepare_fallback_spawn(t, &resume_cfg, cwd, &shell, &mut env);
                 t.turn = 0;
                 t.work_ms = None;
                 t.total_work_ms = 0;
@@ -623,9 +630,9 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
-                let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
+                let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd: spawn_cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
-                let replay_screen = restore_screen && !is_cli_recovery;
+                let replay_screen = restore_screen && !is_cli_recovery && !has_prog;
                 if !replay_screen {
                     let _ = std::fs::remove_file(self.snapshot_path(id));
                 }
@@ -1333,23 +1340,24 @@ impl Core {
             let _ = writeln!(io::stderr(), "core: kept terminals waiting for a holder: {e}");
             return;
         }
-        let (shell, restore_screen, restore_cli_sessions, max_eager_cli) = match crate::config::load(&self.paths.config)
-            .and_then(|settings| {
+        let (shell, restore_screen, restore_cli_sessions, max_eager_cli, resume_cfg) =
+            match crate::config::load(&self.paths.config).and_then(|settings| {
                 settings.shell().map(|shell| {
                     (
                         shell,
                         settings.restore_screen.unwrap_or(false),
                         settings.restore_cli_sessions(),
                         settings.max_eager_cli_recoveries(),
+                        settings.resume,
                     )
                 })
             }) {
-            Ok(settings) => settings,
-            Err(e) => {
-                let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
-                return;
-            }
-        };
+                Ok(settings) => settings,
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
+                    return;
+                }
+            };
         let base_env = crate::platform::program_env().await;
 
         struct PendingPty {
@@ -1421,6 +1429,11 @@ impl Core {
                     if sc.transcript_path.is_none() {
                         sc.transcript_path = tc.cli_transcript_path;
                     }
+                }
+                if let Some(ref sc) = saved_cli
+                    && !crate::resume::is_cli_kind_allowed(&resume_cfg, &sc.kind, &cwd)
+                {
+                    saved_cli = None;
                 }
                 candidates.push((activity_ms, PendingPty { id, cwd, saved_cli }));
             }
@@ -1524,9 +1537,10 @@ impl Core {
                 continue;
             };
             let env = crate::api::pty_child_env(base_env.clone(), t.restart_env.clone());
-            let (mut env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
+            let (mut env, scope, osc7577_token) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
+            t.osc7577_token = Some(osc7577_token);
             t.holder = Some(instance);
             t.cwd = cwd.clone();
             t.template = None;
@@ -1590,8 +1604,8 @@ impl Core {
                     link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
                 }
             } else {
-                t.argv = shell.clone();
-                t.saved_cli = None;
+                let (spawn_cwd, has_prog) =
+                    crate::resume::prepare_fallback_spawn(t, &resume_cfg, cwd, &shell, &mut env);
                 t.turn = 0;
                 t.total_work_ms = 0;
                 t.semantic_title = None;
@@ -1600,9 +1614,9 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
-                let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
+                let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd: spawn_cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
-                let replay_screen = restore_screen && !is_cli_recovery;
+                let replay_screen = restore_screen && !is_cli_recovery && !has_prog;
                 if !replay_screen {
                     let _ = std::fs::remove_file(self.snapshot_path(id));
                 }

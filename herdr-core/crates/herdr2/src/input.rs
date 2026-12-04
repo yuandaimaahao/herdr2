@@ -92,7 +92,6 @@ impl Core {
                 .agents
                 .get(&id)
                 .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
-            a.check_program()?;
             if !a.is_live() {
                 return Err(RpcError::new(
                     "finished",
@@ -187,6 +186,10 @@ impl Core {
                         inbox_len: len,
                     });
                 }
+                // Neither recovering nor wakeable: only now is a lost program a hard failure.
+                if let Some(a) = st.reg.agents.get(&id) {
+                    a.check_program()?;
+                }
                 return Err(RpcError::new("unavailable", format!("{agent_addr} has no active ACP session"), ""));
             };
 
@@ -231,12 +234,18 @@ impl Core {
                     .agents
                     .get(&id)
                     .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
-                a.check_program()?;
                 if !a.is_live() {
                     return Ok((Interrupted::Exited, "session/cancel".into()));
                 }
                 let starting = !st.sessions.contains_key(&id)
                     && (st.recovering.contains(&id) || a.status.as_ref().is_some_and(|s| s.state == "starting"));
+                if !st.sessions.contains_key(&id) && !starting && a.reason.as_deref() == Some("parked") {
+                    // An idle parked ACP agent has no running turn/process to cancel.
+                    return Ok((Interrupted::Stopped, "session/cancel".into()));
+                }
+                if !starting {
+                    a.check_program()?;
+                }
                 (
                     working(a),
                     starting,
@@ -389,7 +398,6 @@ impl Core {
                 .agents
                 .get(&id)
                 .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
-            a.check_program()?;
             if !a.is_live() {
                 return Err(RpcError::new("finished", format!("{} already exited", a.address), ""));
             }
@@ -424,8 +432,23 @@ impl Core {
             self.save(&st);
             self.changed.notify_waiters();
         } else {
+            let can_wake = st.reg.agents.get(&id).is_some_and(|a| a.reason.as_deref() == Some("parked") || a.keep);
+            if can_wake && let Some(core_arc) = self.upgrade() {
+                self.clear_manual_status_agent(&mut st, id);
+                st.inboxes.entry(id).or_default().push_front(item);
+                self.sync_inbox(&mut st, id, true);
+                self.save(&st);
+                self.changed.notify_waiters();
+                let res_agent = st.reg.agents.get(&id).expect("checked agent").clone();
+                drop(st);
+                core_arc.spawn_parked_session(id);
+                return Ok(res_agent);
+            }
             st.inboxes.entry(id).or_default().push_front(item);
             self.sync_inbox(&mut st, id, true);
+            if let Some(a) = st.reg.agents.get(&id) {
+                a.check_program()?;
+            }
             return Err(RpcError::new("unavailable", format!("{addr} has no active ACP session"), ""));
         }
         Ok(st.reg.agents.get(&id).expect("checked agent").clone())
@@ -435,13 +458,17 @@ impl Core {
     /// inbox queue and wakes the ACP actor to process them in FIFO order.
     pub fn resume_paused_inbox(&self, id: u32) -> Result<Agent, RpcError> {
         let mut st = self.lock();
+        let has_session = st.sessions.contains_key(&id) || st.recovering.contains(&id);
         let paused = {
             let a = st
                 .reg
                 .agents
                 .get_mut(&id)
                 .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
-            a.check_program()?;
+            // Parked or kept agents must stay wakeable below; only a truly lost program blocks here.
+            if !(a.reason.as_deref() == Some("parked") || a.keep) && !has_session {
+                a.check_program()?;
+            }
             if !a.is_live() {
                 return Err(RpcError::new("finished", format!("{} already exited", a.address), ""));
             }

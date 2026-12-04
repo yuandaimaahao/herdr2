@@ -13,7 +13,10 @@ pub use argv::{
     RecoveredCliPlan, build_recovery_argv, build_rollback_argv, build_rollback_argv_for_terminal,
     extract_saved_cli_from_argv, pty_command_offset, terminal_shell_executable, verify_cli_session_exists,
 };
-pub(crate) use argv::{extract_interactive_shell, parked_cli_argv, unwrap_shell_cli_argv, wrap_cli_in_shell};
+pub(crate) use argv::{
+    extract_interactive_shell, parked_cli_argv, shell_flags_use_login, unwrap_shell_cli_argv, wrap_cli_in_shell,
+    wrap_cli_in_shell_with_login,
+};
 pub use hooks::handle_checkpoint_hook;
 pub use launch::{
     PreparedPtyLaunch, discover_and_bind_cli_session, ensure_agy_plugin_at, ensure_agy_plugin_installed,

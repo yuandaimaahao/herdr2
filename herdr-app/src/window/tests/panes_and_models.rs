@@ -7,13 +7,23 @@ fn terminal_menu_preserves_clicked_target_and_uses_mod_dimensions() {
     let stock = crate::window::terminal_menu_spec("menu", &json!({}), "pane", target.clone());
     assert_eq!(stock["width"], 220.0);
     assert_eq!(stock["height"], 260.0);
-    let custom = crate::window::terminal_menu_spec("personal-menu", &json!({"kind": "dialog", "width": 310, "height": 120}), "pane", target.clone());
+    let custom = crate::window::terminal_menu_spec(
+        "personal-menu",
+        &json!({"kind": "dialog", "width": 310, "height": 120}),
+        "pane",
+        target.clone(),
+    );
     assert_eq!(custom["mod"], "personal-menu");
     assert_eq!(custom["kind"], "popup");
     assert_eq!(custom["width"], 310.0);
     assert_eq!(custom["height"], 120.0);
     assert_eq!(custom["props"], json!({"tab": "pane", "target": target}));
-    let partial = crate::window::terminal_menu_spec("personal-menu", &json!({"width": 0.4}), "pane", json!({}));
+    let partial = crate::window::terminal_menu_spec(
+        "personal-menu",
+        &json!({"width": 0.4}),
+        "pane",
+        json!({}),
+    );
     assert_eq!(partial["width"], 0.4);
     assert_eq!(partial["height"], 260.0);
 }
@@ -27,10 +37,23 @@ fn composition_focus_only_uses_visible_terminal_blocks() {
             { "id": "hidden", "type": "block", "hidden": true, "content": {"terminal": "t3"} },
             { "id": "tabs", "type": "block", "content": {"tab": "active"} }
         ]
-    })).unwrap();
-    assert_eq!(crate::window::terminal_block(&chrome, Some("left")).and_then(|n| n.terminal()), Some("t1"));
-    assert_eq!(crate::window::terminal_block(&chrome, Some("right")).and_then(|n| n.terminal()), Some("other/t2"));
-    for id in [None, Some("hidden"), Some("tabs"), Some("source-pane"), Some("overlay:term")] {
+    }))
+    .unwrap();
+    assert_eq!(
+        crate::window::terminal_block(&chrome, Some("left")).and_then(|n| n.terminal()),
+        Some("t1")
+    );
+    assert_eq!(
+        crate::window::terminal_block(&chrome, Some("right")).and_then(|n| n.terminal()),
+        Some("other/t2")
+    );
+    for id in [
+        None,
+        Some("hidden"),
+        Some("tabs"),
+        Some("source-pane"),
+        Some("overlay:term"),
+    ] {
         assert!(crate::window::terminal_block(&chrome, id).is_none());
     }
 }
@@ -38,18 +61,38 @@ fn composition_focus_only_uses_visible_terminal_blocks() {
 #[test]
 fn pane_swap_refuses_a_direction_that_is_not_a_string() {
     use serde_json::json;
-    for direction in [json!(false), json!(1), json!(["left"]), json!({"to": "left"})] {
-        for args in [json!({"direction": direction}), json!({"direction": direction, "target": "p2"})] {
-            assert_eq!(crate::window::swap_by(&args), Err("pane.swap direction must be a string (or null to omit it)".into()), "{args}");
+    for direction in [
+        json!(false),
+        json!(1),
+        json!(["left"]),
+        json!({"to": "left"}),
+    ] {
+        for args in [
+            json!({"direction": direction}),
+            json!({"direction": direction, "target": "p2"}),
+        ] {
+            assert_eq!(
+                crate::window::swap_by(&args),
+                Err("pane.swap direction must be a string (or null to omit it)".into()),
+                "{args}"
+            );
         }
     }
-    assert_eq!(crate::window::swap_by(&json!({"direction": null, "target": "p2"})), Ok(crate::window::SwapBy::Target("p2")));
+    assert_eq!(
+        crate::window::swap_by(&json!({"direction": null, "target": "p2"})),
+        Ok(crate::window::SwapBy::Target("p2"))
+    );
 }
 
 fn swap_model() -> crate::window::Model {
     use crate::layout::Axis;
     let mut m = crate::window::Model::default();
-    m.add_space("s1", "api", "/src", crate::window::Tab::new("c1", "", "x1", "t1"));
+    m.add_space(
+        "s1",
+        "api",
+        "/src",
+        crate::window::Tab::new("c1", "", "x1", "t1"),
+    );
     m.split("x1", Axis::Row, "x2", "t2");
     m.add_tab("s1", crate::window::Tab::new("c2", "", "x3", "t3"));
     m.select_tab("c1");
@@ -58,16 +101,37 @@ fn swap_model() -> crate::window::Model {
 }
 
 fn swap_state(m: &crate::window::Model) -> (Vec<String>, Vec<String>, Option<String>) {
-    let order = |tab: &str| m.tab(tab).unwrap().root.panes().iter().map(|n| n.id.clone()).collect();
+    let order = |tab: &str| {
+        m.tab(tab)
+            .unwrap()
+            .root
+            .panes()
+            .iter()
+            .map(|n| n.id.clone())
+            .collect()
+    };
     (order("c1"), order("c2"), m.focused_pane())
 }
 
 #[test]
 fn an_explicit_pane_swaps_with_its_neighbor_in_the_shown_tab() {
     let mut m = swap_model();
-    assert_eq!(crate::window::swap_with_neighbor(&mut m, "x2", true, Some("x1".into())), Ok(()));
-    assert_eq!(swap_state(&m), (vec!["x2".into(), "x1".into()], vec!["x3".into()], Some("x1".into())));
-    assert_eq!(crate::window::swap_with_neighbor(&mut m, "x2", true, None), Ok(()));
+    assert_eq!(
+        crate::window::swap_with_neighbor(&mut m, "x2", true, Some("x1".into())),
+        Ok(())
+    );
+    assert_eq!(
+        swap_state(&m),
+        (
+            vec!["x2".into(), "x1".into()],
+            vec!["x3".into()],
+            Some("x1".into())
+        )
+    );
+    assert_eq!(
+        crate::window::swap_with_neighbor(&mut m, "x2", true, None),
+        Ok(())
+    );
     assert_eq!(swap_state(&m).0, ["x2", "x1"]);
 }
 
@@ -79,10 +143,17 @@ fn an_explicit_pane_swap_by_direction_refuses_panes_it_cannot_place() {
     let cases = [
         ("nope".to_owned(), "no pane \"nope\"".to_owned()),
         (container.clone(), format!("no pane {container:?}")),
-        ("x3".to_owned(), "pane.swap direction needs a pane in the shown tab, not \"x3\"".to_owned()),
+        (
+            "x3".to_owned(),
+            "pane.swap direction needs a pane in the shown tab, not \"x3\"".to_owned(),
+        ),
     ];
     for (pane, error) in cases {
-        assert_eq!(crate::window::swap_with_neighbor(&mut m, &pane, true, Some("x1".into())), Err(error), "{pane}");
+        assert_eq!(
+            crate::window::swap_with_neighbor(&mut m, &pane, true, Some("x1".into())),
+            Err(error),
+            "{pane}"
+        );
         assert_eq!(swap_state(&m), before, "{pane}");
     }
 }
@@ -92,35 +163,92 @@ fn pane_swap_takes_exactly_one_of_direction_or_target() {
     use crate::window::SwapBy;
     use serde_json::json;
     for dir in ["left", "right", "up", "down"] {
-        assert_eq!(crate::window::swap_by(&json!({"direction": dir})), Ok(SwapBy::Direction(dir)));
+        assert_eq!(
+            crate::window::swap_by(&json!({"direction": dir})),
+            Ok(SwapBy::Direction(dir))
+        );
     }
-    assert_eq!(crate::window::swap_by(&json!({"target": "p2", "pane": "p1"})), Ok(SwapBy::Target("p2")));
-    assert_eq!(crate::window::swap_by(&json!({"direction": "left", "target": "p2"})), Err("pane.swap takes direction or target, not both".into()));
-    for neither in [json!({}), json!(null), json!({"pane": "p1"}), json!({"direction": null, "target": null})] {
-        assert_eq!(crate::window::swap_by(&neither), Err("pane.swap needs direction or target".into()), "{neither}");
+    assert_eq!(
+        crate::window::swap_by(&json!({"target": "p2", "pane": "p1"})),
+        Ok(SwapBy::Target("p2"))
+    );
+    assert_eq!(
+        crate::window::swap_by(&json!({"direction": "left", "target": "p2"})),
+        Err("pane.swap takes direction or target, not both".into())
+    );
+    for neither in [
+        json!({}),
+        json!(null),
+        json!({"pane": "p1"}),
+        json!({"direction": null, "target": null}),
+    ] {
+        assert_eq!(
+            crate::window::swap_by(&neither),
+            Err("pane.swap needs direction or target".into()),
+            "{neither}"
+        );
     }
-    assert_eq!(crate::window::swap_by(&json!({"direction": "sideways"})), Err("pane.swap direction is left, right, up or down, not \"sideways\"".into()));
+    assert_eq!(
+        crate::window::swap_by(&json!({"direction": "sideways"})),
+        Err("pane.swap direction is left, right, up or down, not \"sideways\"".into())
+    );
 }
 
 #[test]
 fn composition_commands_never_default_to_a_source_pane() {
     use serde_json::json;
-    for name in ["pane.split", "pane.close", "pane.detach", "pane.zoom", "pane.go", "pane.swap", "terminal.show"] {
+    for name in [
+        "pane.split",
+        "pane.close",
+        "pane.detach",
+        "pane.zoom",
+        "pane.go",
+        "pane.swap",
+        "terminal.show",
+    ] {
         assert!(crate::window::needs_model_pane(name, &json!({})), "{name}");
-        assert!(crate::window::needs_model_pane(name, &json!({"pane": null})), "{name}");
+        assert!(
+            crate::window::needs_model_pane(name, &json!({"pane": null})),
+            "{name}"
+        );
     }
-    for name in ["pane.split", "pane.close", "pane.detach", "pane.zoom", "pane.swap", "terminal.show"] {
-        assert!(!crate::window::needs_model_pane(name, &json!({"pane": "explicit-pane"})), "{name}");
+    for name in [
+        "pane.split",
+        "pane.close",
+        "pane.detach",
+        "pane.zoom",
+        "pane.swap",
+        "terminal.show",
+    ] {
+        assert!(
+            !crate::window::needs_model_pane(name, &json!({"pane": "explicit-pane"})),
+            "{name}"
+        );
     }
-    assert!(crate::window::needs_model_pane("pane.go", &json!({"pane": "explicit-pane"})));
+    assert!(crate::window::needs_model_pane(
+        "pane.go",
+        &json!({"pane": "explicit-pane"})
+    ));
     for name in ["terminal.open", "terminal.keep"] {
         for place in ["right", "down"] {
-            assert!(crate::window::needs_model_pane(name, &json!({"place": place})), "{name} {place}");
+            assert!(
+                crate::window::needs_model_pane(name, &json!({"place": place})),
+                "{name} {place}"
+            );
         }
         assert!(!crate::window::needs_model_pane(name, &json!({})), "{name}");
-        assert!(!crate::window::needs_model_pane(name, &json!({"place": "tab"})), "{name}");
+        assert!(
+            !crate::window::needs_model_pane(name, &json!({"place": "tab"})),
+            "{name}"
+        );
     }
-    for name in ["pane.focus", "terminal.copy", "terminal.paste", "terminal.paste_image", "terminal.right_click"] {
+    for name in [
+        "pane.focus",
+        "terminal.copy",
+        "terminal.paste",
+        "terminal.paste_image",
+        "terminal.right_click",
+    ] {
         assert!(!crate::window::needs_model_pane(name, &json!({})), "{name}");
     }
 }
@@ -129,47 +257,115 @@ fn composition_commands_never_default_to_a_source_pane() {
 fn a_folder_is_asked_again_only_when_its_answer_could_have_changed() {
     use crate::window::{FOLDER_FALLBACK, FolderCheck, recheck};
     use std::time::{Duration, Instant};
-    let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo };
+    let checked = |busy, repo, ago: Duration| FolderCheck {
+        at: Instant::now() - ago,
+        cwd: "/src".into(),
+        busy,
+        repo,
+    };
     let (now, later) = (Duration::ZERO, FOLDER_FALLBACK + Duration::from_secs(1));
     assert!(recheck(None, "/src", false, false), "never asked");
-    assert!(!recheck(Some(&checked(false, true, now)), "/src", false, true), "nothing happened");
-    assert!(recheck(Some(&checked(false, true, now)), "/elsewhere", false, false), "it moved");
-    assert!(recheck(Some(&checked(true, true, now)), "/src", false, false), "a command or turn ended");
-    assert!(!recheck(Some(&checked(false, true, now)), "/src", true, true), "one started");
-    assert!(recheck(Some(&checked(false, true, later)), "/src", false, true), "a repo, a minute on, in front");
-    assert!(!recheck(Some(&checked(false, true, later)), "/src", false, false), "not while the window is behind");
-    assert!(!recheck(Some(&checked(false, false, later)), "/src", false, true), "not a repo: never on a timer");
+    assert!(
+        !recheck(Some(&checked(false, true, now)), "/src", false, true),
+        "nothing happened"
+    );
+    assert!(
+        recheck(Some(&checked(false, true, now)), "/elsewhere", false, false),
+        "it moved"
+    );
+    assert!(
+        recheck(Some(&checked(true, true, now)), "/src", false, false),
+        "a command or turn ended"
+    );
+    assert!(
+        !recheck(Some(&checked(false, true, now)), "/src", true, true),
+        "one started"
+    );
+    assert!(
+        recheck(Some(&checked(false, true, later)), "/src", false, true),
+        "a repo, a minute on, in front"
+    );
+    assert!(
+        !recheck(Some(&checked(false, true, later)), "/src", false, false),
+        "not while the window is behind"
+    );
+    assert!(
+        !recheck(Some(&checked(false, false, later)), "/src", false, true),
+        "not a repo: never on a timer"
+    );
 }
 
 #[test]
 fn busy_is_an_agent_working_or_a_program_in_front_of_the_shell() {
-    let rec = |status: &str, shell: bool, agent: bool| {
-        serde_json::json!({ "status": status, "program": { "shell": shell, "agent": agent } })
-    };
-    assert!(crate::window::busy(&rec("working", false, true)), "an agent's turn");
-    assert!(!crate::window::busy(&rec("done", false, true)), "an agent started from a shell, its turn over");
-    assert!(crate::window::busy(&rec("", false, false)), "vim in front of the shell");
-    assert!(!crate::window::busy(&rec("", true, false)), "the shell's prompt");
+    let rec = |status: &str, shell: bool, agent: bool| serde_json::json!({ "status": status, "program": { "shell": shell, "agent": agent } });
+    assert!(
+        crate::window::busy(&rec("working", false, true)),
+        "an agent's turn"
+    );
+    assert!(
+        !crate::window::busy(&rec("done", false, true)),
+        "an agent started from a shell, its turn over"
+    );
+    assert!(
+        crate::window::busy(&rec("", false, false)),
+        "vim in front of the shell"
+    );
+    assert!(
+        !crate::window::busy(&rec("", true, false)),
+        "the shell's prompt"
+    );
 }
 
 #[test]
 fn shipped_layouts_parse_and_show_what_they_promise() {
     let main = crate::window::default_layout("main");
     assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-    assert!(main.walk().iter().any(|n| matches!(n.content(), Some(crate::window::Content::Context { .. }))));
+    assert!(
+        main.walk()
+            .iter()
+            .any(|n| matches!(n.content(), Some(crate::window::Content::Context { .. })))
+    );
     let terminals = crate::window::default_layout("terminals");
     assert!(terminals.find("tabs").is_some());
-    assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(crate::window::Content::Context { .. })));
+    assert!(matches!(
+        terminals.find("main").and_then(|n| n.content()),
+        Some(crate::window::Content::Context { .. })
+    ));
 }
 
 #[test]
 fn a_finished_terminal_is_not_put_back_in_its_tab() {
     let record = |state: &str| serde_json::json!({ "state": state, "labels": { "herdr.space": "sp1", "herdr.tab": "tb1" } });
-    assert!(crate::window::adoptable(&record("live"), "sp1", Some("tb1"), None));
-    assert!(!crate::window::adoptable(&record("finished"), "sp1", Some("tb1"), None));
-    assert!(!crate::window::adoptable(&record("live"), "sp2", Some("tb1"), None));
-    assert!(!crate::window::adoptable(&record("live"), "sp1", Some("tb2"), None));
-    assert!(!crate::window::adoptable(&serde_json::json!({ "state": "live", "address": "a1", "labels": { "herdr.space": "sp1" } }), "sp1", None, None));
+    assert!(crate::window::adoptable(
+        &record("live"),
+        "sp1",
+        Some("tb1"),
+        None
+    ));
+    assert!(!crate::window::adoptable(
+        &record("finished"),
+        "sp1",
+        Some("tb1"),
+        None
+    ));
+    assert!(!crate::window::adoptable(
+        &record("live"),
+        "sp2",
+        Some("tb1"),
+        None
+    ));
+    assert!(!crate::window::adoptable(
+        &record("live"),
+        "sp1",
+        Some("tb2"),
+        None
+    ));
+    assert!(!crate::window::adoptable(
+        &serde_json::json!({ "state": "live", "address": "a1", "labels": { "herdr.space": "sp1" } }),
+        "sp1",
+        None,
+        None
+    ));
 }
 
 #[test]
@@ -187,17 +383,51 @@ fn acp_address_and_powershell_child_exit_helpers() {
         "foreground": { "pid": 100, "argv": ["powershell.exe", "-NoExit", "-Command", "& 'claude'"] }
     })).unwrap();
     // Before seeing a child process, initial launch argv is preserved so launching CLI is recognized.
-    assert_eq!(crate::window::effective_running_argv(&rec, false), Some(serde_json::json!(["powershell.exe", "-NoExit", "-Command", "& 'claude'"])));
+    assert_eq!(
+        crate::window::effective_running_argv(&rec, false),
+        Some(serde_json::json!([
+            "powershell.exe",
+            "-NoExit",
+            "-Command",
+            "& 'claude'"
+        ]))
+    );
     // After child agent exits back to the shell PID, revert to shell only.
-    assert_eq!(crate::window::effective_running_argv(&rec, true), Some(serde_json::json!(["powershell.exe"])));
+    assert_eq!(
+        crate::window::effective_running_argv(&rec, true),
+        Some(serde_json::json!(["powershell.exe"]))
+    );
 
-    assert!(crate::window::path_within_or_eq("/home/u/Work/herdr2", "/home/u/Work/herdr2/"));
-    assert!(crate::window::path_within_or_eq("/home/u/Work/herdr2/herdr-app", "/home/u/Work/herdr2"));
-    assert!(!crate::window::path_within_or_eq("/home/u/Work/herdr20", "/home/u/Work/herdr2"));
-    assert!(crate::window::path_matches_root("/home/u/Work/herdr2/sub", "/home/u/Work/herdr2", true));
-    assert!(!crate::window::path_matches_root("/home/u/Work/herdr2", "/home/u", true));
-    assert!(crate::window::path_matches_root("/home/u", "/home/u", false));
-    assert!(!crate::window::path_matches_root("/home/u/Work/herdr2", "/home/u/Work/herdr2/sub", true));
+    assert!(crate::window::path_within_or_eq(
+        "/home/u/Work/herdr2",
+        "/home/u/Work/herdr2/"
+    ));
+    assert!(crate::window::path_within_or_eq(
+        "/home/u/Work/herdr2/herdr-app",
+        "/home/u/Work/herdr2"
+    ));
+    assert!(!crate::window::path_within_or_eq(
+        "/home/u/Work/herdr20",
+        "/home/u/Work/herdr2"
+    ));
+    assert!(crate::window::path_matches_root(
+        "/home/u/Work/herdr2/sub",
+        "/home/u/Work/herdr2",
+        true
+    ));
+    assert!(!crate::window::path_matches_root(
+        "/home/u/Work/herdr2",
+        "/home/u",
+        true
+    ));
+    assert!(crate::window::path_matches_root(
+        "/home/u", "/home/u", false
+    ));
+    assert!(!crate::window::path_matches_root(
+        "/home/u/Work/herdr2",
+        "/home/u/Work/herdr2/sub",
+        true
+    ));
 
     // Explicit repo boundary: a parent container folder like `/home/u/Work` must not swallow
     // an independent Git repo nested under it, while subdirectories inside the same repo still match.
@@ -248,9 +478,23 @@ fn acp_address_and_powershell_child_exit_helpers() {
     let work_s = work.to_string_lossy();
     let graphic_s = graphic.to_string_lossy();
     let graphic_sub_s = graphic_sub.to_string_lossy();
-    assert!(!crate::window::path_matches_root_with_repo(&graphic_s, None, &work_s, true, false));
-    assert!(!crate::window::path_matches_root_with_repo(&graphic_sub_s, None, &work_s, true, false));
-    assert!(crate::window::path_matches_root_with_repo(&graphic_sub_s, None, &graphic_s, true, false));
+    assert!(!crate::window::path_matches_root_with_repo(
+        &graphic_s, None, &work_s, true, false
+    ));
+    assert!(!crate::window::path_matches_root_with_repo(
+        &graphic_sub_s,
+        None,
+        &work_s,
+        true,
+        false
+    ));
+    assert!(crate::window::path_matches_root_with_repo(
+        &graphic_sub_s,
+        None,
+        &graphic_s,
+        true,
+        false
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -265,7 +509,8 @@ fn acp_subagents_do_not_auto_mount_tabs_by_default() {
     assert!(crate::window::is_acp_subagent(&cli_subagent));
     assert!(!crate::window::should_auto_mount_acp(&cli_subagent));
 
-    let remote_subagent = json!({ "address": "wsl/a2", "state": "live", "parent": "wsl/t13", "labels": {} });
+    let remote_subagent =
+        json!({ "address": "wsl/a2", "state": "live", "parent": "wsl/t13", "labels": {} });
     assert!(crate::window::is_acp_subagent(&remote_subagent));
     assert!(!crate::window::should_auto_mount_acp(&remote_subagent));
 
@@ -292,10 +537,17 @@ fn agent_recycle_bin_preserves_and_restores_deleted_agents() {
 #[gpui::test]
 fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
     use serde_json::json;
-    if !running_alone("agent_trash_restore_and_purge") { return; }
-    let (view, cx) = open_window(cx, "unused", "", json!({
-        "id": "context", "type": "block", "content": { "tab": "active" }
-    }));
+    if !running_alone("agent_trash_restore_and_purge") {
+        return;
+    }
+    let (view, cx) = open_window(
+        cx,
+        "unused",
+        "",
+        json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }),
+    );
     view.update_in(cx, |this, window, cx| {
         this.model.add_space("space", "test", "/tmp", crate::window::Tab::new("tb1", "shell", "pa", "term-a"));
         this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb2", "Codex", crate::window::AppWindow::acp_pane_node("acp-p1", "a1")));
@@ -569,10 +821,17 @@ fn fork_worktree_close_confirmation_handles_unmerged_and_merged() {
 #[gpui::test]
 fn fork_worktree_close_prompts_for_unmerged_and_merged_states(cx: &mut gpui::TestAppContext) {
     use serde_json::json;
-    if !running_alone("fork_worktree_close_prompts_for_unmerged_and_merged_states") { return; }
-    let (view, cx) = open_window(cx, "unused", "", json!({
-        "id": "context", "type": "block", "content": { "tab": "active" }
-    }));
+    if !running_alone("fork_worktree_close_prompts_for_unmerged_and_merged_states") {
+        return;
+    }
+    let (view, cx) = open_window(
+        cx,
+        "unused",
+        "",
+        json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }),
+    );
     view.update_in(cx, |this, window, cx| {
         // Main repo space + dedicated worktree space.
         this.model.add_space("sp-main", "repo", "/tmp/repo", crate::window::Tab::new("tb1", "shell", "pa", "term-a"));
@@ -738,5 +997,101 @@ fn fork_worktree_close_prompts_for_unmerged_and_merged_states(cx: &mut gpui::Tes
         assert!(out.get("error").is_none(), "{out}");
         assert!(this.overlays.is_empty(), "non-worktree empty_trash should not prompt");
         assert!(this.closing_terminals.contains_key("a4"));
+    });
+}
+
+#[gpui::test]
+fn pane_split_and_terminal_open_support_ratio_focus_left_up_and_keep_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    use serde_json::json;
+    if !running_alone("pane_split_and_terminal_open_support_ratio_focus_left_up_and_keep_open") {
+        return;
+    }
+    let (core, runs) = crate::hc::answering();
+    let (view, cx) = open_window_on(
+        cx,
+        core,
+        "board",
+        "",
+        json!({ "id": "main", "type": "block", "content": { "tab": "active" } }),
+    );
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space(
+                "s1",
+                "one",
+                "/tmp",
+                crate::model::Tab::new("tb1", "main", "p-main", "t1"),
+            );
+            this.model.select_tab("tb1");
+            this.sync(window, cx);
+
+            // 1) Split down with ratio 25% and focus: false -> `p-main` stays focused, bottom pane gets 0.25 weight.
+            let res = this.run_as(
+                "terminal.open",
+                json!({
+                    "place": "down",
+                    "ratio": 25,
+                    "focus": false,
+                    "keep_open": true,
+                    "shell": "none",
+                    "argv": ["cargo", "test"],
+                }),
+                false,
+                window,
+                cx,
+            );
+            let p_bottom = res["pane"].as_str().expect("bottom pane id").to_owned();
+            let t_bottom = res["terminal"]
+                .as_str()
+                .expect("bottom terminal")
+                .to_owned();
+            assert_eq!(
+                runs.try_iter().last(),
+                Some(json!(["cargo", "test"])),
+                "shell=none runs argv directly"
+            );
+            assert!(
+                this.has_keep_open_label(&t_bottom),
+                "keep_open sets herdr.keep_open label"
+            );
+
+            let tab = this.model.tab("tb1").unwrap();
+            assert_eq!(
+                tab.focused.as_deref(),
+                Some("p-main"),
+                "focus: false must preserve focus on p-main"
+            );
+            assert_eq!(
+                tab.root.find(&p_bottom).and_then(|n| n.size),
+                Some(crate::layout::Size::Weight { weight: 0.25 }),
+            );
+
+            // 2) Split `p-main` to the left (`direction: "left"`) with ratio 30%: outer 0.75/0.25 column ratio stays intact!
+            let left_res = this.run_as(
+                "pane.split",
+                json!({ "pane": "p-main", "direction": "left", "ratio": 30 }),
+                false,
+                window,
+                cx,
+            );
+            let p_left = left_res["pane"].as_str().expect("left pane id").to_owned();
+            let tab = this.model.tab("tb1").unwrap();
+            assert_eq!(tab.focused.as_deref(), Some(p_left.as_str()));
+            assert_eq!(
+                tab.root.find(&p_bottom).and_then(|n| n.size),
+                Some(crate::layout::Size::Weight { weight: 0.25 }),
+                "outer column ratio must stay preserved",
+            );
+            let panes: Vec<_> = tab
+                .root
+                .panes()
+                .into_iter()
+                .map(|n| n.id.as_str())
+                .collect();
+            assert_eq!(panes, [p_left.as_str(), "p-main", p_bottom.as_str()]);
+        });
     });
 }

@@ -605,7 +605,7 @@ pub async fn rollback_pty_terminal(
     let settings = crate::config::load(&core.paths.config).unwrap_or_default();
     let base_env = crate::platform::program_env().await;
     let env = crate::api::pty_child_env(base_env, restart_env);
-    let (mut env, scope) = crate::api::terminal_env(core, id, &orig_cwd, env);
+    let (mut env, scope, osc7577_token) = crate::api::terminal_env(core, id, &orig_cwd, env);
     if cfg!(windows) {
         crate::api::prepare_windows_pty_env(&new_argv, &mut env);
     }
@@ -652,6 +652,7 @@ pub async fn rollback_pty_terminal(
             t.cwd = orig_cwd.clone();
             t.last_cwd = Some(orig_cwd.clone());
             t.scope = Some(scope);
+            t.osc7577_token = Some(osc7577_token);
             t.foreground = None;
             t.restart_after_ms = 0;
             t.restart_delay_ms = 0;

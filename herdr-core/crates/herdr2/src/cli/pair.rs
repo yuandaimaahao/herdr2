@@ -9,6 +9,8 @@ use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 #[derive(Args)]
 pub struct PairCli {
@@ -201,6 +203,12 @@ pub enum PairSub {
         /// Force or skip first-turn main->sub context sync.
         #[arg(long)]
         sync_context: Option<bool>,
+        /// Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification.
+        #[arg(long)]
+        strict_files: bool,
+        /// Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled).
+        #[arg(long)]
+        auto_fix: Option<bool>,
         /// Return immediately without waiting for the sub-agent turn to settle.
         #[arg(long)]
         no_wait: bool,
@@ -584,6 +592,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             constraints,
             verify,
             sync_context,
+            strict_files,
+            auto_fix,
             no_wait,
             timeout,
             on,
@@ -640,13 +650,72 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(sc) = sync_context {
                 params["syncContext"] = json!(sc);
             }
+            if strict_files {
+                params["strictFiles"] = json!(true);
+            }
+            if let Some(af) = auto_fix {
+                params["autoFix"] = json!(af);
+            }
             if let Some(t) = timeout {
                 params["timeout"] = json!(t);
             }
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.dispatch", params)?;
+            // Progress ticker: while the dispatch RPC is in flight, a lightweight thread pings
+            // `pair.get` every 30s and prints wait status to stderr (stdout carries only the result).
+            let done = Arc::new((Mutex::new(false), Condvar::new()));
+            let ticker = (!no_wait).then(|| {
+                let done = Arc::clone(&done);
+                let paths2 = Paths {
+                    socket: paths.socket.clone(),
+                    holder_socket: paths.holder_socket.clone(),
+                    state: paths.state.clone(),
+                    config: paths.config.clone(),
+                };
+                let mut get_params = json!({});
+                for k in ["main", "caller", "on"] {
+                    if let Some(v) = params.get(k) {
+                        get_params[k] = v.clone();
+                    }
+                }
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let (lock, cvar) = &*done;
+                    let mut finished = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    loop {
+                        let (guard, _timed_out) = cvar
+                            .wait_timeout_while(finished, Duration::from_secs(30), |f| !*f)
+                            .unwrap_or_else(|p| p.into_inner());
+                        finished = guard;
+                        if *finished {
+                            break;
+                        }
+                        if let Ok(get_r) = rpc_call(&paths2, "pair.get", get_params.clone())
+                            && get_r["bound"].as_bool() == Some(true)
+                            && get_r["binding"]["activeDispatchId"].is_string()
+                        {
+                            let sub = get_r["binding"]["subAddr"].as_str().unwrap_or("?");
+                            let state = get_r["binding"]["subState"].as_str().unwrap_or("working");
+                            let ctx = get_r["binding"]["totalUsage"]["contextUsed"].as_u64().unwrap_or(0);
+                            eprintln!(
+                                "[h2 pair] waiting on {sub} ({}s, state={state}, ctx={ctx})...",
+                                started.elapsed().as_secs()
+                            );
+                        }
+                    }
+                })
+            });
+            let result = rpc_call(paths, "pair.dispatch", params);
+            {
+                let (lock, cvar) = &*done;
+                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                cvar.notify_all();
+            }
+            if let Some(t) = ticker {
+                let _ = t.join();
+            }
+            let r = result?;
             let human = format_dispatch(&r);
             Ok(Out { json: r, human })
         }
@@ -882,6 +951,12 @@ fn format_dispatch(r: &Value) -> String {
         let joined: Vec<&str> = unhinted.iter().filter_map(Value::as_str).collect();
         lines.push(format!("Out-of-hint files: {}", joined.join(", ")));
     }
+    if let Some(reverted) = r["revertedUnhintedFiles"].as_array()
+        && !reverted.is_empty()
+    {
+        let joined: Vec<&str> = reverted.iter().filter_map(Value::as_str).collect();
+        lines.push(format!("Reverted collateral files: {}", joined.join(", ")));
+    }
     if let Some(files) = r["files"].as_array()
         && !files.is_empty()
     {
@@ -899,10 +974,22 @@ fn format_dispatch(r: &Value) -> String {
         }
     }
     if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
-        let ok = if v["ok"].as_bool() == Some(true) { "PASS" } else { "FAIL" };
-        lines.push(format!("Verify [{ok}]: {}", v["cmd"].as_str().unwrap_or("")));
+        let pass = v["ok"].as_bool() == Some(true);
+        let tag = if v["skippedDuplicate"].as_bool() == Some(true) {
+            "PASS · deduped"
+        } else if pass && v["autoRetried"].as_bool() == Some(true) {
+            "PASS · after 1 auto-fix"
+        } else if pass {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        lines.push(format!("Verify [{tag}]: {}", v["cmd"].as_str().unwrap_or("")));
         if let Some(out) = v["output"].as_str().filter(|s| !s.is_empty()) {
             lines.push(out.to_string());
+        }
+        if !pass && let Some(d) = v["digest"].as_str().filter(|s| !s.is_empty()) {
+            lines.push(format!("Verify root cause: {d}"));
         }
     }
     if let Some(reply) = r["subReply"].as_str().filter(|s| !s.is_empty()) {

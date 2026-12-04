@@ -749,3 +749,42 @@ fn combined_keep_with_labels_atomically_parks_and_restores_acp_and_pty() {
         g["state"] == "live" && g["pid"].as_i64().is_some()
     });
 }
+
+#[test]
+fn parked_acp_agent_accepts_config_and_wakes_directly_on_send() {
+    let s = Session::new();
+    let a1 = run_fake(&s, &["--keep"]);
+    s.json(&["send", "--wait", a1.as_str(), "PING"]);
+    assert_eq!(get(&s, &a1)["turn"], 1);
+
+    // Reboot with no eager ACP recoveries: the kept agent boots straight into the parked state
+    // (`state == "live"`, `pid == null`, `reason == "parked"`), exactly like sweep_idle_sessions.
+    let conf_dir = s.root.join("config/herdr2");
+    std::fs::create_dir_all(&conf_dir).unwrap();
+    std::fs::write(conf_dir.join("config.toml"), "max_eager_acp_recoveries = 0\n").unwrap();
+    s.json(&["server", "restart"]);
+    wait_until("a1 parked after reboot", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked"
+    });
+
+    // While parked (pid == null): `agent.config` must succeed without any "is lost" failure,
+    // persist the mode/model locally, and NOT wake the agent.
+    let after_perm = s.json(&["config", a1.as_str(), "--id", "permissions", "--value", "approve-all"]);
+    assert_eq!(after_perm["permission_mode"], "approve-all", "{after_perm}");
+    let after_model = s.json(&["config", a1.as_str(), "--id", "model", "--value", "gpt-parked"]);
+    assert_eq!(after_model["model"], "gpt-parked", "{after_model}");
+    let g = get(&s, &a1);
+    assert_eq!(g["reason"], "parked", "config must not wake a parked agent: {g}");
+    assert!(g["pid"].is_null(), "{g}");
+
+    // Direct send (no `agent.keep` first): wakes the parked session and completes the next turn.
+    s.json(&["send", "--wait", a1.as_str(), "FOLLOWUP_AFTER_PARK"]);
+    wait_until("parked a1 woke and completed turn 2", || {
+        let g = get(&s, &a1);
+        g["turn"] == 2 && g["pid"].as_i64().is_some()
+    });
+    let after_wake = get(&s, &a1);
+    assert_eq!(after_wake["permission_mode"], "approve-all", "mode must survive the wake: {after_wake}");
+    assert_eq!(after_wake["model"], "gpt-parked", "model override must survive the wake: {after_wake}");
+}
