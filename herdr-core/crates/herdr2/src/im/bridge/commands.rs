@@ -73,7 +73,10 @@ impl ConversationBridge {
             && !after_at.is_empty()
         {
             let (selector, trailing) = split_first_token(after_at);
-            if let Some(chosen) = self.resolve_live_agent_mention(selector) {
+            if let Some(mut chosen) = self.resolve_live_agent_mention(selector) {
+                if chosen.is_trashed {
+                    chosen = self.restore_trashed_target(&chosen).await;
+                }
                 if trailing.is_empty() && msg.attachments.is_empty() {
                     self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, reply_opts).await;
                 } else {
@@ -203,8 +206,9 @@ impl ConversationBridge {
                 completed_turns: s.completed_turns,
                 completed_tasks: s.completed_tasks.clone(),
                 summary: s.summary.clone(),
-                is_active: active.as_deref() == Some(s.address.as_str()),
+                is_active: !s.is_trashed && active.as_deref() == Some(s.address.as_str()),
                 is_live: s.is_live,
+                is_trashed: s.is_trashed,
             })
             .collect();
         if gw.send_agent_list(peer_id, &items, &body, opts.clone()).await.is_err() {
@@ -236,8 +240,14 @@ impl ConversationBridge {
         let sessions = self.collect_sessions();
         sessions
             .iter()
+            .filter(|s| s.is_live)
             .find(|s| s.address.eq_ignore_ascii_case(sel))
-            .or_else(|| sessions.iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel))))
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .filter(|s| s.is_live)
+                    .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(sel)))
+            })
             .cloned()
     }
 
@@ -292,7 +302,7 @@ impl ConversationBridge {
         }
 
         let (selector, trailing_msg) = split_first_token(arg);
-        let Some(chosen) = self.resolve_session_selector(selector) else {
+        let Some(mut chosen) = self.resolve_session_selector(selector) else {
             let _ = gw
                 .send_text(
                     &msg.peer_id,
@@ -302,6 +312,22 @@ impl ConversationBridge {
                 .await;
             return;
         };
+        if !chosen.is_live {
+            let _ = gw
+                .send_text(
+                    &msg.peer_id,
+                    &format!(
+                        "⚠️ Agent `{}` 位于回收站且进程已退出，无法直接恢复旧进程对话。\n\n> 可在桌面端回收站点击「恢复」，或发送 `/new {} [提示词]` 新建会话。",
+                        chosen.address, chosen.cwd
+                    ),
+                    opts,
+                )
+                .await;
+            return;
+        }
+        if chosen.is_trashed {
+            chosen = self.restore_trashed_target(&chosen).await;
+        }
 
         if trailing_msg.is_empty() && msg.attachments.is_empty() {
             self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, opts).await;
@@ -332,7 +358,7 @@ impl ConversationBridge {
             return;
         }
 
-        let Some(chosen) = self.resolve_session_selector(selector) else {
+        let Some(mut chosen) = self.resolve_session_selector(selector) else {
             let _ = gw
                 .send_text(
                     &msg.peer_id,
@@ -342,6 +368,22 @@ impl ConversationBridge {
                 .await;
             return;
         };
+        if !chosen.is_live {
+            let _ = gw
+                .send_text(
+                    &msg.peer_id,
+                    &format!(
+                        "⚠️ Agent `{}` 位于回收站且进程已退出，无法直接恢复旧进程对话。\n\n> 可在桌面端回收站点击「恢复」，或发送 `/new {} [提示词]` 新建会话。",
+                        chosen.address, chosen.cwd
+                    ),
+                    opts,
+                )
+                .await;
+            return;
+        }
+        if chosen.is_trashed {
+            chosen = self.restore_trashed_target(&chosen).await;
+        }
 
         self.deliver_message_to_target(cfg, gw, msg, &chosen.address, body).await;
     }

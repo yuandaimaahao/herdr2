@@ -1013,10 +1013,7 @@ mod tests {
             .create(NewTerminal { argv: vec!["/bin/zsh".into()], cwd: "/tmp".into(), ..Default::default() }, 0)
             .unwrap();
         let plain = reg.terminals.get_mut(&plain_id).unwrap();
-        apply_target(
-            plain,
-            &StatusReport { app: "custom".into(), ..StatusReport::root("idle") },
-        );
+        apply_target(plain, &StatusReport { app: "custom".into(), ..StatusReport::root("idle") });
         let ch = park_terminal(plain);
         assert!(ch.status);
         assert!(plain.status.is_none(), "plain shell resets status on park");
@@ -1032,14 +1029,8 @@ mod tests {
             cli_argv: vec!["claude".into()],
             wrapper_shell: Some("/bin/zsh".into()),
         });
-        apply_target(
-            cli,
-            &StatusReport { app: "claude-code".into(), ..StatusReport::root("working") },
-        );
-        apply_target(
-            cli,
-            &StatusReport { app: "claude-code".into(), ..StatusReport::root("done") },
-        );
+        apply_target(cli, &StatusReport { app: "claude-code".into(), ..StatusReport::root("working") });
+        apply_target(cli, &StatusReport { app: "claude-code".into(), ..StatusReport::root("done") });
         cli.work_ms = Some(4200);
         cli.total_work_ms = 9800;
         let ch_idle = park_terminal(cli);
@@ -1053,11 +1044,7 @@ mod tests {
         // Parking a blocked CLI settles it into idle while preserving its app identity.
         apply_target(
             cli,
-            &StatusReport {
-                kind: Some("question"),
-                app: "claude-code".into(),
-                ..StatusReport::root("blocked")
-            },
+            &StatusReport { kind: Some("question"), app: "claude-code".into(), ..StatusReport::root("blocked") },
         );
         let ch_blocked = park_terminal(cli);
         assert!(ch_blocked.status);

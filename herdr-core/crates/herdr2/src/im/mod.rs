@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod config;
 pub mod crypto;
 pub mod feishu;
+mod feishu_cards;
 pub mod feishu_pb;
 pub mod formatting;
 pub mod platform;

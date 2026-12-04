@@ -66,6 +66,10 @@ pub struct Config {
     pub pty_idle_park_secs: Option<u64>,
     /// Seconds an idle ACP session stays alive in RAM before parking its OS process (default 600; 0 disables).
     pub acp_idle_park_secs: Option<u64>,
+    /// Minimum available system RAM (in MiB) below which idle CLI/ACP agents are parked.
+    /// When available RAM meets or exceeds this reserve (default: adaptive 20% of total RAM clamped
+    /// to 3 GiB..=6 GiB), idle agents stay warm and are NOT reclaimed.
+    pub idle_park_below_available_mb: Option<u64>,
     /// Whether headless sub-agents (`h2 run` children, Pair workers, WarmPool) inherit user-global
     /// MCP servers instead of restricting to injected `herdr2` MCP (default false).
     pub subagent_inherit_user_mcp: Option<bool>,

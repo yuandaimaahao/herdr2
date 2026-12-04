@@ -2395,7 +2395,7 @@ impl AppWindow {
         // Keep active-tab terminals attached plus up to 2 recent non-settled background tabs in
         // the active space (excluding `#peek`-mode structured panes and parked sessions so
         // background tabs never allocate unused client `Vt`s or wake parked CLI processes).
-        const MAX_WARM_BG_TABS: usize = 2;
+        let max_warm_bg_tabs = Self::max_warm_bg_tabs();
         if let Some(active_tab) = self.model.active_tab() {
             for n in active_tab.root.terminals() {
                 if let Some(a) = n.terminal()
@@ -2416,7 +2416,7 @@ impl AppWindow {
                 if Some(c.id.as_str()) == active_tab_id || c.settled.is_some() {
                     continue;
                 }
-                if warm_bg >= MAX_WARM_BG_TABS {
+                if warm_bg >= max_warm_bg_tabs {
                     break;
                 }
                 let mut added_tab = false;
@@ -2597,6 +2597,7 @@ impl AppWindow {
         if mark_viewed_seen && self.window_active {
             let viewed = self.viewed_addresses();
             self.acknowledge_seen(&viewed, cx);
+            self.wake_viewed_parked_agents(&viewed, cx);
         }
         self.publish(cx);
         self.save();
@@ -5252,16 +5253,8 @@ impl AppWindow {
         let is_acp = is_acp_addr(&addr);
         // The drain must not need the foreground continuation to start this work.
         let job = cx.background_executor().spawn(async move {
-            let result = (|| {
-                if is_acp {
-                    core.call("agent.label", json!({"agent": addr, "labels": labels}))?;
-                    core.call("agent.keep", json!({"agent": addr, "keep": keep}))?;
-                } else {
-                    core.call("terminal.label", json!({"terminal":addr,"labels":labels}))?;
-                    core.call("terminal.keep", json!({"terminal":addr,"keep":keep}))?;
-                }
-                anyhow::Ok(())
-            })().map_err(|e| format!("{e:#}"));
+            let result = Self::keep_with_labels_rpc(&core, &addr, is_acp, keep, labels)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
         cx.spawn_in(window, async move |this, cx| {

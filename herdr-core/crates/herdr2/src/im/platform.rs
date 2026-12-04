@@ -173,6 +173,7 @@ pub struct AgentListItem {
     pub summary: Option<String>,
     pub is_active: bool,
     pub is_live: bool,
+    pub is_trashed: bool,
 }
 
 #[derive(Clone, Debug)]

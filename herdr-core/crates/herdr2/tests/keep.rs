@@ -670,3 +670,82 @@ while :; do sleep 1; done\n",
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn combined_keep_with_labels_atomically_parks_and_restores_acp_and_pty() {
+    use serde_json::json;
+
+    let s = Session::new();
+
+    // 1. ACP agent: trash + park in ONE atomic `agent.keep` RPC, then restore + wake in ONE atomic `agent.keep` RPC.
+    let a1 = run_fake(&s, &["--keep"]);
+    let mut c = s.connect();
+    let a1_pid = get(&s, &a1)["pid"].as_i64().unwrap();
+    let trash_acp = c.call(
+        1,
+        "agent.keep",
+        json!({
+            "agent": &a1,
+            "keep": false,
+            "labels": { "herdr.trashed": "1700000000000", "herdr.parked": "1", "herdr.space": "" }
+        }),
+    );
+    assert!(trash_acp.get("error").is_none(), "{trash_acp}");
+    wait_until("a1 parked via single agent.keep", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked" && !pid_alive(a1_pid)
+    });
+
+    let restore_acp = c.call(
+        2,
+        "agent.keep",
+        json!({
+            "agent": &a1,
+            "keep": true,
+            "labels": { "herdr.trashed": "", "herdr.parked": "", "herdr.space": "sp-main", "herdr.tab": "tb-1" }
+        }),
+    );
+    assert!(restore_acp.get("error").is_none(), "{restore_acp}");
+    assert_eq!(restore_acp["result"]["labels"]["herdr.space"], "sp-main");
+    wait_until("a1 restored and awake via single agent.keep", || {
+        let g = get(&s, &a1);
+        g["state"] == "live" && g["status"]["state"] == "idle" && g["pid"].as_i64().is_some()
+    });
+
+    // 2. PTY terminal: trash + park in ONE atomic `terminal.keep` RPC, then restore + fast-wake in ONE RPC.
+    let trun = c.call(3, "terminal.run", json!({ "argv": ["/bin/sh"], "keep": true }));
+    let t1 = trun["result"]["address"].as_str().unwrap().to_owned();
+    let t1_pid = trun["result"]["pid"].as_i64().unwrap();
+
+    let trash_pty = c.call(
+        4,
+        "terminal.keep",
+        json!({
+            "terminal": &t1,
+            "keep": false,
+            "labels": { "herdr.trashed": "1700000000000", "herdr.parked": "1" }
+        }),
+    );
+    assert!(trash_pty.get("error").is_none(), "{trash_pty}");
+    wait_until("t1 parked via single terminal.keep", || {
+        let g = c.call(5, "terminal.get", json!({ "terminal": &t1 }))["result"].clone();
+        g["state"] == "live" && g["pid"].is_null() && g["reason"] == "parked" && !pid_alive(t1_pid)
+    });
+
+    let restore_pty = c.call(
+        6,
+        "terminal.keep",
+        json!({
+            "terminal": &t1,
+            "keep": true,
+            "labels": { "herdr.trashed": "", "herdr.parked": "", "herdr.space": "sp-main" }
+        }),
+    );
+    assert!(restore_pty.get("error").is_none(), "{restore_pty}");
+    assert_eq!(restore_pty["result"]["labels"]["herdr.space"], "sp-main");
+    wait_until("t1 restored with new pid via single terminal.keep", || {
+        let g = c.call(7, "terminal.get", json!({ "terminal": &t1 }))["result"].clone();
+        g["state"] == "live" && g["pid"].as_i64().is_some()
+    });
+}

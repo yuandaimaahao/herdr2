@@ -552,5 +552,21 @@ fn inactive_workspace_names_stay_accurate_on_initial_render_and_across_idle_park
         assert_eq!(name_of(&sp_parked, "sp-shell"), "DocsPortal", "lost/parked shell space keeps DocsPortal without clicking");
         assert_eq!(name_of(&sp_parked, "sp-acp"), "WebFrontend", "parked ACP space keeps WebFrontend without clicking");
         assert_eq!(name_of(&sp_parked, "sp-cli"), "KernelMod", "parked CLI space keeps KernelMod without clicking");
+
+        // Phase 4: Switching active workspace to `sp-acp` views mounted parked `a-web`, which must
+        // eagerly transition out of `reason == "parked"` into `"starting"` to wake in the background!
+        this.window_active = true;
+        this.model.active = Some("sp-acp".into());
+        this.sync(window, cx);
+        assert!(
+            this.live["a-web"]["reason"].is_null(),
+            "viewing mounted parked ACP agent must eagerly clear parked reason: {}",
+            this.live["a-web"]
+        );
+        assert_eq!(
+            this.live["a-web"]["raw_state"],
+            json!("starting"),
+            "viewing mounted parked ACP agent must optimistically enter starting state"
+        );
     });
 }

@@ -2,7 +2,9 @@
 //! surface: connections, terminals, agent processes, process trees, the console, files.
 //! Everything above it is shared.
 
+pub mod memory;
 mod session;
+pub use memory::{SystemMemory, is_memory_abundant, system_memory, trim_process_heap};
 pub use session::{LoginSession, holder_current};
 
 #[cfg(unix)]
@@ -410,10 +412,49 @@ pub(crate) fn suppress_windows_console_flash_env(env: &mut std::collections::BTr
 }
 
 const PROGRAM_ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const PROGRAM_ENV_SWR_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 type ProgramEnvSnapshot = Option<(std::time::Instant, std::collections::BTreeMap<String, String>)>;
 
 static PROGRAM_ENV_CACHE: std::sync::OnceLock<std::sync::Mutex<ProgramEnvSnapshot>> = std::sync::OnceLock::new();
+static PROGRAM_ENV_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pre-warms `PROGRAM_ENV_CACHE` in the background on daemon startup so the first
+/// session launch or parked-agent wake pays 0ms environment discovery latency.
+pub fn warm_program_env() {
+    if cfg!(test) {
+        return;
+    }
+    if PROGRAM_ENV_REFRESHING
+        .compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+        .is_ok()
+    {
+        tokio::spawn(async move {
+            let env = compute_program_env().await;
+            let cache = PROGRAM_ENV_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+            *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), env));
+            PROGRAM_ENV_REFRESHING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+}
+
+/// Fast Stale-While-Revalidate variant of `program_env()` used when waking parked
+/// ACP or PTY agents: returns any cached environment snapshot immediately in 0ms
+/// and refreshes stale entries (`>= 30s`) asynchronously in the background.
+pub async fn program_env_fast() -> std::collections::BTreeMap<String, String> {
+    if !cfg!(test) {
+        let cache = PROGRAM_ENV_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        let cached =
+            cache.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(at, env)| (at.elapsed(), env.clone()));
+        if let Some((age, env)) = cached {
+            if age >= PROGRAM_ENV_SWR_TTL {
+                warm_program_env();
+            }
+            return env;
+        }
+    }
+    program_env().await
+}
 
 /// The core's environment as programs get it: never an ssh login's marks,
 /// and on Linux the login session as the user manager has it now.

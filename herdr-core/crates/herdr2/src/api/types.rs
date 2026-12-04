@@ -376,6 +376,11 @@ pub struct KeepParams {
     /// Keep this live agent recoverable across crash or planned restart.
     #[arg(long = "off", action = clap::ArgAction::SetFalse, default_value_t = true)]
     pub keep: bool,
+    /// Optional labels applied atomically alongside `keep` in a single RPC.
+    #[arg(skip)]
+    #[serde(default, with = "label_map", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub labels: Vec<Label>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1063,6 +1068,10 @@ pub struct TerminalLabelParams {
 pub struct TerminalKeepParams {
     pub terminal: String,
     pub keep: bool,
+    /// Optional labels applied atomically alongside `keep` in a single RPC.
+    #[serde(default, with = "label_map", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub labels: Vec<Label>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

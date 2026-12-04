@@ -300,8 +300,10 @@ impl Core {
             {
                 scopes.push(scope.clone());
             }
+            let is_trashed =
+                st.reg.agents.get(&id).is_some_and(|a| a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
             let keep = st.reg.agents.get(&id).is_some_and(|a| a.keep);
-            if keep {
+            if keep || is_trashed {
                 if let Some(a) = st.reg.agents.get_mut(&id) {
                     a.pid = None;
                     a.pending_permission = None;
@@ -312,7 +314,9 @@ impl Core {
                         }
                     }
                     a.inbox_len = 0;
-                    if a.reason.is_none() {
+                    if is_trashed {
+                        a.reason = Some("parked".into());
+                    } else if a.reason.is_none() {
                         a.reason = Some("stopped_by_restart".into());
                     }
                     let _ = crate::status::reset(a);
@@ -1665,7 +1669,12 @@ impl Core {
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;
-            st.reg.agents.values().filter(|a| a.is_live()).map(Agent::id).collect()
+            st.reg
+                .agents
+                .values()
+                .filter(|a| a.is_live() && a.labels.get("herdr.trashed").is_none_or(|s| s.is_empty()))
+                .map(Agent::id)
+                .collect()
         };
         self.changed.notify_waiters();
         self.kill(&live).await;
@@ -1693,8 +1702,18 @@ impl Core {
             let mut st = self.lock();
             st.stopping = true;
             (
-                st.reg.agents.values().filter(|a| a.is_live()).map(Agent::id).collect(),
-                st.pty_reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect(),
+                st.reg
+                    .agents
+                    .values()
+                    .filter(|a| a.is_live() && a.labels.get("herdr.trashed").is_none_or(|s| s.is_empty()))
+                    .map(Agent::id)
+                    .collect(),
+                st.pty_reg
+                    .terminals
+                    .values()
+                    .filter(|t| t.is_live() && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty()))
+                    .map(|t| t.id())
+                    .collect(),
             )
         };
         self.changed.notify_waiters();

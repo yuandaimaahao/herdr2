@@ -16,9 +16,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MAX_WARM_SESSIONS: usize = 1;
-const WARM_IDLE_TTL: Duration = Duration::from_secs(3 * 60);
+const MAX_WARM_SESSIONS_TIGHT: usize = 1;
+const MAX_WARM_SESSIONS_ABUNDANT: usize = 3;
+const WARM_IDLE_TTL_TIGHT: Duration = Duration::from_secs(3 * 60);
+const WARM_IDLE_TTL_ABUNDANT: Duration = Duration::from_secs(30 * 60);
 const SLOW_ADAPTER_THRESHOLD: Duration = Duration::from_secs(3);
+
+fn effective_warm_limits(min_available_mb: Option<u64>) -> (usize, Duration) {
+    if crate::platform::is_memory_abundant(min_available_mb) {
+        (MAX_WARM_SESSIONS_ABUNDANT, WARM_IDLE_TTL_ABUNDANT)
+    } else {
+        (MAX_WARM_SESSIONS_TIGHT, WARM_IDLE_TTL_TIGHT)
+    }
+}
 
 /// Key uniquely identifying an interchangeable pre-warmed ACP session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -161,9 +171,10 @@ impl WarmPool {
             return None;
         }
         // Evict expired entries first.
+        let (_, idle_ttl) = effective_warm_limits(None);
         let mut kept = VecDeque::with_capacity(st.entries.len());
         while let Some(entry) = st.entries.pop_front() {
-            if entry.created_at.elapsed() >= WARM_IDLE_TTL {
+            if entry.created_at.elapsed() >= idle_ttl {
                 entry.terminate();
             } else {
                 kept.push_back(entry);
@@ -264,7 +275,8 @@ impl WarmPool {
                     {
                         old.terminate();
                     }
-                    while st.entries.len() >= MAX_WARM_SESSIONS {
+                    let (max_warm, _) = effective_warm_limits(core.settings().idle_park_below_available_mb);
+                    while st.entries.len() >= max_warm {
                         if let Some(oldest) = st.entries.pop_front() {
                             oldest.terminate();
                         }
@@ -281,7 +293,7 @@ impl WarmPool {
     }
 
     async fn warm_one(&self, core: &Core, key: &WarmKey, socket: &str, mcp_exe: &str) -> Result<WarmEntry, RpcError> {
-        let base_env = crate::platform::program_env().await;
+        let base_env = crate::platform::program_env_fast().await;
         let mut env = crate::api::child_env(base_env, BTreeMap::new());
         let scope = crate::sweep::token();
         let warm_dir = self.state_dir.join("warm");
@@ -341,12 +353,18 @@ impl WarmPool {
                 if st.shutdown {
                     break;
                 }
+                let (max_warm, idle_ttl) = effective_warm_limits(None);
                 let mut kept = VecDeque::with_capacity(st.entries.len());
                 while let Some(mut entry) = st.entries.pop_front() {
-                    if entry.created_at.elapsed() >= WARM_IDLE_TTL || !entry.check_alive() {
+                    if entry.created_at.elapsed() >= idle_ttl || !entry.check_alive() {
                         entry.terminate();
                     } else {
                         kept.push_back(entry);
+                    }
+                }
+                while kept.len() > max_warm {
+                    if let Some(oldest) = kept.pop_front() {
+                        oldest.terminate();
                     }
                 }
                 st.entries = kept;

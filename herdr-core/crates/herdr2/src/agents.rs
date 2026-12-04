@@ -480,10 +480,14 @@ impl Registry {
             .values()
             .filter_map(|t| {
                 let at = t.finished_ms?;
-                let clock = match parent_live(t) {
-                    true if t.seen < t.news => None,
-                    true => Some(t.seen_ms.unwrap_or(at).max(at)),
-                    false => Some(at),
+                let clock = if t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+                    None
+                } else {
+                    match parent_live(t) {
+                        true if t.seen < t.news => None,
+                        true => Some(t.seen_ms.unwrap_or(at).max(at)),
+                        false => Some(at),
+                    }
                 };
                 Some((at, t.id(), clock))
             })

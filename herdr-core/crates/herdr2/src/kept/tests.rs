@@ -75,8 +75,7 @@ fn detects_missing_drove_worktree_and_bwrap_bind_paths() {
 
 #[test]
 fn park_pty_preserves_shell_launched_cli_identity_cwd_and_status() {
-    let root =
-        crate::test_tmp().join(format!("h2-park-cli-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let root = crate::test_tmp().join(format!("h2-park-cli-{}-{}", std::process::id(), crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),
@@ -163,5 +162,153 @@ fn park_pty_preserves_shell_launched_cli_identity_cwd_and_status() {
     assert_eq!(t.semantic_title.as_deref(), Some("Fix idle sidebar sync"));
     drop(st);
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sweep_idle_sessions_skips_reclaim_when_memory_abundant_and_evicts_lru_under_pressure() {
+    use crate::platform::{
+        SystemMemory,
+        memory::{GIB, MIB},
+    };
+    use crate::terminals::SavedCliResume;
+    use std::collections::BTreeMap;
+
+    let root = crate::test_tmp().join(format!("h2-mem-sweep-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    std::fs::write(&paths.config, "pty_idle_park_secs = 60\nacp_idle_park_secs = 60\n").unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+    let mk_pty = |last_ms: u64, mounted_space: Option<&str>| -> u32 {
+        let mut labels = BTreeMap::new();
+        if let Some(sp) = mounted_space {
+            labels.insert("herdr.space".into(), sp.into());
+            labels.insert("herdr.tab".into(), "tb-1".into());
+        }
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into()],
+                    cwd: "/tmp".into(),
+                    keep: true,
+                    cols: 80,
+                    rows: 24,
+                    labels,
+                    ..Default::default()
+                },
+                1_000,
+            )
+            .unwrap();
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.pid = Some(1000 + id);
+        t.holder = Some("holder-1".into());
+        t.status_ms = Some(last_ms);
+        t.saved_cli = Some(SavedCliResume {
+            kind: "claude".into(),
+            session_id: Some(format!("sid-{id}")),
+            transcript_path: None,
+            cli_argv: vec!["claude".into()],
+            wrapper_shell: Some("/bin/zsh".into()),
+        });
+        id
+    };
+
+    // Three idle CLI terminals well past the 60s TTL:
+    // - `t_mounted`: oldest overall (`status_ms = 2_000`), but mounted in a workspace tab
+    // - `t_bg_older`: unmounted background session (`status_ms = 5_000`)
+    // - `t_bg_newer`: unmounted background session (`status_ms = 9_000`)
+    let t_mounted = mk_pty(2_000, Some("sp-main"));
+    let t_bg_older = mk_pty(5_000, None);
+    let t_bg_newer = mk_pty(9_000, None);
+
+    // 1. Abundant RAM (8 GiB free / 16 GiB total, reserve = 3.2 GiB): ZERO sessions reclaimed!
+    let parked_abundant =
+        core.sweep_idle_sessions_with_memory(|| Some(SystemMemory { total_bytes: 16 * GIB, available_bytes: 8 * GIB }));
+    assert_eq!(parked_abundant, 0, "abundant memory must not reclaim idle agents");
+    {
+        let st = core.lock();
+        for id in [t_mounted, t_bg_older, t_bg_newer] {
+            assert!(st.pty_reg.terminals[&id].pid.is_some(), "t{id} must stay warm");
+            assert_ne!(st.pty_reg.terminals[&id].reason.as_deref(), Some("parked"));
+        }
+    }
+
+    // 2. Mild memory pressure (3150 MiB free / 16 GiB total; reserve = 3276.8 MiB):
+    //    Reclaiming 1 session (+192 MiB credit -> 3342 MiB >= 3276.8 MiB) recovers above reserve,
+    //    and unmounted `t_bg_older` is evicted first while `t_bg_newer` and `t_mounted` stay alive!
+    let parked_mild = core
+        .sweep_idle_sessions_with_memory(|| Some(SystemMemory { total_bytes: 16 * GIB, available_bytes: 3150 * MIB }));
+    assert_eq!(parked_mild, 1, "mild pressure should progressively evict only 1 session");
+    {
+        let st = core.lock();
+        assert_eq!(st.pty_reg.terminals[&t_bg_older].reason.as_deref(), Some("parked"));
+        assert!(st.pty_reg.terminals[&t_bg_newer].pid.is_some(), "newer background session stays warm");
+        assert!(st.pty_reg.terminals[&t_mounted].pid.is_some(), "mounted session stays warm");
+    }
+
+    // 3. Deep memory pressure (1024 MiB free / 16 GiB total): remaining idle sessions are reclaimed.
+    let parked_deep = core
+        .sweep_idle_sessions_with_memory(|| Some(SystemMemory { total_bytes: 16 * GIB, available_bytes: 1024 * MIB }));
+    assert_eq!(parked_deep, 2);
+    {
+        let st = core.lock();
+        for id in [t_mounted, t_bg_older, t_bg_newer] {
+            assert_eq!(st.pty_reg.terminals[&id].reason.as_deref(), Some("parked"));
+            assert!(st.pty_reg.terminals[&id].pid.is_none());
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn spawn_parked_pty_preallocates_screen_immediately_before_holder_wake() {
+    let root =
+        crate::test_tmp().join(format!("h2-fast-pty-screen-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/sh".into()],
+                    cwd: "/tmp".into(),
+                    keep: true,
+                    cols: 120,
+                    rows: 36,
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.reason = Some("parked".into());
+        id
+    };
+    assert!(!core.lock().screens.contains_key(&id));
+
+    // Synchronously pre-populates `st.screens` before returning so concurrent UI attach never sees missing screen.
+    core.clone().spawn_parked_pty(id);
+    assert!(core.lock().screens.contains_key(&id), "screen must be ready synchronously on spawn_parked_pty");
+
+    core.stop.notify_waiters();
+    core.lock().stopping = true;
     let _ = std::fs::remove_dir_all(&root);
 }

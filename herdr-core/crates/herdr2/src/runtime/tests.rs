@@ -21,13 +21,26 @@ async fn startup_finishes_unkept_agents_and_prepares_kept_ones_for_recovery() {
         let unkept = st.reg.create(NewAgent { argv: vec!["cat".into()], ..Default::default() }, 1).unwrap();
         let kept = st.reg.create(NewAgent { argv: vec!["cat".into()], keep: true, ..Default::default() }, 2).unwrap();
         st.reg.agents.get_mut(&kept).unwrap().acp_session_id = Some("sess-42".into());
+        let trashed = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["cat".into()],
+                    keep: false,
+                    labels: std::collections::BTreeMap::from([("herdr.trashed".into(), "1700000000000".into())]),
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap();
+        st.reg.agents.get_mut(&trashed).unwrap().reason = Some("parked".into());
         core.record_transcript(
             &mut st,
             kept,
             Entry::Assistant { turn: 1, text: "persisted text".into(), attachments: vec![], ts_ms: 10 },
         );
         core.save(&st);
-        assert_eq!((unkept, kept), (1, 2));
+        assert_eq!((unkept, kept, trashed), (1, 2, 3));
     }
     core.flush_saved().await.unwrap();
     drop(core);
@@ -39,6 +52,8 @@ async fn startup_finishes_unkept_agents_and_prepares_kept_ones_for_recovery() {
         assert_eq!(st.reg.agents[&1].reason.as_deref(), Some("stopped_by_restart"));
         assert!(st.reg.agents[&2].is_live());
         assert_eq!(st.reg.agents[&2].acp_session_id.as_deref(), Some("sess-42"));
+        assert!(st.reg.agents[&3].is_live(), "parked recycle-bin agent must stay live across restart");
+        assert_eq!(st.reg.agents[&3].reason.as_deref(), Some("parked"));
     }
     assert_eq!(restarted.read_transcript(2, None, true).unwrap().0, "persisted text");
     drop(restarted);

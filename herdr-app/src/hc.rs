@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub use herdr_proto::events::EventLines;
@@ -26,12 +26,15 @@ pub enum Stream {
 #[derive(Default)]
 struct Routes {
     closed: bool,
+    untrashing: HashSet<String>,
     automatic_input: HashSet<u32>,
     replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
     streams: HashMap<u32, async_channel::Sender<Stream>>,
     /// Frames for a channel whose attach reply hasn't been handled yet.
     early: HashMap<u32, Vec<Stream>>,
 }
+
+static UNTRASH_CVAR: Condvar = Condvar::new();
 
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
@@ -113,6 +116,20 @@ pub struct Core {
     child: Mutex<Child>,
     /// Closes when the connection to the core drops.
     lost: async_channel::Receiver<()>,
+}
+
+pub struct UntrashGuard {
+    routes: Arc<Mutex<Routes>>,
+    address: String,
+}
+
+impl Drop for UntrashGuard {
+    fn drop(&mut self) {
+        if let Ok(mut r) = self.routes.lock() {
+            r.untrashing.remove(&self.address);
+            UNTRASH_CVAR.notify_all();
+        }
+    }
 }
 
 pub struct Attached {
@@ -276,6 +293,8 @@ impl Core {
             // The core went away: tell every pane, and fail calls still waiting.
             let mut r = routes.lock().unwrap();
             r.closed = true;
+            r.untrashing.clear();
+            UNTRASH_CVAR.notify_all();
             r.automatic_input.clear();
             for (_, tx) in r.streams.drain() {
                 let _ = tx.try_send(Stream::Lost);
@@ -384,7 +403,27 @@ impl Core {
         Ok((channel, rx, result))
     }
 
+    /// Registers an in-flight Recycle-Bin restore so concurrent `attach()` calls wait
+    /// until `herdr.trashed` is cleared on Core instead of racing into `"finished"`.
+    pub fn begin_untrash(&self, address: &str) -> UntrashGuard {
+        if let Ok(mut r) = self.routes.lock() {
+            r.untrashing.insert(address.to_owned());
+        }
+        UntrashGuard { routes: Arc::clone(&self.routes), address: address.to_owned() }
+    }
+
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value) -> Result<Attached> {
+        if let Ok(mut r) = self.routes.lock() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !r.closed && r.untrashing.contains(terminal) {
+                let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
+                let Ok((next, timeout)) = UNTRASH_CVAR.wait_timeout(r, rem) else { break };
+                r = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
         let result = self.call(
             "terminal.attach",
             json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),

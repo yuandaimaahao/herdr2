@@ -685,11 +685,7 @@ pub(crate) fn parked_cli_argv(
         .or_else(|| root_shell.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .or_else(|| saved.wrapper_shell.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or("/bin/sh");
-    let cli_argv = if !saved.cli_argv.is_empty() {
-        saved.cli_argv.clone()
-    } else {
-        vec![kind.as_str().to_string()]
-    };
+    let cli_argv = if !saved.cli_argv.is_empty() { saved.cli_argv.clone() } else { vec![kind.as_str().to_string()] };
     let login = cfg!(target_os = "macos") || shell_flags_use_login(current_argv);
     Some(wrap_cli_in_shell_with_login(wrapper_shell, cli_argv, login))
 }

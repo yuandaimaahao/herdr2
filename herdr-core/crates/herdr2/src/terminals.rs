@@ -464,10 +464,14 @@ impl Registry {
             .values()
             .filter_map(|t| {
                 let at = t.finished_ms?;
-                let clock = match parent_live(t) {
-                    true if t.seen < t.news => None,
-                    true => Some(t.seen_ms.unwrap_or(at).max(at)),
-                    false => Some(at),
+                let clock = if t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+                    None
+                } else {
+                    match parent_live(t) {
+                        true if t.seen < t.news => None,
+                        true => Some(t.seen_ms.unwrap_or(at).max(at)),
+                        false => Some(at),
+                    }
                 };
                 Some((at, t.id(), clock))
             })
@@ -694,12 +698,6 @@ mod tests {
         let pub_json = serde_json::to_value(Public(r.terminals[&id].clone())).unwrap();
         assert_eq!(pub_json["cwd"], serde_json::json!("/home/u/Work/ActualProject"));
         assert!(pub_json.get("last_cwd").is_none());
-        assert_eq!(
-            pub_json["argv"]
-                .as_array()
-                .and_then(|a| a.last())
-                .and_then(|v| v.as_str()),
-            Some("claude")
-        );
+        assert_eq!(pub_json["argv"].as_array().and_then(|a| a.last()).and_then(|v| v.as_str()), Some("claude"));
     }
 }

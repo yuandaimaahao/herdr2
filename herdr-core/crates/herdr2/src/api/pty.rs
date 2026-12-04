@@ -193,21 +193,28 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
 
 pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Result<TerminalPublic, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
-    let mut wake_parked = false;
-    {
+    let (mut wake_parked, trashed_transition) = {
         let mut st = core.lock();
         let is_respawning = st.pty_respawning.contains(&id);
-        let t = st.pty_reg.terminals.get_mut(&id).expect("resolved");
-        if !t.is_live() {
+        if !st.pty_reg.terminals.get(&id).is_some_and(Terminal::is_live) {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
+        let was = (!p.labels.is_empty()).then(|| st.pty_reg.terminals.get(&id).cloned()).flatten();
+        let was_trashed = st.pty_reg.terminals[&id].labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        if !p.labels.is_empty() {
+            st.pty_reg.label(id, &labels(&p.labels))?;
+            let lbl_val = serde_json::to_value(&st.pty_reg.terminals[&id].labels).unwrap_or_default();
+            core.emit_pty_from(&mut st, "labels", id, json!({"labels": lbl_val}), was.as_ref());
+        }
+        let t = st.pty_reg.terminals.get_mut(&id).expect("resolved");
         t.keep = p.keep;
         let is_trashed = t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
         let is_parked = t.reason.as_deref() == Some("parked");
         let lost = (!p.keep && t.holder.is_none() && !is_trashed && !is_parked && !is_respawning)
             .then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
-        if p.keep && !is_trashed && t.holder.is_none() && !is_respawning && is_parked {
-            wake_parked = true;
+        let mut wake = p.keep && !is_trashed && t.holder.is_none() && !is_respawning && is_parked;
+        if was_trashed && !is_trashed && (t.keep || is_parked) && t.holder.is_none() && !is_respawning {
+            wake = true;
         }
         core.emit_pty(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
@@ -215,9 +222,23 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Resul
             core.changed.notify_waiters();
         }
         core.save_pty(&st);
+        (wake, !was_trashed && is_trashed)
+    };
+    if trashed_transition {
+        wake_parked = false;
+        core.park_pty(id);
+        let addr = crate::terminals::address(id);
+        core.pair.on_session_closed(core.core, &addr);
+        let target = TargetKey::Terminal(id);
+        let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
+        {
+            let mut st = core.lock();
+            crate::remote::orphaned_afar(core, &mut st, target);
+        }
+        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     }
     if wake_parked {
-        let _ = core.core.clone().wake_parked_pty(id).await;
+        core.core.clone().spawn_parked_pty(id);
     }
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -257,7 +278,7 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
         }
         let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     } else if wake_restored {
-        let _ = core.core.clone().wake_parked_pty(id).await;
+        core.core.clone().spawn_parked_pty(id);
     }
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;

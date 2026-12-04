@@ -69,6 +69,7 @@ pub fn serve() -> io::Result<()> {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
         platform::start_logout_linger();
+        platform::warm_program_env();
         crate::restart::discard(&core.paths);
         let kept = core.clone();
         tokio::spawn(async move {

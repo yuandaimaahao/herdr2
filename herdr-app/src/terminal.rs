@@ -1179,7 +1179,7 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
 impl TerminalView {
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
     pub fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
-        let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
+        let attach_deadline = cx.background_executor().now() + Duration::from_millis(32);
         let mut view = TerminalView {
             address: address.clone(),
             title: address.clone(),

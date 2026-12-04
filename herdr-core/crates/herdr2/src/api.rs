@@ -699,24 +699,49 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
     }
 }
 
+fn notify_agent_trashed(core: Ctx<'_>, id: u32, worker_id: Option<String>) {
+    core.park_trashed_if_unused(id);
+    let addr = crate::agents::address(id);
+    core.pair.on_session_closed(core.core, &addr);
+    let target = TargetKey::Agent(id);
+    let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
+    {
+        let mut st = core.lock();
+        crate::remote::orphaned_afar(core, &mut st, target);
+    }
+    let sig = match worker_id {
+        Some(wid) => crate::drove::pool::PoolSignal::WorkerTrashed { worker_id: wid },
+        None => crate::drove::pool::PoolSignal::SessionClosed { address: addr },
+    };
+    let _ = core.drove.pool_tx.send(sig);
+}
+
 async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
-    let mut wake_parked = false;
-    {
+    let (mut wake_parked, trashed_transition, worker_id) = {
         let mut st = core.lock();
         let is_recovering = st.recovering.contains(&id);
         let has_session = st.sessions.contains_key(&id);
-        let a = st.reg.agents.get_mut(&id).expect("resolved");
-        if !a.is_live() {
+        if !st.reg.agents.get(&id).is_some_and(Agent::is_live) {
             return Err(RpcError::invalid_params("only live agents can be kept"));
         }
+        let was = (!p.labels.is_empty()).then(|| st.reg.agents.get(&id).cloned()).flatten();
+        let was_trashed = st.reg.agents[&id].labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
+        if !p.labels.is_empty() {
+            st.reg.label(id, &labels(&p.labels))?;
+            let lbl_val = serde_json::to_value(&st.reg.agents[&id].labels).unwrap_or_default();
+            core.emit_from(&mut st, "labels", id, json!({"labels": lbl_val}), was.as_ref());
+        }
+        let a = st.reg.agents.get_mut(&id).expect("resolved");
         a.keep = p.keep;
         let is_trashed = a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
         let is_parked = a.reason.as_deref() == Some("parked");
+        let worker_id = a.labels.get("drove.worker").cloned();
         let lost = (!p.keep && a.pid.is_none() && !is_trashed && !is_parked && !is_recovering)
             .then(|| a.reason.clone().unwrap_or_else(|| "crashed".into()));
-        if p.keep && !is_trashed && !has_session && !is_recovering && is_parked {
-            wake_parked = true;
+        let mut wake = p.keep && !is_trashed && !has_session && !is_recovering && is_parked;
+        if was_trashed && !is_trashed && (a.keep || is_parked) && !has_session && !is_recovering {
+            wake = true;
         }
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
         if let Some(reason) = lost {
@@ -724,6 +749,11 @@ async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
             core.changed.notify_waiters();
         }
         core.save(&st);
+        (wake, !was_trashed && is_trashed, worker_id)
+    };
+    if trashed_transition {
+        wake_parked = false;
+        notify_agent_trashed(core, id, worker_id);
     }
     if wake_parked {
         core.core.clone().spawn_parked_session(id);
@@ -756,21 +786,7 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
         (now_trashed, wake_restored, a.labels.get("drove.worker").cloned())
     };
     if trashed {
-        core.park_trashed_if_unused(id);
-        let addr = crate::agents::address(id);
-        core.pair.on_session_closed(core.core, &addr);
-        let target = TargetKey::Agent(id);
-        let _ = core.jobs.send(crate::notes::Job::Orphaned(target));
-        {
-            let mut st = core.lock();
-            crate::remote::orphaned_afar(core, &mut st, target);
-        }
-        let sig = if let Some(wid) = worker_id {
-            crate::drove::pool::PoolSignal::WorkerTrashed { worker_id: wid }
-        } else {
-            crate::drove::pool::PoolSignal::SessionClosed { address: addr }
-        };
-        let _ = core.drove.pool_tx.send(sig);
+        notify_agent_trashed(core, id, worker_id);
     } else if wake_restored {
         core.core.clone().spawn_parked_session(id);
     }

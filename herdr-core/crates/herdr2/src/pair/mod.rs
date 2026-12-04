@@ -166,8 +166,10 @@ impl PairRuntime {
     }
 
     /// Hibernates live paired sub-agents (`a*` or `t*`) that have remained idle past `spec.idle_ttl_sec` (`> 0`).
+    /// When using the default TTL (`DEFAULT_IDLE_TTL_SEC`), sub-agents stay warm while host RAM is abundant.
     pub async fn sweep_idle_sub_agents(&self, core: &Arc<Core>) -> Vec<String> {
         let now = now_ms();
+        let mem_abundant = crate::platform::is_memory_abundant(core.settings().idle_park_below_available_mb);
         let candidates: Vec<(String, TargetKey, bool)> = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner
@@ -176,6 +178,9 @@ impl PairRuntime {
                 .iter()
                 .filter_map(|(main_addr, b)| {
                     if b.spec.idle_ttl_sec == 0 || b.status != PairStatus::Ready || b.active_dispatch_id.is_some() {
+                        return None;
+                    }
+                    if mem_abundant && b.spec.idle_ttl_sec == types::DEFAULT_IDLE_TTL_SEC {
                         return None;
                     }
                     let last = b.last_active_ms.max(b.updated_ms).max(b.bound_ms);

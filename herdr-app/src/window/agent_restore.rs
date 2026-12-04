@@ -321,7 +321,7 @@ impl AppWindow {
         if !in_list && !in_live && !in_ended {
             return Err(format!("no trashed agent {addr:?}"));
         }
-        if has_wt {
+        if has_wt || in_live {
             self.kill_and_remove(&[addr.to_owned()], cx);
             return Ok(());
         }
@@ -329,17 +329,17 @@ impl AppWindow {
         if in_list {
             self.save_trash_list(list, cx);
         }
-        if in_live {
-            self.kill(&[addr.to_owned()], cx);
-        } else if is_acp_addr(addr) {
-            let core = self.core.clone();
-            let a = addr.to_owned();
-            cx.background_executor()
-                .spawn(async move {
+        let core = self.core.clone();
+        let a = addr.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                if is_acp_addr(&a) {
                     let _ = core.call("agent.rm", json!({ "agent": a }));
-                })
-                .detach();
-        }
+                } else {
+                    let _ = core.call("terminal.rm", json!({ "terminal": a }));
+                }
+            })
+            .detach();
         Ok(())
     }
 
@@ -356,35 +356,248 @@ impl AppWindow {
                 addrs.push(addr.clone());
             }
         }
-        let (wt_addrs, normal_addrs): (Vec<String>, Vec<String>) = addrs
+        let (wt_or_live, dead_addrs): (Vec<String>, Vec<String>) = addrs
             .into_iter()
-            .partition(|a| self.fork_worktree_info(a).is_some());
-        if !wt_addrs.is_empty() {
-            self.kill_and_remove(&wt_addrs, cx);
+            .partition(|a| self.fork_worktree_info(a).is_some() || self.live.contains_key(a));
+        if !wt_or_live.is_empty() {
+            self.kill_and_remove(&wt_or_live, cx);
         }
         self.save_trash_list(Vec::new(), cx);
-        let mut normal_live = Vec::new();
-        let mut ended_acp_rm = Vec::new();
-        for a in normal_addrs {
-            self.ended_acp.remove(&a);
-            if self.live.contains_key(&a) {
-                normal_live.push(a);
-            } else if is_acp_addr(&a) {
-                ended_acp_rm.push(a);
-            }
+        for a in &dead_addrs {
+            self.ended_acp.remove(a);
         }
-        if !normal_live.is_empty() {
-            self.kill(&normal_live, cx);
-        }
-        if !ended_acp_rm.is_empty() {
+        if !dead_addrs.is_empty() {
             let core = self.core.clone();
             cx.background_executor()
                 .spawn(async move {
-                    for a in ended_acp_rm {
-                        let _ = core.call("agent.rm", json!({ "agent": a }));
+                    for a in dead_addrs {
+                        if is_acp_addr(&a) {
+                            let _ = core.call("agent.rm", json!({ "agent": a }));
+                        } else {
+                            let _ = core.call("terminal.rm", json!({ "terminal": a }));
+                        }
                     }
                 })
                 .detach();
         }
     }
+
+    /// Sends a combined `agent.keep` / `terminal.keep` with `labels` in one atomic RPC for local
+    /// sessions (single lock + single disk flush), falling back to two calls on remote machines
+    /// so older remote daemons still apply label updates cleanly.
+    pub(super) fn keep_with_labels_rpc(
+        core: &Core,
+        addr: &str,
+        is_acp: bool,
+        keep: bool,
+        labels: Value,
+    ) -> anyhow::Result<()> {
+        let is_remote = addr.contains('/');
+        let (l_method, key, k_method) = if is_acp {
+            ("agent.label", "agent", "agent.keep")
+        } else {
+            ("terminal.label", "terminal", "terminal.keep")
+        };
+        if is_remote {
+            core.call(l_method, json!({ key: addr, "labels": labels }))?;
+            core.call(k_method, json!({ key: addr, "keep": keep }))?;
+        } else {
+            core.call(k_method, json!({ key: addr, "keep": keep, "labels": labels }))?;
+        }
+        Ok(())
+    }
+
+    /// Returns the number of background tabs kept attached in the active workspace:
+    /// scales up from `2` to `6` when host RAM is comfortable so tab switches stay instant
+    /// and background CLI terminals keep an active viewer without unnecessary parking.
+    pub(super) fn max_warm_bg_tabs() -> usize {
+        if host_memory_is_abundant() { 6 } else { 2 }
+    }
+
+    /// Proactively wakes mounted/kept ACP agents that were previously parked (`reason == "parked"`)
+    /// as soon as the user views or focuses their pane, overlapping ACP handshake with reading/typing.
+    pub(super) fn wake_viewed_parked_agents(&mut self, addresses: &[String], cx: &mut Context<Self>) {
+        const DEBOUNCE: Duration = Duration::from_secs(8);
+        let core_id = Arc::as_ptr(&self.core) as usize;
+        let now = Instant::now();
+        let mut to_wake = Vec::new();
+
+        let mut candidates: Vec<String> = addresses.to_vec();
+        if self.shows_tab()
+            && let Some(tab) = self.model.active_tab()
+        {
+            for p in tab.root.panes() {
+                if let Some(a) = self.model.any_address_of(&p.id)
+                    && !candidates.contains(&a)
+                {
+                    candidates.push(a);
+                }
+            }
+        }
+
+        WAKING_PARKED_ACP.with(|cell| {
+            let mut seen = cell.borrow_mut();
+            seen.retain(|_, at| now.saturating_duration_since(*at) < DEBOUNCE);
+            for addr in &candidates {
+                let eligible = self.live.get(addr).is_some_and(|rec| {
+                    let is_acp = is_acp_addr(addr)
+                        || rec.get("acp").and_then(Value::as_bool) == Some(true);
+                    is_acp
+                        && rec.get("state").and_then(Value::as_str) == Some("live")
+                        && rec.get("reason").and_then(Value::as_str) == Some("parked")
+                        && rec.get("pid").is_none_or(Value::is_null)
+                        && !is_trashed_record(rec)
+                        && (rec.get("keep").and_then(Value::as_bool) == Some(true)
+                            || self.model.acp_pane_of(addr).is_some())
+                });
+                if !eligible {
+                    seen.remove(&(core_id, addr.clone()));
+                    continue;
+                }
+                let key = (core_id, addr.clone());
+                if seen.contains_key(&key) {
+                    continue;
+                }
+                seen.insert(key, now);
+                to_wake.push(addr.clone());
+            }
+        });
+
+        for addr in to_wake {
+            if let Some(obj) = self.live.get_mut(&addr).and_then(Value::as_object_mut) {
+                obj.insert("reason".into(), Value::Null);
+                obj.insert("raw_state".into(), json!("starting"));
+                obj.insert("status".into(), json!({ "state": "starting" }));
+            }
+            let core = self.core.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = core.call("agent.keep", json!({ "agent": addr, "keep": true })) {
+                        tracing::debug!("eager wake parked ACP {addr}: {e:#}");
+                    }
+                })
+                .detach();
+        }
+    }
+}
+
+thread_local! {
+    static WAKING_PARKED_ACP: RefCell<HashMap<(usize, String), Instant>> = RefCell::new(HashMap::new());
+}
+
+fn host_memory_is_abundant() -> bool {
+    const TTL: Duration = Duration::from_secs(15);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, bool)>>> = std::sync::OnceLock::new();
+    let mutex = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = mutex.lock()
+        && let Some((at, abundant)) = *guard
+        && at.elapsed() < TTL
+    {
+        return abundant;
+    }
+    let abundant = probe_host_memory_abundant();
+    if let Ok(mut guard) = mutex.lock() {
+        *guard = Some((Instant::now(), abundant));
+    }
+    abundant
+}
+
+fn is_abundant_pair(total_bytes: u64, avail_bytes: u64) -> bool {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if total_bytes == 0 {
+        return false;
+    }
+    let reserve = if total_bytes <= 4 * GIB {
+        (total_bytes / 4).max(GIB)
+    } else {
+        (total_bytes / 5).clamp(3 * GIB, 6 * GIB)
+    };
+    avail_bytes >= reserve
+}
+
+#[cfg(target_os = "linux")]
+fn probe_host_memory_abundant() -> bool {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return false };
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+    for line in text.lines() {
+        let Some((k, rest)) = line.split_once(':') else { continue };
+        let Some(v) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) else { continue };
+        match k.trim() {
+            "MemTotal" => total_kb = v,
+            "MemAvailable" => avail_kb = v,
+            _ => {}
+        }
+        if total_kb > 0 && avail_kb > 0 {
+            break;
+        }
+    }
+    is_abundant_pair(total_kb.saturating_mul(1024), avail_kb.saturating_mul(1024))
+}
+
+#[cfg(target_os = "macos")]
+fn probe_host_memory_abundant() -> bool {
+    unsafe {
+        let mut total: u64 = 0;
+        let mut total_len = std::mem::size_of::<u64>();
+        if libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut total).cast(),
+            &raw mut total_len,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+            || total == 0
+        {
+            return false;
+        }
+        let mut free_pct: libc::c_int = 0;
+        let mut pct_len = std::mem::size_of::<libc::c_int>();
+        if libc::sysctlbyname(
+            c"kern.memorystatus_level".as_ptr(),
+            (&raw mut free_pct).cast(),
+            &raw mut pct_len,
+            std::ptr::null_mut(),
+            0,
+        ) == 0
+            && (0..=100).contains(&free_pct)
+        {
+            let avail = total.saturating_mul(free_pct as u64) / 100;
+            return is_abundant_pair(total, avail);
+        }
+        false
+    }
+}
+
+#[cfg(windows)]
+fn probe_host_memory_abundant() -> bool {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    unsafe {
+        let mut st: MemoryStatusEx = std::mem::zeroed();
+        st.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if GlobalMemoryStatusEx(&mut st) == 0 || st.ull_total_phys == 0 {
+            return false;
+        }
+        is_abundant_pair(st.ull_total_phys, st.ull_avail_phys.min(st.ull_total_phys))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn probe_host_memory_abundant() -> bool {
+    false
 }

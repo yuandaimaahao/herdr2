@@ -66,20 +66,8 @@ impl AppWindow {
                         if let Some(owner_sp) = owner {
                             labels["herdr.owner_space"] = json!(owner_sp);
                         }
-                        if is_acp {
-                            if let Err(e) = core.call("agent.label", json!({ "agent": addr, "labels": labels })) {
-                                tracing::warn!("park agent label {addr}: {e:#}");
-                            }
-                            if let Err(e) = core.call("agent.keep", json!({ "agent": addr, "keep": false })) {
-                                tracing::warn!("park agent keep {addr}: {e:#}");
-                            }
-                        } else {
-                            if let Err(e) = core.call("terminal.label", json!({ "terminal": addr, "labels": labels })) {
-                                tracing::warn!("park terminal label {addr}: {e:#}");
-                            }
-                            if let Err(e) = core.call("terminal.keep", json!({ "terminal": addr, "keep": false })) {
-                                tracing::warn!("park terminal keep {addr}: {e:#}");
-                            }
+                        if let Err(e) = Self::keep_with_labels_rpc(&core, &addr, is_acp, false, labels) {
+                            tracing::warn!("park agent/terminal {addr}: {e:#}");
                         }
                     })
                     .await;
@@ -407,7 +395,8 @@ impl AppWindow {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if self.live.contains_key(addr) {
+        let is_live = self.live.contains_key(addr);
+        if is_live {
             self.pending_trash.insert(addr.to_owned(), (trashed_at.clone(), Instant::now()));
             if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
                 obj.insert("keep".into(), json!(false));
@@ -424,6 +413,8 @@ impl AppWindow {
                     }
                 }
             }
+        }
+        {
             let core = self.core.clone();
             let address = addr.to_owned();
             let labels = json!({
@@ -436,16 +427,15 @@ impl AppWindow {
             });
             cx.background_executor()
                 .spawn(async move {
-                    let (l_method, l_key, k_method) = if is_acp {
-                        ("agent.label", "agent", "agent.keep")
+                    if is_live {
+                        if let Err(e) = Self::keep_with_labels_rpc(&core, &address, is_acp, false, labels) {
+                            tracing::warn!("trash agent/terminal {address}: {e:#}");
+                        }
                     } else {
-                        ("terminal.label", "terminal", "terminal.keep")
-                    };
-                    if let Err(e) = core.call(l_method, json!({ l_key: address, "labels": labels })) {
-                        tracing::warn!("trash label {address}: {e:#}");
-                    }
-                    if let Err(e) = core.call(k_method, json!({ l_key: address, "keep": false })) {
-                        tracing::warn!("trash keep {address}: {e:#}");
+                        let (l_method, l_key) = if is_acp { ("agent.label", "agent") } else { ("terminal.label", "terminal") };
+                        if let Err(e) = core.call(l_method, json!({ l_key: address, "labels": labels })) {
+                            tracing::warn!("trash label {address}: {e:#}");
+                        }
                     }
                 })
                 .detach();
@@ -712,13 +702,7 @@ impl AppWindow {
         });
         cx.background_executor()
             .spawn(async move {
-                let (l_method, l_key, k_method) = if is_acp {
-                    ("agent.label", "agent", "agent.keep")
-                } else {
-                    ("terminal.label", "terminal", "terminal.keep")
-                };
-                let _ = core.call(l_method, json!({ l_key: address, "labels": labels }));
-                let _ = core.call(k_method, json!({ l_key: address, "keep": false }));
+                let _ = Self::keep_with_labels_rpc(&core, &address, is_acp, false, labels);
             })
             .detach();
         if mods::publish_terminals(self.ordered_live_values()) {
@@ -733,6 +717,13 @@ impl AppWindow {
         self.pending_trash.insert(addr.to_owned(), (String::new(), Instant::now()));
         if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
             obj.insert("keep".into(), json!(true));
+            if obj.get("reason").and_then(Value::as_str) == Some("parked") {
+                obj.insert("reason".into(), Value::Null);
+                if is_acp && obj.get("pid").is_none_or(Value::is_null) {
+                    obj.insert("raw_state".into(), json!("starting"));
+                    obj.insert("status".into(), json!({ "state": "starting" }));
+                }
+            }
             let labels = obj.entry("labels").or_insert_with(|| json!({}));
             if let Some(labels) = labels.as_object_mut() {
                 labels.insert("herdr.space".into(), json!(local_sp));
@@ -744,6 +735,7 @@ impl AppWindow {
                 labels.insert("herdr.trash_name".into(), json!(""));
             }
         }
+        let untrash_guard = (!is_acp).then(|| self.core.begin_untrash(addr));
         let core = self.core.clone();
         let address = addr.to_owned();
         let labels = json!({
@@ -757,13 +749,8 @@ impl AppWindow {
         });
         cx.background_executor()
             .spawn(async move {
-                let (l_method, l_key, k_method) = if is_acp {
-                    ("agent.label", "agent", "agent.keep")
-                } else {
-                    ("terminal.label", "terminal", "terminal.keep")
-                };
-                let _ = core.call(l_method, json!({ l_key: address, "labels": labels }));
-                let _ = core.call(k_method, json!({ l_key: address, "keep": true }));
+                let _guard = untrash_guard;
+                let _ = Self::keep_with_labels_rpc(&core, &address, is_acp, true, labels);
             })
             .detach();
         if mods::publish_terminals(self.ordered_live_values()) {

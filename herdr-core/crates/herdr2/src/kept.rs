@@ -168,7 +168,9 @@ impl Core {
                 a.restart_after_ms = 0;
                 a.reason = Some("parked".into());
             }
-            st.transcripts.remove(&id);
+            if st.transcripts.get(&id).is_some_and(|tr| tr.entries().len() > 64) {
+                st.transcripts.remove(&id);
+            }
             st.checkpoints.remove(&addr);
             self.apply_status(&mut st, id, &StatusReport::root("idle"));
             self.emit(
@@ -221,7 +223,9 @@ impl Core {
                 a.restart_after_ms = 0;
                 a.reason = Some("parked".into());
             }
-            st.transcripts.remove(&id);
+            if st.transcripts.get(&id).is_some_and(|tr| tr.entries().len() > 64) {
+                st.transcripts.remove(&id);
+            }
             st.checkpoints.remove(&addr);
             self.apply_status(&mut st, id, &StatusReport::root("idle"));
             self.emit(
@@ -388,19 +392,49 @@ impl Core {
             && (t.reason.as_deref() == Some("parked") || t.keep)
     }
 
+    /// Synchronously prepares an attachable VT screen (if absent) and spawns `wake_parked_pty`
+    /// in the background so `terminal.keep` / `terminal.label` return immediately without
+    /// blocking UI pane mounting on shell/holder startup.
+    pub(crate) fn spawn_parked_pty(self: Arc<Self>, id: u32) {
+        {
+            let mut st = self.lock();
+            if st.stopping || self.restart.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(t) = st.pty_reg.terminals.get(&id) else {
+                return;
+            };
+            if !t.is_live()
+                || t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty())
+                || (t.holder.is_some() && t.pid.is_some() && st.screens.contains_key(&id))
+                || st.pty_respawning.contains(&id)
+            {
+                return;
+            }
+            let (cols, rows, identity) = (t.cols, t.rows, t.identity.clone());
+            let hist = self.history_bytes();
+            st.screens.entry(id).or_insert_with(|| {
+                let mut screen = ghostty_vt::Terminal::new(cols, rows, hist);
+                screen.set_xtversion(&identity);
+                screen
+            });
+        }
+        tokio::spawn(async move {
+            let _ = self.wake_parked_pty(id).await;
+        });
+    }
+
     /// Wakes a parked/unspawned live PTY terminal `id` on demand and waits until its holder PTY is ready.
     pub(crate) async fn wake_parked_pty(self: Arc<Self>, id: u32) -> Result<(), crate::rpc::RpcError> {
         use crate::rpc::RpcError;
         self.ensure_holder().await.map_err(|e| {
             RpcError::new("unavailable", format!("no holder: {e}"), "run h2 server restart on this machine, then retry")
         })?;
-        let (shell, restore_screen, restore_cli_sessions) =
-            crate::config::load(&self.paths.config).and_then(|settings| {
-                settings
-                    .shell()
-                    .map(|sh| (sh, settings.restore_screen.unwrap_or(false), settings.restore_cli_sessions()))
-            })?;
-        let base_env = crate::platform::program_env().await;
+        let settings = self.settings();
+        let shell = settings.shell()?;
+        let restore_screen = settings.restore_screen.unwrap_or(false);
+        let restore_cli_sessions = settings.restore_cli_sessions();
+        let base_env = crate::platform::program_env_fast().await;
 
         let pending_item = {
             let mut st = self.lock();
@@ -479,16 +513,25 @@ impl Core {
 
         let hooks_dir = self.hooks_dir();
         let h2_exe = crate::pty_adapters::h2_exe_string();
-        let shell_for_plan = shell.clone();
-        let cwd_for_plan = cwd.clone();
-        let cli_plan = tokio::task::spawn_blocking(move || {
-            saved_cli.as_ref().and_then(|sc| {
-                crate::pty_adapters::build_recovery_argv(sc, &cwd_for_plan, &shell_for_plan, &hooks_dir, &h2_exe)
+        let can_plan_inline = saved_cli
+            .as_ref()
+            .is_none_or(|sc| sc.transcript_path.as_deref().is_some_and(|p| !p.trim().is_empty()) || sc.kind == "zcode");
+        let cli_plan = if can_plan_inline {
+            saved_cli
+                .as_ref()
+                .and_then(|sc| crate::pty_adapters::build_recovery_argv(sc, &cwd, &shell, &hooks_dir, &h2_exe))
+        } else {
+            let shell_for_plan = shell.clone();
+            let cwd_for_plan = cwd.clone();
+            tokio::task::spawn_blocking(move || {
+                saved_cli.as_ref().and_then(|sc| {
+                    crate::pty_adapters::build_recovery_argv(sc, &cwd_for_plan, &shell_for_plan, &hooks_dir, &h2_exe)
+                })
             })
-        })
-        .await
-        .ok()
-        .flatten();
+            .await
+            .ok()
+            .flatten()
+        };
 
         let rx = {
             let mut st = self.lock();
@@ -622,102 +665,6 @@ impl Core {
         }
     }
 
-    /// Periodically parks idle background CLI PTYs and idle ACP sessions past their configured TTL.
-    pub(crate) fn sweep_idle_sessions(&self) {
-        let settings = self.settings();
-        let pty_ttl = settings.pty_idle_park_duration();
-        let acp_ttl = settings.acp_idle_park_duration();
-        if pty_ttl.is_none() && acp_ttl.is_none() {
-            return;
-        }
-        let now = now_ms();
-        let now_inst = std::time::Instant::now();
-        let (pty_to_park, acp_to_park) = {
-            let st = self.lock();
-            if st.stopping || self.restart.load(Ordering::SeqCst) {
-                return;
-            }
-            let mut ptys = Vec::new();
-            if let Some(ttl) = pty_ttl {
-                let ttl_ms = ttl.as_millis() as u64;
-                for (&id, t) in &st.pty_reg.terminals {
-                    if !t.is_live()
-                        || t.holder.is_none()
-                        || t.saved_cli.is_none()
-                        || st.pty_respawning.contains(&id)
-                        || t.status
-                            .as_ref()
-                            .is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "starting"))
-                    {
-                        continue;
-                    }
-                    let has_active_viewer = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
-                    if has_active_viewer {
-                        continue;
-                    }
-                    let recent_output =
-                        st.last_output.get(&id).is_some_and(|at| now_inst.saturating_duration_since(*at) < ttl);
-                    if recent_output {
-                        continue;
-                    }
-                    let last_ms = t
-                        .status_ms
-                        .into_iter()
-                        .chain(t.program_started_ms)
-                        .chain(t.seen_ms)
-                        .max()
-                        .unwrap_or(t.created_ms);
-                    if now.saturating_sub(last_ms) >= ttl_ms {
-                        ptys.push(id);
-                    }
-                }
-            }
-            let mut acps = Vec::new();
-            if let Some(ttl) = acp_ttl {
-                let ttl_ms = ttl.as_millis() as u64;
-                for (&id, a) in &st.reg.agents {
-                    if !a.is_live()
-                        || !st.sessions.contains_key(&id)
-                        || st.recovering.contains(&id)
-                        || a.pending_permission.is_some()
-                        || a.pending_question.is_some()
-                        || a.inbox_len > 0
-                        || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
-                        || a.status
-                            .as_ref()
-                            .is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "starting"))
-                    {
-                        continue;
-                    }
-                    let last_ms = a
-                        .status_ms
-                        .into_iter()
-                        .chain(a.program_started_ms)
-                        .chain(a.seen_ms)
-                        .max()
-                        .unwrap_or(a.created_ms);
-                    if now.saturating_sub(last_ms) >= ttl_ms {
-                        acps.push(id);
-                    }
-                }
-            }
-            (ptys, acps)
-        };
-        let mut parked_any = false;
-        for id in pty_to_park {
-            parked_any |= self.park_pty(id);
-        }
-        for id in acp_to_park {
-            parked_any |= self.park_acp_session(id);
-        }
-        #[cfg(target_os = "linux")]
-        if parked_any {
-            unsafe {
-                libc::malloc_trim(0);
-            }
-        }
-    }
-
     /// Wakes a parked/startup-cancelled live ACP agent `id` by spawning its ACP session in the background.
     pub(crate) fn spawn_parked_session(self: Arc<Self>, id: u32) {
         let candidate = {
@@ -737,15 +684,13 @@ impl Core {
             }
             let skip_perms = a.permission_mode == PermissionMode::ApproveAll
                 || a.mode.as_deref().is_some_and(crate::permissions::is_bypass_mode_id);
-            let fallback_handoff_context = if a.acp_session_id.is_some() && a.turn > 0 {
-                let loaded;
-                let entries = if let Some(tr) = st.transcripts.get(&id) {
-                    Some(tr.entries())
-                } else {
-                    loaded = crate::transcript::load(&self.paths.state, &a.address).ok();
-                    loaded.as_ref().map(|tr| tr.entries())
-                };
-                entries.and_then(|es| crate::transcript::build_portable_handoff(es, a.turn, 16 * 1024))
+            let turn = a.turn;
+            let resume_session_id = (turn > 0).then(|| a.acp_session_id.clone()).flatten();
+            let can_load_session = turn > 0 && a.can_load_session;
+            let mem_handoff_context = if resume_session_id.is_some() && !can_load_session {
+                st.transcripts
+                    .get(&id)
+                    .and_then(|tr| crate::transcript::build_portable_handoff(tr.entries(), turn, 16 * 1024))
             } else {
                 None
             };
@@ -754,10 +699,11 @@ impl Core {
                 a.address.clone(),
                 a.argv.clone(),
                 a.cwd.clone(),
-                a.acp_session_id.clone(),
-                a.can_load_session,
+                turn,
+                resume_session_id,
+                can_load_session,
                 a.system_prompt.clone(),
-                fallback_handoff_context,
+                mem_handoff_context,
                 a.model.clone(),
                 a.mode.clone(),
                 skip_perms,
@@ -784,6 +730,7 @@ impl Core {
                 address,
                 argv,
                 orig_cwd,
+                turn,
                 resume_session_id,
                 can_load_session,
                 system_prompt,
@@ -800,7 +747,8 @@ impl Core {
         ) = candidate;
 
         tokio::spawn(async move {
-            let base_env = crate::platform::program_env().await;
+            let has_custom_env = !restart_env.is_empty();
+            let base_env = crate::platform::program_env_fast().await;
             let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
             let env = crate::api::child_env(base_env, restart_env);
             let cwd = if std::path::Path::new(&orig_cwd).is_dir() {
@@ -830,6 +778,8 @@ impl Core {
                 self.save(&st);
                 prof
             };
+            let socket_str = self.paths.socket.display().to_string();
+            let has_prior_session = resume_session_id.is_some();
             let mut spec = SpawnSpec {
                 address: address.clone(),
                 argv,
@@ -845,32 +795,66 @@ impl Core {
                 config_overrides,
                 inject_mcp,
                 mcp_profile,
-                mcp_exe,
-                socket: self.paths.socket.display().to_string(),
+                mcp_exe: mcp_exe.clone(),
+                socket: socket_str.clone(),
                 handshake_timeout: None,
             };
             let outcome = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => Err((Some(*cancel_rx.borrow()), None)),
                 res = async {
-                    self.adapters.ensure_for_launch(&self, preset_hint.as_deref(), &spec.argv, &spec.env).await;
-                    if let Some((_, effective_argv)) =
-                        crate::acp::presets::resolve_acp_command_in_env(preset_hint.as_deref(), &spec.argv, &spec.env)
-                    {
-                        spec.argv = effective_argv;
-                        let mut st = self.lock();
-                        if let Some(a) = st.reg.agents.get_mut(&id) {
-                            a.argv = spec.argv.clone();
+                    let already_resolved_file = spec.argv.first().is_some_and(|bin| {
+                        let base = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
+                        !base.eq_ignore_ascii_case("npx")
+                            && !base.eq_ignore_ascii_case("npx.cmd")
+                            && (bin.contains('/') || bin.contains('\\'))
+                            && std::path::Path::new(bin).is_file()
+                    });
+                    if !already_resolved_file {
+                        self.adapters.ensure_for_launch(&self, preset_hint.as_deref(), &spec.argv, &spec.env).await;
+                        if let Some((_, effective_argv)) =
+                            crate::acp::presets::resolve_acp_command_in_env(preset_hint.as_deref(), &spec.argv, &spec.env)
+                        {
+                            spec.argv = effective_argv;
+                            let mut st = self.lock();
+                            if let Some(a) = st.reg.agents.get_mut(&id) {
+                                a.argv = spec.argv.clone();
+                            }
                         }
                     }
-                    acp::spawn_session(spec).await
+                    let warm_key = crate::acp::warm_pool::WarmKey::from_spec(&spec, has_custom_env);
+                    if let Some(ref key) = warm_key
+                        && let Some((started, warm_scope)) = self.warm_pool.claim(key, &spec).await
+                    {
+                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key.clone(), socket_str, mcp_exe);
+                        return Ok::<_, crate::rpc::RpcError>((started, Some(warm_scope)));
+                    }
+                    let lazy_fb: Option<Box<dyn FnOnce() -> Option<String> + Send>> =
+                        if has_prior_session && turn > 0 && spec.fallback_handoff_context.is_none() {
+                            let state_dir = self.paths.state.clone();
+                            let addr_fb = address.clone();
+                            Some(Box::new(move || {
+                                let tr = crate::transcript::load(&state_dir, &addr_fb).ok()?;
+                                crate::transcript::build_portable_handoff(tr.entries(), turn, 16 * 1024)
+                            }))
+                        } else {
+                            None
+                        };
+                    let argv_for_stats = spec.argv.clone();
+                    let t0 = std::time::Instant::now();
+                    let started = acp::spawn_session_with_fallback_loader(spec, lazy_fb).await?;
+                    self.warm_pool.record_cold_spawn(&argv_for_stats, t0.elapsed());
+                    if let Some(key) = warm_key {
+                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key, socket_str, mcp_exe);
+                    }
+                    Ok((started, None))
                 } => match res {
                     Ok(started) => Ok(started),
                     Err(err) => Err((None, Some(err))),
                 }
             };
             match outcome {
-                Ok(started) => {
+                Ok((started, claimed_scope)) => {
                     let cleared_preset = {
                         let mut st = self.lock();
                         st.clear_startup_cancel(id, startup_token);
@@ -890,6 +874,9 @@ impl Core {
                         {
                             started.transport.kill();
                             if let Some(a) = st.reg.agents.get_mut(&id) {
+                                if let Some(scope) = claimed_scope {
+                                    a.scope = Some(scope);
+                                }
                                 a.pid = None;
                                 a.program_started_ms = None;
                                 a.reason = Some("parked".into());
@@ -913,6 +900,9 @@ impl Core {
                         self.sync_inbox(&mut st, id, false);
                         let preset = st.reg.agents.get(&id).and_then(|a| a.agent.clone());
                         if let Some(a) = st.reg.agents.get_mut(&id) {
+                            if let Some(scope) = claimed_scope {
+                                a.scope = Some(scope);
+                            }
                             a.pid = pid;
                             a.acp_session_id = Some(acp_sid);
                             a.can_load_session = can_load;
@@ -1638,6 +1628,8 @@ impl Core {
         }
     }
 }
+
+mod idle;
 
 #[cfg(test)]
 mod tests;

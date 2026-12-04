@@ -187,7 +187,16 @@ pub struct StartedSession {
 }
 
 /// Spawns the ACP child process and runs `initialize` + `session/new` (or `session/load`).
-pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcError> {
+pub async fn spawn_session(spec: SpawnSpec) -> Result<StartedSession, RpcError> {
+    spawn_session_with_fallback_loader(spec, None).await
+}
+
+/// Like `spawn_session`, with an optional lazy transcript-handoff loader invoked ONLY when
+/// `session/load` is unsupported or fails so normal `session/load` wakes avoid disk JSONL I/O.
+pub async fn spawn_session_with_fallback_loader(
+    mut spec: SpawnSpec,
+    lazy_fallback: Option<Box<dyn FnOnce() -> Option<String> + Send>>,
+) -> Result<StartedSession, RpcError> {
     let t_total = std::time::Instant::now();
     if spec.dangerously_skip_permissions {
         presets::ensure_agy_skip_permissions(&mut spec.argv);
@@ -200,7 +209,7 @@ pub async fn spawn_session(mut spec: SpawnSpec) -> Result<StartedSession, RpcErr
     let (transport, waiter, mut inbound_rx) = Transport::spawn(&spec.argv, &spec.env, &spec.cwd)?;
     let spawn_ms = t_spawn.elapsed().as_millis();
 
-    let init_res = match setup_session(&transport, &spec, &mut inbound_rx).await {
+    let init_res = match setup_session(&transport, &spec, lazy_fallback, &mut inbound_rx).await {
         Ok(res) => res,
         Err(err) => {
             transport.kill();
@@ -807,6 +816,7 @@ async fn apply_config_option_for_adapter(
 async fn setup_session(
     transport: &Transport,
     spec: &SpawnSpec,
+    mut lazy_fallback: Option<Box<dyn FnOnce() -> Option<String> + Send>>,
     inbound_rx: &mut mpsc::UnboundedReceiver<Inbound>,
 ) -> Result<SetupOk, RpcError> {
     let deadline = spec.handshake_timeout.map(|d| std::time::Instant::now() + d);
@@ -890,7 +900,7 @@ async fn setup_session(
         None
     };
 
-    let new_with_fallback = |base: &SpawnSpec| -> SpawnSpec {
+    let build_fallback_spec = |base: &SpawnSpec, lazy: &mut Option<Box<dyn FnOnce() -> Option<String> + Send>>| {
         let mut merged = SpawnSpec {
             address: base.address.clone(),
             argv: base.argv.clone(),
@@ -910,10 +920,15 @@ async fn setup_session(
             socket: base.socket.clone(),
             handshake_timeout: base.handshake_timeout,
         };
-        if let Some(ctx) = base.fallback_handoff_context.as_deref().filter(|s| !s.trim().is_empty()) {
+        let resolved_ctx = base
+            .fallback_handoff_context
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| lazy.take().and_then(|f| f()).filter(|s| !s.trim().is_empty()));
+        if let Some(ctx) = resolved_ctx {
             merged.system_prompt = Some(match merged.system_prompt.take() {
                 Some(existing) if !existing.trim().is_empty() => format!("{existing}\n\n{ctx}"),
-                _ => ctx.to_string(),
+                _ => ctx,
             });
         }
         merged
@@ -946,7 +961,7 @@ async fn setup_session(
                         (prev_id.to_string(), opts, cmds, usage, true)
                     }
                     Err(_) => {
-                        let fallback_spec = new_with_fallback(spec);
+                        let fallback_spec = build_fallback_spec(spec, &mut lazy_fallback);
                         let new_timeout = step_timeout("ACP session/new failed")?;
                         let (sid, opts, cmds) = new_session(
                             transport,
@@ -961,7 +976,7 @@ async fn setup_session(
                 }
             }
             _ => {
-                let fallback_spec = new_with_fallback(spec);
+                let fallback_spec = build_fallback_spec(spec, &mut lazy_fallback);
                 let new_timeout = step_timeout("ACP session/new failed")?;
                 let (sid, opts, cmds) =
                     new_session(transport, &fallback_spec, server.as_ref(), new_timeout, adapter_key.as_deref())

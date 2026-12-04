@@ -127,12 +127,19 @@ impl ConversationBridge {
     }
 
     /// Routes an internal RPC call locally or across a connected remote machine.
-    pub(super) async fn call_rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let call = Call { core: &self.core, conn: None, plain: None };
-        match crate::remote::route(&self.core, method, &params)? {
-            Some((to, routed_params)) => crate::remote::forward_to(&self.core, &to, method, routed_params).await,
-            None => crate::api::dispatch(&call, method, params).await,
-        }
+    /// Boxed to keep `api::dispatch`'s large multi-arm future off `handle_message`'s stack in debug builds.
+    pub(super) fn call_rpc<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+    ) -> crate::im::platform::BoxFuture<'a, Result<Value, RpcError>> {
+        Box::pin(async move {
+            let call = Call { core: &self.core, conn: None, plain: None };
+            match crate::remote::route(&self.core, method, &params)? {
+                Some((to, routed_params)) => crate::remote::forward_to(&self.core, &to, method, routed_params).await,
+                None => crate::api::dispatch(&call, method, params).await,
+            }
+        })
     }
 
     /// Processes a single event emitted by `Core.events` (`Sink::Waiter`), covering both local
@@ -289,7 +296,9 @@ impl ConversationBridge {
                 .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("local"));
             let desired_preset = cfg.default_preset.as_deref().map(str::trim).filter(|p| !p.is_empty());
             if let Some(first_match) = sessions.iter().find(|s| {
-                s.is_pty == want_pty
+                s.is_live
+                    && !s.is_trashed
+                    && s.is_pty == want_pty
                     && address_matches_machine(&s.address, preferred_machine)
                     && session_matches_preset(&s.preset_or_prog, desired_preset)
             }) {

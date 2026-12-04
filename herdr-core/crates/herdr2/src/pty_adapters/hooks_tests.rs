@@ -567,10 +567,7 @@ fn recovery_shell_parity_for_remote_dispatcher_linux_flags_non_posix_and_git_bas
     };
     let wrapped_parked = parked_cli_argv(&zsh_shell, &saved_claude).expect("bare shell gets wrapped CLI argv");
     assert_eq!(PtyCliKind::detect(&wrapped_parked), PtyCliKind::Claude);
-    assert!(
-        parked_cli_argv(&wrapped_parked, &saved_claude).is_none(),
-        "already-wrapped CLI argv must stay as-is"
-    );
+    assert!(parked_cli_argv(&wrapped_parked, &saved_claude).is_none(), "already-wrapped CLI argv must stay as-is");
 
     let pwsh_shell = vec!["pwsh.exe".to_string(), "-NoLogo".to_string()];
     let saved_codex = crate::terminals::SavedCliResume {

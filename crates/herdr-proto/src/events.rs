@@ -529,7 +529,13 @@ mod tests {
         assert_eq!(t2["cwd"], "/home/u/Work/ProjB");
         assert_eq!(
             t2["argv"],
-            json!(["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "claude"])
+            json!([
+                "/bin/zsh",
+                "-ic",
+                "\"$@\"; exec \"$0\" -i",
+                "/bin/zsh",
+                "claude"
+            ])
         );
         assert_eq!(t2["status"]["app"], "claude-code");
         assert_eq!(t2["turn"], 3);
