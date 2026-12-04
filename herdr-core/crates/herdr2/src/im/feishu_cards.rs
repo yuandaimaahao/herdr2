@@ -67,27 +67,20 @@ pub(super) fn build_collapsible_terminal_card(raw_text: &str) -> Option<Value> {
 }
 
 pub(super) fn build_agent_list_card(items: &[AgentListItem], markdown: &str) -> Value {
-    let live_items: Vec<&AgentListItem> = items.iter().filter(|it| it.is_live).collect();
-    let trashed_count = items.iter().filter(|it| it.is_trashed).count();
-    let header_title = if trashed_count > 0 {
-        format!("🤖 Agent 列表（列表 {} · 回收站 {}）", items.len() - trashed_count, trashed_count)
-    } else {
-        format!("🤖 Agent 列表（共 {} 个）", items.len())
-    };
+    let visible_items: Vec<&AgentListItem> = items
+        .iter()
+        .filter(|it| it.is_live && !it.is_trashed && !matches!(it.status_state.as_str(), "finished" | "removed"))
+        .collect();
+    let header_title = format!("🤖 Agent 列表（共 {} 个）", visible_items.len());
     let mut elements = vec![json!({
         "tag": "markdown",
         "content": normalize_feishu_markdown(markdown),
     })];
-    if !live_items.is_empty() {
+    if !visible_items.is_empty() {
         let mut columns: Vec<Value> = Vec::new();
-        for item in live_items.iter().take(12) {
-            let label = if item.is_active {
-                format!("✓ {}", item.address)
-            } else if item.is_trashed {
-                format!("♻️ 恢复 {}", item.address)
-            } else {
-                format!("对话 {}", item.address)
-            };
+        for item in visible_items.iter().take(12) {
+            let label =
+                if item.is_active { format!("✓ {}", item.address) } else { format!("对话 {}", item.address) };
             columns.push(json!({
                 "tag": "column",
                 "width": "auto",
@@ -232,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_list_card_builds_quick_switch_and_restore_buttons() {
+    fn agent_list_card_filters_out_trashed_and_removed_and_builds_switch_buttons() {
         let items = vec![
             AgentListItem {
                 index: 1,
@@ -240,6 +233,9 @@ mod tests {
                 name: Some("api".into()),
                 is_pty: false,
                 preset_or_prog: "claude".into(),
+                agent_type: Some("claude".into()),
+                model: Some("claude-opus-4-6".into()),
+                effort: Some("high".into()),
                 cwd: "/work/app".into(),
                 status_state: "idle".into(),
                 status_detail: None,
@@ -256,15 +252,18 @@ mod tests {
                 name: None,
                 is_pty: true,
                 preset_or_prog: "codex".into(),
+                agent_type: Some("codex".into()),
+                model: None,
+                effort: None,
                 cwd: "/work/app".into(),
-                status_state: "finished".into(),
+                status_state: "removed".into(),
                 status_detail: None,
                 completed_turns: 1,
                 completed_tasks: vec![],
                 summary: None,
                 is_active: false,
                 is_live: false,
-                is_trashed: true,
+                is_trashed: false,
             },
             AgentListItem {
                 index: 3,
@@ -272,6 +271,9 @@ mod tests {
                 name: None,
                 is_pty: false,
                 preset_or_prog: "claude".into(),
+                agent_type: Some("claude".into()),
+                model: None,
+                effort: None,
                 cwd: "/work/app".into(),
                 status_state: "idle".into(),
                 status_detail: None,
@@ -282,16 +284,35 @@ mod tests {
                 is_live: true,
                 is_trashed: true,
             },
+            AgentListItem {
+                index: 4,
+                address: "a4".into(),
+                name: None,
+                is_pty: false,
+                preset_or_prog: "agy".into(),
+                agent_type: Some("agy".into()),
+                model: Some("gemini-4-carbon-high".into()),
+                effort: Some("high".into()),
+                cwd: "/work/app".into(),
+                status_state: "idle".into(),
+                status_detail: None,
+                completed_turns: 0,
+                completed_tasks: vec![],
+                summary: None,
+                is_active: false,
+                is_live: true,
+                is_trashed: false,
+            },
         ];
         let card = build_agent_list_card(&items, "## agents");
-        assert_eq!(card["header"]["title"]["content"], "🤖 Agent 列表（列表 1 · 回收站 2）");
+        assert_eq!(card["header"]["title"]["content"], "🤖 Agent 列表（共 2 个）");
         let elems = card["body"]["elements"].as_array().unwrap();
         assert_eq!(elems.len(), 2);
         let cols = elems[1]["columns"].as_array().unwrap();
         assert_eq!(cols.len(), 2);
-        assert_eq!(cols[0]["elements"][0]["value"]["action"], "command");
+        assert_eq!(cols[0]["elements"][0]["text"]["content"], "✓ a1");
         assert_eq!(cols[0]["elements"][0]["value"]["command"], "/use a1");
-        assert_eq!(cols[1]["elements"][0]["text"]["content"], "♻️ 恢复 a3");
-        assert_eq!(cols[1]["elements"][0]["value"]["command"], "/use a3");
+        assert_eq!(cols[1]["elements"][0]["text"]["content"], "对话 a4");
+        assert_eq!(cols[1]["elements"][0]["value"]["command"], "/use a4");
     }
 }

@@ -1004,7 +1004,7 @@ fn collect_catalog_models(path: &Path, dest: &mut Vec<String>) {
     }
 }
 
-fn normalize_agy_model_id(raw: &str) -> Option<String> {
+pub(crate) fn normalize_agy_model_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

@@ -653,8 +653,12 @@ impl AppWindow {
         let Some(rec) = self.live.get(addr).or_else(|| self.ended_acp.get(addr)).cloned() else {
             return Err(format!("no running terminal {addr:?}"));
         };
+        let is_side_chat = is_side_chat_record(&rec);
+        let owner_space = (!is_side_chat).then(|| self.resolve_agent_owner_space(addr, Some(&rec))).flatten();
         let entry = self.trash_snapshot(addr, &rec);
         let sub_addrs = self.collect_descendant_sub_agents(&[addr.to_owned()]);
+        let mut exclude = vec![addr.to_owned()];
+        exclude.extend(sub_addrs.clone());
         self.close_sub_agent_panes_and_peek(&sub_addrs, Some(window), cx);
         if self.peeked_agent.as_deref() == Some(addr) {
             self.close_overlay("terminal-peek", window, cx);
@@ -662,17 +666,172 @@ impl AppWindow {
         if let Some(pane) = self.model.any_pane_of(addr) {
             let machine = self.model.space_of(&pane).and_then(|s| s.machine.as_deref());
             self.require_document(machine)?;
-            if let Some(sp) = self.model.space_of(&pane)
-                && sp.tabs.len() == 1
-                && self.model.tab_of(&pane).is_some_and(|t| t.root.panes().len() == 1)
-            {
-                let space_id = sp.id.clone();
+            let keep_space_alive = self
+                .model
+                .space_of(&pane)
+                .is_some_and(|sp| {
+                    sp.tabs.len() == 1
+                        && self.model.tab_of(&pane).is_some_and(|t| t.root.panes().len() == 1)
+                        && (is_side_chat || self.space_has_active_workspace_agent(&sp.id, &exclude))
+                });
+            if keep_space_alive {
+                let space_id = self.model.space_of(&pane).map(|s| s.id.clone()).unwrap_or_default();
                 let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, window);
             }
             self.model.remove_pane(&pane);
         }
         self.trash_detached(addr, entry, cx);
+        if let Some(sp_id) = owner_space {
+            self.close_space_if_no_active_agents(&sp_id, &exclude, cx);
+        }
         Ok(())
+    }
+
+    /// The `"agent.purge"` command: permanently removes an agent, and when it was a
+    /// workspace agent, synchronously closes the workspace it owned once nothing active
+    /// remains there.
+    pub(super) fn purge_agent_command(&mut self, t: &str, confirmed: bool, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if person && !confirmed && self.fork_worktree_info(t).is_some() {
+            self.prompt_purge_fork_worktree(t, window, cx);
+            return;
+        }
+        let rec_before = self.live.get(t).or_else(|| self.ended_acp.get(t)).cloned();
+        let was_already_trashed =
+            rec_before.as_ref().is_some_and(is_trashed_record) || (rec_before.is_none() && self.model.any_pane_of(t).is_none());
+        let is_side_chat = rec_before.as_ref().is_some_and(is_side_chat_record);
+        let is_pair_sub = t.starts_with("pair-pending:") || rec_before.as_ref().is_some_and(is_pair_sub_record);
+        let owner_space = (!was_already_trashed && !is_side_chat && !is_pair_sub)
+            .then(|| self.resolve_agent_owner_space(t, rec_before.as_ref()))
+            .flatten();
+        let sub_addrs = self.collect_descendant_sub_agents(&[t.to_owned()]);
+        let mut exclude = vec![t.to_owned()];
+        exclude.extend(sub_addrs);
+        if self.peeked_agent.as_deref() == Some(t) {
+            self.close_overlay("terminal-peek", window, cx);
+        }
+        if let Some(pane) = self.model.any_pane_of(t) {
+            let keep_space_alive = self
+                .model
+                .space_of(&pane)
+                .is_some_and(|sp| {
+                    sp.tabs.len() == 1
+                        && self.model.tab_of(&pane).is_some_and(|tab| tab.root.panes().len() == 1)
+                        && (is_side_chat || is_pair_sub || self.space_has_active_workspace_agent(&sp.id, &exclude))
+                });
+            if keep_space_alive {
+                let space_id = self.model.space_of(&pane).map(|s| s.id.clone()).unwrap_or_default();
+                let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, window);
+            }
+            self.model.remove_pane(&pane);
+        }
+        let r = self.purge_trashed_agent(t, cx).map(|()| json!({ "purged": t }));
+        if r.is_ok()
+            && let Some(sp_id) = owner_space
+        {
+            self.close_space_if_no_active_agents(&sp_id, &exclude, cx);
+        }
+        self.answer(r);
+    }
+
+    /// The `"tab.close"` command. Live agents are parked (never killed or trashed), plain
+    /// shells end with their tab, ended ACP entries are dropped — and an ended workspace
+    /// agent on the last tab closes its space synchronously once no active workspace
+    /// agents remain anywhere in it.
+    pub(super) fn close_tab_command(&mut self, id: &str, confirmed: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.model.space_of(id) else {
+            self.fail(format!("no tab {id:?}"));
+            return;
+        };
+        let space_id = p.id.clone();
+        let tab_addrs = self.model.tab(id).map(|c| model::any_addresses(&c.root)).unwrap_or_default();
+        let live_agents: Vec<String> = tab_addrs
+            .iter()
+            .filter(|addr| {
+                self.live.get(*addr).is_some_and(|r| {
+                    !self.closing_terminals.contains_key(*addr) && !is_trashed_record(r) && (is_acp_addr(addr) || self.is_agent_pty(addr))
+                })
+            })
+            .cloned()
+            .collect();
+        let ended_agents: Vec<String> = tab_addrs
+            .iter()
+            .filter(|addr| !live_agents.contains(addr) && is_acp_addr(addr) && self.ended_acp.contains_key(*addr))
+            .cloned()
+            .collect();
+        let shell_ptys: Vec<String> = tab_addrs
+            .into_iter()
+            .filter(|addr| !live_agents.contains(&addr) && !ended_agents.contains(&addr))
+            .collect();
+        let ended_workspace_agents: Vec<String> = ended_agents
+            .iter()
+            .filter(|a| self.is_closing_workspace_agent(a, None))
+            .cloned()
+            .collect();
+        let drop_ended = |this: &mut Self| {
+            for addr in &ended_agents {
+                this.ended_acp.remove(addr);
+            }
+        };
+        if p.tabs.len() == 1 {
+            if !live_agents.is_empty()
+                || (!ended_workspace_agents.is_empty() && self.space_has_active_workspace_agent(&space_id, &ended_workspace_agents))
+            {
+                // Closing a tab NEVER kills or trashes any agent (ACP or CLI, including worktree
+                // forks): agents are parked cleanly in the background; only plain shells end with
+                // their tab. Closing the last tab keeps its space alive with a fresh tab.
+                let _ = self.new_tab(Some(space_id.clone()), "", None, None, None, None, true, window);
+                let _ = self.model.remove_tab(id);
+                if !shell_ptys.is_empty() {
+                    self.kill(&shell_ptys, cx);
+                }
+                self.park_agent_addresses(&live_agents, Some(&space_id), cx);
+                drop_ended(self);
+            } else if !ended_workspace_agents.is_empty() {
+                // The last tab held an ended workspace agent and no active workspace agents
+                // remain: close the space synchronously, without confirmation.
+                let _ = self.model.remove_tab(id);
+                if !shell_ptys.is_empty() {
+                    self.kill(&shell_ptys, cx);
+                }
+                drop_ended(self);
+            } else {
+                let args = json!({ "id": space_id, "confirmed": confirmed });
+                self.dispatch("space.close", &args, person, window, cx);
+            }
+            return;
+        }
+        let _ = self.model.remove_tab(id);
+        if !shell_ptys.is_empty() {
+            self.kill(&shell_ptys, cx);
+        }
+        self.park_agent_addresses(&live_agents, Some(&space_id), cx);
+        drop_ended(self);
+        if live_agents.is_empty() && !ended_workspace_agents.is_empty() {
+            self.close_space_if_no_active_agents(&space_id, &ended_workspace_agents, cx);
+        }
+    }
+
+    /// Handles the terminal of a pane closed inside a multi-pane tab: live agents park
+    /// (keeping their space alive), ended workspace agents may close the space once nothing
+    /// active remains, plain shells die with their pane.
+    pub(super) fn close_split_pane_addr(&mut self, addr: &str, space_id: Option<&str>, cx: &mut Context<Self>) {
+        if self
+            .live
+            .get(addr)
+            .is_some_and(|r| !self.closing_terminals.contains_key(addr) && !is_trashed_record(r) && (is_acp_addr(addr) || self.is_agent_pty(addr)))
+        {
+            self.park_agent_addresses(&[addr.to_owned()], space_id, cx);
+        } else if is_acp_addr(addr) && self.ended_acp.contains_key(addr) {
+            let was_ws_agent = self.is_closing_workspace_agent(addr, None);
+            self.ended_acp.remove(addr);
+            if was_ws_agent
+                && let Some(sp_id) = space_id
+            {
+                self.close_space_if_no_active_agents(sp_id, &[addr.to_owned()], cx);
+            }
+        } else {
+            self.kill(&[addr.to_owned()], cx);
+        }
     }
 
     pub(super) fn clear_trash_labels_for_side_chat(&mut self, addr: &str, cx: &mut Context<Self>) {

@@ -269,7 +269,7 @@ fn parse_new_agent_args_supports_paths_flags_quotes_and_prompts() {
 }
 
 #[test]
-fn render_agents_markdown_shows_id_completed_tasks_and_status() {
+fn render_agents_markdown_shows_type_model_effort_fallbacks_and_filters_removed_and_trashed() {
     let entries = vec![
         Entry::User { turn: 1, from: None, text: "初始化项目骨架".into(), attachments: vec![], ts_ms: 1 },
         Entry::Assistant { turn: 1, text: "done".into(), attachments: vec![], ts_ms: 2 },
@@ -283,6 +283,7 @@ fn render_agents_markdown_shows_id_completed_tasks_and_status() {
     assert_eq!(tasks, vec!["初始化项目骨架", "修复登录鉴权超时"]);
 
     let sessions = vec![
+        // 1) All three fields populated (claude + model + effort)
         SessionEntry {
             address: "a1".into(),
             name: Some("backend".into()),
@@ -291,66 +292,100 @@ fn render_agents_markdown_shows_id_completed_tasks_and_status() {
             status: "working".into(),
             status_detail: Some("running cargo test".into()),
             preset_or_prog: "claude".into(),
+            agent_type: Some("claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            effort: Some("high".into()),
             completed_turns: 2,
             completed_tasks: tasks,
             summary: None,
             is_live: true,
             is_trashed: false,
-            trashed_at: None,
         },
+        // 2) Missing / unrecognized type, model, and effort -> must render `-` without error
         SessionEntry {
-            address: "a2".into(),
-            name: Some("old-refactor".into()),
+            address: "t2".into(),
+            name: None,
+            is_pty: true,
+            cwd: "/home/dev/dsh-app".into(),
+            status: "idle".into(),
+            status_detail: None,
+            preset_or_prog: "custom-runner".into(),
+            agent_type: None,
+            model: None,
+            effort: None,
+            completed_turns: 0,
+            completed_tasks: vec![],
+            summary: Some("等待新任务".into()),
+            is_live: true,
+            is_trashed: false,
+        },
+        // 3) Recycle bin live agent -> must NOT appear
+        SessionEntry {
+            address: "a3".into(),
+            name: Some("trashed-live".into()),
             is_pty: false,
             cwd: "/home/dev/auth".into(),
             status: "idle".into(),
             status_detail: None,
             preset_or_prog: "codex".into(),
+            agent_type: Some("codex".into()),
+            model: Some("gpt-5.4".into()),
+            effort: Some("xhigh".into()),
             completed_turns: 1,
             completed_tasks: vec!["重构登录模块".into()],
             summary: None,
             is_live: true,
             is_trashed: true,
-            trashed_at: Some(1_700_000_000_000),
         },
+        // 4) Removed / finished agent -> must NOT appear
         SessionEntry {
-            address: "t3".into(),
-            name: None,
-            is_pty: true,
+            address: "a4".into(),
+            name: Some("removed-agent".into()),
+            is_pty: false,
             cwd: "/home/dev/web".into(),
-            status: "finished".into(),
-            status_detail: Some("exited".into()),
-            preset_or_prog: "claude".into(),
-            completed_turns: 0,
+            status: "removed".into(),
+            status_detail: Some("killed".into()),
+            preset_or_prog: "agy".into(),
+            agent_type: Some("agy".into()),
+            model: Some("gemini-4-carbon-high".into()),
+            effort: Some("high".into()),
+            completed_turns: 1,
             completed_tasks: vec![],
-            summary: Some("修复样式错位".into()),
+            summary: None,
             is_live: false,
-            is_trashed: true,
-            trashed_at: Some(1_699_999_000_000),
+            is_trashed: false,
         },
     ];
-    let md = render_agents_markdown(&sessions, Some("a1"), false);
-    assert!(md.contains("共 1 个 · 回收站 2 个"), "header should show online and recycle bin counts:\n{md}");
-    assert!(md.contains("`a1` (backend)"));
-    assert!(md.contains("✅ 当前对话"));
-    assert!(md.contains("🔄 执行中（running cargo test）"));
-    assert!(md.contains("共 2 轮 · 「初始化项目骨架」、「修复登录鉴权超时」"));
-    assert!(md.contains("/home/dev/herdr2"));
-    assert!(md.contains("## 🗑️ 回收站（共 2 个）"), "must render recycle bin section:\n{md}");
-    assert!(md.contains("### #2 🗑️ `a2` (old-refactor) · ACP/`codex`"));
-    assert!(md.contains("🗑️ 回收站（会话存活 · 可恢复）"));
-    assert!(md.contains("### #3 🗑️ `t3` · CLI/`claude`"));
-    assert!(md.contains("🗑️ 回收站（已退出 · exited）"));
+
+    let md = render_agents_markdown(&sessions, Some("a1"));
+    assert!(md.contains("## 🤖 当前在线 Agent（共 2 个）"), "header should count only visible agents:\n{md}");
+    assert!(md.contains("### #1 🤖 `a1` (backend) · ACP/`claude` · ✅ 当前对话"), "markdown:\n{md}");
+    assert!(md.contains("- **类型**：`claude`"), "markdown:\n{md}");
+    assert!(md.contains("- **模型**：`claude-opus-4-6`"), "markdown:\n{md}");
+    assert!(md.contains("- **思考强度**：`high`"), "markdown:\n{md}");
+    assert!(md.contains("🔄 执行中（running cargo test）"), "markdown:\n{md}");
+    assert!(md.contains("共 2 轮 · 「初始化项目骨架」、「修复登录鉴权超时」"), "markdown:\n{md}");
+    assert!(md.contains("/home/dev/herdr2"), "markdown:\n{md}");
+
+    assert!(md.contains("### #2 🖥️ `t2` · CLI/`-`"), "missing type header fallback:\n{md}");
+    assert!(md.contains("- **类型**：`-`"), "missing type field fallback:\n{md}");
+    assert!(md.contains("- **模型**：`-`"), "missing model field fallback:\n{md}");
+    assert!(md.contains("- **思考强度**：`-`"), "missing effort field fallback:\n{md}");
+
+    assert!(!md.contains("`a3`") && !md.contains("回收站"), "trashed agent must not appear:\n{md}");
+    assert!(!md.contains("`a4`") && !md.contains("removed-agent"), "removed agent must not appear:\n{md}");
 }
 
 #[tokio::test]
-async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and_restores_on_use() {
+async fn feishu_agents_resolves_session_and_provider_metadata_handles_missing_fields_and_filters_removed_and_trashed() {
+    use crate::acp::proto::AcpConfigOption;
     use crate::agents::NewAgent;
     use crate::api::CoreInfo;
     use crate::im::config::{ImAccountConfig, ImPaths, ImPlatformKind};
     use crate::im::platform::{BoxFuture, PlatformCapabilities};
     use crate::paths::Paths;
     use crate::runtime::Exit;
+    use crate::terminals::NewTerminal;
 
     struct DummyHost {
         paths: ImPaths,
@@ -413,7 +448,7 @@ async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and
                 supports_streaming: true,
                 supports_buttons: true,
                 supports_qr_login: true,
-                max_message_chars: 4000,
+                max_message_chars: 8000,
             }
         }
         fn send_text<'a>(
@@ -444,11 +479,35 @@ async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and
         fn stop(&self) {}
     }
 
-    let root = crate::test_tmp().join(format!("h2-im-trash-{}", crate::platform::random_hex()));
+    let root = crate::test_tmp().join(format!("h2-im-agents-{}", crate::platform::random_hex()));
     let cfg_dir = root.join("config").join("herdr2");
     let app_dir = root.join("config").join("herdr2-app");
+    let dsh_cfg_dir = root.join(".config").join("dsh");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&dsh_cfg_dir).unwrap();
+
+    // Provider config file for `dsh` inside the isolated home (`root/.config/dsh/config.toml`)
+    std::fs::write(dsh_cfg_dir.join("config.toml"), "model = \"deepseek-reasoner\"\nreasoning_effort = \"high\"\n")
+        .unwrap();
+
+    // Persist `agents.trash` in sibling `herdr2-app/shared.json`:
+    // - `a1` is restored/live (`keep = true`, no `herdr.trashed`) -> must stay visible
+    // - `a6` is trashed in `shared.json` without `keep` -> must be hidden
+    // - `wsl/a9` was pruned/removed from Core -> must NOT be resurrected from `shared.json`
+    std::fs::write(
+        app_dir.join("shared.json"),
+        serde_json::to_vec(&json!({
+            "agents.trash": [
+                { "address": "a1", "acp": true, "agent": "claude", "cwd": "/work/claude", "live": true, "trashed_at": 100 },
+                { "address": "a7", "acp": true, "agent": "codex", "cwd": "/work/app-trashed", "live": true, "trashed_at": 300 },
+                { "address": "wsl/a9", "acp": true, "agent": "codex", "cwd": "/work/pruned", "live": false, "trashed_at": 200 }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
     let paths = Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),
@@ -456,110 +515,268 @@ async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and
         config: cfg_dir.join("config.toml"),
     };
     paths.create_dirs().unwrap();
-
-    // Persist `agents.trash` in sibling `herdr2-app/shared.json`:
-    // - `a1` is restored/live without `herdr.trashed` -> must NOT be treated as trashed
-    // - `a4` is finished in Core without `herdr.trashed` label (legacy ended_acp trash) -> must appear as trashed
-    // - `wsl/a9` is offline/pruned from Core -> must appear from shared.json fallback
-    std::fs::write(
-        app_dir.join("shared.json"),
-        serde_json::to_vec(&json!({
-            "agents.trash": [
-                { "address": "a1", "acp": true, "agent": "claude", "cwd": "/work/live", "live": true, "trashed_at": 100 },
-                { "address": "a4", "acp": true, "agent": "agy", "custom_name": "legacy-ended", "micro_summary": "已完成归档", "cwd": "/work/ended", "live": false, "trashed_at": 300 },
-                { "address": "wsl/a9", "acp": true, "agent": "codex", "custom_name": "pruned-remote", "cwd": "/work/remote", "live": false, "trashed_at": 200 }
-            ]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
     let im_paths = ImPaths::from_paths(&paths);
     let core = Core::start(paths, CoreInfo { id: "c1".into(), name: "box".into() }).unwrap();
+
     {
         let mut st = core.lock();
-        // a1: active left-sidebar agent
+
+        // a1: live `claude` ACP agent with live `config_options` (`model` + `effort`)
         let id1 = st
             .reg
             .create(
                 NewAgent {
-                    name: Some("main-dev".into()),
-                    argv: vec!["claude".into()],
+                    name: Some("api-dev".into()),
+                    argv: vec!["claude-agent-acp".into()],
                     agent: Some("claude".into()),
-                    cwd: "/work/live".into(),
+                    cwd: "/work/claude".into(),
                     keep: true,
                     ..Default::default()
                 },
                 10,
             )
             .unwrap();
-        // a2: live parked Recycle Bin agent
+        st.reg.agents.get_mut(&id1).unwrap().config_options = vec![
+            AcpConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: Some("model".into()),
+                kind: "select".into(),
+                current_value: json!("claude-sonnet-4-6"),
+                options: vec![],
+                source: "config".into(),
+            },
+            AcpConfigOption {
+                id: "effort".into(),
+                name: "Effort".into(),
+                description: None,
+                category: Some("thought_level".into()),
+                kind: "select".into(),
+                current_value: json!("medium"),
+                options: vec![],
+                source: "config".into(),
+            },
+        ];
+
+        // a2: live `agy` (alias `antigravity`) ACP agent with embedded-effort model (`gemini-4-carbon-high`)
         let id2 = st
             .reg
             .create(
                 NewAgent {
-                    argv: vec!["codex".into()],
-                    agent: Some("codex".into()),
-                    cwd: "/work/trashed-live".into(),
-                    labels: BTreeMap::from([
-                        ("herdr.trashed".into(), "500".into()),
-                        ("herdr.parked".into(), "1".into()),
-                        ("herdr.trash_space".into(), "sp-backend".into()),
-                        ("herdr.trash_name".into(), "auth-fix".into()),
-                    ]),
+                    argv: vec!["/usr/local/bin/agy.real".into(), "acp".into()],
+                    agent: Some("antigravity".into()),
+                    model: Some("gemini-4-carbon-high".into()),
+                    cwd: "/work/agy".into(),
+                    keep: true,
                     ..Default::default()
                 },
                 20,
             )
             .unwrap();
-        st.reg.agents.get_mut(&id2).unwrap().reason = Some("parked".into());
 
-        // a3: finished Recycle Bin agent (labeled on Core)
+        // a3: live `dsh` ACP agent without session model/effort -> falls back to provider config (`deepseek-reasoner` + `high`)
         let id3 = st
             .reg
             .create(
                 NewAgent {
-                    argv: vec!["claude".into()],
-                    agent: Some("claude".into()),
-                    cwd: "/work/trashed-dead".into(),
-                    labels: BTreeMap::from([("herdr.trashed".into(), "400".into())]),
+                    argv: vec!["dsh".into(), "--profile".into(), "acp".into()],
+                    agent: Some("dsh".into()),
+                    cwd: "/work/dsh".into(),
+                    keep: true,
                     ..Default::default()
                 },
                 30,
             )
             .unwrap();
-        core.record_finish(&mut st, id3, Exit { code: Some(0), signal: None }, "exited");
 
-        // a4: finished agent without Core label, present in `herdr2-app/shared.json` `agents.trash`
+        // a4: live unrecognized custom ACP binary with `"default"` placeholder model and no effort -> all 3 fields fallback to `-`
         let id4 = st
             .reg
             .create(
                 NewAgent {
-                    argv: vec!["agy".into()],
-                    agent: Some("agy".into()),
-                    cwd: "/work/ended".into(),
+                    argv: vec!["/opt/custom/mystery-runner".into()],
+                    agent: None,
+                    model: Some("default".into()),
+                    cwd: "/work/mystery".into(),
+                    keep: true,
                     ..Default::default()
                 },
                 40,
             )
             .unwrap();
-        core.record_finish(&mut st, id4, Exit { code: Some(0), signal: None }, "exited");
 
-        // a5: normal non-trashed finished agent -> must NOT appear in `/agents` without `all`
+        // a4b (id 10): recognized `claude` ACP agent with NO session model/effort and NO `.claude/settings.json` -> type `claude`, model `-`, effort `-`
+        let id10 = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["claude-agent-acp".into()],
+                    agent: Some("claude".into()),
+                    cwd: "/work/claude-bare".into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                35,
+            )
+            .unwrap();
+
+        // a5: live Recycle Bin agent (`herdr.trashed` label) -> must NOT appear
         let id5 = st
             .reg
             .create(
                 NewAgent {
-                    argv: vec!["claude".into()],
-                    agent: Some("claude".into()),
-                    cwd: "/work/normal-finished".into(),
+                    argv: vec!["codex-acp".into()],
+                    agent: Some("codex".into()),
+                    cwd: "/work/trashed-live".into(),
+                    labels: BTreeMap::from([
+                        ("herdr.trashed".into(), "500".into()),
+                        ("herdr.parked".into(), "1".into()),
+                    ]),
                     ..Default::default()
                 },
                 50,
             )
             .unwrap();
-        core.record_finish(&mut st, id5, Exit { code: Some(0), signal: None }, "exited");
-        assert_eq!((id1, id2, id3, id4, id5), (1, 2, 3, 4, 5));
+
+        // a6: live agent trashed via `shared.json` (`keep = false`, unmounted) -> must NOT appear
+        let id6 = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["codex-acp".into()],
+                    agent: Some("codex".into()),
+                    cwd: "/work/app-trashed".into(),
+                    keep: false,
+                    ..Default::default()
+                },
+                60,
+            )
+            .unwrap();
+
+        // a7: finished/killed agent -> must NOT appear
+        let id7 = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["claude-agent-acp".into()],
+                    agent: Some("claude".into()),
+                    cwd: "/work/killed".into(),
+                    ..Default::default()
+                },
+                70,
+            )
+            .unwrap();
+        core.record_finish(&mut st, id7, Exit { code: None, signal: Some(9) }, "killed");
+
+        // a8: permanently removed agent (`Core::remove` / `agent.rm`) -> must NOT appear
+        let id8 = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["agy".into(), "acp".into()],
+                    agent: Some("agy".into()),
+                    cwd: "/work/removed".into(),
+                    ..Default::default()
+                },
+                80,
+            )
+            .unwrap();
+        core.record_finish(&mut st, id8, Exit { code: Some(0), signal: None }, "exited");
+        core.remove(&mut st, id8);
+
+        // a9: in-flight `killing` agent (`st.killing`) -> must NOT appear
+        let id9 = st
+            .reg
+            .create(
+                NewAgent {
+                    argv: vec!["codex-acp".into()],
+                    agent: Some("codex".into()),
+                    cwd: "/work/killing".into(),
+                    ..Default::default()
+                },
+                90,
+            )
+            .unwrap();
+        st.killing.insert(id9);
+
+        // t1: live `codex` CLI terminal with `--model` and `-c model_reasoning_effort=xhigh`
+        let tid1 = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec![
+                        "codex".into(),
+                        "--model".into(),
+                        "gpt-5.4".into(),
+                        "-c".into(),
+                        "model_reasoning_effort=xhigh".into(),
+                    ],
+                    cwd: "/work/codex-cli".into(),
+                    cols: 120,
+                    rows: 40,
+                    keep: true,
+                    ..Default::default()
+                },
+                100,
+            )
+            .unwrap();
+
+        // t2: plain interactive shell (`/bin/zsh -l`, no CLI agent) -> must NOT appear as an agent
+        let tid2 = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into(), "-l".into()],
+                    cwd: "/work/shell".into(),
+                    cols: 120,
+                    rows: 40,
+                    keep: true,
+                    ..Default::default()
+                },
+                110,
+            )
+            .unwrap();
+
+        // Remote mirrors: one active `codex`, one trashed, one removed
+        let mut remote_map = BTreeMap::new();
+        remote_map.insert(
+            "devbox/a1".into(),
+            json!({
+                "address": "devbox/a1",
+                "state": "live",
+                "agent": "codex-acp",
+                "cwd": "/remote/codex",
+                "config_options": [
+                    { "id": "model", "name": "Model", "kind": "select", "current_value": "o3" },
+                    { "id": "reasoning_effort", "name": "Reasoning", "kind": "select", "current_value": "low" }
+                ]
+            }),
+        );
+        remote_map.insert(
+            "devbox/a2".into(),
+            json!({
+                "address": "devbox/a2",
+                "state": "live",
+                "agent": "claude",
+                "cwd": "/remote/trashed",
+                "labels": { "herdr.trashed": "999" }
+            }),
+        );
+        remote_map.insert(
+            "devbox/a3".into(),
+            json!({
+                "address": "devbox/a3",
+                "state": "live",
+                "removed": true,
+                "agent": "agy",
+                "cwd": "/remote/removed"
+            }),
+        );
+        st.mirrors.insert("m_devbox".into(), remote_map);
+
+        assert_eq!((id1, id2, id3, id4, id10, id5, id6, id7, id8, id9), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+        assert_eq!((tid1, tid2), (1, 2));
         core.save(&st);
     }
 
@@ -574,39 +791,91 @@ async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and
     });
     let bridge = ConversationBridge::new(core.clone(), host.clone());
 
-    // 1. Send `/agents` on Feishu -> shows `a1` in active list + `a2`, `a3`, `a4`, `wsl/a9` in Recycle Bin, excluding `a5`.
-    bridge
-        .handle_message(InboundMessage {
-            account_id: "feishu".into(),
-            peer_id: "oc_chat".into(),
-            sender_id: "ou_user".into(),
-            sender_name: None,
-            is_group: false,
-            message_id: "om_1".into(),
-            thread_id: None,
-            text: "/agents".into(),
-            attachments: vec![],
-        })
-        .await;
+    for cmd in ["/agents", "/agents all"] {
+        bridge
+            .handle_message(InboundMessage {
+                account_id: "feishu".into(),
+                peer_id: "oc_chat".into(),
+                sender_id: "ou_user".into(),
+                sender_name: None,
+                is_group: false,
+                message_id: format!("om_{cmd}"),
+                thread_id: None,
+                text: cmd.into(),
+                attachments: vec![],
+            })
+            .await;
+    }
 
     {
         let lists = gw.lists.lock().unwrap();
-        assert_eq!(lists.len(), 1);
-        let (items, md) = &lists[0];
-        let addrs: Vec<&str> = items.iter().map(|i| i.address.as_str()).collect();
-        assert_eq!(addrs, vec!["a1", "a2", "a3", "a4", "wsl/a9"]);
-        assert!(!items[0].is_trashed && items[0].is_live);
-        assert!(items[1].is_trashed && items[1].is_live);
-        assert_eq!(items[1].name.as_deref(), Some("auth-fix"));
-        assert!(items[2].is_trashed && !items[2].is_live);
-        assert!(items[3].is_trashed && !items[3].is_live);
-        assert_eq!(items[3].name.as_deref(), Some("legacy-ended"));
-        assert!(items[4].is_trashed && !items[4].is_live);
-        assert!(md.contains("## 🗑️ 回收站（共 4 个）"), "markdown:\n{md}");
-        assert!(!md.contains("`a5`"), "non-trashed finished agent must stay hidden without `all`:\n{md}");
+        assert_eq!(lists.len(), 2);
+        for (items, md) in lists.iter() {
+            let addrs: Vec<&str> = items.iter().map(|i| i.address.as_str()).collect();
+            // Sorted by created_ms desc for local ACP (`a4`, `a5`(id10), `a3`, `a2`, `a1`), then local PTY (`t1`), then remote (`devbox/a1`).
+            assert_eq!(addrs, vec!["a4", "a5", "a3", "a2", "a1", "t1", "devbox/a1"]);
+
+            let by_addr: HashMap<&str, &AgentListItem> = items.iter().map(|i| (i.address.as_str(), i)).collect();
+
+            // Populated from live ACP config_options
+            assert_eq!(by_addr["a1"].agent_type.as_deref(), Some("claude"));
+            assert_eq!(by_addr["a1"].model.as_deref(), Some("claude-sonnet-4-6"));
+            assert_eq!(by_addr["a1"].effort.as_deref(), Some("medium"));
+
+            // Populated from provider alias + embedded-effort model
+            assert_eq!(by_addr["a2"].agent_type.as_deref(), Some("agy"));
+            assert_eq!(by_addr["a2"].model.as_deref(), Some("gemini-4-carbon-high"));
+            assert_eq!(by_addr["a2"].effort.as_deref(), Some("high"));
+
+            // Populated from provider config file (`.config/dsh/config.toml`)
+            assert_eq!(by_addr["a3"].agent_type.as_deref(), Some("dsh"));
+            assert_eq!(by_addr["a3"].model.as_deref(), Some("deepseek-reasoner"));
+            assert_eq!(by_addr["a3"].effort.as_deref(), Some("high"));
+
+            // Missing / unrecognized fallback
+            assert_eq!(by_addr["a4"].agent_type, None);
+            assert_eq!(by_addr["a4"].model, None);
+            assert_eq!(by_addr["a4"].effort, None);
+
+            // Recognized provider (`claude`) with missing model & missing effort -> never hardcoded!
+            assert_eq!(by_addr["a5"].agent_type.as_deref(), Some("claude"));
+            assert_eq!(by_addr["a5"].model, None);
+            assert_eq!(by_addr["a5"].effort, None);
+
+            // Populated from CLI PTY flags
+            assert_eq!(by_addr["t1"].agent_type.as_deref(), Some("codex"));
+            assert_eq!(by_addr["t1"].model.as_deref(), Some("gpt-5.4"));
+            assert_eq!(by_addr["t1"].effort.as_deref(), Some("xhigh"));
+
+            // Populated from remote mirror config_options
+            assert_eq!(by_addr["devbox/a1"].agent_type.as_deref(), Some("codex"));
+            assert_eq!(by_addr["devbox/a1"].model.as_deref(), Some("o3"));
+            assert_eq!(by_addr["devbox/a1"].effort.as_deref(), Some("low"));
+
+            // Verify Markdown contains the 3 fields (both populated & `-` fallbacks) and excludes all trashed/removed/shell items
+            assert!(
+                md.contains("- **类型**：`claude`\n- **模型**：`claude-sonnet-4-6`\n- **思考强度**：`medium`"),
+                "{md}"
+            );
+            assert!(
+                md.contains("- **类型**：`agy`\n- **模型**：`gemini-4-carbon-high`\n- **思考强度**：`high`"),
+                "{md}"
+            );
+            assert!(md.contains("- **类型**：`dsh`\n- **模型**：`deepseek-reasoner`\n- **思考强度**：`high`"), "{md}");
+            assert!(md.contains("- **类型**：`-`\n- **模型**：`-`\n- **思考强度**：`-`"), "{md}");
+            assert!(md.contains("- **类型**：`claude`\n- **模型**：`-`\n- **思考强度**：`-`"), "{md}");
+            assert!(md.contains("- **类型**：`codex`\n- **模型**：`gpt-5.4`\n- **思考强度**：`xhigh`"), "{md}");
+            assert!(md.contains("- **类型**：`codex`\n- **模型**：`o3`\n- **思考强度**：`low`"), "{md}");
+
+            for hidden in
+                ["`a6`", "`a7`", "`a8`", "`a9`", "`a10`", "`t2`", "wsl/a9", "devbox/a2", "devbox/a3", "回收站"]
+            {
+                assert!(!md.contains(hidden), "hidden/removed/trashed item {hidden} leaked into markdown:\n{md}");
+            }
+        }
     }
 
-    // 2. `/use a3` on exited Recycle Bin agent warns cleanly instead of hanging.
+    // Attempting `/use a6` on a Recycle Bin agent must reject cleanly instead of binding/restoring.
     bridge
         .handle_message(InboundMessage {
             account_id: "feishu".into(),
@@ -614,42 +883,158 @@ async fn collect_sessions_includes_live_exited_and_app_shared_trashed_agents_and
             sender_id: "ou_user".into(),
             sender_name: None,
             is_group: false,
-            message_id: "om_2".into(),
+            message_id: "om_use_trashed".into(),
             thread_id: None,
-            text: "/use a3".into(),
+            text: "/use a6".into(),
             attachments: vec![],
         })
         .await;
     {
         let texts = gw.texts.lock().unwrap();
-        assert!(texts.last().is_some_and(|t| t.contains("位于回收站且进程已退出")), "{texts:?}");
+        assert!(texts.last().is_some_and(|t| t.contains("未找到在线 Agent")), "{texts:?}");
         assert_eq!(host.active_target("feishu", "oc_chat").as_deref(), Some("a1"));
     }
 
-    // 3. `/use a2` on live parked Recycle Bin agent automatically restores it (`herdr.trashed` cleared, `keep` = true) and binds!
-    bridge
-        .handle_message(InboundMessage {
-            account_id: "feishu".into(),
-            peer_id: "oc_chat".into(),
-            sender_id: "ou_user".into(),
-            sender_name: None,
-            is_group: false,
-            message_id: "om_3".into(),
-            thread_id: None,
-            text: "/use a2".into(),
-            attachments: vec![],
-        })
-        .await;
-    {
-        let st = core.lock();
-        let a2 = &st.reg.agents[&2];
-        assert!(!a2.labels.contains_key("herdr.trashed"), "a2 trash label must be cleared: {:?}", a2.labels);
-        assert_eq!(a2.labels.get("herdr.space").map(String::as_str), Some("sp-backend"));
-        assert!(a2.keep, "restored agent must re-enable keep");
-    }
-    assert_eq!(host.active_target("feishu", "oc_chat").as_deref(), Some("a2"));
-
     drop(bridge);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn session_meta_extracts_transcript_overrides_provider_configs_and_tolerates_malformed_inputs() {
+    use crate::agents::NewAgent;
+    use crate::api::CoreInfo;
+    use crate::paths::Paths;
+    use crate::terminals::{NewTerminal, SavedCliResume};
+
+    // 1. CLI argv & embedded effort helpers
+    assert_eq!(
+        extract_cli_model_and_effort(&["claude".into(), "--model=claude-opus-4-6".into(), "--effort=high".into()]),
+        (Some("claude-opus-4-6".into()), Some("high".into()))
+    );
+    assert_eq!(
+        extract_cli_model_and_effort(&[
+            "codex".into(),
+            "-m".into(),
+            "gpt-5.4".into(),
+            "-c".into(),
+            "model_reasoning_effort=\"extra-high\"".into()
+        ]),
+        (Some("gpt-5.4".into()), Some("xhigh".into()))
+    );
+    assert_eq!(extract_cli_model_and_effort(&["dsh".into(), "--model".into(), "default".into()]), (None, None));
+    assert_eq!(extract_embedded_effort_from_model_str("gemini-4-hydrogen-xhigh"), Some("xhigh".into()));
+    assert_eq!(
+        extract_embedded_effort_from_model_str("claude-opus-5-5[context=300k,effort=medium]"),
+        Some("medium".into())
+    );
+    assert_eq!(extract_embedded_effort_from_model_str("deepseek-chat"), None);
+
+    // 2. Provider config files (`claude`, `codex`, `agy`) + malformed config resilience + PTY bound transcript
+    let root = crate::test_tmp().join(format!("h2-im-meta-{}", crate::platform::random_hex()));
+    let cfg_dir = root.join("config").join("herdr2");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::create_dir_all(root.join(".codex")).unwrap();
+    std::fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+    std::fs::create_dir_all(root.join(".qwen")).unwrap();
+
+    std::fs::write(root.join(".claude/settings.json"), r#"{"model":"claude-opus-4-7","effortLevel":"high"}"#).unwrap();
+    std::fs::write(root.join(".codex/config.toml"), "model = \"gpt-5.4-pro\"\nmodel_reasoning_effort = \"medium\"\n")
+        .unwrap();
+    std::fs::write(root.join(".gemini/antigravity-cli/settings.json"), r#"{"model":"Gemini 4 Carbon (Low)"}"#).unwrap();
+    // Corrupt JSON must never cause an error or panic -> falls back to `None` (`-`).
+    std::fs::write(root.join(".qwen/settings.json"), "{ invalid json").unwrap();
+
+    let codex_rollout = root.join("rollout.jsonl");
+    std::fs::write(
+        &codex_rollout,
+        concat!(
+            r#"{"timestamp":"2026-12-04T00:00:01Z","type":"session_meta","payload":{"id":"sid-1","model":"gpt-5.3-codex"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-04T00:00:02Z","type":"turn_context","payload":{"model":"gpt-5.4","effort":"high"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: cfg_dir.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, CoreInfo { id: "c1".into(), name: "box".into() }).unwrap();
+    let empty_custom = BTreeMap::new();
+
+    {
+        let mut st = core.lock();
+        let id_claude = st
+            .reg
+            .create(NewAgent { argv: vec!["claude-agent-acp".into()], cwd: "/w".into(), ..Default::default() }, 1)
+            .unwrap();
+        let id_agy = st
+            .reg
+            .create(NewAgent { argv: vec!["agy".into(), "acp".into()], cwd: "/w".into(), ..Default::default() }, 2)
+            .unwrap();
+        let id_qwen = st
+            .reg
+            .create(NewAgent { argv: vec!["qwen".into(), "--acp".into()], cwd: "/w".into(), ..Default::default() }, 3)
+            .unwrap();
+        let id_override = st
+            .reg
+            .create(NewAgent { argv: vec!["dsh-tui".into()], cwd: "/w".into(), ..Default::default() }, 4)
+            .unwrap();
+        st.reg.agents.get_mut(&id_override).unwrap().config_overrides.insert("thinking".into(), json!(true));
+
+        let tid_codex = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["/bin/zsh".into(), "-li".into()],
+                    cwd: "/w".into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                5,
+            )
+            .unwrap();
+        st.pty_reg.terminals.get_mut(&tid_codex).unwrap().saved_cli = Some(SavedCliResume {
+            kind: "codex".into(),
+            session_id: Some("sid-1".into()),
+            transcript_path: Some(codex_rollout.display().to_string()),
+            cli_argv: vec!["codex".into()],
+            wrapper_shell: Some("/bin/zsh".into()),
+        });
+
+        let m_claude = resolve_acp_session_meta(&core, &st, &st.reg.agents[&id_claude], &empty_custom);
+        assert_eq!(m_claude.agent_type.as_deref(), Some("claude"));
+        assert_eq!(m_claude.model.as_deref(), Some("claude-opus-4-7"));
+        assert_eq!(m_claude.effort.as_deref(), Some("high"));
+
+        let m_agy = resolve_acp_session_meta(&core, &st, &st.reg.agents[&id_agy], &empty_custom);
+        assert_eq!(m_agy.agent_type.as_deref(), Some("agy"));
+        assert_eq!(m_agy.model.as_deref(), Some("gemini-4-carbon-low"));
+        assert_eq!(m_agy.effort.as_deref(), Some("low"));
+
+        let m_qwen = resolve_acp_session_meta(&core, &st, &st.reg.agents[&id_qwen], &empty_custom);
+        assert_eq!(m_qwen.agent_type.as_deref(), Some("qwen"));
+        assert_eq!(m_qwen.model, None);
+        assert_eq!(m_qwen.effort, None);
+
+        let m_override = resolve_acp_session_meta(&core, &st, &st.reg.agents[&id_override], &empty_custom);
+        assert_eq!(m_override.agent_type.as_deref(), Some("dsh"));
+        assert_eq!(m_override.model, None);
+        assert_eq!(m_override.effort.as_deref(), Some("on"));
+
+        let m_pty = resolve_pty_session_meta(&core, &st, &st.pty_reg.terminals[&tid_codex], &empty_custom);
+        assert_eq!(m_pty.agent_type.as_deref(), Some("codex"));
+        assert_eq!(m_pty.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(m_pty.effort.as_deref(), Some("high"));
+    }
+
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

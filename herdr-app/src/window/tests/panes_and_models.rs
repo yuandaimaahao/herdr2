@@ -299,6 +299,9 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |this, window, cx| {
         this.model.add_space("space", "test", "/tmp", crate::window::Tab::new("tb1", "shell", "pa", "term-a"));
         this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb2", "Codex", crate::window::AppWindow::acp_pane_node("acp-p1", "a1")));
+        // A second active workspace agent keeps "space" open while a1 is trashed and purged;
+        // a space whose LAST workspace agent goes away now closes synchronously instead.
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb3", "Helper", crate::window::AppWindow::acp_pane_node("acp-p2", "a2")));
         this.live.insert("term-a".into(), json!({ "address": "term-a", "state": "live", "argv": ["zsh"] }));
         this.live.insert("a1".into(), json!({
             "address": "a1",
@@ -312,6 +315,15 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
             "cwd": "/tmp",
             "labels": { "herdr.space": "space", "herdr.tab": "tb2", "herdr.name": "coder", "drove.display": "Summarizer" }
         }));
+        this.live.insert("a2".into(), json!({
+            "address": "a2",
+            "acp": true,
+            "agent": "codex",
+            "state": "live",
+            "keep": true,
+            "cwd": "/tmp",
+            "labels": { "herdr.space": "space", "herdr.tab": "tb3" }
+        }));
         this.documents.entry(String::new()).or_default().available = true;
         this.sync(window, cx);
 
@@ -320,6 +332,7 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
         assert!(this.model.acp_pane_of("a1").is_none());
         assert!(this.live["a1"]["labels"]["herdr.trashed"].as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(this.live["a1"]["keep"], json!(false));
+        assert!(this.model.space("space").is_some(), "a space with another active agent stays open");
         let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
         assert_eq!(trash.len(), 1);
         assert_eq!(trash[0]["address"], json!("a1"));

@@ -5,6 +5,7 @@
 mod commands;
 mod events;
 mod pty_watch;
+mod session_meta;
 mod sessions;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,7 @@ mod types;
 pub use types::{BridgeHost, ConversationBridge, help_text};
 
 #[allow(unused_imports)]
-use self::{commands::*, events::*, pty_watch::*, sessions::*, types::*};
+use self::{commands::*, events::*, pty_watch::*, session_meta::*, sessions::*, types::*};
 #[allow(unused_imports)]
 use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};

@@ -73,10 +73,7 @@ impl ConversationBridge {
             && !after_at.is_empty()
         {
             let (selector, trailing) = split_first_token(after_at);
-            if let Some(mut chosen) = self.resolve_live_agent_mention(selector) {
-                if chosen.is_trashed {
-                    chosen = self.restore_trashed_target(&chosen).await;
-                }
+            if let Some(chosen) = self.resolve_live_agent_mention(selector) {
                 if trailing.is_empty() && msg.attachments.is_empty() {
                     self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, reply_opts).await;
                 } else {
@@ -180,13 +177,12 @@ impl ConversationBridge {
         cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
-        arg: &str,
+        _arg: &str,
         opts: SendOpts,
     ) {
-        let include_finished = matches!(arg.trim().to_ascii_lowercase().as_str(), "all" | "--all" | "-a");
-        let sessions = self.collect_sessions_with_options(include_finished);
+        let sessions = self.collect_sessions();
         let active = self.host.active_target(&cfg.id, peer_id);
-        let body = render_agents_markdown(&sessions, active.as_deref(), include_finished);
+        let body = render_agents_markdown(&sessions, active.as_deref());
         if sessions.is_empty() || body.chars().count() > cfg.effective_max_chars() {
             let _ = self.send_chunked(cfg, gw, peer_id, &body, opts).await;
             return;
@@ -200,13 +196,16 @@ impl ConversationBridge {
                 name: s.name.clone(),
                 is_pty: s.is_pty,
                 preset_or_prog: s.preset_or_prog.clone(),
+                agent_type: s.agent_type.clone(),
+                model: s.model.clone(),
+                effort: s.effort.clone(),
                 cwd: s.cwd.clone(),
                 status_state: s.status.clone(),
                 status_detail: s.status_detail.clone(),
                 completed_turns: s.completed_turns,
                 completed_tasks: s.completed_tasks.clone(),
                 summary: s.summary.clone(),
-                is_active: !s.is_trashed && active.as_deref() == Some(s.address.as_str()),
+                is_active: active.as_deref() == Some(s.address.as_str()),
                 is_live: s.is_live,
                 is_trashed: s.is_trashed,
             })
@@ -302,7 +301,7 @@ impl ConversationBridge {
         }
 
         let (selector, trailing_msg) = split_first_token(arg);
-        let Some(mut chosen) = self.resolve_session_selector(selector) else {
+        let Some(chosen) = self.resolve_session_selector(selector) else {
             let _ = gw
                 .send_text(
                     &msg.peer_id,
@@ -312,22 +311,6 @@ impl ConversationBridge {
                 .await;
             return;
         };
-        if !chosen.is_live {
-            let _ = gw
-                .send_text(
-                    &msg.peer_id,
-                    &format!(
-                        "⚠️ Agent `{}` 位于回收站且进程已退出，无法直接恢复旧进程对话。\n\n> 可在桌面端回收站点击「恢复」，或发送 `/new {} [提示词]` 新建会话。",
-                        chosen.address, chosen.cwd
-                    ),
-                    opts,
-                )
-                .await;
-            return;
-        }
-        if chosen.is_trashed {
-            chosen = self.restore_trashed_target(&chosen).await;
-        }
 
         if trailing_msg.is_empty() && msg.attachments.is_empty() {
             self.bind_and_announce_target(cfg, gw, &msg.peer_id, &chosen, opts).await;
@@ -358,7 +341,7 @@ impl ConversationBridge {
             return;
         }
 
-        let Some(mut chosen) = self.resolve_session_selector(selector) else {
+        let Some(chosen) = self.resolve_session_selector(selector) else {
             let _ = gw
                 .send_text(
                     &msg.peer_id,
@@ -368,22 +351,6 @@ impl ConversationBridge {
                 .await;
             return;
         };
-        if !chosen.is_live {
-            let _ = gw
-                .send_text(
-                    &msg.peer_id,
-                    &format!(
-                        "⚠️ Agent `{}` 位于回收站且进程已退出，无法直接恢复旧进程对话。\n\n> 可在桌面端回收站点击「恢复」，或发送 `/new {} [提示词]` 新建会话。",
-                        chosen.address, chosen.cwd
-                    ),
-                    opts,
-                )
-                .await;
-            return;
-        }
-        if chosen.is_trashed {
-            chosen = self.restore_trashed_target(&chosen).await;
-        }
 
         self.deliver_message_to_target(cfg, gw, msg, &chosen.address, body).await;
     }

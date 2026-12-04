@@ -6,6 +6,7 @@ mod assets_and_launch;
 mod idle_parked_agents;
 mod layouts_and_overlays;
 mod panes_and_models;
+mod space_auto_close;
 mod spaces_and_pair;
 mod vm_recovery;
 

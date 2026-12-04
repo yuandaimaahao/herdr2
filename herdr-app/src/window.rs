@@ -15,6 +15,7 @@ mod pane_size;
 mod prompt_assist;
 mod render;
 mod shell_probe;
+mod space_close;
 mod space_routing;
 mod status_arbitration;
 mod status_digests;
@@ -3672,6 +3673,7 @@ impl AppWindow {
             order.push(addr.clone());
             live.insert(addr, Value::Object(obj.clone()));
         }
+        let prev_workspace_agents = self.collect_active_workspace_agent_spaces();
         self.live = live;
         self.live_order = order;
         self.shell_child_seen.retain(|a, _| self.live.contains_key(a));
@@ -3722,6 +3724,7 @@ impl AppWindow {
                 }
             }
         }
+        let closed_spaces = self.reconcile_closed_agents_after_listing(prev_workspace_agents, cx);
         self.pending_pair_unbind.retain(|addr, (closed_sub, at)| {
             let Some(rec) = self.live.get(addr) else {
                 return false;
@@ -3847,6 +3850,10 @@ impl AppWindow {
         self.tend_terminals(true, window, cx);
         if terminals_changed {
             self.refresh_snapshot_mods(cx);
+        }
+        if closed_spaces {
+            self.sync_without_marking_seen(window, cx);
+            self.flush_documents(false, window, cx);
         }
     }
 
@@ -4390,7 +4397,16 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+                let addr = t.address.clone();
+                let sp_id = self.model.space_of(block).map(|s| s.id.clone());
+                let was_agent = self.is_closing_workspace_agent(&addr, None);
                 self.model.remove_pane(block);
+                if was_agent
+                    && let Some(sp_id) = sp_id
+                    && self.close_space_if_no_active_agents(&sp_id, &[addr], cx)
+                {
+                    self.flush_documents(false, window, cx);
+                }
                 return self.sync(window, cx);
             }
         }
@@ -4900,6 +4916,7 @@ impl AppWindow {
         self.checking_closed = false;
         if generation != self.core_generation { return; }
         let mut changed = false;
+        let mut space_closed = false;
         for (pane, addr, result) in checked {
             if self.chrome.find(&pane).and_then(Node::terminal) == Some(addr.as_str()) {
                 // A failed lookup is not evidence the program exited.
@@ -4919,6 +4936,8 @@ impl AppWindow {
                         Err(e) => crate::hc::error_kind(e) == Some("not_found"),
                     };
                     if close {
+                        let sp_id = self.model.space_of(&pane).map(|s| s.id.clone());
+                        let was_agent = !is_ephemeral_finished && self.is_closing_workspace_agent(&addr, result.as_ref().ok());
                         self.ended_acp.remove(&addr);
                         if is_spawn_failed && !user_closing {
                             if let Ok(record) = result {
@@ -4928,6 +4947,11 @@ impl AppWindow {
                             self.notify_launch_failure(&addr, window, cx);
                         }
                         self.model.remove_pane(&pane);
+                        if was_agent
+                            && let Some(sp_id) = sp_id
+                        {
+                            space_closed |= self.close_space_if_no_active_agents(&sp_id, &[addr.clone()], cx);
+                        }
                         if self.peeked_agent.as_deref() == Some(addr.as_str()) {
                             self.peeked_agent = None;
                         }
@@ -4952,6 +4976,8 @@ impl AppWindow {
                     Err(e) => crate::hc::error_kind(e) == Some("not_found"),
                 };
                 if closed {
+                    let sp_id = self.model.space_of(&pane).map(|s| s.id.clone());
+                    let was_agent = self.is_closing_workspace_agent(&addr, result.as_ref().ok());
                     if is_acp_spawn_failed && !user_closing {
                         if let Ok(record) = result {
                             self.notify_acp_launch_failure(&addr, record, window, cx);
@@ -4960,11 +4986,17 @@ impl AppWindow {
                         self.notify_launch_failure(&addr, window, cx);
                     }
                     self.model.remove_pane(&pane);
+                    if was_agent
+                        && let Some(sp_id) = sp_id
+                    {
+                        space_closed |= self.close_space_if_no_active_agents(&sp_id, &[addr.clone()], cx);
+                    }
                     changed = true;
                 }
             }
         }
         if changed { self.sync(window, cx); }
+        if space_closed { self.flush_documents(false, window, cx); }
     }
 
     fn just_born(&self, addr: &str) -> bool {
@@ -5871,37 +5903,8 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                let tab_addrs = self.model.tab(&id).map(|c| model::any_addresses(&c.root)).unwrap_or_default();
-                let (agent_addrs, shell_ptys): (Vec<String>, Vec<String>) = tab_addrs
-                    .into_iter()
-                    .partition(|addr| is_acp_addr(addr) || self.is_agent_pty(addr));
-                // Closing a tab NEVER kills or trashes any agent (ACP or CLI, including worktree forks):
-                // agents are parked cleanly in the background; only plain shells end with their tab.
-                // Closing the last tab keeps its space alive with a fresh tab if it held an agent.
-                let space_id = p.id.clone();
-                if p.tabs.len() == 1 {
-                    if agent_addrs.is_empty() {
-                        let mut args = json!({ "id": space_id });
-                        args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                        return self.dispatch("space.close", &args, person, window, cx);
-                    }
-                    let _ = self.new_tab(Some(space_id.clone()), "", None, None, None, None, true, window);
-                    let _ = self.model.remove_tab(&id);
-                    if !shell_ptys.is_empty() {
-                        self.kill(&shell_ptys, cx);
-                    }
-                    self.park_agent_addresses(&agent_addrs, Some(&space_id), cx);
-                } else {
-                    let (addrs, _) = self.model.remove_tab(&id);
-                    let (removed_agents, removed_shells): (Vec<String>, Vec<String>) = addrs
-                        .into_iter()
-                        .partition(|addr| is_acp_addr(addr) || self.is_agent_pty(addr));
-                    if !removed_shells.is_empty() {
-                        self.kill(&removed_shells, cx);
-                    }
-                    self.park_agent_addresses(&removed_agents, Some(&space_id), cx);
-                }
+                if self.model.space_of(&id).is_none() { return self.fail(format!("no tab {id:?}")); }
+                self.close_tab_command(&id, a.get("confirmed").cloned().unwrap_or(Value::Null), person, window, cx);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -6020,11 +6023,7 @@ impl AppWindow {
                 let addr = self.model.any_address_of(&pane);
                 self.model.remove_pane(&pane);
                 if let Some(addr) = addr {
-                    if is_acp_addr(&addr) || self.is_agent_pty(&addr) {
-                        self.park_agent_addresses(&[addr], space_id.as_deref(), cx);
-                    } else {
-                        self.kill(&[addr], cx);
-                    }
+                    self.close_split_pane_addr(&addr, space_id.as_deref(), cx);
                 }
             }
             "pane.zoom" => {
@@ -6469,25 +6468,7 @@ impl AppWindow {
             "agent.purge" => {
                 let Some(t) = Self::owned(a, "terminal") else { return self.fail("agent.purge needs terminal") };
                 let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);
-                if person && !confirmed && self.fork_worktree_info(&t).is_some() {
-                    self.prompt_purge_fork_worktree(&t, window, cx);
-                    return;
-                }
-                if self.peeked_agent.as_deref() == Some(t.as_str()) {
-                    self.close_overlay("terminal-peek", window, cx);
-                }
-                if let Some(pane) = self.model.any_pane_of(&t) {
-                    if let Some(sp) = self.model.space_of(&pane)
-                        && sp.tabs.len() == 1
-                        && self.model.tab_of(&pane).is_some_and(|tab| tab.root.panes().len() == 1)
-                    {
-                        let space_id = sp.id.clone();
-                        let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, window);
-                    }
-                    self.model.remove_pane(&pane);
-                }
-                let r = self.purge_trashed_agent(&t, cx).map(|()| json!({ "purged": t }));
-                self.answer(r);
+                self.purge_agent_command(&t, confirmed, person, window, cx);
             }
             "agent.empty_trash" => {
                 let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);

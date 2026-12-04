@@ -672,18 +672,13 @@ impl PlatformGateway for TelegramGateway {
         Box::pin(async move {
             let mut rows: Vec<Vec<Value>> = Vec::new();
             let mut cur_row: Vec<Value> = Vec::new();
-            for item in items.iter().filter(|it| it.is_live).take(12) {
+            for item in items.iter().filter(|it| it.is_live && !it.is_trashed).take(12) {
                 let cb = format!("cmd:use:{}", item.address);
                 if cb.len() > 64 {
                     continue;
                 }
-                let text = if item.is_active {
-                    format!("✅ {}", item.address)
-                } else if item.is_trashed {
-                    format!("♻️ {}", item.address)
-                } else {
-                    format!("💬 {}", item.address)
-                };
+                let text =
+                    if item.is_active { format!("✅ {}", item.address) } else { format!("💬 {}", item.address) };
                 cur_row.push(json!({ "text": text, "callback_data": cb }));
                 if cur_row.len() >= 2 {
                     rows.push(std::mem::take(&mut cur_row));

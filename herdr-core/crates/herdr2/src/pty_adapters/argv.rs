@@ -151,7 +151,7 @@ pub(super) fn is_shell_stem(stem: &str) -> bool {
 /// Returns the shell executable if `argv` launches an interactive shell (with or without login/interactive flags,
 /// e.g. `["/usr/bin/zsh"]`, `["/usr/bin/zsh", "-l"]`, `["/bin/bash", "-li"]`, `["pwsh.exe", "-NoLogo"]`,
 /// `["bash.exe", "--rcfile", ".../git-bash-init.sh", "-i"]`).
-pub(super) fn extract_interactive_shell(argv: &[String]) -> Option<String> {
+pub(crate) fn extract_interactive_shell(argv: &[String]) -> Option<String> {
     let first = argv.first()?;
     if !is_shell_stem(&exe_stem(first)) {
         return None;

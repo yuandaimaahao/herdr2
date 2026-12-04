@@ -3,53 +3,36 @@ use super::*;
 
 impl ConversationBridge {
     pub(super) fn collect_sessions(&self) -> Vec<SessionEntry> {
-        self.collect_sessions_with_options(false)
-    }
-
-    pub(super) fn collect_sessions_with_options(&self, include_finished: bool) -> Vec<SessionEntry> {
         let app_trash_map = load_app_trash_map(&self.core.paths.config);
+        let custom_agents = self.core.settings().agents;
         let st = self.core.lock();
-        let mut regular_out = Vec::new();
-        let mut trashed_out = Vec::new();
-        let mut seen_addrs = std::collections::HashSet::new();
+        let mut out = Vec::new();
 
         let mut agents: Vec<_> = st
             .reg
             .agents
             .values()
             .filter(|a| {
-                let is_trashed = parse_trashed_label(&a.labels).is_some()
-                    || (!a.is_live() && app_trash_map.contains_key(&a.address));
-                a.is_live() || is_trashed || include_finished
+                let live = a.is_live();
+                let killing = st.killing.contains(&a.id());
+                !is_removed_local(&a.labels, live, killing, a.reason.as_deref())
+                    && !is_trashed_local(&a.labels, &a.address, live, a.keep, &app_trash_map)
             })
             .collect();
-        agents.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
-        let max_finished_per_kind = 10usize;
-        let mut finished_agents = 0usize;
+        agents.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
         for a in agents {
-            let live = a.is_live();
-            let label_trashed = parse_trashed_label(&a.labels);
-            let is_trashed = label_trashed.is_some() || (!live && app_trash_map.contains_key(&a.address));
-            if !live && !is_trashed {
-                if finished_agents >= max_finished_per_kind {
-                    continue;
-                }
-                finished_agents += 1;
-            }
-            seen_addrs.insert(a.address.clone());
-            let status = if live {
-                a.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string()
-            } else {
-                "finished".to_string()
-            };
-            let status_detail = if live {
-                a.status.as_ref().and_then(|s| {
-                    if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() }
-                })
-            } else {
-                a.reason.clone()
-            };
-            let preset = a.agent.clone().or_else(|| a.argv.first().cloned()).unwrap_or_else(|| "acp".into());
+            let status = a.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
+            let status_detail = a
+                .status
+                .as_ref()
+                .and_then(|s| if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() });
+            let meta = resolve_acp_session_meta(&self.core, &st, a, &custom_agents);
+            let preset = meta
+                .agent_type
+                .clone()
+                .or_else(|| a.agent.clone())
+                .or_else(|| a.argv.first().cloned())
+                .unwrap_or_else(|| "acp".into());
             let aid = a.id();
             let entries = st.transcripts.get(&aid).map(|t| t.entries().to_vec()).unwrap_or_else(|| {
                 crate::transcript::load(&self.core.paths.state, &a.address)
@@ -67,11 +50,10 @@ impl ConversationBridge {
                 .labels
                 .get("herdr.name")
                 .or(a.name.as_ref())
-                .or_else(|| is_trashed.then(|| a.labels.get("herdr.trash_name")).flatten())
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty() && *s != "headless" && *s != a.address)
                 .map(String::from);
-            let mut entry = SessionEntry {
+            out.push(SessionEntry {
                 address: a.address.clone(),
                 name,
                 is_pty: false,
@@ -79,21 +61,15 @@ impl ConversationBridge {
                 status,
                 status_detail,
                 preset_or_prog: preset,
+                agent_type: meta.agent_type,
+                model: meta.model,
+                effort: meta.effort,
                 completed_turns: a.turn,
                 completed_tasks,
                 summary,
-                is_live: live,
-                is_trashed,
-                trashed_at: label_trashed,
-            };
-            if is_trashed && let Some(snap) = app_trash_map.get(&entry.address) {
-                backfill_from_app_trash(&mut entry, snap);
-            }
-            if is_trashed {
-                trashed_out.push(entry);
-            } else {
-                regular_out.push(entry);
-            }
+                is_live: true,
+                is_trashed: false,
+            });
         }
 
         let mut terms: Vec<_> = st
@@ -101,41 +77,30 @@ impl ConversationBridge {
             .terminals
             .values()
             .filter(|t| {
-                let is_trashed = parse_trashed_label(&t.labels).is_some()
-                    || (!t.is_live() && app_trash_map.contains_key(&t.address));
-                t.is_live() || is_trashed || include_finished
+                let live = t.is_live();
+                let killing = st.pty_killing.contains(&t.id());
+                !is_removed_local(&t.labels, live, killing, t.reason.as_deref())
+                    && !is_trashed_local(&t.labels, &t.address, live, t.keep, &app_trash_map)
+                    && is_cli_agent_terminal(t)
             })
             .collect();
-        terms.sort_by(|a, b| b.is_live().cmp(&a.is_live()).then_with(|| b.created_ms.cmp(&a.created_ms)));
-        let mut finished_terms = 0usize;
+        terms.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
         for t in terms {
-            let live = t.is_live();
-            let label_trashed = parse_trashed_label(&t.labels);
-            let is_trashed = label_trashed.is_some() || (!live && app_trash_map.contains_key(&t.address));
-            if !live && !is_trashed {
-                if finished_terms >= max_finished_per_kind {
-                    continue;
-                }
-                finished_terms += 1;
-            }
-            seen_addrs.insert(t.address.clone());
-            let status = if live {
-                t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string()
-            } else {
-                "finished".to_string()
-            };
-            let status_detail = if live {
-                t.status.as_ref().and_then(|s| {
-                    if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() }
-                })
-            } else {
-                t.reason.clone()
-            };
-            let prog = t
-                .foreground
+            let status = t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
+            let status_detail = t
+                .status
                 .as_ref()
-                .filter(|f| crate::foreground::is_cli_foreground(f))
-                .and_then(|f| f.argv.first().or(Some(&f.name)).cloned())
+                .and_then(|s| if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() });
+            let meta = resolve_pty_session_meta(&self.core, &st, t, &custom_agents);
+            let prog = meta
+                .agent_type
+                .clone()
+                .or_else(|| {
+                    t.foreground
+                        .as_ref()
+                        .filter(|f| crate::foreground::is_cli_foreground(f))
+                        .and_then(|f| f.argv.first().or(Some(&f.name)).cloned())
+                })
                 .or_else(|| {
                     t.saved_cli.as_ref().map(|sc| sc.cli_argv.first().cloned().unwrap_or_else(|| sc.kind.clone()))
                 })
@@ -159,11 +124,10 @@ impl ConversationBridge {
                 .labels
                 .get("herdr.name")
                 .or(t.name.as_ref())
-                .or_else(|| is_trashed.then(|| t.labels.get("herdr.trash_name")).flatten())
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty() && *s != "headless" && *s != t.address)
                 .map(String::from);
-            let mut entry = SessionEntry {
+            out.push(SessionEntry {
                 address: t.address.clone(),
                 name,
                 is_pty: true,
@@ -171,21 +135,15 @@ impl ConversationBridge {
                 status,
                 status_detail,
                 preset_or_prog: prog,
+                agent_type: meta.agent_type,
+                model: meta.model,
+                effort: meta.effort,
                 completed_turns: t.turn,
                 completed_tasks,
                 summary,
-                is_live: live,
-                is_trashed,
-                trashed_at: label_trashed,
-            };
-            if is_trashed && let Some(snap) = app_trash_map.get(&entry.address) {
-                backfill_from_app_trash(&mut entry, snap);
-            }
-            if is_trashed {
-                trashed_out.push(entry);
-            } else {
-                regular_out.push(entry);
-            }
+                is_live: true,
+                is_trashed: false,
+            });
         }
 
         // Include mirrored remote ACP agents & terminals so `/agents`, `/use`, `/send`, and `default_machine` work seamlessly.
@@ -195,31 +153,24 @@ impl ConversationBridge {
                     continue;
                 };
                 let live = rec["state"].as_str() == Some("live");
-                let label_trashed = parse_trashed_value(rec);
-                let is_trashed = label_trashed.is_some() || (!live && app_trash_map.contains_key(address));
-                if !live && !is_trashed && !include_finished {
+                if is_removed_mirror(rec, live) || is_trashed_mirror(rec, address, live, &app_trash_map) {
                     continue;
                 }
-                seen_addrs.insert(address.to_string());
-                let status = if live {
-                    rec["status"]["state"].as_str().unwrap_or("idle").to_string()
-                } else {
-                    "finished".to_string()
-                };
-                let status_detail = if live {
-                    rec["status"]["msg"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| rec["status"]["kind"].as_str())
-                        .map(String::from)
-                } else {
-                    rec["reason"].as_str().map(String::from)
-                };
-                let preset = rec["agent"]
+                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let status_detail = rec["status"]["msg"]
                     .as_str()
-                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
-                    .unwrap_or("acp")
-                    .to_string();
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["status"]["kind"].as_str())
+                    .map(String::from);
+                let meta = resolve_mirror_acp_session_meta(rec);
+                let preset = meta
+                    .agent_type
+                    .clone()
+                    .or_else(|| rec["agent"].as_str().map(String::from))
+                    .or_else(|| {
+                        rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str).map(String::from)
+                    })
+                    .unwrap_or_else(|| "acp".into());
                 let cwd = rec["cwd"].as_str().unwrap_or("").to_string();
                 let summary = rec["micro_summary"]
                     .as_str()
@@ -230,13 +181,10 @@ impl ConversationBridge {
                     .pointer("/labels/herdr.name")
                     .and_then(Value::as_str)
                     .or_else(|| rec["name"].as_str())
-                    .or_else(|| {
-                        is_trashed.then(|| rec.pointer("/labels/herdr.trash_name").and_then(Value::as_str)).flatten()
-                    })
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != "headless" && *s != address)
                     .map(String::from);
-                let mut entry = SessionEntry {
+                out.push(SessionEntry {
                     address: address.to_string(),
                     name,
                     is_pty: false,
@@ -244,21 +192,15 @@ impl ConversationBridge {
                     status,
                     status_detail,
                     preset_or_prog: preset,
+                    agent_type: meta.agent_type,
+                    model: meta.model,
+                    effort: meta.effort,
                     completed_turns: rec["turn"].as_u64().unwrap_or(0),
                     completed_tasks: Vec::new(),
                     summary,
-                    is_live: live,
-                    is_trashed,
-                    trashed_at: label_trashed,
-                };
-                if is_trashed && let Some(snap) = app_trash_map.get(address) {
-                    backfill_from_app_trash(&mut entry, snap);
-                }
-                if is_trashed {
-                    trashed_out.push(entry);
-                } else {
-                    regular_out.push(entry);
-                }
+                    is_live: true,
+                    is_trashed: false,
+                });
             }
         }
         for mirror in st.terminal_mirrors.values() {
@@ -267,33 +209,27 @@ impl ConversationBridge {
                     continue;
                 };
                 let live = rec["state"].as_str() == Some("live");
-                let label_trashed = parse_trashed_value(rec);
-                let is_trashed = label_trashed.is_some() || (!live && app_trash_map.contains_key(address));
-                if !live && !is_trashed && !include_finished {
+                if is_removed_mirror(rec, live) || is_trashed_mirror(rec, address, live, &app_trash_map) {
                     continue;
                 }
-                seen_addrs.insert(address.to_string());
-                let status = if live {
-                    rec["status"]["state"].as_str().unwrap_or("idle").to_string()
-                } else {
-                    "finished".to_string()
-                };
-                let status_detail = if live {
-                    rec["status"]["msg"]
-                        .as_str()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| rec["status"]["kind"].as_str())
-                        .map(String::from)
-                } else {
-                    rec["reason"].as_str().map(String::from)
-                };
                 let raw_argv: Vec<String> = rec["argv"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let prog = crate::pty_adapters::unwrap_shell_cli_argv(&raw_argv)
-                    .into_iter()
-                    .next()
+                if !is_cli_agent_mirror_terminal(rec, &raw_argv) {
+                    continue;
+                }
+                let status = rec["status"]["state"].as_str().unwrap_or("idle").to_string();
+                let status_detail = rec["status"]["msg"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| rec["status"]["kind"].as_str())
+                    .map(String::from);
+                let meta = resolve_mirror_pty_session_meta(rec, &raw_argv);
+                let prog = meta
+                    .agent_type
+                    .clone()
+                    .or_else(|| crate::pty_adapters::unwrap_shell_cli_argv(&raw_argv).into_iter().next())
                     .or_else(|| raw_argv.into_iter().next())
                     .unwrap_or_else(|| "shell".into());
                 let cwd = rec["reported_cwd"]
@@ -311,13 +247,10 @@ impl ConversationBridge {
                     .pointer("/labels/herdr.name")
                     .and_then(Value::as_str)
                     .or_else(|| rec["name"].as_str())
-                    .or_else(|| {
-                        is_trashed.then(|| rec.pointer("/labels/herdr.trash_name").and_then(Value::as_str)).flatten()
-                    })
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != "headless" && *s != address)
                     .map(String::from);
-                let mut entry = SessionEntry {
+                out.push(SessionEntry {
                     address: address.to_string(),
                     name,
                     is_pty: true,
@@ -325,43 +258,18 @@ impl ConversationBridge {
                     status,
                     status_detail,
                     preset_or_prog: prog,
+                    agent_type: meta.agent_type,
+                    model: meta.model,
+                    effort: meta.effort,
                     completed_turns: rec["turn"].as_u64().unwrap_or(0),
                     completed_tasks: Vec::new(),
                     summary,
-                    is_live: live,
-                    is_trashed,
-                    trashed_at: label_trashed,
-                };
-                if is_trashed && let Some(snap) = app_trash_map.get(address) {
-                    backfill_from_app_trash(&mut entry, snap);
-                }
-                if is_trashed {
-                    trashed_out.push(entry);
-                } else {
-                    regular_out.push(entry);
-                }
+                    is_live: true,
+                    is_trashed: false,
+                });
             }
         }
-        drop(st);
-
-        // Include any Recycle Bin snapshots persisted in `herdr2-app/shared.json` (`agents.trash`)
-        // whose Core records were already pruned or reside on an offline remote host.
-        for (addr, snap) in &app_trash_map {
-            if !seen_addrs.contains(addr)
-                && let Some(entry) = session_entry_from_app_trash(snap)
-            {
-                trashed_out.push(entry);
-            }
-        }
-        trashed_out.sort_by(|a, b| {
-            b.is_live
-                .cmp(&a.is_live)
-                .then_with(|| b.trashed_at.unwrap_or(0).cmp(&a.trashed_at.unwrap_or(0)))
-                .then_with(|| a.address.cmp(&b.address))
-        });
-        trashed_out.truncate(30);
-        regular_out.extend(trashed_out);
-        regular_out
+        out
     }
 
     pub(super) fn all_workspaces(&self) -> Vec<String> {
@@ -564,73 +472,34 @@ impl ConversationBridge {
     }
 
     pub(super) fn is_target_live(&self, addr: &str) -> bool {
+        let app_trash_map = load_app_trash_map(&self.core.paths.config);
         match parse_target_kind(addr) {
-            Some((None, TargetKey::Agent(aid))) => self
-                .core
-                .lock()
-                .reg
-                .agents
-                .get(&aid)
-                .is_some_and(|a| a.is_live() && parse_trashed_label(&a.labels).is_none()),
-            Some((None, TargetKey::Terminal(tid))) => self
-                .core
-                .lock()
-                .pty_reg
-                .terminals
-                .get(&tid)
-                .is_some_and(|t| t.is_live() && parse_trashed_label(&t.labels).is_none()),
-            Some((Some(_), TargetKey::Agent(_))) => self
-                .lookup_mirror_agent(addr)
-                .is_some_and(|v| v["state"].as_str() == Some("live") && parse_trashed_value(&v).is_none()),
-            Some((Some(_), TargetKey::Terminal(_))) => self
-                .lookup_mirror_terminal(addr)
-                .is_some_and(|v| v["state"].as_str() == Some("live") && parse_trashed_value(&v).is_none()),
-            None => false,
-        }
-    }
-
-    pub(super) async fn restore_trashed_target(&self, chosen: &SessionEntry) -> SessionEntry {
-        let addr = &chosen.address;
-        let trash_space = match parse_target_kind(addr) {
             Some((None, TargetKey::Agent(aid))) => {
-                self.core.lock().reg.agents.get(&aid).and_then(|a| a.labels.get("herdr.trash_space").cloned())
+                let st = self.core.lock();
+                st.reg.agents.get(&aid).is_some_and(|a| {
+                    let live = a.is_live();
+                    !is_removed_local(&a.labels, live, st.killing.contains(&aid), a.reason.as_deref())
+                        && !is_trashed_local(&a.labels, &a.address, live, a.keep, &app_trash_map)
+                })
             }
             Some((None, TargetKey::Terminal(tid))) => {
-                self.core.lock().pty_reg.terminals.get(&tid).and_then(|t| t.labels.get("herdr.trash_space").cloned())
+                let st = self.core.lock();
+                st.pty_reg.terminals.get(&tid).is_some_and(|t| {
+                    let live = t.is_live();
+                    !is_removed_local(&t.labels, live, st.pty_killing.contains(&tid), t.reason.as_deref())
+                        && !is_trashed_local(&t.labels, &t.address, live, t.keep, &app_trash_map)
+                })
             }
-            Some((Some(_), TargetKey::Agent(_))) => self
-                .lookup_mirror_agent(addr)
-                .and_then(|v| v.pointer("/labels/herdr.trash_space").and_then(Value::as_str).map(String::from)),
-            Some((Some(_), TargetKey::Terminal(_))) => self
-                .lookup_mirror_terminal(addr)
-                .and_then(|v| v.pointer("/labels/herdr.trash_space").and_then(Value::as_str).map(String::from)),
-            None => None,
-        };
-        let mut labels = json!({
-            "herdr.parked": "",
-            "herdr.trashed": "",
-            "herdr.trash_space": "",
-            "herdr.trash_name": "",
-        });
-        if let Some(sp) = trash_space.filter(|s| !s.trim().is_empty()) {
-            labels["herdr.space"] = json!(sp);
-            labels["herdr.owner_space"] = json!(sp);
+            Some((Some(_), TargetKey::Agent(_))) => self.lookup_mirror_agent(addr).is_some_and(|v| {
+                let live = v["state"].as_str() == Some("live");
+                !is_removed_mirror(&v, live) && !is_trashed_mirror(&v, addr, live, &app_trash_map)
+            }),
+            Some((Some(_), TargetKey::Terminal(_))) => self.lookup_mirror_terminal(addr).is_some_and(|v| {
+                let live = v["state"].as_str() == Some("live");
+                !is_removed_mirror(&v, live) && !is_trashed_mirror(&v, addr, live, &app_trash_map)
+            }),
+            None => false,
         }
-        match parse_target_kind(addr) {
-            Some((_, TargetKey::Agent(_))) => {
-                let _ = self.call_rpc("agent.label", json!({ "agent": addr, "labels": labels })).await;
-                let _ = self.call_rpc("agent.keep", json!({ "agent": addr, "keep": true })).await;
-            }
-            Some((_, TargetKey::Terminal(_))) => {
-                let _ = self.call_rpc("terminal.label", json!({ "terminal": addr, "labels": labels })).await;
-                let _ = self.call_rpc("terminal.keep", json!({ "terminal": addr, "keep": true })).await;
-            }
-            None => {}
-        }
-        let mut restored = chosen.clone();
-        restored.is_trashed = false;
-        restored.trashed_at = None;
-        restored
     }
 
     pub(super) fn target_preset_or_prog(&self, addr: &str) -> Option<String> {
@@ -882,20 +751,6 @@ pub(super) fn format_completed_tasks_inline(s: &SessionEntry) -> String {
     }
 }
 
-fn parse_trashed_label(labels: &BTreeMap<String, String>) -> Option<u64> {
-    let raw = labels.get("herdr.trashed")?.trim();
-    if raw.is_empty() { None } else { Some(raw.parse::<u64>().unwrap_or(1)) }
-}
-
-fn parse_trashed_value(rec: &Value) -> Option<u64> {
-    let v = rec.pointer("/labels/herdr.trashed")?;
-    if v.as_bool() == Some(true) {
-        return Some(1);
-    }
-    let raw = v.as_str()?.trim();
-    if raw.is_empty() { None } else { Some(raw.parse::<u64>().unwrap_or(1)) }
-}
-
 fn app_shared_json_path(config_path: &Path) -> Option<PathBuf> {
     if let Some(app_home) = std::env::var_os("HERDR2_APP_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(app_home).join("shared.json"));
@@ -925,162 +780,41 @@ pub(super) fn load_app_trash_map(config_path: &Path) -> HashMap<String, Value> {
     map
 }
 
-fn backfill_from_app_trash(entry: &mut SessionEntry, snap: &Value) {
-    if entry.name.is_none() {
-        entry.name = ["custom_name", "name", "tab_name"]
-            .into_iter()
-            .find_map(|k| snap.get(k).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "headless" && *s != entry.address && *s != entry.preset_or_prog)
-            .map(String::from);
+pub(super) fn render_agents_markdown(sessions: &[SessionEntry], active: Option<&str>) -> String {
+    let visible: Vec<&SessionEntry> = sessions
+        .iter()
+        .filter(|s| s.is_live && !s.is_trashed && !matches!(s.status.as_str(), "finished" | "removed"))
+        .collect();
+    if visible.is_empty() {
+        return "## 🤖 Agent 列表\n\n> 当前没有运行中的 Agent。\n> 发送 `/new /你的/项目路径 [提示词]` 新建一个 Agent！".into();
     }
-    if entry.summary.is_none() {
-        entry.summary = ["micro_summary", "semantic_title"]
-            .into_iter()
-            .find_map(|k| snap.get(k).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-    }
-    if entry.cwd.is_empty()
-        && let Some(cwd) = snap.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-    {
-        entry.cwd = cwd.to_string();
-    }
-    if entry.trashed_at.is_none() {
-        entry.trashed_at = snap.get("trashed_at").and_then(Value::as_u64).or(Some(1));
-    }
-}
-
-fn session_entry_from_app_trash(snap: &Value) -> Option<SessionEntry> {
-    let address = snap.get("address")?.as_str()?.trim().to_string();
-    if address.is_empty() {
-        return None;
-    }
-    let local_id = address.rsplit('/').next().unwrap_or(&address);
-    let acp = snap.get("acp").and_then(Value::as_bool).unwrap_or_else(|| crate::agents::id_shaped(local_id));
-    let preset_or_prog = snap
-        .get("agent")
-        .and_then(Value::as_str)
-        .or_else(|| snap.pointer("/program/key").and_then(Value::as_str))
-        .or_else(|| snap.pointer("/program/name").and_then(Value::as_str))
-        .or_else(|| snap.get("argv").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(if acp { "acp" } else { "shell" })
-        .to_string();
-    let name = ["custom_name", "name", "tab_name"]
-        .into_iter()
-        .find_map(|k| snap.get(k).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "headless" && *s != address && *s != preset_or_prog)
-        .map(String::from);
-    let cwd = snap.get("cwd").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let summary = ["micro_summary", "semantic_title", "title"]
-        .into_iter()
-        .find_map(|k| snap.get(k).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != address && *s != preset_or_prog)
-        .map(String::from);
-    let trashed_at = snap.get("trashed_at").and_then(Value::as_u64).or(Some(1));
-    Some(SessionEntry {
-        address,
-        name,
-        is_pty: !acp,
-        cwd,
-        status: "finished".into(),
-        status_detail: None,
-        preset_or_prog,
-        completed_turns: 0,
-        completed_tasks: Vec::new(),
-        summary,
-        is_live: false,
-        is_trashed: true,
-        trashed_at,
-    })
-}
-
-pub(super) fn format_trashed_status_badge(is_live: bool, detail: Option<&str>) -> String {
-    if is_live {
-        "🗑️ 回收站（会话存活 · 可恢复）".to_string()
-    } else {
-        match detail.map(str::trim).filter(|d| !d.is_empty() && *d != "parked") {
-            Some(d) => format!("🗑️ 回收站（已退出 · {}）", truncate_chars(d, 28)),
-            None => "🗑️ 回收站（已退出）".to_string(),
-        }
-    }
-}
-
-pub(super) fn render_agents_markdown(
-    sessions: &[SessionEntry],
-    active: Option<&str>,
-    include_finished: bool,
-) -> String {
-    if sessions.is_empty() {
-        return "## 🤖 Agent 列表\n\n> 当前没有运行中的 Agent，回收站也为空。\n> 发送 `/new /你的/项目路径 [提示词]` 新建一个 Agent！".into();
-    }
-    let regular_count = sessions.iter().filter(|s| !s.is_trashed).count();
-    let live_regular_count = sessions.iter().filter(|s| !s.is_trashed && s.is_live).count();
-    let trashed_count = sessions.iter().filter(|s| s.is_trashed).count();
-    let title = if include_finished {
-        if trashed_count > 0 {
-            format!("## 🤖 全部 Agent（在线 {live_regular_count} · 回收站 {trashed_count} / 共 {}）", sessions.len())
-        } else {
-            format!("## 🤖 全部 Agent（在线 {live_regular_count} / 共 {}）", sessions.len())
-        }
-    } else if trashed_count > 0 {
-        format!("## 🤖 当前在线 Agent（共 {live_regular_count} 个 · 回收站 {trashed_count} 个）")
-    } else {
-        format!("## 🤖 当前在线 Agent（共 {live_regular_count} 个）")
-    };
     let mut lines = vec![
-        title,
+        format!("## 🤖 当前在线 Agent（共 {} 个）", visible.len()),
         "> 发 `/use <id>` 选中并持续对话 · `/send <id> <消息>` 或 `@<id> <消息>` 直接对话 · `/new <路径> [提示词]` 新建。".into(),
     ];
-    if regular_count == 0 && trashed_count > 0 {
-        lines.push(String::new());
-        lines.push("> 左侧智能体列表当前没有在线 Agent。".into());
-    }
-    let mut rendered_trash_header = false;
-    for (idx, s) in sessions.iter().enumerate() {
-        if s.is_trashed && !rendered_trash_header {
-            rendered_trash_header = true;
-            lines.push(String::new());
-            lines.push("---".into());
-            lines.push(String::new());
-            lines.push(format!("## 🗑️ 回收站（共 {trashed_count} 个）"));
-            lines.push("> 存活的回收站智能体发送 `/use <id>` 即可无损恢复并继续对话。".into());
-        }
+    for (idx, s) in visible.iter().enumerate() {
         let num = idx + 1;
-        let is_active = !s.is_trashed && active == Some(s.address.as_str());
+        let is_active = active == Some(s.address.as_str());
         let mark = if is_active { " · ✅ 当前对话" } else { "" };
-        let icon = if s.is_trashed {
-            "🗑️"
-        } else if s.is_pty {
-            "🖥️"
-        } else {
-            "🤖"
-        };
+        let icon = if s.is_pty { "🖥️" } else { "🤖" };
         let plane = if s.is_pty { "CLI" } else { "ACP" };
         let name_part =
             s.name.as_deref().filter(|n| !n.trim().is_empty()).map(|n| format!(" ({n})")).unwrap_or_default();
-        let status_badge = if s.is_trashed {
-            format_trashed_status_badge(s.is_live, s.status_detail.as_deref())
-        } else {
-            format_status_badge(&s.status, s.status_detail.as_deref(), s.is_live)
-        };
+        let type_display = display_or_placeholder(s.agent_type.as_deref());
+        let model_display = display_or_placeholder(s.model.as_deref());
+        let effort_display = display_or_placeholder(s.effort.as_deref());
+        let status_badge = format_status_badge(&s.status, s.status_detail.as_deref(), s.is_live);
         let tasks_text = format_completed_tasks_inline(s);
         let dir_short =
             Path::new(&s.cwd).file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or(&s.cwd);
         lines.push(String::new());
-        lines.push(format!("### #{num} {icon} `{}`{name_part} · {plane}/`{}`{mark}", s.address, s.preset_or_prog));
+        lines.push(format!("### #{num} {icon} `{}`{name_part} · {plane}/`{type_display}`{mark}", s.address));
+        lines.push(format!("- **类型**：`{type_display}`"));
+        lines.push(format!("- **模型**：`{model_display}`"));
+        lines.push(format!("- **思考强度**：`{effort_display}`"));
         lines.push(format!("- **当前状态**：{status_badge}"));
         lines.push(format!("- **已完成任务**：{tasks_text}"));
         lines.push(format!("- **工作路径**：{dir_short} (`{}`)", s.cwd));
-    }
-    if !include_finished {
-        lines.push(String::new());
-        lines.push("> 发送 `/agents all` 可同时查看近期已结束的 Agent。".into());
     }
     lines.join("\n")
 }

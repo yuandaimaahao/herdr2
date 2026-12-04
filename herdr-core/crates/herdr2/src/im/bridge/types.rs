@@ -119,12 +119,14 @@ pub(super) struct SessionEntry {
     pub(super) status: String,
     pub(super) status_detail: Option<String>,
     pub(super) preset_or_prog: String,
+    pub(super) agent_type: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
     pub(super) completed_turns: u64,
     pub(super) completed_tasks: Vec<String>,
     pub(super) summary: Option<String>,
     pub(super) is_live: bool,
     pub(super) is_trashed: bool,
-    pub(super) trashed_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -515,7 +517,7 @@ pub fn help_text() -> String {
         "| 指令 | 说明 |",
         "| :--- | :--- |",
         "| *(直接发消息)* | 向当前选中的 Agent（ACP / CLI）发送消息（支持图片/文件） |",
-        "| `/agents [all]`（`/sessions`、`/ls`） | 查看所有 Agent（含回收站）的 ID、已完成任务、当前状态与路径 |",
+        "| `/agents`（`/sessions`、`/ls`） | 查看当前在线 Agent 的 ID、类型、模型、思考强度、状态与路径 |",
         r"| `/use <id\|序号\|名称> [消息]` | 选中指定 Agent 持续对话，可附带首条消息一步发送 |",
         r"| `/send <id\|序号\|名称> <消息>` | 直接向指定 Agent 发消息（也支持 `@a1 <消息>` 快捷语法） |",
         "| `/new [路径] [提示词] [#preset] [#cli]` | 新建 Agent，支持 `/new /abs/path`、`~/proj`、`--cwd <路径>`、`@序号`、`--name <名称>` |",
