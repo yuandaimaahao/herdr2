@@ -59,6 +59,13 @@ impl StreamSink {
     }
 }
 
+/// Callback invoked by a [`LineReverseHandler`] to reply to a server-initiated
+/// JSON-RPC request on channel 0 (`Ok(result)` or `Err(error_object)`).
+pub type ReverseResponder = Box<dyn FnOnce(Result<Value, Value>) + Send>;
+
+/// Handles server-initiated JSON-RPC requests/notifications on channel 0.
+pub type LineReverseHandler = Arc<dyn Fn(&str, Value, ReverseResponder) + Send + Sync>;
+
 /// One live line to a core. Cheap to clone; dropping the last handle of a
 /// healthy line tears it down (pending calls fail, streams go `Lost`, and
 /// the transport's kill switch runs).
@@ -73,6 +80,7 @@ struct LineShared {
     hello: Mutex<Value>,
     frames: Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
     pending: Mutex<HashMap<u64, Box<dyn FnOnce(Result<Value, Value>) + Send>>>,
+    reverse: Mutex<Option<LineReverseHandler>>,
     streams: Mutex<HashMap<u32, StreamSink>>,
     /// Frames that arrived before their channel's RPC reply registered a sink.
     early: Mutex<HashMap<u32, Vec<MuxStreamItem>>>,
@@ -146,6 +154,7 @@ impl Line {
             hello: Mutex::new(hello),
             frames: Mutex::new(Some(tx)),
             pending: Mutex::new(HashMap::new()),
+            reverse: Mutex::new(None),
             streams: Mutex::new(HashMap::new()),
             early: Mutex::new(HashMap::new()),
             kill: Mutex::new(kill),
@@ -247,6 +256,17 @@ impl Line {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&remote_channel);
+    }
+
+    /// Installs (or clears) the handler for server-initiated JSON-RPC requests
+    /// on channel 0. Runs on the reader thread; async consumers should spawn
+    /// onto their runtime and invoke the [`ReverseResponder`] when done.
+    pub fn set_reverse_handler(&self, handler: Option<LineReverseHandler>) {
+        *self
+            .shared
+            .reverse
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = handler;
     }
 
     /// Parks one call's callback and never waits: it fires with the reply
@@ -353,13 +373,55 @@ impl LineShared {
         let Ok(msg) = serde_json::from_slice::<Value>(&payload) else {
             return true;
         };
+        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+            let req_id = msg.get("id").filter(|v| !v.is_null()).cloned();
+            let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+            let handler = self
+                .reverse
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let frames = self
+                .frames
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            match handler {
+                Some(h) => {
+                    let responder: ReverseResponder = Box::new(move |res| {
+                        let Some(id) = req_id else { return };
+                        let Some(tx) = frames else { return };
+                        let reply = match res {
+                            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&reply) {
+                            let _ = tx.send(wire::encode(0, DATA, &bytes));
+                        }
+                    });
+                    h(method, params, responder);
+                }
+                None => {
+                    if let (Some(id), Some(tx)) = (req_id, frames) {
+                        let reply = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": "unknown_method",
+                                "message": format!("reverse method {method:?} not supported"),
+                            },
+                        });
+                        if let Ok(bytes) = serde_json::to_vec(&reply) {
+                            let _ = tx.send(wire::encode(0, DATA, &bytes));
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         let Some(id) = msg.get("id").and_then(Value::as_u64) else {
             return true;
         };
-        if msg.get("method").is_some() {
-            // A server-initiated request or notification: none expected yet.
-            return true;
-        }
         let cb = self
             .pending
             .lock()

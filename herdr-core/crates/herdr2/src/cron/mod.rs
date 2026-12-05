@@ -1531,10 +1531,13 @@ impl CronRuntime {
 
             if should_notify_im(&job, record_bg.status) {
                 let message = format_cron_im_notification(&job, &record_bg, &outcome.output);
-                match core_bg
-                    .im
-                    .send_message(job.notify_im_account.as_deref(), job.notify_im_peer.as_deref(), &message)
-                    .await
+                match crate::api::im::dispatch_im_send(
+                    &core_bg,
+                    job.notify_im_account.as_deref(),
+                    job.notify_im_peer.as_deref(),
+                    &message,
+                )
+                .await
                 {
                     Ok(_) => {
                         record_bg.im_notified = Some(true);

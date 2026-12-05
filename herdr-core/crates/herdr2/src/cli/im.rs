@@ -573,6 +573,11 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            if !crate::im::daemon::has_local_accounts(paths) {
+                let r = call("im.status", json!({})).unwrap_or_else(|_| json!({"accounts": [], "workspaces": []}));
+                let human = "No local IM bot accounts configured; local IM daemon stopped.".into();
+                return Ok(Out { json: r, human });
+            }
             let r = daemon_call(paths, "im.status", json!({}), true)?;
             let accounts = r["accounts"].as_array().cloned().unwrap_or_default();
             let human = if accounts.is_empty() {

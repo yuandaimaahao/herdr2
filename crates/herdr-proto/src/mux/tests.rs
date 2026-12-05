@@ -114,11 +114,14 @@ fn pipe() -> (PipeWriter, PipeReader) {
 struct MockServer {
     name: &'static str,
     seen: Mutex<Vec<(String, Value)>>,
+    reverse_replies: Mutex<Vec<Value>>,
     frames_in: Mutex<Vec<(u32, u8, Vec<u8>)>>,
     /// Event lines drained right after `events.subscribe` answers.
     events: Mutex<VecDeque<Value>>,
     /// The pipe the server reads, so a test can cut the line.
     conn_pipe: Mutex<Option<Arc<PipeShared>>>,
+    /// The pipe the server writes frames into, so a test can push reverse calls.
+    out_pipe: Mutex<Option<Arc<PipeShared>>>,
 }
 
 impl MockServer {
@@ -126,10 +129,31 @@ impl MockServer {
         Arc::new(MockServer {
             name,
             seen: Mutex::new(Vec::new()),
+            reverse_replies: Mutex::new(Vec::new()),
             frames_in: Mutex::new(Vec::new()),
             events: Mutex::new(VecDeque::new()),
             conn_pipe: Mutex::new(None),
+            out_pipe: Mutex::new(None),
         })
+    }
+
+    fn send_reverse(&self, req: &Value) {
+        if let Some(out) = self
+            .out_pipe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            let bytes = serde_json::to_vec(req).unwrap();
+            out.push(&crate::wire::encode(0, DATA, &bytes));
+        }
+    }
+
+    fn seen_reverse_replies(&self) -> Vec<Value> {
+        self.reverse_replies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn queue_event(&self, ev: Value) {
@@ -168,6 +192,7 @@ impl MockServer {
         let kill_server_read = server_read.0.clone();
         let kill_client_read = client_read.0.clone();
         *self.conn_pipe.lock().unwrap_or_else(|p| p.into_inner()) = Some(kill_server_read.clone());
+        *self.out_pipe.lock().unwrap_or_else(|p| p.into_inner()) = Some(kill_client_read.clone());
         let srv = self.clone();
         std::thread::Builder::new()
             .name(format!("mock-{}", self.name))
@@ -228,6 +253,12 @@ impl MockServer {
             }
             let req: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
             let Some(method) = req.get("method").and_then(Value::as_str).map(String::from) else {
+                if req.get("id").is_some() {
+                    self.reverse_replies
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(req);
+                }
                 continue;
             };
             let params = req.get("params").cloned().unwrap_or(Value::Null);
@@ -1010,4 +1041,74 @@ fn subscribe_events_merges_survives_disconnect_and_resubscribes() {
         )),
         "reconnected line's events flow"
     );
+}
+
+#[test]
+fn reverse_handler_announces_on_connect_and_reconnect_and_answers_server_calls() {
+    let local = MockServer::new("local");
+    let wsl1 = MockServer::new("ubuntu-wsl");
+    let wsl2 = MockServer::new("ubuntu-wsl");
+    let plans = HashMap::from([
+        ("local".to_string(), vec![DialOutcome::Server(local.clone())]),
+        (
+            "ubuntu-wsl".to_string(),
+            vec![DialOutcome::Server(wsl1.clone()), DialOutcome::Server(wsl2.clone())],
+        ),
+        ("downbox".to_string(), vec![DialOutcome::Fail("down".into())]),
+    ]);
+    let mux = CoreMux::connect(registry(), Arc::new(MockDialer::with_plans(plans)), true).unwrap();
+    assert!(mux.wait_online("ubuntu-wsl", Duration::from_secs(5)));
+
+    let calls = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let calls_cb = Arc::clone(&calls);
+    mux.set_reverse_handler(
+        Some(("$/im_uplink", json!({"role": "im"}))),
+        Arc::new(move |ep, method, params, responder| {
+            calls_cb
+                .lock()
+                .unwrap()
+                .push((ep.to_string(), method.to_string(), params.clone()));
+            if method == "im.send" {
+                responder(Ok(json!({"ok": true, "echo": params["text"].clone(), "fromEp": ep})));
+            } else {
+                responder(Err(json!({"code": "unknown_method", "message": "nope"})));
+            }
+        }),
+    );
+
+    assert!(wait_until(Duration::from_secs(5), || {
+        local.saw("$/im_uplink").is_some() && wsl1.saw("$/im_uplink").is_some()
+    }));
+
+    // Server-initiated `im.send` from ubuntu-wsl travels directly up the mux pipe and gets its reply.
+    wsl1.send_reverse(&json!({
+        "jsonrpc": "2.0",
+        "id": 1_000_001,
+        "method": "im.send",
+        "params": {"peerId": "oc_chat", "text": "hello from wsl"},
+    }));
+    assert!(wait_until(Duration::from_secs(5), || {
+        wsl1.seen_reverse_replies().iter().any(|r| {
+            r["id"] == json!(1_000_001)
+                && r["result"]["ok"] == json!(true)
+                && r["result"]["echo"] == json!("hello from wsl")
+                && r["result"]["fromEp"] == json!("ubuntu-wsl")
+        })
+    }));
+
+    // Drop wsl1 -> supervisor reconnects to wsl2 -> announce fires automatically on wsl2 and reverse RPC works!
+    wsl1.shutdown();
+    assert!(wait_until(Duration::from_secs(10), || wsl2.saw("$/im_uplink").is_some()));
+    wsl2.send_reverse(&json!({
+        "jsonrpc": "2.0",
+        "id": 1_000_002,
+        "method": "im.send",
+        "params": {"peerId": "oc_chat", "text": "after reconnect"},
+    }));
+    assert!(wait_until(Duration::from_secs(5), || {
+        wsl2.seen_reverse_replies().iter().any(|r| {
+            r["id"] == json!(1_000_002)
+                && r["result"]["echo"] == json!("after reconnect")
+        })
+    }));
 }

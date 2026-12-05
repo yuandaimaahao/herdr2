@@ -15,6 +15,7 @@ mod helpers;
 pub mod platform;
 pub mod qq;
 pub mod telegram;
+pub mod uplink;
 pub mod wechat;
 pub mod ws;
 
@@ -163,6 +164,7 @@ struct ImInner {
 
 pub struct ImRuntime {
     pub paths: ImPaths,
+    pub uplink: uplink::ImUplinkHub,
     inner: Mutex<ImInner>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
     inbound_rx: Mutex<Option<mpsc::UnboundedReceiver<InboundEvent>>>,
@@ -180,6 +182,7 @@ impl ImRuntime {
         let (tx, rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             paths: im_paths,
+            uplink: uplink::ImUplinkHub::default(),
             inner: Mutex::new(ImInner { config, secrets, rt_state, live: HashMap::new() }),
             inbound_tx: tx,
             inbound_rx: Mutex::new(Some(rx)),
@@ -219,6 +222,10 @@ impl ImRuntime {
             accounts,
             workspaces: inner.config.workspaces.clone(),
         }
+    }
+
+    pub fn has_any_account(&self) -> bool {
+        !self.inner.lock().unwrap_or_else(|p| p.into_inner()).config.accounts.is_empty()
     }
 
     pub fn account_status(&self, id: &str) -> Result<ImAccountStatus, RpcError> {
@@ -1111,6 +1118,7 @@ pub fn start_mux(im: &Arc<ImRuntime>, paths: &Paths, mux: Arc<herdr_proto::mux::
         Arc::clone(im) as Arc<dyn BridgeHost>,
     );
     let _ = im.bridge.set(Arc::clone(&bridge));
+    uplink::install_mux_handler(im, &mux);
 
     // Auto-start all enabled & configured accounts
     let to_start: Vec<String> = {

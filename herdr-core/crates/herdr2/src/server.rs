@@ -201,7 +201,7 @@ fn hostname() -> String {
 
 /// A connection starts in plain mode (one JSON-RPC message per line);
 /// a successful `hello` with `framed: true` switches it to frames.
-async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
+pub(crate) async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
     let mut read = BufReader::new(read);
     let mut line = String::new();
     let plain = std::sync::Mutex::new(None);
@@ -277,6 +277,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     };
     core.detach(&conn, None);
     core.drove.unsubscribe_conn(&conn, None);
+    core.im.uplink.detach_conn(&conn);
     crate::remote::conn_gone(&core, &conn);
     crate::remote::peer_left(&core, &conn);
     writer.abort();
@@ -388,10 +389,10 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
         match (channel, kind) {
             // Calls run side by side so a slow one (kill, wait) never holds up messaging.
             (0, wire::DATA) => {
-                // A peer's reply to a call of ours, not a call.
+                // A peer's or im-daemon uplink's reply to a call of ours, not a call.
                 if let Ok(reply) = serde_json::from_slice::<Value>(&payload)
                     && reply.get("method").is_none()
-                    && crate::remote::reply_in(core, conn, reply)
+                    && (core.im.uplink.reply_in(conn, &reply) || crate::remote::reply_in(core, conn, reply))
                 {
                     continue;
                 }
@@ -527,6 +528,7 @@ async fn handle(
     let params = crate::remote::from_peer(core, conn, request["params"].clone());
     let result = match crate::remote::route(core, method, &params) {
         _ if method == "$/orphaned" => crate::remote::orphaned(core, conn, &params).await,
+        _ if method == "$/im_uplink" => crate::im::uplink::attach(core, conn),
         Ok(Some((crate::remote::To::Machine(machine), params))) if method == "terminal.attach" => match conn {
             Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
             None => Err(RpcError::new(

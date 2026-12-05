@@ -13,7 +13,19 @@ pub mod router;
 mod tests;
 
 pub use dial::{EndpointDialer, FramedIo, ProcessDialer};
-pub use line::{EndpointStatusView, Line, MuxStreamItem, StreamSink};
+pub use line::{
+    EndpointStatusView, Line, LineReverseHandler, MuxStreamItem, ReverseResponder, StreamSink,
+};
+
+/// Endpoint-aware reverse JSON-RPC handler: `(endpoint_name, method, params, responder)`.
+pub type MuxReverseHandler = Arc<dyn Fn(&str, &str, Value, ReverseResponder) + Send + Sync>;
+
+#[derive(Clone)]
+struct ReverseSpec {
+    announce_method: Option<String>,
+    announce_params: Value,
+    handler: MuxReverseHandler,
+}
 
 use crate::endpoints::{EndpointEntry, EndpointKind, EndpointsConfig, qualify_record_addresses};
 use crate::wire::{CREDIT, WINDOW};
@@ -99,6 +111,7 @@ pub struct CoreMux {
     next_sink_id: AtomicU64,
     streams: Mutex<HashMap<u32, StreamHandle>>,
     sinks: Mutex<HashMap<u64, Arc<EventSink>>>,
+    reverse: Mutex<Option<ReverseSpec>>,
     /// Fired when the `local` line drops (or already sat dead at call time).
     local_lost: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
@@ -127,6 +140,7 @@ impl CoreMux {
             next_sink_id: AtomicU64::new(1),
             streams: Mutex::new(HashMap::new()),
             sinks: Mutex::new(HashMap::new()),
+            reverse: Mutex::new(None),
             local_lost: Mutex::new(Vec::new()),
         });
         let local = mux.endpoint("local");
@@ -242,6 +256,42 @@ impl CoreMux {
             .collect();
         views.sort_by(|a, b| a.name.cmp(&b.name));
         views
+    }
+
+    /// Registers a handler for server-initiated JSON-RPC calls on every endpoint
+    /// line (both currently connected lines and lines dialed or redialed later).
+    /// When `announce` is `Some((method, params))`, each line also fires that
+    /// RPC once its handler is installed so the far core knows this client
+    /// serves reverse calls.
+    pub fn set_reverse_handler(
+        &self,
+        announce: Option<(&str, Value)>,
+        handler: MuxReverseHandler,
+    ) {
+        let (announce_method, announce_params) = match announce {
+            Some((m, p)) => (Some(m.to_string()), p),
+            None => (None, json!({})),
+        };
+        let spec = ReverseSpec {
+            announce_method,
+            announce_params,
+            handler,
+        };
+        // Lock `reverse` before `lines` (matching `insert_line`) so no concurrent
+        // connect/reconnect misses or double-applies registration.
+        let mut rev_guard = self.reverse.lock().unwrap_or_else(|p| p.into_inner());
+        *rev_guard = Some(spec.clone());
+        let existing: Vec<(String, Line)> = self
+            .lines
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        drop(rev_guard);
+        for (ep_name, line) in existing {
+            Self::apply_reverse(&spec, &ep_name, &line);
+        }
     }
 
     /// Waits until `name` reports connected (or the timeout passes).
@@ -599,10 +649,33 @@ impl CoreMux {
     }
 
     fn insert_line(&self, name: &str, line: Line) {
-        self.lines
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(name.to_string(), line);
+        let spec = {
+            let rev_guard = self.reverse.lock().unwrap_or_else(|p| p.into_inner());
+            let spec = rev_guard.clone();
+            self.lines
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(name.to_string(), line.clone());
+            spec
+        };
+        if let Some(spec) = spec {
+            Self::apply_reverse(&spec, name, &line);
+        }
+    }
+
+    fn apply_reverse(spec: &ReverseSpec, ep_name: &str, line: &Line) {
+        let ep = ep_name.to_string();
+        let handler = Arc::clone(&spec.handler);
+        line.set_reverse_handler(Some(Arc::new(move |method, params, responder| {
+            handler(&ep, method, params, responder);
+        })));
+        if let Some(ref announce_method) = spec.announce_method {
+            line.call_async(
+                announce_method,
+                spec.announce_params.clone(),
+                Box::new(|_| {}),
+            );
+        }
     }
 
     fn set_state(&self, entry: &EndpointEntry, state: &str, error: Option<String>) {

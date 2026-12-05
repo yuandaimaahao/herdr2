@@ -177,6 +177,20 @@ async fn handle_conn(
 
 /// The `im.*` method table against the daemon's own [`crate::im::ImRuntime`],
 /// reusing the shared API param/result types so the wire shape cannot drift.
+pub(crate) async fn dispatch_rpc(
+    im: &Arc<crate::im::ImRuntime>,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    dispatch(im, method, params).await
+}
+
+/// Whether `paths`'s `im.json` contains at least one account entry.
+pub(crate) fn has_local_accounts(paths: &Paths) -> bool {
+    let im_paths = ImPaths::from_paths(paths);
+    load_config(&im_paths).is_ok_and(|cfg| !cfg.accounts.is_empty())
+}
+
 async fn dispatch(im: &Arc<crate::im::ImRuntime>, method: &str, params: Value) -> Result<Value, RpcError> {
     use crate::api::im::{
         ImAccountAddParams, ImAccountIdParams, ImAccountUpdateParams, ImAllowlistParams, ImLogsParams, ImSendParams,
