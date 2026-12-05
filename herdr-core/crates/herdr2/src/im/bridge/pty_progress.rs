@@ -3,7 +3,11 @@ use super::*;
 
 /// Periodic status refresh cadence on an open `StreamSession` when a CLI is still thinking or
 /// running silently with no new transcript/screen text yet, reassuring the user it hasn't hung.
-pub(super) const PTY_STATUS_REFRESH: Duration = Duration::from_secs(5);
+pub(super) const PTY_STATUS_REFRESH: Duration = Duration::from_secs(15);
+
+/// Max idle grace window to wait for a queued follow-up prompt (sent while the previous turn was
+/// still `working`) to dequeue and create its own `Entry::User` turn before allowing settlement.
+pub(super) const QUEUED_TURN_START_GRACE: Duration = Duration::from_secs(8);
 
 /// Keepalive cadence for `send_typing(true)` on non-streaming platforms that support typing
 /// indicators (e.g. WeChat, or Telegram with `stream_reply = false`).
@@ -30,6 +34,56 @@ impl InitialPtyFeedback {
     }
 }
 
+pub(super) const FEISHU_REPLY_HEADER_PREFIX: &str = "> 🤖 **Agent** `";
+
+pub(super) fn format_feishu_reply_header(addr: &str, meta: &ResolvedSessionMeta) -> String {
+    let agent_type = display_or_placeholder(meta.agent_type.as_deref());
+    let model = display_or_placeholder(meta.model.as_deref());
+    let effort = display_or_placeholder(meta.effort.as_deref());
+    let cwd = display_or_placeholder(meta.cwd.as_deref());
+    format!(
+        "> 🤖 **Agent** `{addr}` ｜ **类型** `{agent_type}` ｜ **模型** `{model}` ｜ **思考强度** `{effort}` ｜ **工作路径** `{cwd}`"
+    )
+}
+
+/// Prepends (or refreshes in-place) the 5-field agent metadata header on Feishu reply messages,
+/// leaving all other IM platforms unchanged.
+pub(super) fn with_feishu_reply_header(
+    cfg: &ImAccountConfig,
+    addr: &str,
+    meta: &ResolvedSessionMeta,
+    body: &str,
+) -> String {
+    if cfg.platform != crate::im::config::ImPlatformKind::Feishu {
+        return body.to_string();
+    }
+    let header = format_feishu_reply_header(addr, meta);
+    let trimmed_start = body.trim_start();
+    if trimmed_start.starts_with(FEISHU_REPLY_HEADER_PREFIX) {
+        let rest = match trimmed_start.find('\n') {
+            Some(nl) => trimmed_start[nl + 1..].trim_start_matches('\n'),
+            None => "",
+        };
+        if rest.trim().is_empty() { header } else { format!("{header}\n\n{rest}") }
+    } else if body.trim().is_empty() {
+        header
+    } else {
+        format!("{header}\n\n{body}")
+    }
+}
+
+pub(super) fn strip_feishu_reply_header_if_present(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with(FEISHU_REPLY_HEADER_PREFIX) {
+        match trimmed.find('\n') {
+            Some(nl) => trimmed[nl + 1..].trim_start_matches('\n').trim(),
+            None => "",
+        }
+    } else {
+        trimmed.trim()
+    }
+}
+
 pub(super) fn format_pty_dispatching_status(addr: &str, is_waking: bool) -> String {
     if is_waking {
         format!("> ⏳ **已收到消息，正在唤醒并投递给 CLI `{addr}`…**")
@@ -39,28 +93,105 @@ pub(super) fn format_pty_dispatching_status(addr: &str, is_waking: bool) -> Stri
 }
 
 pub(super) fn format_pty_waiting_status(addr: &str, elapsed_secs: u64, working: bool) -> String {
-    if elapsed_secs == 0 {
+    if working {
+        if elapsed_secs == 0 {
+            format!("> ⏳ **CLI `{addr}` 正在思考执行中…**")
+        } else {
+            format!("> ⏳ **CLI `{addr}` 正在思考执行中…（已耗时 {elapsed_secs}s）**")
+        }
+    } else if elapsed_secs == 0 {
         format!("> ⏳ **已发送给 CLI `{addr}`，正在等待响应…**")
-    } else if working {
-        format!("> ⏳ **CLI `{addr}` 正在思考执行中…（已耗时 {elapsed_secs}s）**")
     } else {
         format!("> ⏳ **已发送给 CLI `{addr}`，正在等待响应…（已等待 {elapsed_secs}s）**")
     }
 }
 
+pub(super) fn is_structured_coding_agent_type(agent_type: Option<&str>) -> bool {
+    matches!(agent_type.map(str::trim), Some("claude" | "codex" | "agy" | "cursor" | "gemini" | "qwen" | "grok" | "pi"))
+}
+
+/// True when a PTY session is backed by a structured coding-agent transcript (`transcript.jsonl` /
+/// session JSONL), meaning live TUI screen rows contain scrollback history, spinners, and footer
+/// meters that must NEVER be scraped into a streaming IM card while the agent is thinking.
+pub(super) fn has_structured_cli_transcript(
+    mode: &str,
+    baseline: &PtyReplyBaseline,
+    latest_entries: &[Entry],
+    agent_type: Option<&str>,
+) -> bool {
+    mode == "transcript"
+        || baseline.before_cursor.non_user_len > 0
+        || latest_entries.iter().any(|e| !matches!(e, Entry::User { .. }))
+        || is_structured_coding_agent_type(agent_type)
+}
+
+/// Guards mid-turn `StreamSession::update` calls so Feishu CardKit 2.0 never clears already-rendered
+/// paragraphs to re-type unrelated intermediate tool narration from scratch.
+///
+/// Once real body text (non-placeholder) has been rendered in the active streaming card, mid-turn
+/// `update` only pushes monotonic prefix extensions (or urgent `> ⚠️` blocked notices); final
+/// authoritative replacement happens once in `StreamSession::finish` when the turn settles.
+pub(super) fn should_push_pty_stream_update(last_rendered: &str, next_rendered: &str) -> bool {
+    if last_rendered == next_rendered {
+        return false;
+    }
+    let prev_body = strip_feishu_reply_header_if_present(last_rendered);
+    let next_body = strip_feishu_reply_header_if_present(next_rendered);
+    if next_body.is_empty() {
+        return false;
+    }
+    if next_body.starts_with("> ⚠️") {
+        return true;
+    }
+    let prev_core = match prev_body.rfind("\n\n> _") {
+        Some(idx) => prev_body[..idx].trim_end(),
+        None => prev_body,
+    };
+    if prev_core.is_empty() || prev_core.starts_with("> ⏳") || prev_core.starts_with("> _") {
+        return true;
+    }
+    if next_body.starts_with("> ⏳") || next_body.starts_with("> _") {
+        return false;
+    }
+    next_body.starts_with(prev_core)
+}
+
 fn truncate_activity_snippet(raw: &str, max_chars: usize) -> String {
-    let clean = raw.trim();
+    let clean = compact_activity_paths(raw.trim());
     if clean.chars().count() <= max_chars {
-        clean.to_string()
+        clean
     } else {
         let head: String = clean.chars().take(max_chars).collect();
         format!("{head}…")
     }
 }
 
+/// Compacts deep workspace paths inside tool titles (e.g. `read_file /home/u/work/repo/src/im/feishu.rs`
+/// -> `read_file …/im/feishu.rs`) so 48-char truncation preserves the actual filename instead of
+/// collapsing every call in the same workspace into an identical `/home/u/work/…` prefix.
+fn compact_activity_paths(s: &str) -> String {
+    s.split_whitespace()
+        .map(|tok| {
+            let norm = tok.replace('\\', "/");
+            if (norm.starts_with('/') || norm.contains(":/")) && norm.chars().count() > 28 {
+                let segs: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+                if segs.len() >= 3 {
+                    return format!("…/{}/{}", segs[segs.len() - 2], segs[segs.len() - 1]);
+                }
+            }
+            tok.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Builds the live Markdown body to push into an active `StreamSession` while a CLI turn is still
 /// running. Returns `None` when nothing meaningful has changed and the periodic waiting timer isn't
 /// due yet.
+///
+/// Prefix stability rule for Feishu CardKit 2.0 (`elements/stream_md/content`):
+/// Static/accumulated text ALWAYS precedes transient activity or elapsed-seconds suffixes so
+/// timer ticks and tool transitions never invalidate earlier lines and trigger full-line re-typing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_pty_stream_preview(
     cfg: &ImAccountConfig,
@@ -75,23 +206,34 @@ pub(super) fn build_pty_stream_preview(
     if let Some((kind, msg)) = blocked_info {
         let notice = format_blocked_notice(addr, kind.as_deref(), msg);
         if !delta.assistant_text.trim().is_empty() {
-            return Some(format!("{notice}\n\n{}", delta.assistant_text.trim()));
+            return Some(format!("{}\n\n{notice}", delta.assistant_text.trim()));
         }
         return Some(notice);
     }
 
-    // 1. Structured assistant text or execution plan is available.
-    if !delta.assistant_text.trim().is_empty() || delta.plan_text.is_some() {
+    // 1. Structured assistant text or execution plan is available (placed FIRST for prefix stability).
+    //    When `show_activity == false` and the agent is still actively running tools (`working && awaiting_post_tool`)
+    //    with only brief pre-tool chatter (non-substantive), hold off streaming disposable transition one-liners
+    //    so the card doesn't flash intermediate narration before the real answer.
+    let suppress_pre_tool_chatter = working
+        && !cfg.show_activity
+        && delta.awaiting_post_tool
+        && delta.plan_text.is_none()
+        && !is_substantive_assistant_block(&delta.assistant_text);
+    if !suppress_pre_tool_chatter && (!delta.assistant_text.trim().is_empty() || delta.plan_text.is_some()) {
         let mut render = String::new();
-        if (cfg.show_activity || delta.awaiting_post_tool)
-            && let Some(act) = &delta.last_activity
-        {
-            render.push_str(&format!("> _{act}_\n\n"));
-        }
         if !delta.assistant_text.trim().is_empty() {
             render.push_str(&delta.assistant_text);
         } else if let Some(plan) = &delta.plan_text {
             render.push_str(plan);
+        }
+        if cfg.show_activity
+            && let Some(act) = &delta.last_activity
+        {
+            if !render.is_empty() {
+                render.push_str("\n\n");
+            }
+            render.push_str(&format!("> _{act}_"));
         }
         if !render.trim().is_empty() {
             return Some(render);
@@ -100,17 +242,20 @@ pub(super) fn build_pty_stream_preview(
 
     let elapsed_secs = elapsed.as_secs();
 
-    // 2. Structured Thought / ToolCall activity before any assistant text is emitted.
-    if let Some(act) = &delta.last_activity {
-        let header = if elapsed_secs > 0 {
+    // 2. Structured Thought / ToolCall activity before any assistant text is emitted (only when `show_activity` is enabled).
+    if cfg.show_activity
+        && let Some(act) = &delta.last_activity
+    {
+        let status = if elapsed_secs > 0 && allow_timer_refresh {
             format!("> ⏳ **CLI `{addr}` 正在处理中（{elapsed_secs}s）**")
         } else {
             format!("> ⏳ **CLI `{addr}` 正在处理中…**")
         };
-        return Some(format!("{header}\n> _{act}_"));
+        return Some(format!("> _{act}_\n{status}"));
     }
 
-    // 3. Non-JSONL CLI / terminal live screen delta preview (e.g. `dsh`, `clean` mode, build output).
+    // 3. Non-JSONL plain shell live screen delta preview (code block FIRST, static footer LAST so
+    //    elapsed seconds never mutate line 1 and trigger CardKit full-block clear & re-type).
     let trimmed_screen = live_screen_cleaned.trim();
     if !trimmed_screen.is_empty() {
         let tail_lines: Vec<&str> =
@@ -121,12 +266,7 @@ pub(super) fn build_pty_stream_preview(
             snippet = format!("…\n{tail_chars}");
         }
         let safe = snippet.replace("```", "'''");
-        let header = if elapsed_secs > 0 {
-            format!("> ⏳ **CLI `{addr}` 正在输出（{elapsed_secs}s）**")
-        } else {
-            format!("> ⏳ **CLI `{addr}` 正在输出…**")
-        };
-        return Some(format!("{header}\n```terminal\n{safe}\n```"));
+        return Some(format!("```terminal\n{safe}\n```\n\n> ⏳ _CLI `{addr}` 正在输出…_"));
     }
 
     // 4. Periodic waiting/thinking heartbeat inside the streaming card itself.
@@ -135,6 +275,84 @@ pub(super) fn build_pty_stream_preview(
     }
 
     None
+}
+
+impl ConversationBridge {
+    /// Evaluates and pushes an incremental PTY stream preview when throttled or due for status
+    /// refresh, suppressing raw TUI screen scrapes on structured coding-agent sessions and blocking
+    /// non-monotonic mid-turn card wipes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn maybe_push_pty_stream_preview(
+        &self,
+        cfg: &ImAccountConfig,
+        addr: &str,
+        mode: &str,
+        raw_mode: bool,
+        baseline: &PtyReplyBaseline,
+        latest_entries: &[Entry],
+        latest_delta: &PtyTranscriptDelta,
+        blocked_info: Option<&(Option<String>, String)>,
+        last_seen: &str,
+        elapsed: Duration,
+        working: bool,
+        feedback: &mut InitialPtyFeedback,
+        last_stream_at: &mut Instant,
+        last_status_refresh: &mut Instant,
+    ) {
+        if feedback.stream.is_none() {
+            return;
+        }
+        let timer_due = last_status_refresh.elapsed() >= PTY_STATUS_REFRESH;
+        if !timer_due && last_stream_at.elapsed() < STREAM_THROTTLE {
+            return;
+        }
+        let agent_type = self.resolve_target_meta(addr).agent_type;
+        let structured_cli = has_structured_cli_transcript(mode, baseline, latest_entries, agent_type.as_deref());
+        let live_screen_cleaned = if !structured_cli
+            && latest_delta.assistant_text.trim().is_empty()
+            && latest_delta.plan_text.is_none()
+            && latest_delta.last_activity.is_none()
+            && !raw_mode
+            && last_seen.trim_end() != baseline.before_screen.trim_end()
+        {
+            let d = extract_pty_delta(&baseline.before_screen, last_seen, Some(&baseline.sent_prompt));
+            clean_terminal_output(&d)
+        } else {
+            String::new()
+        };
+        let Some(preview) = build_pty_stream_preview(
+            cfg,
+            addr,
+            latest_delta,
+            blocked_info,
+            &live_screen_cleaned,
+            elapsed,
+            working,
+            timer_due,
+        ) else {
+            return;
+        };
+        let decorated = self.decorate_feishu_reply(cfg, addr, &preview);
+        if !should_push_pty_stream_update(&feedback.last_rendered, &decorated) {
+            return;
+        }
+        *last_stream_at = Instant::now();
+        if timer_due {
+            *last_status_refresh = Instant::now();
+        }
+        if let Some(s) = &feedback.stream {
+            if let Err(err) = s.update(&decorated).await {
+                append_diagnostic(
+                    self.host.paths(),
+                    &cfg.id,
+                    "warn",
+                    &format!("pty stream update failed for {addr}: {err}"),
+                );
+            } else {
+                feedback.last_rendered = decorated;
+            }
+        }
+    }
 }
 
 /// Overwrites the stored PTY delivery cursor with the fresh baseline snapshot (never rewinds).
@@ -158,14 +376,70 @@ pub(super) fn parse_entries_from_rpc(v: &Value) -> Vec<Entry> {
     v.get("entries").cloned().and_then(|arr| serde_json::from_value::<Vec<Entry>>(arr).ok()).unwrap_or_default()
 }
 
+/// Finds the index of the latest genuine `Entry::User` turn boundary, ignoring any synthetic
+/// trailing `Entry::User` whose timestamp is older than a preceding entry's timestamp.
+pub(super) fn latest_active_user_index(entries: &[Entry]) -> Option<usize> {
+    for idx in (0..entries.len()).rev() {
+        if let Entry::User { ts_ms, .. } = &entries[idx] {
+            let out_of_order_tail = idx + 1 == entries.len()
+                && *ts_ms > 0
+                && entries[..idx].iter().any(|prev| prev.ts_ms() > ts_ms.saturating_add(999));
+            if !out_of_order_tail {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn count_genuine_user_turns(entries: &[Entry]) -> usize {
+    match latest_active_user_index(entries) {
+        Some(last_idx) => entries[..=last_idx].iter().filter(|e| matches!(e, Entry::User { .. })).count(),
+        None => 0,
+    }
+}
+
+/// Evaluates whether a follow-up prompt sent while the previous CLI turn was still `working` is
+/// still queued in stdin waiting for the previous turn to finish and dequeue it.
+///
+/// Once `count_genuine_user_turns(entries) > baseline.before_user_count` (or if the CLI stays
+/// non-working past `QUEUED_TURN_START_GRACE`), flips `*queued_gate = false` and resets turn/working
+/// trackers to the newly started turn.
+pub(super) fn update_queued_turn_gate(
+    queued_gate: &mut bool,
+    baseline: &PtyReplyBaseline,
+    entries: &[Entry],
+    cur_turn: u64,
+    state_str: &str,
+    non_working_since: &mut Option<Instant>,
+    active_before_turn: &mut u64,
+    saw_working: &mut bool,
+) -> bool {
+    if !*queued_gate {
+        return false;
+    }
+    if count_genuine_user_turns(entries) > baseline.before_user_count {
+        *queued_gate = false;
+        *active_before_turn = cur_turn;
+        *saw_working = state_str == "working";
+        if state_str == "working" {
+            *non_working_since = None;
+        }
+        return false;
+    }
+    if state_str != "working" && non_working_since.is_some_and(|t| t.elapsed() >= QUEUED_TURN_START_GRACE) {
+        *queued_gate = false;
+        return false;
+    }
+    true
+}
+
 pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCursor) -> PtyTranscriptDelta {
     let non_user: Vec<(&Entry, u64)> = entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
 
-    // Hard current-turn floor: entries before the last `Entry::User` belong to earlier turns and
-    // can never leak, even with an empty cursor or an anchor match that landed earlier.
-    let min_start = entries
-        .iter()
-        .rposition(|e| matches!(e, Entry::User { .. }))
+    // Hard current-turn floor: entries before the latest genuine `Entry::User` belong to earlier turns
+    // and can never leak, even with an empty cursor or an anchor match that landed earlier.
+    let min_start = latest_active_user_index(entries)
         .map_or(0, |user_idx| entries[..user_idx].iter().filter(|e| entry_fingerprint(e).is_some()).count());
 
     let slice: Vec<&Entry> = if cursor.non_user_len == 0
@@ -226,10 +500,13 @@ pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCur
         }
     };
 
-    // Post-tool narration split: assistant chatter before a `ToolCall` ("Let me read file X...")
-    // is intermediate narration — once a post-tool answer arrives only it is delivered, and while
-    // still in-flight only the latest pre-tool status block is shown.
+    // Post-tool narration split: brief one-line chatter before a `ToolCall` ("Let me read file X...")
+    // is intermediate narration and gets replaced once post-tool output arrives; HOWEVER, any
+    // substantive answer already delivered in this turn (>= 120 chars or structured multi-line
+    // Markdown) MUST be preserved across subsequent background-wakeup tool calls so a full answer
+    // never vanishes from the user's streaming card!
     let mut all_assistant_parts: Vec<String> = Vec::new();
+    let mut preserved_substantive: Vec<String> = Vec::new();
     let mut post_tool_assistant_parts: Vec<String> = Vec::new();
     let mut latest_plan: Option<String> = None;
     let mut last_activity: Option<String> = None;
@@ -248,7 +525,7 @@ pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCur
             Entry::Thought { text, .. } => {
                 if let Some(rest) = text.trim().strip_prefix("[compacted]") {
                     saw_tool = true;
-                    post_tool_assistant_parts.clear();
+                    retain_substantive_before_clear(&mut preserved_substantive, &mut post_tool_assistant_parts);
                     let label = rest.trim();
                     last_activity = Some(if label.is_empty() {
                         "🗜️ 上下文已自动压缩，继续执行中…".to_string()
@@ -274,7 +551,7 @@ pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCur
             }
             Entry::ToolCall { title, status, .. } => {
                 saw_tool = true;
-                post_tool_assistant_parts.clear();
+                retain_substantive_before_clear(&mut preserved_substantive, &mut post_tool_assistant_parts);
                 if status == "completed" || status == "done" {
                     last_activity = None;
                     if !title.trim().is_empty() {
@@ -297,12 +574,49 @@ pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCur
     {
         last_activity = Some(format!("✓ 已完成：{done_title}，正在继续分析…"));
     }
-    let assistant_text = if !post_tool_assistant_parts.is_empty() {
-        post_tool_assistant_parts.join("\n\n")
-    } else {
-        all_assistant_parts.last().cloned().unwrap_or_default()
-    };
+    let assistant_text = compose_preserved_and_post_tool(
+        &preserved_substantive,
+        &post_tool_assistant_parts,
+        all_assistant_parts.last().map(String::as_str),
+    );
     PtyTranscriptDelta { assistant_text, plan_text: latest_plan, last_activity, error_message, awaiting_post_tool }
+}
+
+fn is_substantive_assistant_block(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.chars().count() >= 120
+        || trimmed.lines().count() >= 3
+        || trimmed.starts_with("### ")
+        || trimmed.starts_with("## ")
+        || trimmed.contains("\n### ")
+        || trimmed.contains("\n## ")
+        || trimmed.contains("\n- ")
+        || trimmed.contains("\n1. ")
+        || trimmed.contains("```")
+}
+
+fn retain_substantive_before_clear(preserved: &mut Vec<String>, post_tool: &mut Vec<String>) {
+    for part in post_tool.drain(..) {
+        if is_substantive_assistant_block(&part) && preserved.last() != Some(&part) {
+            preserved.push(part);
+        }
+    }
+}
+
+fn compose_preserved_and_post_tool(preserved: &[String], post_tool: &[String], last_any: Option<&str>) -> String {
+    if preserved.is_empty() {
+        if !post_tool.is_empty() {
+            return post_tool.join("\n\n");
+        }
+        return last_any.unwrap_or_default().to_string();
+    }
+    let mut combined: Vec<&str> = preserved.iter().map(String::as_str).collect();
+    for tail in post_tool {
+        if combined.last().copied() != Some(tail.as_str()) {
+            combined.push(tail.as_str());
+        }
+    }
+    combined.join("\n\n---\n\n")
 }
 
 /// Decides whether a PTY reply watcher has settled and should flush its reply to IM.
@@ -343,28 +657,30 @@ pub(super) fn pty_watch_should_settle(p: &PtyWatchProgress) -> bool {
 }
 
 pub(super) fn extract_latest_assistant_from_entries(entries: &[Entry]) -> Option<String> {
-    // Only the current turn matters: start right after the latest `Entry::User`, drop assistant
-    // chatter that precedes tool calls, and fall back to the last assistant block while in-flight.
-    let start = entries.iter().rposition(|e| matches!(e, Entry::User { .. })).map_or(0, |i| i + 1);
+    // Only the current turn matters: start right after the latest genuine `Entry::User`, drop brief
+    // pre-tool chatter, and preserve substantive answers across subsequent wakeup tool calls.
+    let start = latest_active_user_index(entries).map_or(0, |i| i + 1);
     let mut all: Vec<&str> = Vec::new();
-    let mut post_tool: Vec<&str> = Vec::new();
+    let mut preserved: Vec<String> = Vec::new();
+    let mut post_tool: Vec<String> = Vec::new();
     for e in &entries[start..] {
         match e {
             Entry::Assistant { text, .. } => {
                 let t = text.trim();
                 if !t.is_empty() {
                     all.push(t);
-                    post_tool.push(t);
+                    post_tool.push(t.to_string());
                 }
             }
-            Entry::ToolCall { .. } => post_tool.clear(),
-            Entry::Thought { text, .. } if text.trim_start().starts_with("[compacted]") => post_tool.clear(),
+            Entry::ToolCall { .. } => retain_substantive_before_clear(&mut preserved, &mut post_tool),
+            Entry::Thought { text, .. } if text.trim_start().starts_with("[compacted]") => {
+                retain_substantive_before_clear(&mut preserved, &mut post_tool);
+            }
             _ => {}
         }
     }
-    let parts: &[&str] =
-        if !post_tool.is_empty() { &post_tool } else { all.last().map(std::slice::from_ref).unwrap_or(&[]) };
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+    let out = compose_preserved_and_post_tool(&preserved, &post_tool, all.last().copied());
+    (!out.trim().is_empty()).then_some(out)
 }
 
 pub(super) fn format_blocked_notice(addr: &str, kind: Option<&str>, msg: &str) -> String {

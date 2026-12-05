@@ -298,6 +298,16 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
             _ => RpcError::internal(format!("cannot replace {shown}: {e}")),
         },
     )?;
+    let had_im_daemon = crate::platform::connect(&paths.im_socket()).is_ok();
+    if had_im_daemon {
+        let _ = crate::im::daemon::call_daemon_sync_best_effort(paths, "im.daemon.stop");
+        for _ in 0..40 {
+            if crate::platform::connect(&paths.im_socket()).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let restarted = match client::connect_existing(paths) {
         Some(stream) => {
             client::call(&stream, "server.restart", json!({}))?;
@@ -307,6 +317,9 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         None => false,
     };
     let status = call(paths, "server.status", json!({}))?;
+    if had_im_daemon {
+        crate::im::daemon::autostart_if_configured(paths);
+    }
     let human = format!(
         "{shown}: {was} -> {now}; core running again (pid {}){}",
         status["pid"],

@@ -495,6 +495,14 @@ pub(crate) fn strip_user_request_wrapper(raw: &str) -> String {
                 .unwrap_or(after.len());
             after[..cut].to_string()
         }
+    } else if trimmed.contains("<SYSTEM_MESSAGE>")
+        || trimmed.contains("<CONTEXT_SUMMARY>")
+        || trimmed.starts_with("Error: A response attempt was blocked")
+    {
+        // Background task wakeups, compaction summaries, and safety-filter retry prompts have no
+        // `<USER_REQUEST>` block and were NOT sent by the human user; emitting a fake `Entry::User`
+        // for their preamble text would advance turn cursors past the real user message!
+        return String::new();
     } else {
         trimmed.to_string()
     };

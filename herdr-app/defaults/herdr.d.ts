@@ -501,7 +501,7 @@ export function nextCommand(): Promise<string>;
  *   cx.spawn(async (cx) => { for (;;) { await watchFolder(dir); this.reload(); cx.notify(); } });
  * Watch what you show, not a whole home folder (node_modules is a lot of events).
  */
-export function watchFolder(path: string): FolderWatch;
+export function watchFolder(path: string, options?: { on?: string | null }): FolderWatch;
 
 /** One pending watch. Keep this handle while the folder is shown. */
 export interface FolderWatch extends Promise<string[]> {

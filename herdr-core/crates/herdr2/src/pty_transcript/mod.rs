@@ -444,9 +444,33 @@ pub(super) fn extract_transcript_with_home(
                 Provider::Agy => parse_agy_jsonl(&best.path),
             };
             if !entries.is_empty() || !meta.is_empty() {
-                meta.provider = Some(best.provider.as_str().to_string());
+                let prov = best.provider.as_str();
+                meta.provider = Some(prov.to_string());
+                if meta.model.is_none() || meta.reasoning_effort.is_none() {
+                    let (fb_model, fb_effort) = crate::im::bridge::discover_home_model_and_effort(prov, home);
+                    if meta.model.is_none() {
+                        meta.model = fb_model;
+                    }
+                    if meta.reasoning_effort.is_none() {
+                        meta.reasoning_effort = fb_effort;
+                    }
+                }
                 return (entries, Some(meta));
             }
+        }
+    }
+    if let Some(hint) = snap.agent_hint.as_deref() {
+        let (fb_model, fb_effort) = crate::im::bridge::discover_home_model_and_effort(hint, home);
+        if fb_model.is_some() || fb_effort.is_some() {
+            return (
+                Vec::new(),
+                Some(ReadSessionMeta {
+                    provider: Some(hint.to_string()),
+                    model: fb_model,
+                    reasoning_effort: fb_effort,
+                    ..Default::default()
+                }),
+            );
         }
     }
     (Vec::new(), None)
@@ -541,6 +565,7 @@ pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64,
         })
         .max()
         .unwrap_or(0);
+    let max_disk_entry_ts = entries.iter().map(Entry::ts_ms).max().unwrap_or(0);
     let mut recent_user_texts: Vec<String> = entries
         .iter()
         .rev()
@@ -555,7 +580,14 @@ pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64,
         if trimmed.is_empty() {
             continue;
         }
-        if (last_disk_user_ts == 0 || *ts_ms > last_disk_user_ts) && !recent_user_texts.iter().any(|u| u == trimmed) {
+        // Providers like `agy` serialize `created_at` in whole seconds (truncating 0..999ms) and
+        // fold multiple queued stdin lines into one `Entry::User`; also skip prompts queued while
+        // an earlier turn is still emitting newer disk entries (`max_disk_entry_ts > ts_ms + 999`).
+        let after_last_user = last_disk_user_ts == 0 || *ts_ms > last_disk_user_ts.saturating_add(999);
+        let superseded_by_active_turn = last_disk_user_ts > 0 && max_disk_entry_ts > ts_ms.saturating_add(999);
+        let already_recorded =
+            recent_user_texts.iter().any(|u| u == trimmed || (trimmed.chars().count() >= 2 && u.contains(trimmed)));
+        if after_last_user && !superseded_by_active_turn && !already_recorded {
             entries.push(Entry::User {
                 turn: (*turn).max(1),
                 from: None,

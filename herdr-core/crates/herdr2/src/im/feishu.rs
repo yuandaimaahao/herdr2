@@ -1068,10 +1068,12 @@ fn reassemble_fragment(frags: &mut HashMap<String, FragmentBuf>, frame: &PbFrame
 struct FeishuStream {
     gw: Arc<FeishuGateway>,
     card_id: String,
+    message_id: String,
     peer_id: String,
     thread_id: Option<String>,
     seq: AtomicU32,
     stream_closed: AtomicBool,
+    last_full_fallback: Mutex<Option<Instant>>,
 }
 
 /// Splits normalized Markdown into a UTF-8 byte-bounded prefix for a Feishu CardKit streaming
@@ -1210,14 +1212,31 @@ impl FeishuStream {
         }
         Err(last_err)
     }
+
+    async fn update_closed_card_in_place(&self, md_body: &str) -> Result<(), String> {
+        let card = build_markdown_card(md_body);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        if self.gw.update_card_full(&self.card_id, card.clone(), seq).await.is_ok() {
+            return Ok(());
+        }
+        if !self.message_id.is_empty() {
+            return self
+                .gw
+                .api_json(
+                    reqwest::Method::PATCH,
+                    &format!("/open-apis/im/v1/messages/{}", self.message_id),
+                    Some(json!({ "content": card.to_string() })),
+                )
+                .await
+                .map(|_| ());
+        }
+        Err("card_id and message_id in-place fallback failed".into())
+    }
 }
 
 impl StreamSession for FeishuStream {
     fn update<'a>(&'a self, full_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            if self.stream_closed.load(Ordering::Relaxed) {
-                return Ok(());
-            }
             let content = normalize_feishu_markdown(full_text);
             let (head, overflow) = split_feishu_stream_body(&content, FEISHU_STREAM_CARD_MAX_BYTES);
             let body = if overflow.is_some() {
@@ -1225,9 +1244,28 @@ impl StreamSession for FeishuStream {
             } else {
                 head
             };
+            if self.stream_closed.load(Ordering::Relaxed) {
+                let allow_fallback = {
+                    let mut guard = self.last_full_fallback.lock().unwrap_or_else(|p| p.into_inner());
+                    match *guard {
+                        Some(prev) if prev.elapsed() < Duration::from_secs(15) => false,
+                        _ => {
+                            *guard = Some(Instant::now());
+                            true
+                        }
+                    }
+                };
+                if allow_fallback {
+                    let _ = self.update_closed_card_in_place(&body).await;
+                }
+                return Ok(());
+            }
             match self.push_content(&body).await {
                 Ok(()) => Ok(()),
-                Err(_) if self.stream_closed.load(Ordering::Relaxed) => Ok(()),
+                Err(_) if self.stream_closed.load(Ordering::Relaxed) => {
+                    let _ = self.update_closed_card_in_place(&body).await;
+                    Ok(())
+                }
                 Err(err) => Err(err),
             }
         })
@@ -1238,21 +1276,21 @@ impl StreamSession for FeishuStream {
             let normalized = normalize_feishu_markdown(final_text);
             let (first_part, overflow) = split_feishu_stream_body(&normalized, FEISHU_STREAM_CARD_MAX_BYTES);
 
-            // Never swallow final content push errors: if updating the card fails (e.g. 10-minute
-            // CardKit streaming expiry, payload/rate error), close streaming best-effort and return
-            // Err so ConversationBridge delivers the complete reply via send_chunked.
+            // If CardKit's 10-minute `streaming_mode` window expired (`300309`), close streaming
+            // best-effort and update the card entity in-place via `PUT /cardkit/v1/cards/:id` (or
+            // `PATCH /im/v1/messages/:id`) so the original card never stays frozen on "正在处理中".
             if let Err(err) = self.push_content(&first_part).await {
-                append_diagnostic(
-                    &self.gw.paths,
-                    &self.gw.account_id,
-                    "warn",
-                    &format!("feishu stream finish update failed (card={}): {err}", self.card_id),
-                );
                 let _ = self.close_streaming_mode(final_text).await;
-                return Err(err);
-            }
-
-            if let Err(err) = self.close_streaming_mode(final_text).await {
+                if self.update_closed_card_in_place(&first_part).await.is_err() {
+                    append_diagnostic(
+                        &self.gw.paths,
+                        &self.gw.account_id,
+                        "warn",
+                        &format!("feishu stream finish update failed (card={}): {err}", self.card_id),
+                    );
+                    return Err(err);
+                }
+            } else if let Err(err) = self.close_streaming_mode(final_text).await {
                 append_diagnostic(
                     &self.gw.paths,
                     &self.gw.account_id,
@@ -1262,13 +1300,19 @@ impl StreamSession for FeishuStream {
             }
 
             if let Some(rest) = overflow {
-                let chunks = split_for_im(&rest, self.gw.max_chars);
+                let header_line = normalized.lines().next().filter(|l| l.trim_start().starts_with("> 🤖 **Agent** `"));
+                let hdr_reserve = header_line.map_or(0, |h| h.chars().count() + 4);
+                let chunks = split_for_im(&rest, self.gw.max_chars.saturating_sub(hdr_reserve).max(200));
                 let overflow_opts = SendOpts { reply_to: None, thread_id: self.thread_id.clone() };
                 for (i, chunk) in chunks.iter().enumerate() {
                     if i > 0 {
                         tokio::time::sleep(Duration::from_millis(400)).await;
                     }
-                    if let Err(err) = self.gw.send_text(&self.peer_id, chunk, overflow_opts.clone()).await {
+                    let payload = match header_line {
+                        Some(hdr) => format!("{hdr}\n\n{chunk}"),
+                        None => chunk.clone(),
+                    };
+                    if let Err(err) = self.gw.send_text(&self.peer_id, &payload, overflow_opts.clone()).await {
                         append_diagnostic(
                             &self.gw.paths,
                             &self.gw.account_id,
@@ -1420,9 +1464,9 @@ impl PlatformGateway for FeishuGateway {
                 return Ok(None);
             };
             let card_ref = json!({ "type": "card", "data": { "card_id": card_id } });
-            if self.send_im_message(peer_id, "interactive", card_ref, &opts).await.is_err() {
+            let Ok(message_id) = self.send_im_message(peer_id, "interactive", card_ref, &opts).await else {
                 return Ok(None);
-            }
+            };
             let gw = Arc::new(Self {
                 account_id: self.account_id.clone(),
                 app_id: self.app_id.clone(),
@@ -1442,10 +1486,12 @@ impl PlatformGateway for FeishuGateway {
             Ok(Some(Box::new(FeishuStream {
                 gw,
                 card_id,
+                message_id,
                 peer_id: peer_id.to_string(),
                 thread_id: opts.thread_id,
                 seq: AtomicU32::new(1),
                 stream_closed: AtomicBool::new(false),
+                last_full_fallback: Mutex::new(None),
             }) as Box<dyn StreamSession>))
         })
     }

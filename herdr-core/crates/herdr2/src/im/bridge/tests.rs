@@ -1050,6 +1050,7 @@ fn merge_existing_pty_cursor_advances_stale_or_empty_cursor_to_fresh_baseline() 
         approvals: HashMap::new(),
         asks: HashMap::new(),
         notified_requests: HashMap::new(),
+        meta_cache: HashMap::new(),
     };
 
     let fresh = vec![
@@ -1062,9 +1063,7 @@ fn merge_existing_pty_cursor_advances_stale_or_empty_cursor_to_fresh_baseline() 
         before_screen: "fresh screen".into(),
         before_cursor: TranscriptCursor::from_entries(&fresh),
         before_terminal_turn: 7,
-        sent_started: None,
-        sent_prompt: String::new(),
-        cwd: None,
+        ..Default::default()
     };
     assert_eq!(baseline.before_cursor.non_user_len, 2);
 

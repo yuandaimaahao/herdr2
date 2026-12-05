@@ -164,15 +164,27 @@ fn notification(method: &str, params: Value) -> String {
 
 impl Core {
     /// Agents the filter matches: here, then those mirrored from machines.
+    /// Local records carry first-party `agent_type`/`model`/`effort`.
     pub fn matching(&self, st: &State, filter: &Filter) -> Vec<Value> {
-        let here = st.reg.agents.values().map(record);
+        let custom_agents = self.settings().agents;
+        let here = st.reg.agents.values().map(|a| {
+            let mut r = record(a);
+            crate::im::bridge::enrich_agent_public_json(self, st, a, &custom_agents, &mut r);
+            r
+        });
         let afar = st.mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().cloned());
         here.chain(afar).filter(|r| filter.matches_agent(r)).collect()
     }
 
     /// Terminals the filter matches: here, then those mirrored from machines.
+    /// Live local CLI-agent records carry first-party `agent_type`/`model`/`effort`.
     pub fn matching_terminals(&self, st: &State, filter: &Filter) -> Vec<Value> {
-        let here = st.pty_reg.terminals.values().map(pty_record);
+        let custom_agents = self.settings().agents;
+        let here = st.pty_reg.terminals.values().map(|t| {
+            let mut r = pty_record(t);
+            crate::im::bridge::enrich_terminal_public_json(self, st, t, &custom_agents, &mut r);
+            r
+        });
         let afar = st.terminal_mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().cloned());
         here.chain(afar).filter(|r| filter.matches_terminal(r)).collect()
     }

@@ -78,6 +78,9 @@ pub struct Core {
     pub drove: Arc<crate::drove::DroveRuntime>,
     pub cron: Arc<crate::cron::CronRuntime>,
     pub im: Arc<crate::im::ImRuntime>,
+    /// Whether `im.*` RPCs forward to the standalone im daemon (`server.rs`);
+    /// false in `Core::start` so tests keep the in-proc runtime.
+    pub use_im_daemon: std::sync::atomic::AtomicBool,
     pub pair: Arc<crate::pair::PairRuntime>,
     pub adapters: Arc<crate::acp::adapters::AdapterManager>,
     pub warm_pool: Arc<crate::acp::warm_pool::WarmPool>,
@@ -275,6 +278,7 @@ impl Core {
             cron,
             im,
             pair,
+            use_im_daemon: Default::default(),
             adapters: Arc::new(crate::acp::adapters::AdapterManager::new()),
             warm_pool,
             self_ref: std::sync::OnceLock::new(),

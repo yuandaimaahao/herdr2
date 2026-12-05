@@ -105,6 +105,16 @@ pub fn save(state: &Path, machines: &[Machine]) {
     }
 }
 
+/// Mirrors the machine registry into the shared user-level `endpoints.json`,
+/// so mux-based clients (the desktop app, the im daemon) reach the same
+/// machines this session's core keeps in its state. The registry keeps
+/// whatever the user disabled there; a corrupt file just restarts from
+/// `local`. Best-effort: a sync failure never fails the mutation that asked.
+pub fn sync_endpoints(paths: &crate::paths::Paths, machines: &[Machine]) {
+    let Ok(raw) = serde_json::to_string(machines) else { return };
+    let _ = herdr_proto::endpoints::sync_from_legacy_machines(&paths.endpoints_file(), &raw);
+}
+
 /// `can@rohan:2222`, as people write a port, in the form ssh takes it
 /// (`ssh://can@rohan:2222`): ssh reads a plain `rohan:2222` as a host name.
 pub fn ssh_target(target: String) -> String {

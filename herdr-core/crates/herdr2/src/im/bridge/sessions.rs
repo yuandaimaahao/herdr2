@@ -3,9 +3,15 @@ use super::*;
 
 impl ConversationBridge {
     pub(super) fn collect_sessions(&self) -> Vec<SessionEntry> {
-        let app_trash_map = load_app_trash_map(&self.core.paths.config);
-        let custom_agents = self.core.settings().agents;
-        let st = self.core.lock();
+        if self.inproc_core().is_none() {
+            // Mux mode is async: run the RPC collector on the current task.
+            return futures_block_on(self.collect_sessions_mux());
+        }
+        let core = self.inproc_core().unwrap();
+        let app_trash_map = load_app_trash_map(&core.paths.config);
+        let custom_agents = core.settings().agents;
+        let meta_cache_snap = self.state.lock().unwrap_or_else(|p| p.into_inner()).meta_cache.clone();
+        let st = core.lock();
         let mut out = Vec::new();
 
         let mut agents: Vec<_> = st
@@ -26,7 +32,7 @@ impl ConversationBridge {
                 .status
                 .as_ref()
                 .and_then(|s| if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() });
-            let meta = resolve_acp_session_meta(&self.core, &st, a, &custom_agents);
+            let meta = resolve_acp_session_meta(core, &st, a, &custom_agents);
             let preset = meta
                 .agent_type
                 .clone()
@@ -35,9 +41,7 @@ impl ConversationBridge {
                 .unwrap_or_else(|| "acp".into());
             let aid = a.id();
             let entries = st.transcripts.get(&aid).map(|t| t.entries().to_vec()).unwrap_or_else(|| {
-                crate::transcript::load(&self.core.paths.state, &a.address)
-                    .map(|t| t.entries().to_vec())
-                    .unwrap_or_default()
+                crate::transcript::load(&core.paths.state, &a.address).map(|t| t.entries().to_vec()).unwrap_or_default()
             });
             let completed_tasks = extract_completed_tasks_from_entries(&entries, a.turn, &status);
             let summary = a
@@ -91,7 +95,7 @@ impl ConversationBridge {
                 .status
                 .as_ref()
                 .and_then(|s| if !s.msg.trim().is_empty() { Some(s.msg.trim().to_string()) } else { s.kind.clone() });
-            let meta = resolve_pty_session_meta(&self.core, &st, t, &custom_agents);
+            let meta = resolve_pty_session_meta(core, &st, t, &custom_agents);
             let prog = meta
                 .agent_type
                 .clone()
@@ -162,7 +166,8 @@ impl ConversationBridge {
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| rec["status"]["kind"].as_str())
                     .map(String::from);
-                let meta = resolve_mirror_acp_session_meta(rec);
+                let mut meta = resolve_mirror_acp_session_meta(rec);
+                merge_cached_session_meta(&mut meta, meta_cache_snap.get(address));
                 let preset = meta
                     .agent_type
                     .clone()
@@ -225,7 +230,8 @@ impl ConversationBridge {
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| rec["status"]["kind"].as_str())
                     .map(String::from);
-                let meta = resolve_mirror_pty_session_meta(rec, &raw_argv);
+                let mut meta = resolve_mirror_pty_session_meta(rec, &raw_argv);
+                merge_cached_session_meta(&mut meta, meta_cache_snap.get(address));
                 let prog = meta
                     .agent_type
                     .clone()
@@ -279,15 +285,17 @@ impl ConversationBridge {
                 set.push(w);
             }
         }
-        let st = self.core.lock();
-        for a in st.reg.agents.values() {
-            if !a.cwd.is_empty() && !set.contains(&a.cwd) {
-                set.push(a.cwd.clone());
+        if let Some(core) = self.inproc_core() {
+            let st = core.lock();
+            for a in st.reg.agents.values() {
+                if !a.cwd.is_empty() && !set.contains(&a.cwd) {
+                    set.push(a.cwd.clone());
+                }
             }
-        }
-        for t in st.pty_reg.terminals.values() {
-            if !t.cwd.is_empty() && !set.contains(&t.cwd) {
-                set.push(t.cwd.clone());
+            for t in st.pty_reg.terminals.values() {
+                if !t.cwd.is_empty() && !set.contains(&t.cwd) {
+                    set.push(t.cwd.clone());
+                }
             }
         }
         set
@@ -311,9 +319,19 @@ impl ConversationBridge {
     }
 
     pub(super) fn render_status(&self, cfg: &ImAccountConfig, peer_id: &str) -> String {
-        let uptime_s = self.core.started.elapsed().as_secs();
+        let Some(core) = self.inproc_core() else {
+            let sessions = futures_block_on(self.collect_sessions_mux());
+            let live = sessions.iter().filter(|s| s.is_live).count();
+            let mut lines = vec!["## 📊 多端点状态".to_string(), format!("- **在线会话**：{live}")];
+            if let Some(target) = self.host.active_target(&cfg.id, peer_id) {
+                lines.push(format!("- **当前会话**：`{target}`"));
+            }
+            lines.push("- **模式**：多端点直连（CoreMux）".to_string());
+            return lines.join("\n");
+        };
+        let uptime_s = core.started.elapsed().as_secs();
         let (live_agents, live_terms) = {
-            let st = self.core.lock();
+            let st = core.lock();
             (
                 st.reg.agents.values().filter(|a| a.is_live() && parse_trashed_label(&a.labels).is_none()).count(),
                 st.pty_reg
@@ -325,7 +343,7 @@ impl ConversationBridge {
         };
         let mut lines = vec![
             "## 📊 Herdr2 状态看板".to_string(),
-            format!("- **主机**：`{}`（运行时长 {}m {}s）", self.core.info.name, uptime_s / 60, uptime_s % 60),
+            format!("- **主机**：`{}`（运行时长 {}m {}s）", core.info.name, uptime_s / 60, uptime_s % 60),
             format!("- **在线会话**：{live_agents} 个 ACP 智能体 · {live_terms} 个 PTY 终端"),
             format!("- **IM 机器人**：{}（`{}`）", cfg.name, cfg.platform.as_str()),
             format!(
@@ -350,7 +368,8 @@ impl ConversationBridge {
             lines.push(format!("- **默认工作区**：`{cwd}`"));
         }
         if let Some(target) = self.host.active_target(&cfg.id, peer_id) {
-            let st = self.core.lock();
+            let Some(core) = self.inproc_core() else { return lines.join("\n") };
+            let st = core.lock();
             match parse_target_kind(&target) {
                 Some((None, TargetKey::Agent(aid))) => {
                     if let Some(a) = st.reg.agents.get(&aid) {
@@ -419,7 +438,10 @@ impl ConversationBridge {
     }
 
     pub(super) fn lookup_mirror_agent(&self, addr: &str) -> Option<Value> {
-        let st = self.core.lock();
+        if self.inproc_core().is_none() {
+            return self.lookup_mirror_mux(addr);
+        }
+        let st = self.inproc_core().unwrap().lock();
         for mirror in st.mirrors.values() {
             if let Some(v) = mirror.get(addr) {
                 return Some(v.clone());
@@ -432,7 +454,10 @@ impl ConversationBridge {
     }
 
     pub(super) fn lookup_mirror_terminal(&self, addr: &str) -> Option<Value> {
-        let st = self.core.lock();
+        if self.inproc_core().is_none() {
+            return self.lookup_mirror_mux(addr);
+        }
+        let st = self.inproc_core().unwrap().lock();
         for mirror in st.terminal_mirrors.values() {
             if let Some(v) = mirror.get(addr) {
                 return Some(v.clone());
@@ -454,7 +479,20 @@ impl ConversationBridge {
         Option<crate::permissions::PublicQuestion>,
     )> {
         if let Some((None, TargetKey::Agent(aid))) = parse_target_kind(agent_addr) {
-            let st = self.core.lock();
+            let Some(core) = self.inproc_core() else {
+                return self.lookup_mirror_mux(agent_addr).map(|rec| {
+                    let addr = rec["address"].as_str().unwrap_or(agent_addr).to_string();
+                    let cwd = rec["cwd"].as_str().unwrap_or("");
+                    let label =
+                        format!("{} · {}", Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or(cwd), addr);
+                    let perm: Option<crate::permissions::PublicPermission> =
+                        rec.get("pending_permission").and_then(|v| serde_json::from_value(v.clone()).ok());
+                    let q: Option<crate::permissions::PublicQuestion> =
+                        rec.get("pending_question").and_then(|v| serde_json::from_value(v.clone()).ok());
+                    (addr, label, perm, q)
+                });
+            };
+            let st = core.lock();
             let a = st.reg.agents.get(&aid)?;
             let label =
                 format!("{} · {}", Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd), a.address);
@@ -472,10 +510,14 @@ impl ConversationBridge {
     }
 
     pub(super) fn is_target_live(&self, addr: &str) -> bool {
-        let app_trash_map = load_app_trash_map(&self.core.paths.config);
+        if self.inproc_core().is_none() {
+            return futures_block_on(self.is_target_live_mux(addr));
+        }
+        let core = self.inproc_core().unwrap();
+        let app_trash_map = load_app_trash_map(&core.paths.config);
         match parse_target_kind(addr) {
             Some((None, TargetKey::Agent(aid))) => {
-                let st = self.core.lock();
+                let st = core.lock();
                 st.reg.agents.get(&aid).is_some_and(|a| {
                     let live = a.is_live();
                     !is_removed_local(&a.labels, live, st.killing.contains(&aid), a.reason.as_deref())
@@ -483,7 +525,8 @@ impl ConversationBridge {
                 })
             }
             Some((None, TargetKey::Terminal(tid))) => {
-                let st = self.core.lock();
+                let Some(core) = self.inproc_core() else { return false };
+                let st = core.lock();
                 st.pty_reg.terminals.get(&tid).is_some_and(|t| {
                     let live = t.is_live();
                     !is_removed_local(&t.labels, live, st.pty_killing.contains(&tid), t.reason.as_deref())
@@ -503,16 +546,24 @@ impl ConversationBridge {
     }
 
     pub(super) fn target_preset_or_prog(&self, addr: &str) -> Option<String> {
+        let Some(core) = self.inproc_core() else {
+            return self.lookup_mirror_mux(addr).map(|rec| {
+                rec["agent_type"]
+                    .as_str()
+                    .or_else(|| rec["agent"].as_str())
+                    .or_else(|| rec["argv"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
+                    .unwrap_or("shell")
+                    .to_string()
+            });
+        };
         match parse_target_kind(addr) {
-            Some((None, TargetKey::Agent(aid))) => self
-                .core
+            Some((None, TargetKey::Agent(aid))) => core
                 .lock()
                 .reg
                 .agents
                 .get(&aid)
                 .map(|a| a.agent.clone().or_else(|| a.argv.first().cloned()).unwrap_or_else(|| "acp".into())),
-            Some((None, TargetKey::Terminal(tid))) => self
-                .core
+            Some((None, TargetKey::Terminal(tid))) => core
                 .lock()
                 .pty_reg
                 .terminals
@@ -554,10 +605,10 @@ impl ConversationBridge {
 
     pub(super) fn active_target_cwd(&self, cfg: &ImAccountConfig, peer_id: &str) -> Option<String> {
         let target = self.host.active_target(&cfg.id, peer_id)?;
+        let Some(core) = self.inproc_core() else { return None };
         match parse_target_kind(&target) {
-            Some((None, TargetKey::Agent(aid))) => self.core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone()),
-            Some((None, TargetKey::Terminal(tid))) => self
-                .core
+            Some((None, TargetKey::Agent(aid))) => core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone()),
+            Some((None, TargetKey::Terminal(tid))) => core
                 .lock()
                 .pty_reg
                 .terminals
@@ -578,7 +629,7 @@ impl ConversationBridge {
     }
 
     pub(super) fn read_last_assistant_reply(&self, agent_id: u32) -> Option<String> {
-        let entries = self.core.read_transcript_entries(agent_id).ok()?;
+        let entries = self.inproc_core()?.read_transcript_entries(agent_id).ok()?;
         let mut last_turn: Option<u64> = None;
         for e in entries.iter().rev() {
             if let Entry::Assistant { turn, .. } = e {
@@ -605,9 +656,10 @@ impl ConversationBridge {
 
     pub(super) async fn turn_changes_summary_for_target(&self, addr: &str, cwd: &str) -> Option<String> {
         // First check if Herdr2 captured a checkpoint for this turn
+        let Some(core) = self.inproc_core() else { return None };
         let ckpt_files: Vec<String> = {
-            let mut st = self.core.lock();
-            let tc = self.core.target_checkpoints(&mut st, addr);
+            let mut st = core.lock();
+            let tc = core.target_checkpoints(&mut st, addr);
             tc.checkpoints
                 .last()
                 .map(|c| c.files.iter().map(|f| format!("`{}` (+{}/-{})", f.path, f.added, f.deleted)).collect())

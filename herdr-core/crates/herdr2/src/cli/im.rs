@@ -185,6 +185,10 @@ pub enum ImCmd {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Run the standalone IM bot gateway daemon in this process (persistent across core restarts).
+    Daemon,
+    /// Restart the standalone IM bot gateway daemon.
+    Restart,
 }
 
 fn read_json_file(file: &PathBuf, consume: bool) -> Result<Value, RpcError> {
@@ -199,6 +203,14 @@ fn read_json_file(file: &PathBuf, consume: bool) -> Result<Value, RpcError> {
 
 pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> {
     let call = |method: &str, params: Value| super::call(paths, method, params);
+    /// One im-daemon call from this sync CLI context (own current-thread runtime).
+    fn daemon_call(paths: &Paths, method: &str, params: Value, autostart: bool) -> Result<Value, RpcError> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| RpcError::internal(format!("cannot start runtime: {e}")))?
+            .block_on(crate::im::daemon::call_daemon(paths, method, params, autostart))
+    }
     match cli.action {
         ImCmd::Status { on } => {
             let mut params = json!({});
@@ -545,6 +557,38 @@ pub fn run(paths: &Paths, cli: ImCli, json_mode: bool) -> Result<Out, RpcError> 
             let out_lines: Vec<&str> = r["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let human =
                 if out_lines.is_empty() { "No IM diagnostics logged yet.".into() } else { out_lines.join("\n") };
+            Ok(Out { json: r, human })
+        }
+        ImCmd::Daemon => {
+            // Serves until `im.daemon.stop` or a termination signal; only then returns.
+            let code = crate::im::daemon::run(Paths::from_env()?);
+            std::process::exit(code);
+        }
+        ImCmd::Restart => {
+            // Best effort when nothing is running; then wait for the endpoint to vanish.
+            let _ = daemon_call(paths, "im.daemon.stop", json!({}), false);
+            for _ in 0..40 {
+                if crate::platform::connect(&paths.im_socket()).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let r = daemon_call(paths, "im.status", json!({}), true)?;
+            let accounts = r["accounts"].as_array().cloned().unwrap_or_default();
+            let human = if accounts.is_empty() {
+                "IM daemon restarted; no IM bot accounts configured.".into()
+            } else {
+                let mut rows = vec![format!("IM daemon restarted ({} accounts):", accounts.len())];
+                for a in &accounts {
+                    rows.push(format!(
+                        "  {:<12} {:<9} {:<12}",
+                        a["id"].as_str().unwrap_or("-"),
+                        a["platform"].as_str().unwrap_or("-"),
+                        a["status"].as_str().unwrap_or("idle"),
+                    ));
+                }
+                rows.join("\n")
+            };
             Ok(Out { json: r, human })
         }
     }

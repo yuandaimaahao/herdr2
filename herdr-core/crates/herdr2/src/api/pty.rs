@@ -96,6 +96,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: TerminalRunParams) -> Res
 
 pub(super) async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<TerminalListResult, RpcError> {
     let afar = from_afar(core);
+    let custom_agents = core.settings().agents;
     let (mut terminals, mut hidden_finished, machines) = {
         let mut st = core.lock();
         core.prune(&mut st);
@@ -106,9 +107,16 @@ pub(super) async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<Termin
             .filter(|t| p.labels.iter().all(|Label(k, v)| t.labels.get(k) == Some(v)))
             .collect();
         let hidden = if p.all { 0 } else { matching.iter().filter(|t| !t.is_live()).count() };
-        let terminals: Vec<serde_json::Value> =
-            matching.into_iter().filter(|t| p.all || t.is_live()).cloned().map(|t| json!(TerminalPublic(t))).collect();
-        let machines = if afar { Vec::new() } else { st.machines.clone() };
+        let terminals: Vec<serde_json::Value> = matching
+            .into_iter()
+            .filter(|t| p.all || t.is_live())
+            .map(|t| {
+                let mut v = json!(TerminalPublic(t.clone()));
+                crate::im::bridge::enrich_terminal_public_json(core, &st, t, &custom_agents, &mut v);
+                v
+            })
+            .collect();
+        let machines = if afar || p.here_only { Vec::new() } else { st.machines.clone() };
         (terminals, hidden, machines)
     };
     let asks: Vec<_> = machines

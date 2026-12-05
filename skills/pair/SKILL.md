@@ -17,21 +17,23 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   - Feature implementation once the spec & touched files are clear.
   - Multi-file mechanical refactors and boilerplate generation.
   - Unit/integration test authoring and compile/test fix loops.
+  - **Slice by Verifiable Closure (Not Rigid File Counts)**: Scope each dispatch to **one complete, independently verifiable slice**—bundle coupled types/interfaces, implementations, affected call sites, and unit tests into a single dispatch so the workspace compiles and passes `--verify` cleanly (never split coupled edits into uncompilable half-steps; split only across independent stages).
 - **No Hard Execution Time Limit**: Paired sub-agents have **no hard wall-clock execution timeout**—as long as the sub-agent is actively working (streaming tokens/thoughts, calling tools, printing output, or running child build/test processes), Herdr2 waits until completion.
 
 ## 2. How to Call Pair Tools
 
 - **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
-- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
+- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--check`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status                                   # Check current binding
   h2 pair bind --agent codex                       # Bind headless ACP sub-agent (default)
   h2 pair bind --agent claude --cli                # Or bind background CLI PTY sub-agent (t*)
   h2 pair dispatch --stdin \
-    --files 'src/rate_limit.rs,tests/rate_limit_test.rs' \
+    --files 'src/types.rs,src/rate_limit.rs,src/router.rs,tests/rate_limit_test.rs' \
     --acceptance 'All unit tests pass; no breaking signature changes' \
+    --check 'cargo check --tests' \
     --verify 'cargo test rate_limit' <<'EOF'
-  Implement rate limiter middleware and unit tests.
+  Implement rate limiter middleware across router call sites and add unit tests.
   EOF
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair steer 'Use token bucket instead of fixed window'

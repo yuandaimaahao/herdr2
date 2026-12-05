@@ -197,6 +197,9 @@ pub enum PairSub {
         /// Guardrails or out-of-scope constraints.
         #[arg(long)]
         constraints: Option<String>,
+        /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
+        #[arg(long)]
+        check: Option<String>,
         /// Optional shell verification command run independently after the sub-agent completes.
         #[arg(long)]
         verify: Option<String>,
@@ -590,6 +593,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             files,
             acceptance,
             constraints,
+            check,
             verify,
             sync_context,
             strict_files,
@@ -643,6 +647,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(c) = constraints {
                 params["constraints"] = json!(c);
+            }
+            if let Some(c) = check {
+                params["checkCmd"] = json!(c);
             }
             if let Some(v) = verify {
                 params["verifyCmd"] = json!(v);

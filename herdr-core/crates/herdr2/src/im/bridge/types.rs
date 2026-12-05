@@ -103,12 +103,40 @@ pub(super) struct BridgeState {
     pub(super) asks: HashMap<u64, PendingAskEntry>,
     /// Deduplicate already-notified `(account_id, request_id)` pairs.
     pub(super) notified_requests: HashMap<(String, String), Instant>,
+    /// Cached `(agent_type, model, effort)` per target address (populated from remote `agent.read`
+    /// `session_meta` so mirrored remote sessions like `ubuntu-wsl/t*` retain live model/effort).
+    pub(super) meta_cache: HashMap<String, ResolvedSessionMeta>,
+}
+
+/// Where a `ConversationBridge` gets its sessions and speaks its RPCs: the
+/// in-process core (every unit test, and `h2` running its own IM account),
+/// or the shared [`herdr_proto::mux::CoreMux`] multi-endpoint engine
+/// (`h2 im-daemon`: local + WSL + SSH lines through one client).
+pub enum BridgeBackend {
+    InProc(Arc<Core>),
+    Mux {
+        mux: Arc<herdr_proto::mux::CoreMux>,
+        config_path: std::path::PathBuf,
+        state_path: std::path::PathBuf,
+        live_cache: Arc<std::sync::Mutex<herdr_proto::events::EventLines>>,
+    },
 }
 
 pub struct ConversationBridge {
-    pub(super) core: Arc<Core>,
+    pub(super) backend: BridgeBackend,
     pub(super) host: Arc<dyn BridgeHost>,
     pub(super) state: Mutex<BridgeState>,
+}
+
+impl ConversationBridge {
+    /// The in-process core, when this bridge runs attached to one. Mux-mode
+    /// bridges speak RPCs and read the live event cache instead.
+    pub(super) fn inproc_core(&self) -> Option<&Arc<Core>> {
+        match &self.backend {
+            BridgeBackend::InProc(core) => Some(core),
+            BridgeBackend::Mux { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -134,7 +162,9 @@ pub(super) struct SessionEntry {
 pub(super) struct PtyReplyBaseline {
     pub(super) before_screen: String,
     pub(super) before_cursor: TranscriptCursor,
+    pub(super) before_user_count: usize,
     pub(super) before_terminal_turn: u64,
+    pub(super) was_working_at_send: bool,
     pub(super) sent_started: Option<bool>,
     pub(super) sent_prompt: String,
     pub(super) cwd: Option<String>,

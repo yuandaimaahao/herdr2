@@ -16,6 +16,7 @@ pub mod events;
 pub mod exec;
 pub mod files;
 pub mod foreground;
+pub mod fs_watch;
 pub mod handoff;
 pub mod holder;
 pub mod holder_proto;

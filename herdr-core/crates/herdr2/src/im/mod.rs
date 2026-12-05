@@ -6,15 +6,19 @@
 pub mod bridge;
 pub mod config;
 pub mod crypto;
+pub mod daemon;
 pub mod feishu;
 mod feishu_cards;
 pub mod feishu_pb;
 pub mod formatting;
+mod helpers;
 pub mod platform;
 pub mod qq;
 pub mod telegram;
 pub mod wechat;
 pub mod ws;
+
+use helpers::*;
 
 use crate::events::{Filter, Sink};
 use crate::im::bridge::{BridgeHost, ConversationBridge};
@@ -24,14 +28,14 @@ use crate::im::config::{
     read_diagnostics, save_config, save_runtime_state, save_secrets,
 };
 use crate::im::platform::{
-    BotIdentity, ConnectionStatus, ImAccountStatus, InboundEvent, LoginState, PlatformCapabilities, PlatformGateway,
-    SendOpts,
+    BotIdentity, ConnectionStatus, ImAccountStatus, InboundEvent, LoginState, PlatformGateway, SendOpts,
 };
 use crate::paths::Paths;
 use crate::rpc::RpcError;
 use crate::runtime::Core;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1061,189 +1065,126 @@ pub fn start_background(core: &Arc<Core>) {
     });
 }
 
-fn default_capabilities(platform: ImPlatformKind, max_chars: usize) -> PlatformCapabilities {
-    match platform {
-        ImPlatformKind::Feishu => PlatformCapabilities {
-            supports_group: true,
-            supports_media: true,
-            supports_typing: false,
-            supports_streaming: true,
-            supports_buttons: true,
-            supports_qr_login: true,
-            max_message_chars: max_chars,
-        },
-        ImPlatformKind::Wechat => PlatformCapabilities {
-            supports_group: false,
-            supports_media: true,
-            supports_typing: true,
-            supports_streaming: false,
-            supports_buttons: false,
-            supports_qr_login: true,
-            max_message_chars: max_chars,
-        },
-        ImPlatformKind::Qq => PlatformCapabilities {
-            supports_group: true,
-            supports_media: true,
-            supports_typing: true,
-            supports_streaming: true,
-            supports_buttons: true,
-            supports_qr_login: false,
-            max_message_chars: max_chars,
-        },
-        ImPlatformKind::Telegram => PlatformCapabilities {
-            supports_group: true,
-            supports_media: true,
-            supports_typing: true,
-            supports_streaming: true,
-            supports_buttons: true,
-            supports_qr_login: false,
-            max_message_chars: max_chars,
-        },
-    }
-}
+/// Runs the IM bridge against the shared multi-endpoint engine instead of the
+/// in-proc core: the standalone `h2 im daemon` calls this, so Feishu and the
+/// desktop app both stay connected while the `h2` core itself restarts.
+pub fn start_mux(im: &Arc<ImRuntime>, paths: &Paths, mux: Arc<herdr_proto::mux::CoreMux>) {
+    let Some(mut inbound_rx) = im.inbound_rx.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        return;
+    };
 
-fn build_account_status(cfg: &ImAccountConfig, inner: &ImInner) -> ImAccountStatus {
-    let sec = inner.secrets.accounts.get(&cfg.id).cloned().unwrap_or_default();
-    let rt = inner.rt_state.accounts.get(&cfg.id).cloned().unwrap_or_default();
-    let live = inner.live.get(&cfg.id);
-    let configured = is_configured(cfg, &sec);
-    let caps = live
-        .and_then(|l| l.gateway.as_ref().map(|g| g.capabilities()))
-        .unwrap_or_else(|| default_capabilities(cfg.platform, cfg.effective_max_chars()));
-    ImAccountStatus {
-        id: cfg.id.clone(),
-        platform: cfg.platform,
-        name: cfg.name.clone(),
-        enabled: cfg.enabled,
-        configured,
-        status: live.map_or(ConnectionStatus::Idle, |l| l.status),
-        error: live.and_then(|l| l.error.clone()),
-        bot: live.and_then(|l| l.bot.clone()),
-        login: live.map_or_else(LoginState::idle, |l| l.login.clone()),
-        capabilities: caps,
-        active_target: rt.active_target,
-        last_peer_id: rt.last_peer_id,
-        has_secret: sec.has_secret_for(cfg.platform),
-        secret_preview: sec.masked_preview(cfg.platform),
-        config: cfg.clone(),
-    }
-}
+    // One live-cache fed by the merged mux event feed: `missed` snapshots keep
+    // it converged across lines coming and going; per-line `event`s fan out to
+    // the bridge exactly as the in-proc `Sink::Waiter` feed would.
+    let live_cache = Arc::new(std::sync::Mutex::new(herdr_proto::events::EventLines::default()));
+    let (core_ev_tx, mut core_ev_rx) = mpsc::unbounded_channel::<Value>();
+    let cache_for_cb = Arc::clone(&live_cache);
+    let on_item = Box::new(move |item: herdr_proto::mux::MuxStreamItem| {
+        let herdr_proto::mux::MuxStreamItem::Data(bytes) = item else { return };
+        cache_for_cb.lock().unwrap_or_else(|p| p.into_inner()).push(&bytes);
+        for raw in bytes.split(|&b| b == b'\n') {
+            let Ok(msg) = serde_json::from_slice::<Value>(raw) else { continue };
+            if msg.get("method").and_then(Value::as_str) != Some("event") {
+                continue;
+            }
+            if let Some(ev) = msg.get("params") {
+                let _ = core_ev_tx.send(ev.clone());
+            }
+        }
+    });
+    let mux = match mux.subscribe_events(on_item) {
+        Ok((_, snapshot)) => {
+            *live_cache.lock().unwrap_or_else(|p| p.into_inner()) = herdr_proto::events::EventLines::new(&snapshot);
+            mux
+        }
+        Err(err) => {
+            append_diagnostic(&im.paths, "daemon", "warn", &format!("mux event subscribe failed: {err}"));
+            return;
+        }
+    };
 
-fn apply_patch(cfg: &mut ImAccountConfig, sec: &mut ImAccountSecret, patch: &ImAccountPatch) {
-    if let Some(v) = &patch.name
-        && !v.trim().is_empty()
-    {
-        cfg.name = v.trim().to_string();
-    }
-    if let Some(v) = patch.enabled {
-        cfg.enabled = v;
-    }
-    if let Some(v) = &patch.allow_from {
-        cfg.allow_from = v.clone();
-    }
-    if let Some(v) = patch.group_auto_approve {
-        cfg.group_auto_approve = v;
-    }
-    if let Some(v) = &patch.default_executor {
-        let clean = v.trim().to_ascii_lowercase();
-        if matches!(clean.as_str(), "acp" | "cli") {
-            cfg.default_executor = clean;
+    let bridge = crate::im::bridge::ConversationBridge::new_mux(
+        Arc::clone(&mux),
+        paths.config.clone(),
+        paths.state.clone(),
+        Arc::clone(&live_cache),
+        Arc::clone(im) as Arc<dyn BridgeHost>,
+    );
+    let _ = im.bridge.set(Arc::clone(&bridge));
+
+    // Auto-start all enabled & configured accounts
+    let to_start: Vec<String> = {
+        let inner = im.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .config
+            .accounts
+            .iter()
+            .filter(|a| {
+                let sec = inner.secrets.accounts.get(&a.id).cloned().unwrap_or_default();
+                a.enabled && is_configured(a, &sec)
+            })
+            .map(|a| a.id.clone())
+            .collect()
+    };
+    for id in to_start {
+        if let Err(err) = im.start_account(&id) {
+            append_diagnostic(&im.paths, &id, "warn", &format!("auto-start failed: {}", err.message));
         }
     }
-    if let Some(v) = &patch.cli_output_mode {
-        let clean = v.trim().to_ascii_lowercase();
-        if matches!(clean.as_str(), "auto" | "transcript" | "clean" | "raw") {
-            cfg.cli_output_mode = clean;
+
+    // Give gateways a moment to come online, then resume interrupted turns.
+    let recover = Arc::clone(&bridge);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        recover.recover_inflight_turns().await;
+    });
+
+    // Main async event loop: inbound IM messages/actions + mux events + 5s
+    // maintenance tick, which also watches `endpoints.json` for changes.
+    let im_loop = Arc::clone(im);
+    let endpoints_file = paths.endpoints_file();
+    let legacy_machines = paths.state.join("machines.json");
+    let mut last_endpoints = std::fs::metadata(&endpoints_file).and_then(|m| m.modified()).ok();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = im_loop.stop.notified() => break,
+                Some(ev) = inbound_rx.recv() => {
+                    let b = Arc::clone(&bridge);
+                    tokio::spawn(async move {
+                        match ev {
+                            InboundEvent::Message(m) => b.handle_message(m).await,
+                            InboundEvent::Action(a) => b.handle_action(a).await,
+                        }
+                    });
+                }
+                Some(core_ev) = core_ev_rx.recv() => {
+                    bridge.handle_core_event(core_ev).await;
+                }
+                _ = ticker.tick() => {
+                    bridge.tick().await;
+                    let mtime = std::fs::metadata(&endpoints_file).and_then(|m| m.modified()).ok();
+                    if mtime != last_endpoints {
+                        last_endpoints = mtime;
+                        match herdr_proto::endpoints::load_or_migrate(&endpoints_file, Some(&legacy_machines)) {
+                            Ok(cfg) => mux.reload_endpoints(cfg),
+                            Err(err) => {
+                                append_diagnostic(&im_loop.paths, "daemon", "warn", &format!("cannot reload endpoints.json: {err}"));
+                            }
+                        }
+                    }
+                }
+            }
         }
-    }
-    if let Some(v) = &patch.default_preset {
-        cfg.default_preset = (!v.trim().is_empty()).then(|| v.trim().to_string());
-    }
-    if let Some(v) = &patch.default_machine {
-        let clean = v.trim();
-        cfg.default_machine = (!clean.is_empty() && !clean.eq_ignore_ascii_case("local")).then(|| clean.to_string());
-    }
-    if let Some(v) = &patch.default_cwd {
-        cfg.default_cwd = (!v.trim().is_empty()).then(|| v.trim().to_string());
-    }
-    if let Some(v) = &patch.default_model {
-        cfg.default_model = (!v.trim().is_empty()).then(|| v.trim().to_string());
-    }
-    if let Some(v) = &patch.default_effort {
-        cfg.default_effort = (!v.trim().is_empty()).then(|| v.trim().to_string());
-    }
-    if cfg.default_model.as_deref().is_some_and(crate::acp::model_has_embedded_effort) {
-        cfg.default_effort = None;
-    }
-    if let Some(v) = patch.stream_reply {
-        cfg.stream_reply = v;
-    }
-    if let Some(v) = patch.show_activity {
-        cfg.show_activity = v;
-    }
-    if let Some(v) = patch.changes_digest {
-        cfg.changes_digest = v;
-    }
-    if let Some(v) = patch.steer_mode {
-        cfg.steer_mode = v;
-    }
-    if let Some(v) = patch.always_notify_ask {
-        cfg.always_notify_ask = v;
-    }
-    if let Some(v) = patch.max_message_chars {
-        cfg.max_message_chars = (v >= 200).then_some(v);
-    }
-    if let Some(v) = patch.digest_interval_sec {
-        cfg.digest_interval_sec = v;
-    }
-    if let Some(v) = patch.approval_timeout_sec {
-        cfg.approval_timeout_sec = v.max(30);
-    }
-    if let Some(v) = &patch.app_id {
-        cfg.app_id = v.trim().to_string();
-    }
-    if let Some(v) = &patch.app_secret
-        && !v.trim().is_empty()
-    {
-        sec.app_secret = v.trim().to_string();
-    }
-    if let Some(v) = &patch.bot_token
-        && !v.trim().is_empty()
-    {
-        sec.bot_token = v.trim().to_string();
-    }
-    if let Some(v) = &patch.domain
-        && !v.trim().is_empty()
-    {
-        cfg.domain = v.trim().to_ascii_lowercase();
-    }
-    if let Some(v) = patch.sync_slash_commands {
-        cfg.sync_slash_commands = v;
-    }
-    if let Some(v) = &patch.base_url
-        && !v.trim().is_empty()
-    {
-        cfg.base_url = v.trim().trim_end_matches('/').to_string();
-    }
-    if let Some(v) = patch.markdown_support {
-        cfg.markdown_support = v;
-    }
-    if let Some(v) = patch.require_mention_in_group {
-        cfg.require_mention_in_group = v;
-    }
-    if let Some(v) = &patch.proxy {
-        cfg.proxy = v.trim().to_string();
-    }
-    if let Some(v) = &patch.api_base
-        && !v.trim().is_empty()
-    {
-        cfg.api_base = v.trim().trim_end_matches('/').to_string();
-    }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::im::platform::PlatformCapabilities;
 
     struct TempDirGuard(std::path::PathBuf);
     impl Drop for TempDirGuard {

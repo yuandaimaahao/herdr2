@@ -344,6 +344,10 @@ pub struct ListParams {
     #[serde(default, with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
+    /// Skip machines: only this core's own agents.
+    #[arg(long)]
+    #[serde(default)]
+    pub here_only: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -491,6 +495,10 @@ pub struct SubscribeParams {
     #[arg(long = "doc", value_name = "NAME")]
     #[serde(default)]
     pub docs: Vec<String>,
+    /// Skip machines: hear only what happens on this core.
+    #[arg(long)]
+    #[serde(default)]
+    pub here_only: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -800,92 +808,6 @@ pub struct ExecResult {
     pub timed_out: bool,
     /// How long it ran, in milliseconds.
     pub ms: u64,
-}
-
-/// A file here or on a machine.
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct FileAt {
-    /// The file: absolute, or from `cwd`.
-    pub path: String,
-    /// On another machine (see `h2 machine ls`).
-    #[arg(long, value_name = "MACHINE")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-    /// Where a relative path starts (default: where h2 runs; through the API,
-    /// the core's; with --on, that machine's home).
-    #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct FileReadParams {
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub at: FileAt,
-    /// The first line to give, from 1.
-    #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<usize>,
-    /// At most this many lines (default: all, up to 8 MB).
-    #[arg(long)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<usize>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct FileReadResult {
-    /// The lines as they are in the file, line ends kept.
-    pub text: String,
-    /// The first and last line given (last < first: none).
-    pub first: usize,
-    pub last: usize,
-    /// Lines in the file.
-    pub lines: usize,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct FileWriteParams {
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub at: FileAt,
-    /// Its new content, base64, at most 8 MB raw (CLI: what is piped in).
-    #[arg(skip)]
-    pub data: String,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct FileEditParams {
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub at: FileAt,
-    /// Replacements, all made or none (CLI: --old/--new pairs).
-    #[arg(skip)]
-    pub edits: Vec<Edit>,
-    /// Exact text found once in the file (repeatable, paired with --new in order).
-    #[arg(long, required = true)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub old: Vec<String>,
-    /// What replaces it.
-    #[arg(long, required = true)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub new: Vec<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize, JsonSchema)]
-pub struct Edit {
-    /// Exact text, found exactly once in the file as it was.
-    pub old: String,
-    pub new: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct FileResult {
-    /// The file written, absolute.
-    pub path: String,
-    pub bytes: usize,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

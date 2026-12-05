@@ -728,152 +728,14 @@ pub(crate) async fn revert_collateral(
     }
 }
 
-/// Spin detection (>= 4 edits/file or >= 3 failed tools this turn) + Core AI `loop_detect`
-/// arbitration; stricter deterministic thresholds when AI is off. Returns the one-shot steer text.
-pub(crate) async fn spin_guard(ctx: &super::DispatchFinalizeCtx, checked_entries: &mut usize) -> Option<String> {
-    let created_floor = ctx.created_ms.saturating_sub(2_000);
-    let entries = collect_turn_entries(ctx).await;
-    if entries.is_empty() {
-        return None;
-    }
-    let mut per_file: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    let mut failed_tools = 0usize;
-    let mut delta: Vec<serde_json::Value> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        let crate::transcript::Entry::ToolCall { title, detail, status, tool_kind, ts_ms, .. } = e else {
-            continue;
-        };
-        if *ts_ms != 0 && *ts_ms < created_floor {
-            continue;
-        }
-        let kind = tool_kind.as_deref().map(str::trim).unwrap_or("").to_ascii_lowercase();
-        if matches!(kind.as_str(), "edit" | "write")
-            || title.starts_with("Edit")
-            || title.starts_with("Write")
-            || title.starts_with("MultiEdit")
-        {
-            let key = tool_file_key(title, detail.as_deref()).unwrap_or_else(|| title.chars().take(80).collect());
-            *per_file.entry(key).or_default() += 1;
-        }
-        if status == "failed" {
-            failed_tools += 1;
-        }
-        if i >= *checked_entries {
-            let text: String = format!("{} {}", title.trim(), detail.as_deref().map(str::trim).unwrap_or(""))
-                .chars()
-                .take(220)
-                .collect();
-            let kind = tool_kind.clone().unwrap_or_else(|| "tool".into());
-            delta.push(serde_json::json!({ "id": i, "kind": kind, "text": text }));
-        }
-    }
-    *checked_entries = entries.len();
-    let max_file_edits = per_file.values().copied().max().unwrap_or(0);
-    if max_file_edits < 4 && failed_tools < 3 {
-        return None;
-    }
-    delta.truncate(40.max(delta.len().saturating_sub(40)));
-    if ctx.core.ai.is_configured() && !ctx.core.ai.is_circuit_open() {
-        let lang = ctx.core.ai.preferred_prompt_lang();
-        let user_prompt = crate::ai::prompts::format_op_user_message(
-            "loop_detect",
-            lang,
-            &serde_json::json!({ "delta_items": delta }),
-        );
-        let seed_context = serde_json::json!({
-            "title": ctx.task_title,
-            "files": ctx.files_hint,
-            "task": ctx.task.chars().take(500).collect::<String>(),
-        })
-        .to_string();
-        let req = crate::ai::AiCompleteRequest {
-            op: "loop_detect".into(),
-            tier: crate::ai::AiTaskTier::Standard,
-            mode: crate::ai::AiConversationMode::Session {
-                key: format!("pair:loop:{}", ctx.dispatch_id),
-                seed_context: Some(seed_context),
-            },
-            user_prompt,
-            max_tokens: 200,
-            timeout: std::time::Duration::from_secs(5),
-            ..Default::default()
-        };
-        let Ok(resp) = ctx.core.ai.complete(req).await else {
-            return None;
-        };
-        let Some(parsed) = crate::ai::client::extract_json_object(&resp.content) else {
-            return None;
-        };
-        let looping = parsed["looping"].as_bool().unwrap_or(false);
-        let confidence = parsed["confidence"].as_f64().unwrap_or(0.0);
-        let steer_hint = parsed["steer_hint"].as_str().map(str::trim).unwrap_or("");
-        (looping && confidence >= 0.80 && !steer_hint.is_empty())
-            .then(|| format!("[Harness Loop Guard] {}", steer_hint.chars().take(260).collect::<String>()))
-    } else if !ctx.core.ai.is_configured() && (max_file_edits >= 6 || failed_tools >= 5) {
-        Some(
-            "[Harness Loop Guard] You are repeating the same edits or failures. Stop, re-read the failing output, change approach, and summarize what differs before retrying."
-                .into(),
-        )
-    } else {
-        None
-    }
-}
-
-async fn collect_turn_entries(ctx: &super::DispatchFinalizeCtx) -> Vec<crate::transcript::Entry> {
-    match ctx.sub_target {
-        crate::runtime::TargetKey::Agent(id) => {
-            let st = ctx.core.lock();
-            st.transcripts.get(&id).map(|t| t.entries().to_vec()).unwrap_or_default()
-        }
-        crate::runtime::TargetKey::Terminal(tid) => {
-            let (tc, agent_hint) = {
-                let mut st = ctx.core.lock();
-                let Some(t) = st.pty_reg.terminals.get(&tid).cloned() else { return Vec::new() };
-                (ctx.core.target_checkpoints(&mut st, &t.address), ctx.sub_agent_name.clone())
-            };
-            let Some(ref tp) = tc.cli_transcript_path else { return Vec::new() };
-            let hint = tc.cli_kind.unwrap_or(agent_hint);
-            let path = std::path::PathBuf::from(tp);
-            tokio::task::spawn_blocking(move || crate::pty_transcript::parse_cli_transcript(&hint, &path))
-                .await
-                .unwrap_or_default()
-        }
-    }
-}
-
-/// File identity of an edit/write call: longest path-looking token in title/detail.
-fn tool_file_key(title: &str, detail: Option<&str>) -> Option<String> {
-    let blob = detail.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(title);
-    let mut best: Option<&str> = None;
-    for tok in blob.split_whitespace() {
-        let t = tok.trim_matches(|c| matches!(c, '`' | '\'' | '"' | ',' | ')' | '('));
-        if t.contains('/') || (t.contains('.') && !t.contains(' ')) {
-            if best.is_none_or(|b| t.len() >= b.len()) {
-                best = Some(t);
-            }
-        }
-    }
-    best.map(str::to_string)
-}
-
-pub(crate) async fn steer_sub_target(ctx: &super::DispatchFinalizeCtx, text: &str) {
-    match ctx.sub_target {
-        crate::runtime::TargetKey::Agent(id) => {
-            let _ = ctx.core.send(id, text, false, None, Some(&ctx.main_addr)).await;
-        }
-        crate::runtime::TargetKey::Terminal(tid) => {
-            let _ = ctx.core.pty_send(tid, text, false, None).await;
-        }
-    }
-}
+pub(crate) use super::loop_guard::{anti_thrash_guard, spin_guard, steer_sub_target};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn sub_already_cleanly_resets_after_post_verify_edit() {
-        let tc = |title: &str, kind: Option<&str>, ts: u64| crate::transcript::Entry::ToolCall {
+    fn mk_tc(title: &str, kind: Option<&str>, ts: u64) -> crate::transcript::Entry {
+        crate::transcript::Entry::ToolCall {
             turn: 1,
             id: "t".into(),
             title: title.into(),
@@ -882,20 +744,24 @@ mod tests {
             detail: None,
             attachments: Vec::new(),
             ts_ms: ts,
-        };
-        let clean = vec![tc("cargo test", Some("execute"), 10)];
-        assert!(sub_already_verified_cleanly(&clean, "cargo test", 0));
+        }
+    }
+
+    #[test]
+    fn sub_already_cleanly_resets_after_post_verify_edit() {
+        let clean = vec![mk_tc("pytest -q", Some("execute"), 10)];
+        assert!(sub_already_verified_cleanly(&clean, "pytest -q", 0));
         let edited = vec![
-            tc("cargo test", Some("execute"), 10),
-            tc("read src/main.rs", Some("read"), 11),
-            tc("edit src/main.rs", Some("edit"), 12),
+            mk_tc("pytest -q", Some("execute"), 10),
+            mk_tc("read src/app.py", Some("read"), 11),
+            mk_tc("edit src/app.py", Some("edit"), 12),
         ];
-        assert!(!sub_already_verified_cleanly(&edited, "cargo test", 0));
+        assert!(!sub_already_verified_cleanly(&edited, "pytest -q", 0));
         let reverified = vec![
-            tc("cargo test", Some("execute"), 10),
-            tc("edit src/main.rs", Some("edit"), 12),
-            tc("cargo test", Some("execute"), 13),
+            mk_tc("pytest -q", Some("execute"), 10),
+            mk_tc("edit src/app.py", Some("edit"), 12),
+            mk_tc("pytest -q", Some("execute"), 13),
         ];
-        assert!(sub_already_verified_cleanly(&reverified, "cargo test", 0));
+        assert!(sub_already_verified_cleanly(&reverified, "pytest -q", 0));
     }
 }

@@ -55,6 +55,16 @@ impl Paths {
         private_dir(self.socket.parent().expect("socket has a parent"))?;
         private_dir(self.holder_socket.parent().expect("socket has a parent"))
     }
+
+    /// The standalone IM bot gateway's socket, beside the core's.
+    pub fn im_socket(&self) -> PathBuf {
+        self.socket.with_extension("im.sock")
+    }
+
+    /// The shared multi-endpoint registry the im daemon watches for changes.
+    pub fn endpoints_file(&self) -> PathBuf {
+        self.config.with_file_name("endpoints.json")
+    }
 }
 
 /// A state file, or the empty default only when it doesn't exist yet: an

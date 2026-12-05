@@ -8,6 +8,7 @@ mod control;
 mod core_bin;
 mod files;
 mod hc;
+mod hc_mux;
 mod keys;
 mod layout;
 mod layout_sync;
@@ -27,6 +28,7 @@ mod persist;
 mod place;
 mod process_cwd;
 mod programs;
+mod remote_files;
 #[allow(dead_code)]
 mod remote_shell;
 mod run_cmd;

@@ -760,6 +760,17 @@ fn optimistic_prompt_dedup_works() {
     merge_sent_prompts(&mut entries, &prompts);
     assert_eq!(entries.len(), 2);
     assert!(matches!(&entries[1], Entry::User { text, ts_ms: 2000, .. } if text == "second prompt"));
+
+    // Whole-second `created_at` truncation (`agy`: `10_000` vs `10_650`), multi-message merged
+    // user prompt (`"part A\npart B"`), and mid-turn queued prompts before newer disk entries
+    // (`Assistant` at `15_000`) must NEVER append a phantom trailing `Entry::User`.
+    let mut agy_entries = vec![
+        Entry::User { turn: 1, from: None, text: "part A\npart B".into(), attachments: vec![], ts_ms: 10_000 },
+        Entry::Assistant { turn: 1, text: "完整回复正文".into(), attachments: vec![], ts_ms: 15_000 },
+    ];
+    let agy_prompts = vec![(1, 10_650, "part B".into()), (1, 12_000, "queued next question".into())];
+    merge_sent_prompts(&mut agy_entries, &agy_prompts);
+    assert_eq!(agy_entries.len(), 2, "must not append phantom trailing Entry::User: {agy_entries:?}");
 }
 
 #[test]

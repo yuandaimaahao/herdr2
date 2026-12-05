@@ -320,6 +320,7 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             // Accept snake_case aliases for ergonomics in LLM tool calls.
             for (snake, camel) in [
                 ("files_hint", "filesHint"),
+                ("check_cmd", "checkCmd"),
                 ("verify_cmd", "verifyCmd"),
                 ("sync_context", "syncContext"),
                 ("strict_files", "strictFiles"),
@@ -882,6 +883,7 @@ fn pair_tool_definition() -> Value {
                 "files_hint": { "type": "array", "items": { "type": "string" } },
                 "acceptance": { "type": "string" },
                 "constraints": { "type": "string" },
+                "check_cmd": { "type": "string", "description": "Optional fast syntax/type check command" },
                 "verify_cmd": { "type": "string", "description": "Independent shell verification command" },
                 "sync_context": { "type": "boolean" },
                 "wait": { "type": "boolean" },
@@ -903,7 +905,7 @@ fn cron_tool_definition() -> Value {
             "type": "string",
             "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "run_trash", "run_restore", "run_purge", "runs_empty_trash", "output", "status", "optimize_schedule"]
         },
-        "job": { "type": "string", "description": "Unique task number (e.g. '#1' or '1'), task ID, unique prefix, or exact name (for get/edit/pause/resume/run/cancel/remove/runs/output)" },
+        "job": { "type": "string", "description": "Task number ('#1'/'1'), ID, unique prefix, or exact name" },
         "schedule": { "type": "string", "description": "Schedule: 'manual'/'手动执行' (manual trigger only), natural language ('每天早上9点', '工作日 9:30', 'every monday 9am', 'every 2h', 'in 15m'), 5-field cron ('0 9 * * *'), or ISO-8601 timestamp" },
         "prompt": { "type": "string", "description": "Task prompt (or optional extra note when action='run')" },
         "name": { "type": "string" },
@@ -925,9 +927,9 @@ fn cron_tool_definition() -> Value {
         "grace_minutes": { "type": "integer" },
         "catch_up": { "type": "boolean" },
         "timeout_secs": { "type": "integer" },
-        "notify_im_account": { "type": "string", "description": "Optional Herdr2 IM bot account ID (e.g. 'feishu' or 'auto') to notify after runs" },
-        "notify_im_peer": { "type": "string", "description": "Optional IM peer/chat ID (e.g. Feishu 'oc_...' or 'ou_...') to notify after runs (defaults to account's last active peer)" },
-        "notify_im_on": { "type": "string", "enum": ["always", "failure", "off"], "description": "When to auto-send IM run notification: 'always' (default when IM target set), 'failure' (failed/timeout only), or 'off'" },
+        "notify_im_account": { "type": "string", "description": "IM bot account ID ('feishu' or 'auto') to notify after runs" },
+        "notify_im_peer": { "type": "string", "description": "IM peer/chat ID ('oc_...'/'ou_...') to notify (defaults to last active peer)" },
+        "notify_im_on": { "type": "string", "enum": ["always", "failure", "off"], "description": "IM notify policy: 'always' (default), 'failure', or 'off'" },
         "paused": { "type": "boolean" },
         "run_now": { "type": "boolean" },
         "wait": { "type": "boolean" },

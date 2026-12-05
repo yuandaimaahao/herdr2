@@ -144,6 +144,14 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.try_h2(&["server", "status"]);
         let _ = self.try_h2(&["server", "stop"]);
+        // The standalone im daemon deliberately outlives the core, so this
+        // session's daemon is stopped here like the server, before the leak
+        // check counts it.
+        let im_sock = self.socket().with_extension("im.sock");
+        if let Ok(mut stream) = UnixStream::connect(&im_sock) {
+            let _ = writeln!(stream, r#"{{"jsonrpc":"2.0","id":1,"method":"im.daemon.stop","params":{{}}}}"#);
+            let _ = stream.flush();
+        }
         let mut leaks = Vec::new();
         let ours = format!("XDG_STATE_HOME={}\0", self.root.join("state").display());
         let start = Instant::now();

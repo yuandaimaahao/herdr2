@@ -173,13 +173,14 @@ impl ConversationBridge {
     }
 
     pub(super) async fn cmd_agents(
-        &self,
+        self: &Arc<Self>,
         cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
         _arg: &str,
         opts: SendOpts,
     ) {
+        self.warm_all_remote_sessions_meta().await;
         let sessions = self.collect_sessions();
         let active = self.host.active_target(&cfg.id, peer_id);
         let body = render_agents_markdown(&sessions, active.as_deref());
@@ -449,14 +450,22 @@ impl ConversationBridge {
         let cwd_label = target_cwd.as_deref().unwrap_or("默认主目录");
         let machine_suffix = target_machine.as_deref().map(|m| format!(" · 主机 `{m}`")).unwrap_or_default();
 
+        let core = self.inproc_core();
         if is_cli {
-            let spawn_argv = resolve_im_cli_argv(
-                &self.core,
-                &preset_name,
-                cfg.default_model.as_deref(),
-                effective_effort,
-                target_machine.is_some(),
-            );
+            // Mux mode has no local core to read templates from: resolve pure argv.
+            let spawn_argv = if let Some(core) = core {
+                resolve_im_cli_argv(
+                    core,
+                    &preset_name,
+                    cfg.default_model.as_deref(),
+                    effective_effort,
+                    target_machine.is_some(),
+                )
+            } else {
+                let mut argv = crate::cron::runner::resolve_cli_preset_argv(&preset_name);
+                append_im_cli_model_effort(&mut argv, cfg.default_model.as_deref(), effective_effort);
+                argv
+            };
             let _ = gw
                 .send_text(
                     &msg.peer_id,
@@ -511,7 +520,11 @@ impl ConversationBridge {
                                         matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
                                     let mut baseline =
                                         bridge.capture_local_pty_baseline(tid, &prompt_clone, use_transcript).await;
-                                    let fm = bridge.core.pty_first_message(tid, use_quiet, &prompt_clone, None).await;
+                                    let fm = bridge
+                                        .inproc_core()
+                                        .unwrap()
+                                        .pty_first_message(tid, use_quiet, &prompt_clone, None)
+                                        .await;
                                     if !fm.sent {
                                         let _ = gw_clone.send_typing(&peer, false).await;
                                         let reason = fm.reason.unwrap_or_else(|| "CLI 未就绪".into());
@@ -783,15 +796,20 @@ impl ConversationBridge {
 
         // Collect available model choices from active ACP agent if any.
         let model_choices: Vec<(String, String)> = if let Some(aid) = active_aid {
-            let st = self.core.lock();
-            st.reg
-                .agents
-                .get(&aid)
-                .map(|a| {
-                    a.config_options
-                        .iter()
-                        .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
-                        .map(|o| o.options.iter().map(|c| (c.value.clone(), c.name.clone())).collect())
+            self.inproc_core()
+                .map(|core| {
+                    let st = core.lock();
+                    st.reg
+                        .agents
+                        .get(&aid)
+                        .and_then(|a| {
+                            a.config_options
+                                .iter()
+                                .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+                                .map(|o| {
+                                    o.options.iter().map(|c| (c.value.clone(), c.name.clone())).collect::<Vec<_>>()
+                                })
+                        })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default()
@@ -806,12 +824,11 @@ impl ConversationBridge {
             }
             if let Some(aid) = active_aid {
                 let cur = self
-                    .core
-                    .lock()
-                    .reg
-                    .agents
-                    .get(&aid)
-                    .and_then(|a| a.model.clone())
+                    .inproc_core()
+                    .and_then(|core| {
+                        let st = core.lock();
+                        st.reg.agents.get(&aid).and_then(|a| a.model.clone())
+                    })
                     .unwrap_or_else(|| "默认".into());
                 lines.push(format!("- **当前会话 (`a{aid}`) 模型**：`{cur}`"));
             }
@@ -953,14 +970,19 @@ impl ConversationBridge {
             let _ = gw.send_text(peer_id, "ℹ️ 当前没有活动会话。", opts).await;
             return;
         };
+        if self.inproc_core().is_none() {
+            self.cmd_read_mux(cfg, gw, peer_id, &target, lines, force_raw, opts).await;
+            return;
+        }
+        let core = self.inproc_core().unwrap();
         let mode = if force_raw { "raw" } else { cfg.effective_cli_output_mode() };
         let try_transcript = matches!(mode, "auto" | "transcript");
         let raw_mode = mode == "raw";
 
         match parse_target_kind(&target) {
-            Some((None, TargetKey::Agent(aid))) => match self.core.read_transcript(aid, Some(lines), true) {
+            Some((None, TargetKey::Agent(aid))) => match core.read_transcript(aid, Some(lines), true) {
                 Ok((text, _, _)) if !text.trim().is_empty() => {
-                    let _ = self.send_chunked(cfg, gw, peer_id, &text, opts).await;
+                    let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), &text, opts).await;
                 }
                 Ok(_) => {
                     let _ = gw.send_text(peer_id, &format!("ℹ️ `{target}` 暂无回复内容。"), opts).await;
@@ -972,11 +994,12 @@ impl ConversationBridge {
             Some((Some(_), TargetKey::Agent(_))) => {
                 match self.call_rpc("agent.read", json!({ "agent": target, "lines": lines })).await {
                     Ok(v) => {
+                        self.record_rpc_session_meta(&target, &v);
                         let text = v["text"].as_str().unwrap_or("");
                         if text.trim().is_empty() {
                             let _ = gw.send_text(peer_id, &format!("ℹ️ `{target}` 暂无回复内容。"), opts).await;
                         } else {
-                            let _ = self.send_chunked(cfg, gw, peer_id, text, opts).await;
+                            let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), text, opts).await;
                         }
                     }
                     Err(e) => {
@@ -988,13 +1011,13 @@ impl ConversationBridge {
                 if try_transcript {
                     let entries = self.poll_local_pty_transcript(tid).await;
                     if let Some(reply) = extract_latest_assistant_from_entries(&entries) {
-                        let _ = self.send_chunked(cfg, gw, peer_id, &reply, opts).await;
+                        let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), &reply, opts).await;
                         return;
                     }
                 }
                 let text = {
-                    let st = self.core.lock();
-                    self.core.screen_text(&st, tid).unwrap_or_default()
+                    let st = core.lock();
+                    core.screen_text(&st, tid).unwrap_or_default()
                 };
                 let tail: Vec<&str> =
                     text.trim_end().lines().rev().take(lines).collect::<Vec<_>>().into_iter().rev().collect();
@@ -1005,18 +1028,22 @@ impl ConversationBridge {
                 }
                 let content = if raw_mode { joined } else { clean_terminal_output(&joined) };
                 let formatted = format_pty_for_im(&content, &target, cfg.effective_max_chars(), raw_mode, None);
-                let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, opts).await;
+                let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), &formatted.body, opts).await;
                 if let Some(full) = formatted.attachment_text {
                     self.send_pty_log_attachment(gw, peer_id, &target, &full).await;
                 }
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
                 if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": target })).await {
+                    self.record_rpc_session_meta(&target, &v);
                     let entries = parse_entries_from_rpc(&v);
                     if let Some(reply) = extract_latest_assistant_from_entries(&entries) {
-                        let _ = self.send_chunked(cfg, gw, peer_id, &reply, opts).await;
+                        let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), &reply, opts).await;
                         return;
                     }
+                }
+                if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+                    self.warm_remote_target_meta(&target).await;
                 }
                 match self.call_rpc("terminal.read", json!({ "terminal": target, "lines": lines })).await {
                     Ok(v) => {
@@ -1027,7 +1054,8 @@ impl ConversationBridge {
                         }
                         let content = if raw_mode { text.to_string() } else { clean_terminal_output(text) };
                         let formatted = format_pty_for_im(&content, &target, cfg.effective_max_chars(), raw_mode, None);
-                        let _ = self.send_chunked(cfg, gw, peer_id, &formatted.body, opts).await;
+                        let _ =
+                            self.send_chunked_for_target(cfg, gw, peer_id, Some(&target), &formatted.body, opts).await;
                         if let Some(full) = formatted.attachment_text {
                             self.send_pty_log_attachment(gw, peer_id, &target, &full).await;
                         }

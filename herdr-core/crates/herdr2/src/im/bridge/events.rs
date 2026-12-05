@@ -73,12 +73,12 @@ impl ConversationBridge {
     ) {
         let (local_tid, cur_turn, cwd) = match parse_target_kind(term_addr) {
             Some((None, TargetKey::Terminal(tid))) => {
-                let st = self.core.lock();
-                let turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
-                let cwd =
-                    st.pty_reg.terminals.get(&tid).map(|t| {
-                        t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())
-                    });
+                let st = self.inproc_core().map(|core| core.lock());
+                let turn = st.as_ref().and_then(|st| st.pty_reg.terminals.get(&tid)).map_or(0, |t| t.turn);
+                let cwd = st
+                    .as_ref()
+                    .and_then(|st| st.pty_reg.terminals.get(&tid))
+                    .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
                 (Some(tid), turn, cwd)
             }
             Some((Some(_), TargetKey::Terminal(_))) => {
@@ -132,6 +132,7 @@ impl ConversationBridge {
                     } else {
                         self.call_rpc("agent.read", json!({ "agent": term_addr }))
                             .await
+                            .inspect(|v| self.record_rpc_session_meta(term_addr, v))
                             .map(|v| parse_entries_from_rpc(&v))
                             .unwrap_or_default()
                     };
@@ -162,10 +163,17 @@ impl ConversationBridge {
                         sent_structured = true;
                     }
                 }
-                if !sent_structured
-                    && self.send_chunked(&cfg, &gw, &peer_id, &notice, SendOpts::default()).await.is_ok()
-                {
-                    self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
+                if !sent_structured {
+                    if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+                        self.warm_remote_target_meta(term_addr).await;
+                    }
+                    if self
+                        .send_chunked_for_target(&cfg, &gw, &peer_id, Some(term_addr), &notice, SendOpts::default())
+                        .await
+                        .is_ok()
+                    {
+                        self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
+                    }
                 }
                 continue;
             }
@@ -189,6 +197,7 @@ impl ConversationBridge {
                 } else {
                     self.call_rpc("agent.read", json!({ "agent": term_addr }))
                         .await
+                        .inspect(|v| self.record_rpc_session_meta(term_addr, v))
                         .map(|v| parse_entries_from_rpc(&v))
                         .unwrap_or_default()
                 };
@@ -224,8 +233,12 @@ impl ConversationBridge {
             // Fallback for clean/raw mode or CLIs without structured transcripts when turn advanced.
             if cur_turn > cur.last_terminal_turn {
                 let cur_screen = if let Some(tid) = local_tid {
-                    let st = self.core.lock();
-                    self.core.screen_text(&st, tid).unwrap_or_default()
+                    self.inproc_core()
+                        .map(|core| {
+                            let st = core.lock();
+                            core.screen_text(&st, tid).unwrap_or_default()
+                        })
+                        .unwrap_or_default()
                 } else {
                     self.call_rpc("terminal.read", json!({ "terminal": term_addr, "lines": 80 }))
                         .await
@@ -248,7 +261,21 @@ impl ConversationBridge {
                             raw_mode,
                             exit_notice.as_deref(),
                         );
-                        if self.send_chunked(&cfg, &gw, &peer_id, &formatted.body, SendOpts::default()).await.is_ok() {
+                        if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+                            self.warm_remote_target_meta(term_addr).await;
+                        }
+                        if self
+                            .send_chunked_for_target(
+                                &cfg,
+                                &gw,
+                                &peer_id,
+                                Some(term_addr),
+                                &formatted.body,
+                                SendOpts::default(),
+                            )
+                            .await
+                            .is_ok()
+                        {
                             self.commit_pty_cursor(
                                 &account_id,
                                 term_addr,
@@ -267,7 +294,12 @@ impl ConversationBridge {
             }
 
             if let Some(note) = exit_notice {
-                let _ = self.send_chunked(&cfg, &gw, &peer_id, &note, SendOpts::default()).await;
+                if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+                    self.warm_remote_target_meta(term_addr).await;
+                }
+                let _ = self
+                    .send_chunked_for_target(&cfg, &gw, &peer_id, Some(term_addr), &note, SendOpts::default())
+                    .await;
             }
         }
     }
@@ -296,6 +328,14 @@ impl ConversationBridge {
             stream_started: false,
             finalized: false,
         };
+        self.persist_inflight_turn(PersistedInflightTurn {
+            account_id: cfg.id.clone(),
+            peer_id: peer_id.to_string(),
+            target_addr: target_addr.to_string(),
+            is_pty: false,
+            baseline_turn: started_turn,
+            started_ms: crate::runtime::now_ms(),
+        });
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.turns.insert((cfg.id.clone(), target_addr.to_string()), turn);
     }
@@ -344,13 +384,15 @@ impl ConversationBridge {
                 if !due {
                     continue;
                 }
-                let mut render = String::new();
+                let mut render = turn.accumulated_text.clone();
                 if cfg.show_activity
                     && let Some(act) = &turn.last_activity
                 {
-                    render.push_str(&format!("> _{act}_\n\n"));
+                    if !render.is_empty() {
+                        render.push_str("\n\n");
+                    }
+                    render.push_str(&format!("> _{act}_"));
                 }
-                render.push_str(&turn.accumulated_text);
                 if render.trim().is_empty() {
                     continue;
                 }
@@ -392,8 +434,13 @@ impl ConversationBridge {
                 None
             };
             if let Some(stream) = stream {
+                let render_out = if let Some(cfg) = self.host.account_config(&job.account_id) {
+                    self.decorate_feishu_reply(&cfg, agent_addr, &job.render_text)
+                } else {
+                    job.render_text
+                };
                 let guard = stream.lock().await;
-                let _ = guard.update(&job.render_text).await;
+                let _ = guard.update(&render_out).await;
             }
         }
     }
@@ -542,16 +589,21 @@ impl ConversationBridge {
             self.call_rpc("agent.read", json!({ "agent": agent_addr, "last": true }))
                 .await
                 .ok()
+                .inspect(|v| self.record_rpc_session_meta(agent_addr, v))
                 .and_then(|v| v["text"].as_str().map(String::from))
                 .filter(|s| !s.trim().is_empty())
         };
+        if agent_addr.contains('/') {
+            self.warm_remote_target_meta(agent_addr).await;
+        }
         let agent_cwd = if let Some(aid) = local_aid {
-            self.core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone())
+            self.inproc_core().and_then(|core| core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone()))
         } else {
             self.lookup_mirror_agent(agent_addr).and_then(|v| v["cwd"].as_str().map(String::from))
         };
 
         for turn in finished {
+            self.remove_inflight_turn(&turn.account_id, agent_addr);
             let Some(cfg) = self.host.account_config(&turn.account_id) else { continue };
             let Some(gw) = self.host.gateway(&turn.account_id) else { continue };
             let _ = gw.send_typing(&turn.peer_id, false).await;
@@ -583,30 +635,33 @@ impl ConversationBridge {
 
             if body.trim().is_empty() {
                 if let Some(stream) = turn.stream {
+                    let empty_done = self.decorate_feishu_reply(&cfg, agent_addr, "本轮执行已完成（无文本输出）。");
                     let guard = stream.lock().await;
-                    guard.abort("本轮执行已完成（无文本输出）。").await;
+                    guard.abort(&empty_done).await;
                 }
             } else if let Some(stream) = turn.stream {
+                let decorated = self.decorate_feishu_reply(&cfg, agent_addr, &body);
                 let guard = stream.lock().await;
-                if guard.finish(&body).await.is_err() {
-                    let _ = self.send_chunked(&cfg, &gw, &turn.peer_id, &body, SendOpts::default()).await;
+                if guard.finish(&decorated).await.is_err() {
+                    let _ = self
+                        .send_chunked_for_target(&cfg, &gw, &turn.peer_id, Some(agent_addr), &body, SendOpts::default())
+                        .await;
                 }
             } else {
-                let _ = self.send_chunked(&cfg, &gw, &turn.peer_id, &body, SendOpts::default()).await;
+                let _ = self
+                    .send_chunked_for_target(&cfg, &gw, &turn.peer_id, Some(agent_addr), &body, SendOpts::default())
+                    .await;
             }
 
-            // Process [SEND_FILE: ...] directives safely
+            // Process [SEND_FILE: ...] directives safely: local files straight
+            // from disk, `<endpoint>/...` targets fetched over their line.
             if gw.capabilities().supports_media {
                 for raw_path in send_files {
-                    if let Some(safe_path) = resolve_allowed_send_file(&raw_path, agent_cwd.as_deref()) {
-                        let _ = gw.send_media(&turn.peer_id, &safe_path, None).await;
-                    } else {
-                        append_diagnostic(
-                            self.host.paths(),
-                            &cfg.id,
-                            "warn",
-                            &format!("blocked SEND_FILE outside allowed dirs: {raw_path}"),
-                        );
+                    if let Err(err) = self
+                        .deliver_send_file_directive(&gw, &turn.peer_id, agent_addr, &raw_path, agent_cwd.as_deref())
+                        .await
+                    {
+                        append_diagnostic(self.host.paths(), &cfg.id, "warn", &format!("SEND_FILE {raw_path}: {err}"));
                     }
                 }
             }
@@ -756,11 +811,36 @@ impl ConversationBridge {
         text: &str,
         opts: SendOpts,
     ) -> Result<(), String> {
-        let chunks = split_for_im(text, cfg.effective_max_chars());
+        self.send_chunked_for_target(cfg, gw, peer_id, None, text, opts).await
+    }
+
+    pub(super) async fn send_chunked_for_target(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        target_addr: Option<&str>,
+        text: &str,
+        opts: SendOpts,
+    ) -> Result<(), String> {
+        let feishu_target =
+            (cfg.platform == crate::im::config::ImPlatformKind::Feishu).then_some(target_addr).flatten();
+        let feishu_meta = feishu_target.map(|addr| self.resolve_target_meta(addr));
+        let budget = if let (Some(addr), Some(meta)) = (feishu_target, feishu_meta.as_ref()) {
+            let hdr_chars = format_feishu_reply_header(addr, meta).chars().count() + 4;
+            cfg.effective_max_chars().saturating_sub(hdr_chars).max(200)
+        } else {
+            cfg.effective_max_chars()
+        };
+        let chunks = split_for_im(text, budget);
         for (i, chunk) in chunks.iter().enumerate() {
             let chunk_opts =
                 if i == 0 { opts.clone() } else { SendOpts { reply_to: None, thread_id: opts.thread_id.clone() } };
-            if let Err(err) = gw.send_text(peer_id, chunk, chunk_opts).await {
+            let payload = match (feishu_target, feishu_meta.as_ref()) {
+                (Some(addr), Some(meta)) => with_feishu_reply_header(cfg, addr, meta, chunk),
+                _ => chunk.clone(),
+            };
+            if let Err(err) = gw.send_text(peer_id, &payload, chunk_opts).await {
                 append_diagnostic(
                     self.host.paths(),
                     &cfg.id,

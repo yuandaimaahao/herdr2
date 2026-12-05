@@ -92,7 +92,10 @@ pub fn serve() -> io::Result<()> {
         crate::remote::start_all(&core);
         crate::drove::start_background(&core);
         crate::cron::start_background(&core);
-        crate::im::start_background(&core);
+        // Real daemon traffic: `im.*` RPCs forward to the standalone im daemon
+        // (autostarted detached), so bots survive this core stopping or restarting.
+        core.use_im_daemon.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::im::daemon::autostart_if_configured(&core.paths);
         crate::acp::adapters::start_background(&core);
         core.warm_pool.start_reaper();
         crate::pair::PairRuntime::start_reaper(&core);
@@ -120,7 +123,11 @@ pub fn serve() -> io::Result<()> {
 
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
-    core.im.shutdown();
+    // The external im daemon is its own process: it must keep serving bots
+    // across this core's stop/restart, so only the in-proc runtime shuts down.
+    if !core.use_im_daemon.load(std::sync::atomic::Ordering::SeqCst) {
+        core.im.shutdown();
+    }
     core.cron.shutdown();
     core.drove.shutdown();
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {

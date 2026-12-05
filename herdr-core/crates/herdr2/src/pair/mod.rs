@@ -5,6 +5,7 @@
 //! optional first-turn distilled context sync, independent verify execution, incremental diff
 //! extraction, one-click rollback, and reactive label mirroring onto the parent session.
 
+pub(crate) mod loop_guard;
 pub(crate) mod prompts;
 pub mod store;
 pub(crate) mod telemetry;

@@ -520,7 +520,15 @@ pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -
             let anchor_pool: Vec<&str> = before_lines
                 .iter()
                 .copied()
-                .filter(|l| !l.trim().is_empty() && !is_tui_box_or_rule(l) && !is_bare_prompt_line(l))
+                .filter(|l| {
+                    let unwrapped = strip_tui_block_art(unwrap_box_sides(l));
+                    let t = unwrapped.trim();
+                    !t.is_empty()
+                        && !is_tui_box_or_rule(t)
+                        && !is_bare_prompt_line(t)
+                        && !is_spinner_or_transient_status(t)
+                        && !is_tui_chrome_footer(t)
+                })
                 .collect();
             let mut anchored_start: Option<usize> = None;
             for anchor_len in [3usize, 2, 1] {
@@ -567,9 +575,19 @@ pub fn extract_pty_delta(before: &str, after: &str, sent_prompt: Option<&str>) -
             if !stripped.is_empty()
                 && (stripped == prompt_first
                     || stripped == prompt
-                    || (prompt_first.chars().count() >= 4 && stripped.starts_with(prompt_first)))
+                    || (prompt_first.chars().count() >= 4 && stripped.starts_with(prompt_first))
+                    || (stripped.chars().count() >= 10 && prompt_first.starts_with(stripped)))
             {
-                drop_idx = Some((i + prompt_line_count).min(lines.len()));
+                let mut end = (i + prompt_line_count).min(lines.len());
+                while end < lines.len() {
+                    let cont = unwrap_box_sides(lines[end]).trim();
+                    if !cont.is_empty() && cont.chars().count() >= 4 && prompt.contains(cont) {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                drop_idx = Some(end);
                 break;
             }
         }
@@ -996,12 +1014,19 @@ fn is_spinner_or_transient_status(trimmed: &str) -> bool {
         || lower.starts_with("working")
         || lower.starts_with("loading")
         || lower.starts_with("running")
+        || lower.starts_with("reading")
+        || lower.starts_with("searching")
+        || lower.starts_with("editing")
+        || lower.starts_with("writing")
+        || lower.starts_with("exploring")
         || lower.starts_with("generating")
         || lower.starts_with("pondering")
         || lower.starts_with("boondoggling")
         || lower.starts_with("churning")
         || lower.starts_with("思考中")
         || lower.starts_with("处理中")
+        || rest.ends_with("...")
+        || rest.ends_with('…')
         || rest.chars().all(|c| c.is_ascii_digit() || matches!(c, 's' | 'm' | '.' | ' ' | '…' | '(' | ')'))
 }
 
@@ -1026,6 +1051,8 @@ fn is_tui_chrome_footer(trimmed: &str) -> bool {
         || (lower.contains("k/1.0m (")
             || lower.contains("k/200k (")
             || (s.contains('↑') && s.contains('↓') && s.contains(" | ")))
+        || s.starts_with("▸ Thought for ")
+        || s.starts_with("○ Thought for ")
         || lower == "conversation compacted"
     {
         return true;

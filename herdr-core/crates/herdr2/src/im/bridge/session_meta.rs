@@ -1,4 +1,4 @@
-//! Session & provider metadata extraction (`agent_type`, `model`, `effort`) and
+//! Session & provider metadata extraction (`agent_type`, `model`, `effort`, `cwd`) and
 //! lifecycle filtering (excluding removed, finished, recycle-bin, and plain-shell sessions)
 //! for IM `/agents` display.
 
@@ -29,10 +29,17 @@ pub(super) struct ResolvedSessionMeta {
     pub(super) agent_type: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) cwd: Option<String>,
 }
 
 pub(super) fn display_or_placeholder(val: Option<&str>) -> &str {
     val.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(MISSING_FIELD_DISPLAY)
+}
+
+/// Trims a working-directory string and drops empty/blank values so the reply
+/// header can fall back to the `-` placeholder.
+pub(super) fn non_empty_cwd(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|s| !s.is_empty()).map(String::from)
 }
 
 pub(super) fn parse_trashed_label(labels: &BTreeMap<String, String>) -> Option<u64> {
@@ -806,7 +813,7 @@ pub(super) fn resolve_acp_session_meta(
         .or_else(|| drove_worker.as_ref().and_then(|w| w.effort.map(|e| e.as_str().to_string())))
         .or_else(|| agent_type.as_deref().and_then(|at| discover_local_effort_in_homes(at, &homes)));
 
-    ResolvedSessionMeta { agent_type, model, effort }
+    ResolvedSessionMeta { agent_type, model, effort, cwd: non_empty_cwd(Some(&a.cwd)) }
 }
 
 pub(super) fn resolve_pty_session_meta(
@@ -893,7 +900,16 @@ pub(super) fn resolve_pty_session_meta(
         .or_else(|| pair_main_labels.and_then(|l| l.get("pair.effort")).and_then(|e| normalize_effort_str(e)))
         .or_else(|| agent_type.as_deref().and_then(|at| discover_local_effort_in_homes(at, &homes)));
 
-    ResolvedSessionMeta { agent_type, model, effort }
+    let cwd = [
+        t.foreground.as_ref().map(|f| f.cwd.as_str()),
+        t.reported_cwd.as_deref(),
+        t.last_cwd.as_deref(),
+        Some(t.cwd.as_str()),
+    ]
+    .into_iter()
+    .find_map(non_empty_cwd);
+
+    ResolvedSessionMeta { agent_type, model, effort, cwd }
 }
 
 fn load_bound_pty_session_meta(
@@ -929,7 +945,7 @@ fn load_bound_pty_session_meta(
     crate::pty_transcript::extract_transcript(&snap).1
 }
 
-fn json_str_vec(val: Option<&Value>) -> Option<Vec<String>> {
+pub(super) fn json_str_vec(val: Option<&Value>) -> Option<Vec<String>> {
     let arr = val?.as_array()?;
     Some(arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
 }
@@ -979,7 +995,7 @@ pub(super) fn resolve_mirror_acp_session_meta(rec: &Value) -> ResolvedSessionMet
         .or_else(|| model.as_deref().and_then(extract_embedded_effort_from_model_str));
     let effort = opt_effort.or(rec_effort).or(argv_effort).or(embedded_effort);
 
-    ResolvedSessionMeta { agent_type, model, effort }
+    ResolvedSessionMeta { agent_type, model, effort, cwd: non_empty_cwd(rec.get("cwd").and_then(Value::as_str)) }
 }
 
 pub(super) fn resolve_mirror_pty_session_meta(rec: &Value, raw_argv: &[String]) -> ResolvedSessionMeta {
@@ -988,26 +1004,37 @@ pub(super) fn resolve_mirror_pty_session_meta(rec: &Value, raw_argv: &[String]) 
     let unwrapped_fg = crate::pty_adapters::unwrap_shell_cli_argv(&fg_argv);
     let unwrapped_raw = crate::pty_adapters::unwrap_shell_cli_argv(raw_argv);
 
-    let agent_type = resolve_type_from_tokens(
-        unwrapped_fg.iter().map(String::as_str).chain(rec.pointer("/foreground/name").and_then(Value::as_str)),
-    )
-    .or_else(|| {
-        rec.pointer("/status/app")
-            .and_then(Value::as_str)
-            .and_then(crate::providers::canonical_agent_key)
-            .map(String::from)
-    })
-    .or_else(|| {
-        rec.pointer("/saved_cli/kind")
-            .and_then(Value::as_str)
-            .and_then(crate::providers::canonical_agent_key)
-            .map(String::from)
-    })
-    .or_else(|| resolve_type_from_tokens(saved_argv.iter().map(String::as_str)))
-    .or_else(|| resolve_type_from_tokens(unwrapped_raw.iter().map(String::as_str)))
-    .or_else(|| {
-        rec.get("template").and_then(Value::as_str).and_then(crate::providers::canonical_agent_key).map(String::from)
-    });
+    // The sender may have already resolved a first-party type; trust it first.
+    let agent_type = rec
+        .get("agent_type")
+        .and_then(Value::as_str)
+        .and_then(crate::providers::canonical_agent_key)
+        .map(String::from)
+        .or_else(|| {
+            resolve_type_from_tokens(
+                unwrapped_fg.iter().map(String::as_str).chain(rec.pointer("/foreground/name").and_then(Value::as_str)),
+            )
+        })
+        .or_else(|| {
+            rec.pointer("/status/app")
+                .and_then(Value::as_str)
+                .and_then(crate::providers::canonical_agent_key)
+                .map(String::from)
+        })
+        .or_else(|| {
+            rec.pointer("/saved_cli/kind")
+                .and_then(Value::as_str)
+                .and_then(crate::providers::canonical_agent_key)
+                .map(String::from)
+        })
+        .or_else(|| resolve_type_from_tokens(saved_argv.iter().map(String::as_str)))
+        .or_else(|| resolve_type_from_tokens(unwrapped_raw.iter().map(String::as_str)))
+        .or_else(|| {
+            rec.get("template")
+                .and_then(Value::as_str)
+                .and_then(crate::providers::canonical_agent_key)
+                .map(String::from)
+        });
 
     let (fg_model, fg_effort) = if !fg_argv.is_empty() { extract_cli_model_and_effort(&fg_argv) } else { (None, None) };
     let (saved_model, saved_effort) =
@@ -1029,5 +1056,68 @@ pub(super) fn resolve_mirror_pty_session_meta(rec: &Value, raw_argv: &[String]) 
         .or(argv_effort)
         .or_else(|| model.as_deref().and_then(extract_embedded_effort_from_model_str));
 
-    ResolvedSessionMeta { agent_type, model, effort }
+    let cwd = [
+        rec.pointer("/foreground/cwd").and_then(Value::as_str),
+        rec.get("reported_cwd").and_then(Value::as_str),
+        rec.get("last_cwd").and_then(Value::as_str),
+        rec.get("cwd").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .find_map(non_empty_cwd);
+
+    ResolvedSessionMeta { agent_type, model, effort, cwd }
+}
+
+/// Merges `session_meta` returned by an `agent.read` RPC response (`{ provider, model, reasoning_effort }`)
+/// into `meta`, preferring live transcript model/effort when present. A top-level (or
+/// `session_meta`) `cwd` fills a missing working directory without overriding a live one.
+pub(super) fn merge_rpc_session_meta(meta: &mut ResolvedSessionMeta, rpc_val: &Value) {
+    let Some(sm) = rpc_val.get("session_meta").filter(|v| v.is_object()) else {
+        if meta.cwd.is_none() {
+            meta.cwd = non_empty_cwd(rpc_val.get("cwd").and_then(Value::as_str));
+        }
+        return;
+    };
+    if meta.agent_type.is_none()
+        && let Some(prov) = sm.get("provider").and_then(Value::as_str).and_then(crate::providers::canonical_agent_key)
+    {
+        meta.agent_type = Some(prov.to_string());
+    }
+    if let Some(m) = sm.get("model").and_then(Value::as_str).and_then(normalize_model_value) {
+        meta.model = Some(m);
+    }
+    if let Some(eff) = sm.get("reasoning_effort").or_else(|| sm.get("effort")).and_then(normalize_effort_value) {
+        meta.effort = Some(eff);
+    } else if meta.effort.is_none() {
+        meta.effort = meta.model.as_deref().and_then(extract_embedded_effort_from_model_str);
+    }
+    if meta.cwd.is_none() {
+        meta.cwd = non_empty_cwd(rpc_val.get("cwd").and_then(Value::as_str))
+            .or_else(|| non_empty_cwd(sm.get("cwd").and_then(Value::as_str)));
+    }
+}
+
+pub(super) fn merge_cached_session_meta(meta: &mut ResolvedSessionMeta, cached: Option<&ResolvedSessionMeta>) {
+    let Some(c) = cached else { return };
+    if meta.agent_type.is_none() {
+        meta.agent_type = c.agent_type.clone();
+    }
+    if meta.model.is_none() {
+        meta.model = c.model.clone();
+    }
+    if meta.effort.is_none() {
+        meta.effort =
+            c.effort.clone().or_else(|| meta.model.as_deref().and_then(extract_embedded_effort_from_model_str));
+    }
+    if meta.cwd.is_none() {
+        meta.cwd = c.cwd.clone();
+    }
+}
+
+pub(crate) fn discover_home_model_and_effort(agent_id: &str, home: &Path) -> (Option<String>, Option<String>) {
+    let homes = [home.to_path_buf()];
+    let model = discover_local_model_in_homes(agent_id, &homes);
+    let effort = discover_local_effort_in_homes(agent_id, &homes)
+        .or_else(|| model.as_deref().and_then(extract_embedded_effort_from_model_str));
+    (model, effort)
 }

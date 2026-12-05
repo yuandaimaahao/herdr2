@@ -1305,370 +1305,6 @@ fn known_agents(on: Option<String>, list: Vec<Value>, refresh: bool) -> Result<V
     ))
 }
 
-fn run_remote_read_raw(machine: &str, path: &str, max_bytes: Option<u64>) -> Result<Option<Vec<u8>>, String> {
-    let posix_res = if let Some(cap) = max_bytes {
-        let take = cap.saturating_add(1).to_string();
-        let script = if let Some(rest) = path.strip_prefix("~/") {
-            let arg = rest.to_owned();
-            run_remote(
-                machine,
-                "sh",
-                &[
-                    "-c".into(),
-                    "p=\"$HOME/$1\"; [ -f \"$p\" ] || exit 3; head -c \"$2\" -- \"$p\"".into(),
-                    "read".into(),
-                    arg,
-                    take,
-                ],
-                None,
-            )
-        } else {
-            run_remote(
-                machine,
-                "sh",
-                &[
-                    "-c".into(),
-                    "[ -f \"$1\" ] || exit 3; head -c \"$2\" -- \"$1\"".into(),
-                    "read".into(),
-                    path.into(),
-                    take,
-                ],
-                None,
-            )
-        };
-        script
-    } else if let Some(rest) = path.strip_prefix("~/") {
-        run_remote(
-            machine,
-            "sh",
-            &["-c".into(), "cat -- \"$HOME/$1\"".into(), "read".into(), rest.into()],
-            None,
-        )
-    } else {
-        run_remote(machine, "cat", &["--".into(), path.into()], None)
-    };
-    let (code, out, _) = match posix_res {
-        Err(e) if e.contains("cannot start") => {
-            if let Some(cap) = max_bytes {
-                let escaped = path.replace('\'', "''");
-                let take = cap.saturating_add(1);
-                let script = format!(
-                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & {{ param($p,$n) if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {{ exit 3 }}; $fs = [IO.File]::OpenRead($p); try {{ $buf = New-Object byte[] ([Math]::Min([int64]$n, $fs.Length)); $got = $fs.Read($buf, 0, $buf.Length); [Convert]::ToBase64String($buf, 0, $got) }} finally {{ $fs.Dispose() }} }} '{escaped}' {take}"
-                );
-                let (c, o, _) = run_remote(
-                    machine,
-                    "powershell",
-                    &["-NoProfile".into(), "-Command".into(), script],
-                    None,
-                )?;
-                if c != 0 {
-                    return Ok(None);
-                }
-                use base64::Engine as _;
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(String::from_utf8_lossy(&o).trim())
-                    .map_err(|err| err.to_string())?;
-                return Ok(Some(decoded));
-            }
-            run_remote(machine, "cmd", &["/d".into(), "/c".into(), "type".into(), path.replace('/', "\\")], None)?
-        }
-        r => r?,
-    };
-    if code != 0 {
-        return Ok(None);
-    }
-    Ok(Some(out))
-}
-
-/// A text file on another machine: `cat`, or `type` where there is none (Windows).
-fn read_remote(machine: &str, path: &str) -> Result<Option<String>, String> {
-    let Some(out) = run_remote_read_raw(machine, path, None)? else {
-        return Ok(None);
-    };
-    if out.len() as u64 > crate::mod_files::LIMIT {
-        return Err("Text file exceeds 1 MiB".into());
-    }
-    Ok(Some(String::from_utf8_lossy(&out).into_owned()))
-}
-
-/// Bounded preview read of a text file on another machine.
-fn read_remote_preview(machine: &str, path: &str, max_bytes: u64) -> Result<Option<String>, String> {
-    let cap = max_bytes.clamp(1, crate::mod_files::LIMIT);
-    let Some(out) = run_remote_read_raw(machine, path, Some(cap))? else {
-        return Ok(None);
-    };
-    Ok(Some(crate::mod_files::decode_preview_bytes(&out, cap as usize)))
-}
-
-fn read_remote_bytes(machine: &str, path: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
-    use base64::Engine as _;
-    let posix_res = if let Some(rest) = path.strip_prefix("~/") {
-        run_remote(
-            machine,
-            "sh",
-            &["-c".into(), "cat -- \"$HOME/$1\"".into(), "read".into(), rest.into()],
-            None,
-        )
-    } else {
-        run_remote(machine, "cat", &["--".into(), path.into()], None)
-    };
-    match posix_res {
-        Ok((code, out, _)) => {
-            if code != 0 {
-                return Ok(None);
-            }
-            if out.len() as u64 > limit {
-                return Err(format!("File exceeds {limit} bytes"));
-            }
-            Ok(Some(out))
-        }
-        Err(e) if e.contains("cannot start") => {
-            let escaped = path.replace('\'', "''");
-            let script = format!(
-                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & {{ param($p) if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {{ exit 3 }}; [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) }} '{escaped}'"
-            );
-            let (code, out, _) = run_remote(
-                machine,
-                "powershell",
-                &["-NoProfile".into(), "-Command".into(), script],
-                None,
-            )?;
-            if code != 0 {
-                return Ok(None);
-            }
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(String::from_utf8_lossy(&out).trim())
-                .map_err(|err| err.to_string())?;
-            if decoded.len() as u64 > limit {
-                return Err(format!("File exceeds {limit} bytes"));
-            }
-            Ok(Some(decoded))
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn write_remote_windows(
-    machine: &str,
-    path: &str,
-    chunks: &[&str],
-    nonce: &str,
-    expect_exists: bool,
-) -> Result<(), String> {
-    let ps_quote = |s: &str| s.replace(['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'], "$&$&");
-    let dest = path.replace('/', "\\");
-    let b64_path = format!("{dest}.herdr-b64-{nonce}");
-    let b64_q = ps_quote(&b64_path);
-    let dest_q = ps_quote(&dest);
-
-    for (i, chunk) in chunks.iter().enumerate() {
-        let op = if i == 0 {
-            "[IO.File]::WriteAllText($b, $c, [System.Text.Encoding]::ASCII)"
-        } else {
-            "[IO.File]::AppendAllText($b, $c, [System.Text.Encoding]::ASCII)"
-        };
-        let script = format!("& {{ param($b,$c) {op} }} '{b64_q}' '{chunk}'");
-        let (code, _, err) = run_remote(
-            machine,
-            "powershell",
-            &["-NoProfile".into(), "-Command".into(), script],
-            None,
-        )?;
-        if code != 0 {
-            let cleanup = format!("Remove-Item -LiteralPath '{b64_q}' -Force -ErrorAction SilentlyContinue");
-            let _ = run_remote(machine, "powershell", &["-NoProfile".into(), "-Command".into(), cleanup], None);
-            let msg = String::from_utf8_lossy(&err).trim().to_owned();
-            return Err(if msg.is_empty() { "Failed to stage remote file".into() } else { msg });
-        }
-    }
-
-    let check = if expect_exists {
-        "if (-not (Test-Path -LiteralPath $d)) { throw 'File no longer exists' }"
-    } else {
-        "if (Test-Path -LiteralPath $d) { throw 'File already exists' }"
-    };
-    let finish = format!(
-        "& {{ param($d,$b) try {{ {check}; $raw = if (Test-Path -LiteralPath $b) {{ [IO.File]::ReadAllText($b) }} else {{ '' }}; $bytes = if ($raw.Length -gt 0) {{ [Convert]::FromBase64String($raw) }} else {{ [byte[]]@() }}; [IO.File]::WriteAllBytes($d, $bytes) }} finally {{ Remove-Item -LiteralPath $b -Force -ErrorAction SilentlyContinue }} }} '{dest_q}' '{b64_q}'"
-    );
-    let (code, _, err) = run_remote(
-        machine,
-        "powershell",
-        &["-NoProfile".into(), "-Command".into(), finish],
-        None,
-    )?;
-    if code != 0 {
-        let msg = String::from_utf8_lossy(&err).trim().to_owned();
-        return Err(if msg.is_empty() { "Failed to write remote file".into() } else { msg });
-    }
-    Ok(())
-}
-
-/// Writes UTF-8 text atomically on another machine, preserving optimistic concurrency.
-fn write_remote(machine: &str, path: &str, text: &str, expected: Option<&str>) -> Result<(), String> {
-    use base64::Engine as _;
-    if text.len() as u64 > crate::mod_files::LIMIT {
-        return Err("Text file exceeds 1 MiB".into());
-    }
-    let current = read_remote(machine, path)?;
-    if current.as_deref() != expected {
-        return Err("The file changed while saving. Reload before saving.".into());
-    }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    let chunks: Vec<&str> = if encoded.is_empty() {
-        vec![""]
-    } else {
-        encoded
-            .as_bytes()
-            .chunks(16_384)
-            .map(|c| std::str::from_utf8(c).expect("base64 is ASCII"))
-            .collect()
-    };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let nonce = format!("{}-{nanos}", std::process::id());
-    let mode = if expected.is_some() { "update" } else { "create" };
-
-    if chunks.len() == 1 {
-        let script = r#"
-set -e
-dest="$1"; nonce="$2"; mode="$3"; data="$4"
-target="$dest"
-if [ "$mode" = "create" ]; then
-  [ ! -e "$dest" ] && [ ! -L "$dest" ] || { echo "File already exists" >&2; exit 2; }
-else
-  if resolved=$(readlink -f -- "$dest" 2>/dev/null) && [ -n "$resolved" ]; then
-    target="$resolved"
-  elif [ ! -e "$dest" ]; then
-    echo "File no longer exists" >&2; exit 2
-  fi
-fi
-dir=$(dirname -- "$target")
-base=$(basename -- "$target")
-tmp="$dir/.herdr-write-$base-$nonce"
-b64="$dir/.herdr-b64-$base-$nonce"
-trap 'rm -f -- "$tmp" "$b64"' EXIT
-if [ -e "$target" ]; then
-  cp -p -- "$target" "$tmp"
-else
-  : > "$tmp"
-fi
-umask 077
-printf '%s' "$data" > "$b64"
-if [ -s "$b64" ]; then
-  (base64 -d "$b64" 2>/dev/null || base64 -D -i "$b64") > "$tmp"
-else
-  : > "$tmp"
-fi
-mv -f -- "$tmp" "$target"
-"#;
-        match run_remote(
-            machine,
-            "sh",
-            &[
-                "-c".into(),
-                script.into(),
-                "write".into(),
-                path.into(),
-                nonce.clone(),
-                mode.into(),
-                chunks[0].into(),
-            ],
-            None,
-        ) {
-            Ok((0, _, _)) => return Ok(()),
-            Ok((_, _, err)) => {
-                let msg = String::from_utf8_lossy(&err).trim().to_owned();
-                return Err(if msg.is_empty() { "Failed to write remote file".into() } else { msg });
-            }
-            Err(e) if e.contains("cannot start") => {
-                return write_remote_windows(machine, path, &chunks, &nonce, expected.is_some());
-            }
-            Err(e) => return Err(e),
-        }
-    }
-
-    let b64_stage = format!("{path}.herdr-b64-{nonce}");
-    for (i, chunk) in chunks.iter().enumerate() {
-        let stage_script = if i == 0 {
-            "set -e; umask 077; printf '%s' \"$2\" > \"$1\""
-        } else {
-            "set -e; printf '%s' \"$2\" >> \"$1\""
-        };
-        match run_remote(
-            machine,
-            "sh",
-            &["-c".into(), stage_script.into(), "stage".into(), b64_stage.clone(), (*chunk).into()],
-            None,
-        ) {
-            Ok((0, _, _)) => {}
-            Ok((_, _, err)) => {
-                let _ = run_remote(machine, "sh", &["-c".into(), "rm -f -- \"$1\"".into(), "rm".into(), b64_stage], None);
-                let msg = String::from_utf8_lossy(&err).trim().to_owned();
-                return Err(if msg.is_empty() { "Failed to stage remote file".into() } else { msg });
-            }
-            Err(e) if i == 0 && e.contains("cannot start") => {
-                return write_remote_windows(machine, path, &chunks, &nonce, expected.is_some());
-            }
-            Err(e) => {
-                let _ = run_remote(machine, "sh", &["-c".into(), "rm -f -- \"$1\"".into(), "rm".into(), b64_stage], None);
-                return Err(e);
-            }
-        }
-    }
-
-    let commit_script = r#"
-set -e
-dest="$1"; b64="$2"; nonce="$3"; mode="$4"
-target="$dest"
-cleanup() { rm -f -- "$tmp" "$b64"; }
-trap cleanup EXIT
-if [ "$mode" = "create" ]; then
-  [ ! -e "$dest" ] && [ ! -L "$dest" ] || { echo "File already exists" >&2; exit 2; }
-else
-  if resolved=$(readlink -f -- "$dest" 2>/dev/null) && [ -n "$resolved" ]; then
-    target="$resolved"
-  elif [ ! -e "$dest" ]; then
-    echo "File no longer exists" >&2; exit 2
-  fi
-fi
-dir=$(dirname -- "$target")
-base=$(basename -- "$target")
-tmp="$dir/.herdr-write-$base-$nonce"
-if [ -e "$target" ]; then
-  cp -p -- "$target" "$tmp"
-else
-  : > "$tmp"
-fi
-if [ -s "$b64" ]; then
-  (base64 -d "$b64" 2>/dev/null || base64 -D -i "$b64") > "$tmp"
-else
-  : > "$tmp"
-fi
-mv -f -- "$tmp" "$target"
-"#;
-    let (code, _, err) = run_remote(
-        machine,
-        "sh",
-        &[
-            "-c".into(),
-            commit_script.into(),
-            "write".into(),
-            path.into(),
-            b64_stage,
-            nonce,
-            mode.into(),
-        ],
-        None,
-    )?;
-    if code != 0 {
-        let msg = String::from_utf8_lossy(&err).trim().to_owned();
-        return Err(if msg.is_empty() { "Failed to write remote file".into() } else { msg });
-    }
-    Ok(())
-}
-
 fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
@@ -1714,8 +1350,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let on = opt_str(a.get(1), "on");
             let max_bytes = opt_u64(a.get(1), "maxBytes");
             Ok(crate::mod_files::read_with(move || match (on, max_bytes) {
-                (Some(m), Some(cap)) => read_remote_preview(&m, &path, cap),
-                (Some(m), None) => read_remote(&m, &path),
+                (Some(m), Some(cap)) => crate::remote_files::read_remote_preview(&m, &path, cap),
+                (Some(m), None) => crate::remote_files::read_remote(&m, &path),
                 (None, Some(cap)) => crate::mod_files::read_preview(Path::new(&path), cap),
                 (None, None) => crate::mod_files::read(Path::new(&path)),
             }))
@@ -1724,7 +1360,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
             Ok(crate::mod_files::read_with(move || match on {
-                Some(m) => match read_remote_bytes(&m, &path, crate::mod_files::IMAGE_LIMIT)? {
+                Some(m) => match crate::remote_files::read_remote_bytes(&m, &path, crate::mod_files::IMAGE_LIMIT)? {
                     Some(bytes) => crate::mod_files::encode_image_data_url(&path, &bytes).map(Some),
                     None => Ok(None),
                 },
@@ -1738,7 +1374,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let on = opt_str(a.get(3), "on");
             if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
             Ok(crate::mod_files::write_with(move || match on {
-                Some(m) => write_remote(&m, &path, &text, expected.as_deref()),
+                Some(m) => crate::remote_files::write_remote(&m, &path, &text, expected.as_deref()),
                 None => crate::mod_files::write(Path::new(&path), &text, expected.as_deref()),
             }))
         })
@@ -1962,7 +1598,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
-            Ok(async move { crate::files::next_change(path).await.map(|v| to_host(&json!(v))).map_err(HostError::new) })
+            let on = opt_str(a.get(1), "on");
+            Ok(async move {
+                let changes = match on {
+                    Some(m) => crate::remote_files::watch_remote_folder(m, path).await,
+                    None => crate::files::next_change(path).await,
+                };
+                changes.map(|v| to_host(&json!(v))).map_err(HostError::new)
+            })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();

@@ -8,10 +8,12 @@ impl ConversationBridge {
         sent_prompt: &str,
         use_transcript: bool,
     ) -> PtyReplyBaseline {
-        let (before_screen, before_terminal_turn, cwd, snap) = {
-            let mut st = self.core.lock();
-            let before_screen = self.core.screen_text(&st, tid).unwrap_or_default();
+        let (before_screen, before_terminal_turn, was_working_at_send, cwd, snap) = {
+            let mut st = self.inproc_core().expect("local PTY baselines need the in-proc core").lock();
+            let before_screen = self.inproc_core().unwrap().screen_text(&st, tid).unwrap_or_default();
             let before_terminal_turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
+            let was_working =
+                st.pty_reg.terminals.get(&tid).and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working");
             let cwd = st
                 .pty_reg
                 .terminals
@@ -25,27 +27,34 @@ impl ConversationBridge {
                     .map(|t| crate::pty_transcript::snapshot_from_terminal(t, st.pty_prompts.get(&tid)));
                 if let Some(ref mut snap_ref) = s {
                     let addr = crate::terminals::address(tid);
-                    crate::pty_transcript::populate_session_affinity(snap_ref, &addr, &self.core, &mut st);
+                    crate::pty_transcript::populate_session_affinity(
+                        snap_ref,
+                        &addr,
+                        self.inproc_core().unwrap(),
+                        &mut st,
+                    );
                 }
                 s
             } else {
                 None
             };
-            (before_screen, before_terminal_turn, cwd, snap)
+            (before_screen, before_terminal_turn, was_working, cwd, snap)
         };
-        let before_cursor = if let Some(s) = snap {
+        let (before_cursor, before_user_count) = if let Some(s) = snap {
             tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&s).0)
                 .await
                 .ok()
-                .map(|entries| TranscriptCursor::from_entries(&entries))
+                .map(|entries| (TranscriptCursor::from_entries(&entries), count_genuine_user_turns(&entries)))
                 .unwrap_or_default()
         } else {
-            TranscriptCursor::default()
+            (TranscriptCursor::default(), 0)
         };
         PtyReplyBaseline {
             before_screen,
             before_cursor,
+            before_user_count,
             before_terminal_turn,
+            was_working_at_send,
             sent_started: None,
             sent_prompt: sent_prompt.to_string(),
             cwd,
@@ -53,8 +62,9 @@ impl ConversationBridge {
     }
 
     pub(super) async fn poll_local_pty_transcript(&self, tid: u32) -> Vec<Entry> {
+        let Some(core) = self.inproc_core() else { return Vec::new() };
         let snap = {
-            let mut st = self.core.lock();
+            let mut st = core.lock();
             let mut s = st
                 .pty_reg
                 .terminals
@@ -62,7 +72,7 @@ impl ConversationBridge {
                 .map(|t| crate::pty_transcript::snapshot_from_terminal(t, st.pty_prompts.get(&tid)));
             if let Some(ref mut snap_ref) = s {
                 let addr = crate::terminals::address(tid);
-                crate::pty_transcript::populate_session_affinity(snap_ref, &addr, &self.core, &mut st);
+                crate::pty_transcript::populate_session_affinity(snap_ref, &addr, core, &mut st);
             }
             s
         };
@@ -82,6 +92,7 @@ impl ConversationBridge {
         let mut baseline = PtyReplyBaseline {
             sent_prompt: sent_prompt.to_string(),
             before_terminal_turn: mirror.as_ref().and_then(|v| v["turn"].as_u64()).unwrap_or(0),
+            was_working_at_send: mirror.as_ref().and_then(|v| v["status"]["state"].as_str()) == Some("working"),
             cwd: mirror.and_then(|v| {
                 v["reported_cwd"]
                     .as_str()
@@ -92,8 +103,10 @@ impl ConversationBridge {
             ..Default::default()
         };
         if use_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
+            self.record_rpc_session_meta(addr, &v);
             let entries = parse_entries_from_rpc(&v);
             baseline.before_cursor = TranscriptCursor::from_entries(&entries);
+            baseline.before_user_count = count_genuine_user_turns(&entries);
             if let Some(text) = v["text"].as_str() {
                 baseline.before_screen = text.to_string();
             }
@@ -154,6 +167,7 @@ impl ConversationBridge {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if st.pty_watchers.get(&key).is_some_and(|w| w.watch_id == watch_id) {
             st.pty_watchers.remove(&key);
+            self.remove_inflight_turn(account_id, addr);
         }
     }
 
@@ -178,6 +192,17 @@ impl ConversationBridge {
         initial_status: &str,
     ) -> InitialPtyFeedback {
         let (watch_id, cancel) = self.register_pty_watcher(&cfg.id, addr);
+        self.persist_inflight_turn(PersistedInflightTurn {
+            account_id: cfg.id.clone(),
+            peer_id: peer_id.to_string(),
+            target_addr: addr.to_string(),
+            is_pty: true,
+            baseline_turn: 0,
+            started_ms: crate::runtime::now_ms(),
+        });
+        if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+            self.warm_remote_target_meta(addr).await;
+        }
         let caps = gw.capabilities();
         let _ = gw.send_typing(peer_id, true).await;
 
@@ -190,7 +215,8 @@ impl ConversationBridge {
                 Ok(Some(s)) => {
                     used_reply_to = true;
                     if !initial_status.trim().is_empty() {
-                        if let Err(err) = s.update(initial_status).await {
+                        let decorated_init = self.decorate_feishu_reply(cfg, addr, initial_status);
+                        if let Err(err) = s.update(&decorated_init).await {
                             append_diagnostic(
                                 self.host.paths(),
                                 &cfg.id,
@@ -198,7 +224,7 @@ impl ConversationBridge {
                                 &format!("initial pty stream update failed for {addr}: {err}"),
                             );
                         } else {
-                            last_rendered = initial_status.to_string();
+                            last_rendered = decorated_init;
                         }
                     }
                     stream = Some(s);
@@ -219,7 +245,8 @@ impl ConversationBridge {
             let ack = initial_status.trim_start_matches('>').trim().replace("**", "");
             let ack_line =
                 if ack.is_empty() { format!("⏳ 已发送给 CLI `{addr}`，正在处理中…") } else { ack };
-            if gw.send_text(peer_id, &ack_line, reply_opts.clone()).await.is_ok() {
+            let decorated_ack = self.decorate_feishu_reply(cfg, addr, &ack_line);
+            if gw.send_text(peer_id, &decorated_ack, reply_opts.clone()).await.is_ok() {
                 used_reply_to = true;
             }
         }
@@ -234,11 +261,15 @@ impl ConversationBridge {
         feedback: &mut InitialPtyFeedback,
         status_md: &str,
     ) {
-        if status_md.trim().is_empty() || feedback.last_rendered == status_md {
+        if status_md.trim().is_empty() {
+            return;
+        }
+        let decorated = self.decorate_feishu_reply(cfg, addr, status_md);
+        if feedback.last_rendered == decorated {
             return;
         }
         if let Some(s) = &feedback.stream {
-            if let Err(err) = s.update(status_md).await {
+            if let Err(err) = s.update(&decorated).await {
                 append_diagnostic(
                     self.host.paths(),
                     &cfg.id,
@@ -246,7 +277,7 @@ impl ConversationBridge {
                     &format!("pty stream status update failed for {addr}: {err}"),
                 );
             } else {
-                feedback.last_rendered = status_md.to_string();
+                feedback.last_rendered = decorated;
             }
         }
     }
@@ -262,37 +293,54 @@ impl ConversationBridge {
     ) {
         let _ = gw.send_typing(peer_id, false).await;
         let opts = feedback.followup_send_opts();
+        let decorated = self.decorate_feishu_reply(cfg, addr, err_text);
         if let Some(s) = feedback.stream.take() {
-            if s.finish(err_text).await.is_err() {
-                let _ = gw.send_text(peer_id, err_text, opts).await;
+            if s.finish(&decorated).await.is_err() {
+                let _ = gw.send_text(peer_id, &decorated, opts).await;
             }
         } else {
-            let _ = gw.send_text(peer_id, err_text, opts).await;
+            let _ = gw.send_text(peer_id, &decorated, opts).await;
         }
         self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
     }
 
     async fn cancel_pty_turn_feedback(
         &self,
+        cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
         peer_id: &str,
-        account_id: &str,
         addr: &str,
         mut feedback: InitialPtyFeedback,
         latest_delta: &PtyTranscriptDelta,
     ) {
         let _ = gw.send_typing(peer_id, false).await;
+        let opts = feedback.followup_send_opts();
         if let Some(s) = feedback.stream.take() {
-            let preview = if !latest_delta.assistant_text.trim().is_empty() {
-                latest_delta.assistant_text.trim().to_string()
+            let prior_body = strip_feishu_reply_header_if_present(&feedback.last_rendered);
+            let prior_is_real = !prior_body.is_empty() && !prior_body.starts_with("> ⏳");
+            let (preview, has_real_content) = if !latest_delta.assistant_text.trim().is_empty() {
+                (latest_delta.assistant_text.trim().to_string(), true)
             } else if let Some(plan) = latest_delta.plan_text.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-                plan.to_string()
+                (plan.to_string(), true)
+            } else if prior_is_real {
+                (prior_body.to_string(), true)
             } else {
-                "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
+                ("ℹ️ 已收到后续新消息，已切换到最新回复。".to_string(), false)
             };
-            let _ = s.finish(&preview).await;
+            let decorated = self.decorate_feishu_reply(cfg, addr, &preview);
+            if let Err(err) = s.finish(&decorated).await
+                && has_real_content
+            {
+                append_diagnostic(
+                    self.host.paths(),
+                    &cfg.id,
+                    "warn",
+                    &format!("canceled stream finish failed for {addr}, falling back to chunked send: {err}"),
+                );
+                let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &preview, opts).await;
+            }
         }
-        self.unregister_pty_watcher(account_id, addr, feedback.watch_id);
+        self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
     }
 
     pub(super) fn commit_pty_cursor(
@@ -386,39 +434,29 @@ impl ConversationBridge {
         }
 
         let delivered = if let Some(s) = stream.take() {
-            if let Err(err) = s.finish(&body).await {
+            let decorated = self.decorate_feishu_reply(cfg, addr, &body);
+            if let Err(err) = s.finish(&decorated).await {
                 append_diagnostic(
                     self.host.paths(),
                     &cfg.id,
                     "warn",
                     &format!("stream finish failed for {addr}, falling back to chunked send: {err}"),
                 );
-                self.send_chunked(cfg, gw, peer_id, &body, send_opts).await.is_ok()
+                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &body, send_opts).await.is_ok()
+            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &body, send_opts).await.is_ok()
         };
 
+        if delivered {
+            self.remove_inflight_turn(&cfg.id, addr);
+        }
         if gw.capabilities().supports_media {
             for raw_path in send_files {
-                if let Some(safe_path) = resolve_allowed_send_file(&raw_path, cwd) {
-                    if let Err(err) = gw.send_media(peer_id, &safe_path, None).await {
-                        append_diagnostic(
-                            self.host.paths(),
-                            &cfg.id,
-                            "warn",
-                            &format!("SEND_FILE delivery failed for {raw_path}: {err}"),
-                        );
-                    }
-                } else {
-                    append_diagnostic(
-                        self.host.paths(),
-                        &cfg.id,
-                        "warn",
-                        &format!("blocked SEND_FILE outside allowed dirs: {raw_path}"),
-                    );
+                if let Err(err) = self.deliver_send_file_directive(gw, peer_id, addr, &raw_path, cwd).await {
+                    append_diagnostic(self.host.paths(), &cfg.id, "warn", &format!("SEND_FILE {raw_path}: {err}"));
                 }
             }
         }
@@ -466,35 +504,38 @@ impl ConversationBridge {
         let mut latest_delta = PtyTranscriptDelta::default();
         let mut latest_entries: Vec<Entry> = Vec::new();
         let mut blocked_info: Option<(Option<String>, String)> = None;
-        let mut saw_working = baseline.sent_started == Some(true);
+        let mut saw_working = baseline.sent_started == Some(true) && !baseline.was_working_at_send;
         let mut non_working_since: Option<Instant> = None;
         let mut last_turn = baseline.before_terminal_turn;
+        let mut active_before_turn = baseline.before_terminal_turn;
+        let mut queued_gate = try_transcript && baseline.was_working_at_send && baseline.before_user_count > 0;
 
         loop {
             if feedback.cancel.load(Ordering::Relaxed) {
-                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
                 return;
             }
             tokio::time::sleep(Duration::from_millis(800)).await;
             if feedback.cancel.load(Ordering::Relaxed) {
-                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
                 return;
             }
 
             let (live, reported, cur_turn, state_str, status_kind, status_msg, cur_text) = {
-                let st = self.core.lock();
+                let Some(core) = self.inproc_core() else { break };
+                let st = core.lock();
                 let Some(t) = st.pty_reg.terminals.get(&tid) else {
                     break;
                 };
                 let state = t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
                 let kind = t.status.as_ref().and_then(|s| s.kind.clone());
                 let msg = t.status.as_ref().map(|s| s.msg.clone()).unwrap_or_default();
-                let txt = self.core.screen_text(&st, tid).unwrap_or_default();
+                let txt = core.screen_text(&st, tid).unwrap_or_default();
                 (t.is_live(), t.reported, t.turn, state, kind, msg, txt)
             };
             last_turn = cur_turn;
 
-            if state_str == "working" || cur_turn > baseline.before_terminal_turn {
+            if state_str == "working" || cur_turn > active_before_turn {
                 saw_working = true;
             }
             if state_str == "working" {
@@ -516,10 +557,22 @@ impl ConversationBridge {
             if try_transcript && last_transcript_poll.elapsed() >= Duration::from_millis(1200) {
                 last_transcript_poll = Instant::now();
                 let entries = self.poll_local_pty_transcript(tid).await;
-                let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
-                if new_delta != latest_delta {
-                    latest_delta = new_delta;
-                    last_change = Instant::now();
+                let still_queued = update_queued_turn_gate(
+                    &mut queued_gate,
+                    &baseline,
+                    &entries,
+                    cur_turn,
+                    &state_str,
+                    &mut non_working_since,
+                    &mut active_before_turn,
+                    &mut saw_working,
+                );
+                if !still_queued {
+                    let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                    if new_delta != latest_delta {
+                        latest_delta = new_delta;
+                        last_change = Instant::now();
+                    }
                 }
                 latest_entries = entries;
             }
@@ -538,48 +591,23 @@ impl ConversationBridge {
             }
 
             if feedback.stream.is_some() {
-                let timer_due = last_status_refresh.elapsed() >= PTY_STATUS_REFRESH;
-                if timer_due || last_stream_at.elapsed() >= STREAM_THROTTLE {
-                    let live_screen_cleaned = if latest_delta.assistant_text.trim().is_empty()
-                        && latest_delta.plan_text.is_none()
-                        && latest_delta.last_activity.is_none()
-                        && !raw_mode
-                        && last_seen != baseline.before_screen
-                    {
-                        let d = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
-                        clean_terminal_output(&d)
-                    } else {
-                        String::new()
-                    };
-                    if let Some(preview) = build_pty_stream_preview(
-                        cfg,
-                        addr,
-                        &latest_delta,
-                        blocked_info.as_ref(),
-                        &live_screen_cleaned,
-                        start.elapsed(),
-                        state_str == "working" || saw_working,
-                        timer_due,
-                    ) && preview != feedback.last_rendered
-                    {
-                        last_stream_at = Instant::now();
-                        if timer_due {
-                            last_status_refresh = Instant::now();
-                        }
-                        if let Some(s) = &feedback.stream {
-                            if let Err(err) = s.update(&preview).await {
-                                append_diagnostic(
-                                    self.host.paths(),
-                                    &cfg.id,
-                                    "warn",
-                                    &format!("pty stream update failed for {addr}: {err}"),
-                                );
-                            } else {
-                                feedback.last_rendered = preview;
-                            }
-                        }
-                    }
-                }
+                self.maybe_push_pty_stream_preview(
+                    cfg,
+                    addr,
+                    mode,
+                    raw_mode,
+                    &baseline,
+                    &latest_entries,
+                    &latest_delta,
+                    blocked_info.as_ref(),
+                    &last_seen,
+                    start.elapsed(),
+                    state_str == "working" || saw_working,
+                    &mut feedback,
+                    &mut last_stream_at,
+                    &mut last_status_refresh,
+                )
+                .await;
             } else {
                 if gw.capabilities().supports_typing && last_typing_refresh.elapsed() >= PTY_TYPING_REFRESH {
                     last_typing_refresh = Instant::now();
@@ -594,7 +622,8 @@ impl ConversationBridge {
                         if state_str == "working" { "执行中".into() } else { "等待输出".into() }
                     });
                     let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
-                    let _ = gw.send_text(peer_id, &line, feedback.followup_send_opts()).await;
+                    let decorated = self.decorate_feishu_reply(cfg, addr, &line);
+                    let _ = gw.send_text(peer_id, &decorated, feedback.followup_send_opts()).await;
                 }
             }
 
@@ -602,15 +631,15 @@ impl ConversationBridge {
                 reported,
                 state_str,
                 cur_turn,
-                before_turn: baseline.before_terminal_turn,
+                before_turn: active_before_turn,
                 saw_working,
                 has_transcript_output: latest_delta.has_deliverable(),
-                screen_changed: last_seen != baseline.before_screen,
+                screen_changed: !queued_gate && last_seen != baseline.before_screen,
                 elapsed: start.elapsed(),
                 since_last_change: last_change.elapsed(),
                 since_non_working: non_working_since.map(|t| t.elapsed()),
             };
-            if !live || pty_watch_should_settle(&progress) {
+            if !live || (!queued_gate && pty_watch_should_settle(&progress)) {
                 break;
             }
         }
@@ -639,7 +668,7 @@ impl ConversationBridge {
         }
 
         if feedback.cancel.load(Ordering::Relaxed) {
-            self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+            self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
             return;
         }
 
@@ -695,13 +724,14 @@ impl ConversationBridge {
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
         let delivered = if let Some(s) = feedback.stream.take() {
-            if s.finish(&formatted.body).await.is_err() {
-                self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
+            let decorated = self.decorate_feishu_reply(cfg, addr, &formatted.body);
+            if s.finish(&decorated).await.is_err() {
+                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
+            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
         };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
@@ -755,18 +785,20 @@ impl ConversationBridge {
         let mut latest_delta = PtyTranscriptDelta::default();
         let mut latest_entries: Vec<Entry> = Vec::new();
         let mut blocked_info: Option<(Option<String>, String)>;
-        let mut saw_working = baseline.sent_started == Some(true);
+        let mut saw_working = baseline.sent_started == Some(true) && !baseline.was_working_at_send;
         let mut non_working_since: Option<Instant> = None;
         let mut last_turn = baseline.before_terminal_turn;
+        let mut active_before_turn = baseline.before_terminal_turn;
+        let mut queued_gate = try_transcript && baseline.was_working_at_send && baseline.before_user_count > 0;
 
         loop {
             if feedback.cancel.load(Ordering::Relaxed) {
-                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
                 return;
             }
             tokio::time::sleep(Duration::from_millis(900)).await;
             if feedback.cancel.load(Ordering::Relaxed) {
-                self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+                self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
                 return;
             }
 
@@ -780,7 +812,7 @@ impl ConversationBridge {
             let status_msg = mirror.as_ref().and_then(|rec| rec["status"]["msg"].as_str()).unwrap_or("").to_string();
             last_turn = cur_turn;
 
-            if state_str == "working" || cur_turn > baseline.before_terminal_turn {
+            if state_str == "working" || cur_turn > active_before_turn {
                 saw_working = true;
             }
             if state_str == "working" {
@@ -798,6 +830,7 @@ impl ConversationBridge {
             if last_remote_poll.elapsed() >= Duration::from_millis(1600) {
                 last_remote_poll = Instant::now();
                 if try_transcript && let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
+                    self.record_rpc_session_meta(addr, &v);
                     let entries = parse_entries_from_rpc(&v);
                     if let Some(txt) = v["text"].as_str()
                         && !txt.is_empty()
@@ -806,10 +839,22 @@ impl ConversationBridge {
                         last_seen = txt.to_string();
                         last_change = Instant::now();
                     }
-                    let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
-                    if new_delta != latest_delta {
-                        latest_delta = new_delta;
-                        last_change = Instant::now();
+                    let still_queued = update_queued_turn_gate(
+                        &mut queued_gate,
+                        &baseline,
+                        &entries,
+                        cur_turn,
+                        &state_str,
+                        &mut non_working_since,
+                        &mut active_before_turn,
+                        &mut saw_working,
+                    );
+                    if !still_queued {
+                        let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                        if new_delta != latest_delta {
+                            latest_delta = new_delta;
+                            last_change = Instant::now();
+                        }
                     }
                     latest_entries = entries;
                 } else if let Ok(v) = self.call_rpc("terminal.read", json!({ "terminal": addr, "lines": 80 })).await
@@ -834,41 +879,23 @@ impl ConversationBridge {
             }
 
             if feedback.stream.is_some() {
-                let timer_due = last_status_refresh.elapsed() >= PTY_STATUS_REFRESH;
-                if timer_due || last_stream_at.elapsed() >= STREAM_THROTTLE {
-                    let live_screen_cleaned = if latest_delta.assistant_text.trim().is_empty()
-                        && latest_delta.plan_text.is_none()
-                        && latest_delta.last_activity.is_none()
-                        && !raw_mode
-                        && last_seen.trim_end() != baseline.before_screen.trim_end()
-                    {
-                        let d = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
-                        clean_terminal_output(&d)
-                    } else {
-                        String::new()
-                    };
-                    if let Some(preview) = build_pty_stream_preview(
-                        cfg,
-                        addr,
-                        &latest_delta,
-                        blocked_info.as_ref(),
-                        &live_screen_cleaned,
-                        start.elapsed(),
-                        state_str == "working" || saw_working,
-                        timer_due,
-                    ) && preview != feedback.last_rendered
-                    {
-                        last_stream_at = Instant::now();
-                        if timer_due {
-                            last_status_refresh = Instant::now();
-                        }
-                        if let Some(s) = &feedback.stream
-                            && s.update(&preview).await.is_ok()
-                        {
-                            feedback.last_rendered = preview;
-                        }
-                    }
-                }
+                self.maybe_push_pty_stream_preview(
+                    cfg,
+                    addr,
+                    mode,
+                    raw_mode,
+                    &baseline,
+                    &latest_entries,
+                    &latest_delta,
+                    blocked_info.as_ref(),
+                    &last_seen,
+                    start.elapsed(),
+                    state_str == "working" || saw_working,
+                    &mut feedback,
+                    &mut last_stream_at,
+                    &mut last_status_refresh,
+                )
+                .await;
             } else {
                 if gw.capabilities().supports_typing && last_typing_refresh.elapsed() >= PTY_TYPING_REFRESH {
                     last_typing_refresh = Instant::now();
@@ -883,7 +910,8 @@ impl ConversationBridge {
                         if state_str == "working" { "执行中".into() } else { "等待输出".into() }
                     });
                     let line = format!("⏳ `[{addr}]` 仍在执行中（已耗时 {elapsed}s）— {activity}");
-                    let _ = gw.send_text(peer_id, &line, feedback.followup_send_opts()).await;
+                    let decorated = self.decorate_feishu_reply(cfg, addr, &line);
+                    let _ = gw.send_text(peer_id, &decorated, feedback.followup_send_opts()).await;
                 }
             }
 
@@ -891,15 +919,15 @@ impl ConversationBridge {
                 reported,
                 state_str,
                 cur_turn,
-                before_turn: baseline.before_terminal_turn,
+                before_turn: active_before_turn,
                 saw_working,
                 has_transcript_output: latest_delta.has_deliverable(),
-                screen_changed: last_seen.trim_end() != baseline.before_screen.trim_end(),
+                screen_changed: !queued_gate && last_seen.trim_end() != baseline.before_screen.trim_end(),
                 elapsed: start.elapsed(),
                 since_last_change: last_change.elapsed(),
                 since_non_working: non_working_since.map(|t| t.elapsed()),
             };
-            if !live || pty_watch_should_settle(&progress) {
+            if !live || (!queued_gate && pty_watch_should_settle(&progress)) {
                 break;
             }
         }
@@ -917,6 +945,7 @@ impl ConversationBridge {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 if let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
+                    self.record_rpc_session_meta(addr, &v);
                     let entries = parse_entries_from_rpc(&v);
                     let final_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
                     if final_delta.has_deliverable() {
@@ -930,7 +959,7 @@ impl ConversationBridge {
         }
 
         if feedback.cancel.load(Ordering::Relaxed) {
-            self.cancel_pty_turn_feedback(gw, peer_id, &cfg.id, addr, feedback, &latest_delta).await;
+            self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
             return;
         }
 
@@ -992,13 +1021,14 @@ impl ConversationBridge {
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
         let delivered = if let Some(s) = feedback.stream.take() {
-            if s.finish(&formatted.body).await.is_err() {
-                self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
+            let decorated = self.decorate_feishu_reply(cfg, addr, &formatted.body);
+            if s.finish(&decorated).await.is_err() {
+                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
             } else {
                 true
             }
         } else {
-            self.send_chunked(cfg, gw, peer_id, &formatted.body, send_opts).await.is_ok()
+            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
         };
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;

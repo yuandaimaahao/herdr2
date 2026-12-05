@@ -141,6 +141,8 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
     let mut ai_working_continuations = 0u32;
     let mut loop_steered = false;
     let mut checked_entries = 0usize;
+    let mut thrash_checked_entries = 0usize;
+    let mut last_thrash_check = Instant::now();
     let (_, mut seen_steer_gen, _) = ctx.core.pair.steer_state(&ctx.main_addr);
 
     loop {
@@ -335,6 +337,13 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
             || pty_recently_printed;
 
         if mark_advanced {
+            if !loop_steered && last_thrash_check.elapsed() >= Duration::from_secs(6) {
+                last_thrash_check = Instant::now();
+                if let Some(hint) = super::verify::anti_thrash_guard(ctx, &mut thrash_checked_entries).await {
+                    loop_steered = true;
+                    super::verify::steer_sub_target(ctx, &hint).await;
+                }
+            }
             prev_mark = cur_mark;
             last_progress_at = Instant::now();
             continue;

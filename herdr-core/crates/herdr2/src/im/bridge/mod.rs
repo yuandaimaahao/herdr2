@@ -4,6 +4,11 @@
 
 mod commands;
 mod events;
+mod inflight;
+mod meta_enrich;
+mod mux_backend;
+#[cfg(test)]
+mod mux_tests;
 mod pty_progress;
 mod pty_watch;
 #[cfg(test)]
@@ -14,10 +19,15 @@ mod sessions;
 mod tests;
 mod types;
 
+pub(crate) use meta_enrich::{enrich_agent_public_json, enrich_terminal_public_json};
+pub(crate) use session_meta::discover_home_model_and_effort;
 pub use types::{BridgeHost, ConversationBridge, help_text};
 
 #[allow(unused_imports)]
-use self::{commands::*, events::*, pty_progress::*, pty_watch::*, session_meta::*, sessions::*, types::*};
+use self::{
+    commands::*, events::*, inflight::*, mux_backend::*, pty_progress::*, pty_watch::*, session_meta::*, sessions::*,
+    types::*,
+};
 #[allow(unused_imports)]
 use crate::api::Call;
 use crate::im::config::{ImAccountConfig, ImPaths, append_diagnostic};
@@ -32,6 +42,7 @@ use crate::im::platform::{
 use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::{Attachment, Entry};
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -44,7 +55,7 @@ use std::time::{Duration, Instant};
 impl ConversationBridge {
     pub fn new(core: Arc<Core>, host: Arc<dyn BridgeHost>) -> Arc<Self> {
         Arc::new(Self {
-            core,
+            backend: BridgeBackend::InProc(core),
             host,
             state: Mutex::new(BridgeState {
                 turns: HashMap::new(),
@@ -53,8 +64,17 @@ impl ConversationBridge {
                 approvals: HashMap::new(),
                 asks: HashMap::new(),
                 notified_requests: HashMap::new(),
+                meta_cache: HashMap::new(),
             }),
         })
+    }
+
+    pub(super) fn decorate_feishu_reply(&self, cfg: &ImAccountConfig, addr: &str, body: &str) -> String {
+        if cfg.platform != crate::im::config::ImPlatformKind::Feishu {
+            return body.to_string();
+        }
+        let meta = self.resolve_target_meta(addr);
+        with_feishu_reply_header(cfg, addr, &meta, body)
     }
 
     /// Handles an inbound user message from any IM platform.
@@ -138,11 +158,34 @@ impl ConversationBridge {
         params: Value,
     ) -> crate::im::platform::BoxFuture<'a, Result<Value, RpcError>> {
         Box::pin(async move {
-            let call = Call { core: &self.core, conn: None, plain: None };
-            match crate::remote::route(&self.core, method, &params)? {
-                Some((to, routed_params)) => crate::remote::forward_to(&self.core, &to, method, routed_params).await,
-                None => crate::api::dispatch(&call, method, params).await,
-            }
+            let Some(mux) = self.mux() else {
+                let core = match &self.backend {
+                    BridgeBackend::InProc(core) => core,
+                    BridgeBackend::Mux { .. } => unreachable!("mux() returned None but backend is Mux"),
+                };
+                let call = Call { core, conn: None, plain: None };
+                return match crate::remote::route(core, method, &params)? {
+                    Some((to, routed_params)) => crate::remote::forward_to(core, &to, method, routed_params).await,
+                    None => crate::api::dispatch(&call, method, params).await,
+                };
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            mux.call_async(
+                method,
+                params,
+                Self::rpc_timeout_for(method),
+                Box::new(move |res| {
+                    let _ = tx.send(res);
+                }),
+            );
+            let res = rx.await.map_err(|_| RpcError::internal("mux call dropped"))?.map_err(|err| {
+                RpcError::new(
+                    err.get("code").and_then(Value::as_str).unwrap_or("internal"),
+                    err.get("message").and_then(Value::as_str).unwrap_or("call failed"),
+                    err.get("hint").and_then(Value::as_str).unwrap_or_default(),
+                )
+            })?;
+            Ok(res)
         })
     }
 
@@ -186,7 +229,7 @@ impl ConversationBridge {
     /// Periodic maintenance tick (every ~5s): heartbeat progress digests & stale entry pruning.
     pub async fn tick(self: &Arc<Self>) {
         let now = Instant::now();
-        let mut heartbeats: Vec<(String, String, String)> = Vec::new();
+        let mut heartbeats: Vec<(ImAccountConfig, String, String, String)> = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.notified_requests.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(3600));
@@ -203,8 +246,9 @@ impl ConversationBridge {
                     let elapsed = now.duration_since(turn.started_at).as_secs();
                     let activity = turn.last_activity.clone().unwrap_or_else(|| "思考中".into());
                     heartbeats.push((
-                        turn.account_id.clone(),
+                        cfg,
                         turn.peer_id.clone(),
+                        turn.target_addr.clone(),
                         format!("⏳ `[{}]` 仍在执行中（已耗时 {}s）— {}", turn.target_addr, elapsed, activity),
                     ));
                 }
@@ -224,9 +268,10 @@ impl ConversationBridge {
             }
             st.asks.retain(|_, entry| now.duration_since(entry.created_at) < Duration::from_secs(1800));
         }
-        for (account_id, peer_id, line) in heartbeats {
-            if let Some(gw) = self.host.gateway(&account_id) {
-                let _ = gw.send_text(&peer_id, &line, SendOpts::default()).await;
+        for (cfg, peer_id, target_addr, line) in heartbeats {
+            if let Some(gw) = self.host.gateway(&cfg.id) {
+                let decorated = self.decorate_feishu_reply(&cfg, &target_addr, &line);
+                let _ = gw.send_text(&peer_id, &decorated, SendOpts::default()).await;
             }
         }
     }
@@ -328,13 +373,18 @@ impl ConversationBridge {
         let reply_opts = SendOpts { reply_to: Some(msg.message_id.clone()), thread_id: msg.thread_id.clone() };
         let target_addr = target_addr.to_string();
 
+        if self.inproc_core().is_none() {
+            self.deliver_message_to_target_mux(cfg, gw, msg, &target_addr, text).await;
+            return;
+        }
         match parse_target_kind(&target_addr) {
             Some((None, TargetKey::Agent(aid))) => {
                 // Stage inbound IM attachments as Herdr2 multimodal attachments
                 let mut attachments: Vec<Attachment> = Vec::new();
                 for att in &msg.attachments {
                     if let Ok(bytes) = std::fs::read(&att.local_path)
-                        && let Ok(staged) = crate::put::stage(&self.core.paths.state, aid, &att.name, &bytes)
+                        && let Ok(staged) =
+                            crate::put::stage(&self.inproc_core().unwrap().paths.state, aid, &att.name, &bytes)
                     {
                         attachments.push(Attachment {
                             kind: if att.kind == "image" { "image".into() } else { "resource".into() },
@@ -353,9 +403,10 @@ impl ConversationBridge {
                     text.to_string()
                 };
                 let from_tag = format!("im:{}", cfg.id);
-                let prev_turn = self.core.lock().reg.agents.get(&aid).map_or(0, |a| a.turn);
+                let prev_turn = self.inproc_core().unwrap().lock().reg.agents.get(&aid).map_or(0, |a| a.turn);
                 match self
-                    .core
+                    .inproc_core()
+                    .unwrap()
                     .send_with_attachments(aid, &prompt_text, attachments, cfg.steer_mode, None, Some(&from_tag))
                     .await
                 {
@@ -383,19 +434,34 @@ impl ConversationBridge {
                 } else {
                     text.to_string()
                 };
+                let mut content: Vec<Value> = Vec::new();
+                for att in &msg.attachments {
+                    let Ok(bytes) = std::fs::read(&att.local_path) else { continue };
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    let staged = self
+                        .call_rpc("agent.put", json!({ "agent": target_addr, "name": att.name, "data": b64 }))
+                        .await;
+                    let remote_path = staged.ok().and_then(|v| v.get("path").and_then(Value::as_str).map(String::from));
+                    let mime = att.mime_type.as_deref().unwrap_or("application/octet-stream");
+                    if att.kind == "image" && mime.starts_with("image/") && bytes.len() <= 8 << 20 {
+                        content.push(json!({"type": "image", "data": b64, "mimeType": mime}));
+                    }
+                    if let Some(path) = &remote_path {
+                        content
+                            .push(json!({"type": "resource_link", "uri": format!("file://{path}"), "name": att.name}));
+                    }
+                }
                 let from_tag = format!("im:{}", cfg.id);
-                match self
-                    .call_rpc(
-                        "agent.send",
-                        json!({
-                            "agent": target_addr,
-                            "text": prompt_text,
-                            "steer": cfg.steer_mode,
-                            "from": from_tag,
-                        }),
-                    )
-                    .await
-                {
+                let mut send_params = json!({
+                    "agent": target_addr,
+                    "text": prompt_text,
+                    "steer": cfg.steer_mode,
+                    "from": from_tag,
+                });
+                if !content.is_empty() {
+                    send_params["content"] = Value::Array(content);
+                }
+                match self.call_rpc("agent.send", send_params).await {
                     Ok(sent) => {
                         let turn = sent["turn"].as_u64().unwrap_or(0);
                         self.register_active_turn(cfg, gw, &msg.peer_id, &target_addr, turn).await;
@@ -422,8 +488,12 @@ impl ConversationBridge {
                     let mut staged_notes: Vec<String> = Vec::new();
                     for att in &msg.attachments {
                         if let Ok(bytes) = std::fs::read(&att.local_path)
-                            && let Ok(staged) =
-                                crate::put::stage_terminal(&self.core.paths.state, tid, &att.name, &bytes)
+                            && let Ok(staged) = crate::put::stage_terminal(
+                                &self.inproc_core().unwrap().paths.state,
+                                tid,
+                                &att.name,
+                                &bytes,
+                            )
                         {
                             staged_notes.push(format!("[附件: {}]", staged.display()));
                         }
@@ -435,9 +505,10 @@ impl ConversationBridge {
                         payload_text.push_str(&staged_notes.join("\n"));
                     }
                 }
-                let is_waking = self.core.needs_pty_wake(tid);
+                let core = self.inproc_core().unwrap();
+                let is_waking = core.needs_pty_wake(tid);
                 let precheck_err = {
-                    let st = self.core.lock();
+                    let st = core.lock();
                     match st.pty_reg.terminals.get(&tid) {
                         None => Some(format!("终端 `{target_addr}` 不存在")),
                         Some(t) if !is_waking => t.check_program().err().map(|e| e.message),
@@ -462,14 +533,15 @@ impl ConversationBridge {
                     let mut baseline = bridge.capture_local_pty_baseline(tid, &payload_text, use_transcript).await;
                     bridge.merge_existing_pty_cursor(&cfg_clone.id, &addr, &mut baseline);
                     let is_blocked = bridge
-                        .core
+                        .inproc_core()
+                        .unwrap()
                         .lock()
                         .pty_reg
                         .terminals
                         .get(&tid)
                         .and_then(|t| t.status.as_ref())
                         .is_some_and(|s| s.state == "blocked");
-                    match bridge.core.pty_send(tid, &payload_text, is_blocked, None).await {
+                    match bridge.inproc_core().unwrap().pty_send(tid, &payload_text, is_blocked, None).await {
                         Ok(sent) => {
                             baseline.before_terminal_turn = sent.turn;
                             baseline.sent_started = sent.started;
@@ -506,15 +578,29 @@ impl ConversationBridge {
                 let gw_clone = Arc::clone(gw);
                 let peer = msg.peer_id.clone();
                 let addr = target_addr.clone();
-                let sent_text = text.to_string();
+                let mut sent_text = text.to_string();
+                for att in &msg.attachments {
+                    let Ok(bytes) = std::fs::read(&att.local_path) else { continue };
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    if let Ok(v) = bridge
+                        .call_rpc("terminal.put", json!({ "terminal": addr, "name": att.name, "data": b64 }))
+                        .await
+                        && let Some(path) = v.get("path").and_then(Value::as_str)
+                    {
+                        sent_text.push('\n');
+                        sent_text.push_str(&format!("[附件: {path}]"));
+                    }
+                }
+                let sent_text_for_send = sent_text.clone();
                 tokio::spawn(async move {
-                    let mut baseline = bridge.capture_remote_pty_baseline(&addr, &sent_text, use_transcript).await;
+                    let mut baseline =
+                        bridge.capture_remote_pty_baseline(&addr, &sent_text_for_send, use_transcript).await;
                     bridge.merge_existing_pty_cursor(&cfg_clone.id, &addr, &mut baseline);
                     let is_blocked = bridge
                         .lookup_mirror_terminal(&addr)
                         .and_then(|rec| rec["status"]["state"].as_str().map(|s| s == "blocked"))
                         .unwrap_or(false);
-                    let mut send_params = json!({ "terminal": addr, "text": sent_text });
+                    let mut send_params = json!({ "terminal": addr, "text": sent_text_for_send });
                     if is_blocked {
                         send_params["force"] = json!(true);
                     }

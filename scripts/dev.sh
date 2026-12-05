@@ -258,6 +258,7 @@ PY
         ln -sfn herdr2-core "$BIN_DIR/h2"
       fi
       sh "$ROOT/herdr-core/scripts/restart-core.sh" "$WSL_TARGET"
+      "$BIN_DIR/h2" im restart >/dev/null 2>&1 || true
       echo "[hot-sync] WSL core: $("$BIN_DIR/h2" --version)"
       "$BIN_DIR/h2" server status --json || true
 
@@ -308,6 +309,7 @@ PY
         done
 
         echo "[hot-sync] Windows core: $(timeout 10 "$WIN_H2_BIN" --version </dev/null | tr -d '\r')"
+        timeout 15 "$WIN_H2_BIN" im restart </dev/null | tr -d '\r' || true
         timeout 10 "$WIN_H2_BIN" server status --json </dev/null | tr -d '\r' || true
       fi
     }

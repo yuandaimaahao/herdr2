@@ -1,10 +1,9 @@
 //! One framed connection to herdr2-core through `h2 connect`: JSON-RPC on
 //! channel 0, terminal byte streams on their own channels.
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -12,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub use herdr_proto::events::EventLines;
-pub use herdr_proto::wire::{AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, HEADER, RESIZE};
+pub use herdr_proto::wire::{AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};
 
 pub enum Stream {
     Data(Vec<u8>),
@@ -24,17 +23,17 @@ pub enum Stream {
 }
 
 #[derive(Default)]
-struct Routes {
-    closed: bool,
-    untrashing: HashSet<String>,
-    automatic_input: HashSet<u32>,
-    replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
-    streams: HashMap<u32, async_channel::Sender<Stream>>,
+pub(crate) struct Routes {
+    pub(crate) closed: bool,
+    pub(crate) untrashing: HashSet<String>,
+    pub(crate) automatic_input: HashSet<u32>,
+    pub(crate) replies: HashMap<u64, mpsc::Sender<Result<Value, Value>>>,
+    pub(crate) streams: HashMap<u32, async_channel::Sender<Stream>>,
     /// Frames for a channel whose attach reply hasn't been handled yet.
-    early: HashMap<u32, Vec<Stream>>,
+    pub(crate) early: HashMap<u32, Vec<Stream>>,
 }
 
-static UNTRASH_CVAR: Condvar = Condvar::new();
+pub(crate) static UNTRASH_CVAR: Condvar = Condvar::new();
 
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
@@ -110,12 +109,15 @@ pub struct Core {
     /// What the core said when we connected (generation, version, methods).
     pub hello: Value,
     /// Frames for the writer thread: a core that stops reading never blocks the caller (the UI).
-    writer: mpsc::Sender<Vec<u8>>,
-    routes: Arc<Mutex<Routes>>,
-    next_id: AtomicU64,
-    child: Mutex<Child>,
+    pub(crate) writer: mpsc::Sender<Vec<u8>>,
+    pub(crate) routes: Arc<Mutex<Routes>>,
+    pub(crate) next_id: AtomicU64,
+    pub(crate) child: Mutex<Option<Child>>,
     /// Closes when the connection to the core drops.
-    lost: async_channel::Receiver<()>,
+    pub(crate) lost: async_channel::Receiver<()>,
+    /// The direct multi-endpoint backend (`hc_mux`); `None` on the framed
+    /// backend (mocks and tests connect the framed way).
+    pub(crate) mux: Option<Arc<crate::hc_mux::MuxCore>>,
 }
 
 pub struct UntrashGuard {
@@ -138,25 +140,6 @@ pub struct Attached {
     pub terminal: Value,
 }
 
-fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER + payload.len());
-    out.extend_from_slice(&channel.to_le_bytes());
-    out.push(kind);
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(payload);
-    out
-}
-
-fn read_frame(r: &mut impl Read) -> Option<(u32, u8, Vec<u8>)> {
-    let mut h = [0u8; HEADER];
-    r.read_exact(&mut h).ok()?;
-    let channel = u32::from_le_bytes(h[0..4].try_into().unwrap());
-    let len = u32::from_le_bytes(h[5..9].try_into().unwrap()) as usize;
-    let mut payload = vec![0; len];
-    r.read_exact(&mut payload).ok()?;
-    Some((channel, h[4], payload))
-}
-
 #[derive(Debug)]
 pub struct ConnectError(pub String);
 
@@ -166,16 +149,6 @@ impl std::fmt::Display for ConnectError {
     }
 }
 impl std::error::Error for ConnectError {}
-
-fn connect_error(stderr: &str) -> Option<ConnectError> {
-    let reply: Value = serde_json::from_str(stderr.trim()).ok()?;
-    let error = reply.get("error")?;
-    let message = error.get("message")?.as_str()?;
-    Some(ConnectError(match error.get("hint").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(hint) => format!("{message}\n\n{hint}"),
-        None => message.to_owned(),
-    }))
-}
 
 impl Core {
     /// Connects to the user's core (starting it if needed), restarting an older
@@ -198,121 +171,33 @@ impl Core {
         Ok(core)
     }
 
+    /// Connects directly to Local + WSL + SSH endpoints through one
+    /// [`crate::hc_mux::MuxCore`]; a framed single line stays as the fallback
+    /// (its `h2 connect` failure carries the curated startup message).
     fn connect_once() -> Result<Arc<Core>> {
-        let mut child = crate::spawn::command(crate::core_bin::path())
-            .arg("connect")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("cannot run `h2 connect`: is herdr2-core (h2) installed?")?;
-        let mut stderr = child.stderr.take().unwrap();
-        let (error_tx, errors) = mpsc::channel();
-        std::thread::Builder::new().name("h2-stderr".into()).spawn(move || {
-            let mut captured = Vec::new();
-            let mut buffer = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buffer) {
-                if n == 0 { break; }
-                let _ = std::io::stderr().write_all(&buffer[..n]);
-                captured.extend_from_slice(&buffer[..n.min(65536 - captured.len())]);
+        match crate::hc_mux::MuxCore::connect() {
+            Ok(core) => Ok(core),
+            Err(mux_error) => {
+                eprintln!("hc: direct mux connect failed ({mux_error}); trying a single framed line");
+                crate::hc_mux::framed_connect()
             }
-            let _ = error_tx.send(String::from_utf8_lossy(&captured).into_owned());
-        })?;
-        let mut stdin = child.stdin.take().unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let hello = (|| -> Result<Value> {
-            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n")?;
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            serde_json::from_str(&line).context("bad hello reply from core")
-        })();
-        let hello = match hello {
-            Ok(hello) => hello,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
-                return Err(error);
-            }
-        };
-        if let Some(err) = hello.get("error") {
-            bail!("core refused hello: {err}");
         }
-
-        let (writer, frames) = mpsc::channel::<Vec<u8>>();
-        std::thread::Builder::new().name("h2-writer".into()).spawn(move || {
-            while let Ok(frame) = frames.recv() {
-                if stdin.write_all(&frame).is_err() {
-                    break;
-                }
-            }
-        })?;
-
-        let routes = Arc::new(Mutex::new(Routes::default()));
-        let (lost_tx, lost) = async_channel::bounded::<()>(1);
-        let core = Arc::new(Core {
-            hello: hello.get("result").cloned().unwrap_or(Value::Null),
-            writer,
-            routes: routes.clone(),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(child),
-            lost,
-        });
-        std::thread::Builder::new().name("h2-reader".into()).spawn(move || {
-            let _lost_tx = lost_tx;
-            while let Some((channel, kind, payload)) = read_frame(&mut reader) {
-                let mut r = routes.lock().unwrap();
-                if channel == 0 {
-                    let Ok(msg) = serde_json::from_slice::<Value>(&payload) else { continue };
-                    let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
-                    if let Some(tx) = r.replies.remove(&id) {
-                        let _ = tx.send(match msg.get("error") {
-                            Some(e) => Err(e.clone()),
-                            None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
-                        });
-                    }
-                    continue;
-                }
-                let item = match kind {
-                    DATA => Stream::Data(payload),
-                    CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
-                    _ => continue,
-                };
-                let closing = matches!(item, Stream::Closed(_));
-                match r.streams.get(&channel) {
-                    Some(tx) => {
-                        let _ = tx.try_send(item);
-                    }
-                    None => r.early.entry(channel).or_default().push(item),
-                }
-                if closing {
-                    r.automatic_input.remove(&channel);
-                    r.streams.remove(&channel);
-                }
-            }
-            // The core went away: tell every pane, and fail calls still waiting.
-            let mut r = routes.lock().unwrap();
-            r.closed = true;
-            r.untrashing.clear();
-            UNTRASH_CVAR.notify_all();
-            r.automatic_input.clear();
-            for (_, tx) in r.streams.drain() {
-                let _ = tx.try_send(Stream::Lost);
-            }
-            for (_, tx) in r.replies.drain() {
-                let _ = tx.send(Err(json!({"message": "lost the core"})));
-            }
-        })?;
-        Ok(core)
     }
-
     /// Resolves once the connection to the core is gone.
     pub async fn closed(&self) {
+        if let Some(m) = &self.mux {
+            let _ = m.lost.recv().await;
+            return;
+        }
         let _ = self.lost.recv().await;
     }
 
     pub fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
-        let _ = self.writer.send(encode(channel, kind, payload));
+        if let Some(m) = &self.mux {
+            m.send_stream(channel, kind, payload);
+            return;
+        }
+        let _ = self.writer.send(crate::hc_mux::encode(channel, kind, payload));
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -350,6 +235,9 @@ impl Core {
     }
 
     pub fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        if let Some(m) = &self.mux {
+            return m.call_timeout(method, params, timeout);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
@@ -392,6 +280,9 @@ impl Core {
     /// One subscription includes local and forwarded remote events.
     /// The event stream, and its snapshot (`seq`, `terminals`) to apply it to.
     pub fn subscribe(&self) -> Result<(u32, async_channel::Receiver<Stream>, Value)> {
+        if let Some(m) = &self.mux {
+            return m.subscribe();
+        }
         let result = self.call("events.subscribe", json!({}))?;
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("subscription returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
@@ -424,10 +315,14 @@ impl Core {
                 }
             }
         }
-        let result = self.call(
-            "terminal.attach",
-            json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
-        )?;
+        let result = if let Some(m) = &self.mux {
+            return m.attach(terminal, cols, rows, display);
+        } else {
+            self.call(
+                "terminal.attach",
+                json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display}),
+            )?
+        };
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("attach returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
@@ -450,7 +345,11 @@ impl Core {
     /// Terminal-engine replies are not typing. Older paths require legacy DATA.
     pub fn automatic_input(&self, channel: u32, bytes: &[u8]) {
         if !bytes.is_empty() {
-            let kind = if self.routes.lock().unwrap().automatic_input.contains(&channel) { AUTOMATIC_INPUT } else { DATA };
+            let supported = match &self.mux {
+                Some(m) => m.automatic_input(channel),
+                None => self.routes.lock().unwrap().automatic_input.contains(&channel),
+            };
+            let kind = if supported { AUTOMATIC_INPUT } else { DATA };
             self.send(channel, kind, bytes);
         }
     }
@@ -476,6 +375,10 @@ impl Core {
     }
 
     pub fn detach(&self, channel: u32) {
+        if let Some(m) = &self.mux {
+            m.detach(channel);
+            return;
+        }
         let mut routes = self.routes.lock().unwrap();
         routes.streams.remove(&channel);
         routes.automatic_input.remove(&channel);
@@ -486,7 +389,9 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
+        if let Ok(mut child) = self.child.lock()
+            && let Some(child) = child.as_mut()
+        {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -507,8 +412,9 @@ pub fn offline() -> Arc<Core> {
         writer,
         routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
         next_id: AtomicU64::new(1),
-        child: Mutex::new(child),
+        child: Mutex::new(Some(child)),
         lost,
+        mux: None,
     })
 }
 
@@ -524,7 +430,7 @@ pub fn answering() -> (Arc<Core>, mpsc::Receiver<Value>) {
     let replies = routes.clone();
     std::thread::spawn(move || {
         for (n, frame) in frames.into_iter().enumerate() {
-            let Some(Ok(req)) = frame.get(HEADER..).map(serde_json::from_slice::<Value>) else { continue };
+            let Some(Ok(req)) = frame.get(herdr_proto::wire::HEADER..).map(serde_json::from_slice::<Value>) else { continue };
             let result = if req["method"] == "terminal.run" {
                 let _ = runs_tx.send(req["params"]["argv"].clone());
                 json!({ "address": format!("t{}", 100 + n) })
@@ -538,7 +444,8 @@ pub fn answering() -> (Arc<Core>, mpsc::Receiver<Value>) {
         }
     });
     let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let core = Arc::new(Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(child), lost });
+    let core =
+        Arc::new(Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None });
     (core, runs)
 }
 
@@ -552,8 +459,11 @@ mod tests {
             "kind": "unavailable", "message": "the core pipe cannot be accessed",
             "hint": "stop it with h2 server stop in an elevated terminal"
         }}).to_string();
-        assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with h2 server stop in an elevated terminal");
-        assert!(connect_error("not JSON").is_none());
+        assert_eq!(
+            crate::hc_mux::connect_error(&stderr).unwrap().to_string(),
+            "the core pipe cannot be accessed\n\nstop it with h2 server stop in an elevated terminal"
+        );
+        assert!(crate::hc_mux::connect_error("not JSON").is_none());
     }
 
     #[test]
@@ -662,8 +572,9 @@ mod tests {
             writer,
             routes: Arc::new(Mutex::new(Routes { closed: true, ..Default::default() })),
             next_id: AtomicU64::new(1),
-            child: Mutex::new(child),
+            child: Mutex::new(Some(child)),
             lost,
+            mux: None,
         };
         let start = std::time::Instant::now();
         assert!(core.call("doc.get", json!({"name":"herdr2-app"})).unwrap_err().to_string().contains("lost the core"));
@@ -678,14 +589,14 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let core = Core {
             hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+            next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None,
         };
         let routes = core.routes.clone();
         let display = json!({"fg": "#25272c", "bg": "#ffffff", "cursor": "#25272c", "cell": [9, 18]});
         let expected = display.clone();
         let peer = std::thread::spawn(move || {
             let frame = frames.recv().unwrap();
-            let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
+            let request: Value = serde_json::from_slice(&frame[herdr_proto::wire::HEADER..]).unwrap();
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["size"], json!({"cols": 80, "rows": 24}));
             assert_eq!(request["params"]["display"], expected);
@@ -703,7 +614,7 @@ mod tests {
         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let core = Core {
             hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1), child: Mutex::new(child), lost,
+            next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None,
         };
         core.routes.lock().unwrap().automatic_input.insert(7);
         core.automatic_input(7, b"\x1b");
@@ -711,7 +622,7 @@ mod tests {
         core.input(7, b"x");
         core.automatic_input(8, b"old core reply");
         core.automatic_input(7, b"");
-        let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect();
+        let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[herdr_proto::wire::HEADER..].to_vec())).collect();
         assert_eq!(sent, vec![
             (AUTOMATIC_INPUT, b"\x1b".to_vec()),
             (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),

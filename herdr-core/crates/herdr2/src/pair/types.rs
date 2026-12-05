@@ -516,6 +516,10 @@ pub struct PairDispatchParams {
     /// Explicit guardrails or out-of-scope constraints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<String>,
+    /// Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.
+    #[serde(default, alias = "check_cmd", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub check_cmd: Option<String>,
     /// Optional shell command run independently by Core after the sub-agent finishes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,

@@ -7,6 +7,8 @@ mod session;
 pub use memory::{SystemMemory, is_memory_abundant, system_memory, trim_process_heap};
 pub use session::{LoginSession, holder_current};
 
+pub mod fs_watch;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

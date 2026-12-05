@@ -45,14 +45,16 @@ pub const IDENTITY_VARS: &[&str] = &[
 mod config;
 pub(crate) use config::agent_config;
 mod doc;
+pub(crate) mod fs;
 pub(crate) mod handoff;
-mod im;
+pub(crate) mod im;
 mod pair;
 mod pty;
 mod review;
 pub(crate) mod run;
 mod types;
 use doc::*;
+pub use fs::*;
 use im::*;
 use pair::*;
 use pty::*;
@@ -163,7 +165,7 @@ methods! { Ctx<'_>;
     "agent.config" => agent_config, ConfigParams => Public,
         "Set a live ACP session configuration option (model, reasoning effort, fast mode, session mode) and return the updated agent record.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "spawn_failed"];
-    "agent.put" => agent_put, PutParams => PutResult,
+    "agent.put" => fs::agent_put, PutParams => PutResult,
         "Write bytes to a file beside a live agent, on its machine, for it to read. Lands in an isolated directory removed with the agent.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params"];
     "agent.handoff" => handoff::agent_handoff, HandoffParams => HandoffResult,
@@ -217,22 +219,37 @@ methods! { Ctx<'_>;
     "machine.exec" => machine_exec, ExecParams => ExecResult,
         "Run one non-agent command here or on a machine (`on`); returns exit code and stdout/stderr (base64). `argv` runs directly, `line` in that machine's shell.",
         errors ["invalid_params", "spawn_failed", "machine_unknown", "unavailable", "needs_update"];
-    "file.read" => file_read, FileReadParams => FileReadResult,
+    "file.read" => fs::file_read, FileReadParams => FileReadResult,
         "Read a text file here or on a machine (`on`): lines from `offset`, at most `limit` and 8 MB, and how many it has.",
         errors ["invalid_params", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
-    "file.write" => file_write, FileWriteParams => FileResult,
+    "file.write" => fs::file_write, FileWriteParams => FileResult,
         "Write a file here or on a machine (`on`), making missing folders. Swapped atomically.",
         errors ["invalid_params", "io", "machine_unknown", "unavailable", "needs_update"];
-    "file.edit" => file_edit, FileEditParams => FileResult,
+    "file.edit" => fs::file_edit, FileEditParams => FileResult,
         "Edit a text file here or on a machine (`on`): each `old` must match once; all or none.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
+    "fs.stat" => fs::fs_stat, FsStatParams => FsStatResult,
+        "Stat a file or folder on this core: existence, kind (file, dir, symlink, other, missing), size, mtime, and readonly.",
+        errors ["invalid_params"];
+    "fs.list" => fs::fs_list, FsListParams => FsListResult,
+        "List a folder's immediate children on this core, directories first, with per-entry kind, size and mtime.",
+        errors ["invalid_params", "not_found", "io"];
+    "fs.read_bytes" => fs::fs_read_bytes, FsReadBytesParams => FsReadBytesResult,
+        "Read raw file bytes (base64) on this core from `offset`, at most `max_bytes` (default 8 MB, cap 16 MB), with paging hints.",
+        errors ["invalid_params", "not_found", "io"];
+    "fs.write_bytes" => fs::fs_write_bytes, FsWriteBytesParams => FileResult,
+        "Write raw bytes (standard base64, at most 16 MB) to a file on this core, optionally atomic, creating folders, with Unix mode.",
+        errors ["invalid_params", "io"];
+    "fs.watch_next" => fs::fs_watch_next, FsWatchParams => FsWatchResult,
+        "Long-poll one batch of folder changes on this core: absolute paths created, changed or removed under `path` (recursive), or `timed_out`.",
+        errors ["invalid_params", "not_found", "too_many_watchers"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional `on` selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];
     "doc.set" => doc_set, DocSetParams => DocSetResult,
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value while retaining version.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
-    "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
+    "events.subscribe" => fs::events_subscribe, SubscribeParams => SubscribeResult,
         "Snapshot of matching agents, then ordered fact changes (created, lost, restarted, keep, finished, removed, status, turn, title, labels, transcript, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + snapshot when behind.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
@@ -600,6 +617,7 @@ fn compact_list_entry(mut v: serde_json::Value) -> serde_json::Value {
 
 async fn agent_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcError> {
     let afar = from_afar(core);
+    let custom_agents = core.settings().agents;
     let (mut agents, mut hidden_finished, machines) = {
         let mut st = core.lock();
         core.prune(&mut st);
@@ -609,10 +627,13 @@ async fn agent_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcError
         let agents: Vec<serde_json::Value> = matching
             .into_iter()
             .filter(|a| p.all || a.is_live())
-            .cloned()
-            .map(|a| compact_list_entry(json!(Public(a))))
+            .map(|a| {
+                let mut v = json!(Public(a.clone()));
+                crate::im::bridge::enrich_agent_public_json(core, &st, a, &custom_agents, &mut v);
+                compact_list_entry(v)
+            })
             .collect();
-        let machines = if afar { Vec::new() } else { st.machines.clone() };
+        let machines = if afar || p.here_only { Vec::new() } else { st.machines.clone() };
         (agents, hidden, machines)
     };
     let asks: Vec<_> = machines
@@ -1309,55 +1330,8 @@ fn from_afar(core: Ctx<'_>) -> bool {
     core.conn.is_some_and(|conn| crate::remote::is_peer(core, conn))
 }
 
-async fn file_read(core: Ctx<'_>, p: FileReadParams) -> Result<FileReadResult, RpcError> {
-    let afar = from_afar(core);
-    blocking(move || crate::files::read(p, afar)).await
-}
-
-async fn file_write(core: Ctx<'_>, p: FileWriteParams) -> Result<FileResult, RpcError> {
-    let afar = from_afar(core);
-    blocking(move || crate::files::write(p, afar)).await
-}
-
-async fn file_edit(core: Ctx<'_>, p: FileEditParams) -> Result<FileResult, RpcError> {
-    let afar = from_afar(core);
-    blocking(move || crate::files::edit(p, afar)).await
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| RpcError::internal(e.to_string()))?
-}
-
-async fn agent_put(core: Ctx<'_>, p: PutParams) -> Result<PutResult, RpcError> {
-    match resolve_any(core, &p.agent)? {
-        TargetKey::Terminal(id) => {
-            terminal_put(
-                core,
-                TerminalPutParams { terminal: crate::terminals::address(id), name: p.name, data: p.data },
-            )
-            .await
-        }
-        TargetKey::Agent(id) => {
-            let too_big = || RpcError::invalid_params(format!("at most {} MB per put", crate::put::MAX_BYTES >> 20));
-            if p.data.len() / 4 * 3 > crate::put::MAX_BYTES + 3 {
-                return Err(too_big());
-            }
-            let bytes = crate::put::decode(&p.data).ok_or_else(|| RpcError::invalid_params("data is not base64"))?;
-            if bytes.len() > crate::put::MAX_BYTES {
-                return Err(too_big());
-            }
-            if !record(core, id)?.is_live() {
-                return Err(RpcError::new(
-                    "finished",
-                    format!("{} has finished", crate::agents::address(id)),
-                    "nothing there to read it",
-                ));
-            }
-            let path = crate::put::stage(&core.paths.state, id, &p.name, &bytes)
-                .map_err(|e| RpcError::internal(format!("cannot write the file: {e}")))?;
-            Ok(PutResult { path: path.display().to_string(), bytes: bytes.len() })
-        }
-    }
 }
 
 pub(crate) async fn agent_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
@@ -1384,56 +1358,6 @@ pub(crate) async fn agent_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result
             Ok(InterruptResult { outcome: outcome.into(), method })
         }
     }
-}
-
-async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
-    use crate::events::{Filter, Sink};
-    let address_agent =
-        |a: &str| match a.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
-            Some(_) => Ok(a.to_string()),
-            None => resolve(core, a).map(crate::agents::address),
-        };
-    let address_term =
-        |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
-            Some(_) => Ok(t.to_string()),
-            None => resolve_pty(core, t).map(crate::terminals::address),
-        };
-    let address_any =
-        |x: &str| match x.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
-            Some(_) => Ok(x.to_string()),
-            None => resolve_any(core, x).map(TargetKey::address),
-        };
-    let agent = p.agent.as_deref().map(address_agent).transpose()?;
-    let terminal = p.terminal.as_deref().map(address_term).transpose()?;
-    let children_of = p.children_of.as_deref().map(address_any).transpose()?;
-    let filter =
-        Filter { agent, terminal, children_of, labels: labels(&p.labels), docs: p.docs, here_only: from_afar(core) };
-    let (sink, channel) = match (core.conn, core.plain) {
-        (Some(conn), _) => {
-            let channel = conn.new_channel();
-            conn.with(|out| out.open(channel));
-            (Sink::Framed { conn: conn.clone(), channel }, Some(channel))
-        }
-        (None, Some(slot)) => {
-            let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
-            let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone() });
-            (Sink::Plain { tx, behind }, None)
-        }
-        (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
-    };
-    let (seq, agents, terminals) = {
-        let mut st = core.lock();
-        let agents = core.matching(&st, &filter);
-        let terminals = core.matching_terminals(&st, &filter);
-        core.subscribe(&mut st, filter, sink);
-        (st.events.seq, agents, terminals)
-    };
-    if let Some(channel) = channel {
-        crate::server::heartbeat(core.core.clone(), core.conn.expect("framed").clone(), channel);
-    }
-    Ok(SubscribeResult { seq, agents, terminals, channel })
 }
 
 /// A machine name that is free: valid, not another machine's, not this core's own.
@@ -1505,6 +1429,7 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
     }
     st.machines.push(machine.clone());
     crate::machines::save(&core.paths.state, &st.machines);
+    crate::machines::sync_endpoints(&core.paths, &st.machines);
     drop(st);
     crate::remote::keep_up(core.core, machine.id.clone());
     Ok(machine)
@@ -1548,6 +1473,7 @@ async fn machine_rename(core: Ctx<'_>, p: MachineRenameParams) -> Result<crate::
         crate::remote::rename_mirror(core, &mut st, &id, &p.machine, &p.new_name);
     }
     crate::machines::save(&core.paths.state, &st.machines);
+    crate::machines::sync_endpoints(&core.paths, &st.machines);
     Ok(st.machines[i].clone())
 }
 
@@ -1561,6 +1487,7 @@ async fn machine_rm(core: Ctx<'_>, p: MachineParams) -> Result<RemoveResult, Rpc
     let gone = st.machines.remove(i);
     crate::remote::forget(core, &mut st, &gone.id);
     crate::machines::save(&core.paths.state, &st.machines);
+    crate::machines::sync_endpoints(&core.paths, &st.machines);
     let last_on_target = !st.machines.iter().any(|m| m.target == gone.target);
     drop(st);
     if last_on_target {
