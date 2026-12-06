@@ -4701,6 +4701,158 @@
         ],
         "type": "object"
       },
+      "FsDirEntry": {
+        "description": "One child of a listed directory.",
+        "properties": {
+          "kind": {
+            "description": "`dir`, `file`, `symlink`, or `other`.",
+            "type": "string"
+          },
+          "mtime_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "size",
+          "mtime_ms"
+        ],
+        "type": "object"
+      },
+      "FsListResult": {
+        "description": "What `fs.list` reports: immediate children, directories first.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/FsDirEntry"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "description": "There were more matching children than were returned.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "FsReadBytesResult": {
+        "description": "What `fs.read_bytes` reports: raw file bytes, base64.",
+        "properties": {
+          "bytes": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data": {
+            "description": "The bytes read, standard base64.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "total_size": {
+            "description": "The whole file's size, so a caller can page with `offset`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "There is more after `offset + bytes`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "data",
+          "bytes",
+          "total_size",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "FsStatResult": {
+        "description": "What `fs.stat` reports. Broken symlinks read as not-there but keep\n`kind: \"symlink\"`; missing paths read as `kind: \"missing\"`; nothing errors.",
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "`file`, `dir`, `symlink`, `other`, or `missing`.",
+            "type": "string"
+          },
+          "mtime_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readonly": {
+            "type": "boolean"
+          },
+          "resolved_path": {
+            "description": "The absolute path as resolved on this machine.",
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exists",
+          "kind",
+          "size",
+          "mtime_ms",
+          "readonly",
+          "resolved_path"
+        ],
+        "type": "object"
+      },
+      "FsWatchResult": {
+        "description": "What `fs.watch_next` reports: one long-poll batch.",
+        "properties": {
+          "paths": {
+            "description": "Absolute paths created, changed, or removed since the last drain.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "root": {
+            "description": "The canonical root this batch belongs to.",
+            "type": "string"
+          },
+          "timed_out": {
+            "description": "The wait ran out with nothing to report.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "root",
+          "paths",
+          "timed_out"
+        ],
+        "type": "object"
+      },
       "HandoffRecommendResult": {
         "properties": {
           "fromCache": {
@@ -9064,7 +9216,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.38"
+    "version": "2.0.39"
   },
   "methods": [
     {
@@ -9603,6 +9755,16 @@
           "schema": {
             "default": false,
             "description": "Include finished agents.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Skip machines: only this core's own agents.",
+          "name": "here_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Skip machines: only this core's own agents.",
             "type": "boolean"
           }
         },
@@ -12059,6 +12221,16 @@
           }
         },
         {
+          "description": "Skip machines: only this core's own agents.",
+          "name": "here_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Skip machines: only this core's own agents.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Only agents carrying all of these labels (repeatable).",
           "name": "labels",
           "required": false,
@@ -13476,6 +13648,379 @@
       }
     },
     {
+      "description": "Stat a file or folder on this core: existence, kind (file, dir, symlink, other, missing), size, mtime, and readonly.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "fs.stat",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: the caller's folder).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: the caller's folder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file or folder: absolute, `~/...`, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file or folder: absolute, `~/...`, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FsStatResult"
+        }
+      }
+    },
+    {
+      "description": "List a folder's immediate children on this core, directories first, with per-entry kind, size and mtime.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        }
+      ],
+      "name": "fs.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: the caller's folder).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: the caller's folder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dot-files too (default true).",
+          "name": "include_hidden",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Dot-files too (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "At most this many entries (default 500, cap 5000).",
+          "name": "max_entries",
+          "required": false,
+          "schema": {
+            "description": "At most this many entries (default 500, cap 5000).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The folder: absolute, `~/...`, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The folder: absolute, `~/...`, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FsListResult"
+        }
+      }
+    },
+    {
+      "description": "Read raw file bytes (base64) on this core from `offset`, at most `max_bytes` (default 8 MB, cap 16 MB), with paging hints.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        }
+      ],
+      "name": "fs.read_bytes",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: the caller's folder).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: the caller's folder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "At most this many bytes (default 8 MB, cap 16 MB).",
+          "name": "max_bytes",
+          "required": false,
+          "schema": {
+            "description": "At most this many bytes (default 8 MB, cap 16 MB).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "First byte to read, from 0 (default 0).",
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "description": "First byte to read, from 0 (default 0).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, `~/...`, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, `~/...`, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FsReadBytesResult"
+        }
+      }
+    },
+    {
+      "description": "Write raw bytes (standard base64, at most 16 MB) to a file on this core, optionally atomic, creating folders, with Unix mode.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        }
+      ],
+      "name": "fs.write_bytes",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Write to a temp sibling and rename, atomic (default true).",
+          "name": "atomic",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Write to a temp sibling and rename, atomic (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Make missing folders (default true).",
+          "name": "create_dirs",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Make missing folders (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Where a relative path starts (default: the caller's folder).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: the caller's folder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Its new content, standard base64, at most 16 MB raw.",
+          "name": "data",
+          "required": true,
+          "schema": {
+            "description": "Its new content, standard base64, at most 16 MB raw.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Unix permission bits to apply, e.g. `420` for 0644.",
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "description": "Unix permission bits to apply, e.g. `420` for 0644.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, `~/...`, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, `~/...`, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileResult"
+        }
+      }
+    },
+    {
+      "description": "Long-poll one batch of folder changes on this core: absolute paths created, changed or removed under `path` (recursive), or `timed_out`.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "too_many_watchers"
+          },
+          "message": "too_many_watchers"
+        }
+      ],
+      "name": "fs.watch_next",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: the caller's folder).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: the caller's folder).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The folder to watch, recursively.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The folder to watch, recursively.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Give up with `timed_out` after this long, ms (default 25000, clamp 50..60000).",
+          "name": "timeout_ms",
+          "required": false,
+          "schema": {
+            "description": "Give up with `timed_out` after this long, ms (default 25000, clamp 50..60000).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FsWatchResult"
+        }
+      }
+    },
+    {
       "description": "Read an opaque JSON document and its version (zero when never written). Optional `on` selects another machine.",
       "errors": [
         {
@@ -13688,6 +14233,16 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        {
+          "description": "Skip machines: hear only what happens on this core.",
+          "name": "here_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Skip machines: hear only what happens on this core.",
+            "type": "boolean"
           }
         },
         {

@@ -276,6 +276,11 @@ features:
         - file.read
         - file.write
         - file.edit
+        - fs.stat
+        - fs.list
+        - fs.read_bytes
+        - fs.write_bytes
+        - fs.watch_next
         - doc.get
         - doc.set
         - agent.put

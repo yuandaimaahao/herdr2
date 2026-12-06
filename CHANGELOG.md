@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.0.39
+
+### 中文
+
+**多端直连与远程协同（CoreMux & IM）**
+- **多端点 CoreMux 共享直连与原生 `im-daemon`**：支持本机、WSL 与 SSH 多端点共享直连，远端 `im.*` 调用经由 `$/im_uplink` 直连路由，并支持远端文件浏览器。
+- **飞书回复与流式保真**：飞书回复头新增工作路径（`工作路径`）字段，`/agents` 展示类型/模型/思考强度与回收站 Agent；切换或新消息抢占时完整保留已渲染的流式回复内容。
+- **定时任务 IM 通知**：支持为定时任务配置 `always` / `failure` / `off` 的执行后自动 IM 通知。
+
+**桌面端与交互体验**
+- **ACP 输入预测与代码块复制**：ACP 模式支持同时展示 3 条上下文预测提示、Ghost Text 自动换行补全，以及嵌套 Markdown 代码块一键复制按钮。
+- **空闲驻留与工作区管理**：新增内存感知 LRU 空闲 Agent 自动休眠与快速恢复；关闭最后一个 Agent 时自动关闭对应工作区并完善设置面板滚动解耦。
+
+**会话追踪与稳定性**
+- **实时 `agy` 进程锁探测**：CLI 会话转录优先通过进程锁探测实时会话 ID，避免 `/clear` 或 `/new` 后误用旧会话。
+- **发布与运行时修复**：新增 Windows Inno Setup 安装包（`Herdr2-Setup-*-windows-x86_64.exe`）构建；修复嵌套 RPC 派发导致 `cron run-trash` 栈溢出的问题。
+
+### English
+
+**Multi-Endpoint CoreMux & IM**
+- **Shared multi-endpoint CoreMux & standalone `im-daemon`**: Direct connections across local, WSL, and SSH endpoints with `$/im_uplink` routing for remote `im.*` calls and remote channel-FS file browsing.
+- **Feishu reply fidelity & `/agents` details**: Added working path (`工作路径`) to Feishu reply headers, type/model/effort and trash agents to `/agents`, and preserved rendered streaming body across displaced turns.
+- **Post-run cron IM notifications**: Added automatic IM notifications (`always` / `failure` / `off`) for scheduled cron runs.
+
+**Desktop & UI**
+- **ACP composer & Peek upgrades**: Display all 3 predicted prompts simultaneously in ACP composer, wrap inline-completion ghost text across visual lines, and add a Copy button to nested Markdown code blocks.
+- **Idle parking & workspace lifecycle**: Added memory-aware LRU idle parking with fast restore, automatic workspace close when the last agent closes, and decoupled settings scrolling.
+
+**Session Tracking & Stability**
+- **Live `agy` process lock probing**: Prefer live process lock probes for pinned CLI session IDs across in-process `/clear` and `/new`.
+- **Packaging & runtime fixes**: Added Windows Inno Setup installer (`Herdr2-Setup-*-windows-x86_64.exe`) packaging and boxed RPC dispatch futures to prevent stack overflow during nested `cron run-trash` calls.
+
 ## v2.0.38
 
 ### 中文

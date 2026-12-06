@@ -348,3 +348,29 @@ cases:
       - "Every generated `resume_command` carries full-access / permission-bypass flags (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo --trust`, `--mode yolo`, `--auto`, etc.) and shell-escapes unsafe session IDs."
     ai_probe_hints:
       - "Verify `target: 'machine/t1'` and `on: '<machine>'` forward `session.list` and `session.read` cleanly over SSH."
+
+  - id: TC-CORE-062
+    feature: F09
+    title: 通道文件系统查询、二进制读写与递归变更监听 (fs.stat, fs.list, fs.read_bytes, fs.write_bytes, fs.watch_next)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [fs.stat, fs.list, fs.read_bytes, fs.write_bytes, fs.watch_next]
+      cli: []
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon and temp workspace directory."
+    steps:
+      - "Write base64 bytes via `fs.write_bytes` (with parent dir creation and atomic write), then stat and list via `fs.stat` and `fs.list`."
+      - "Read chunks via `fs.read_bytes` (`offset`, `max_bytes`), verifying paging hints and 16 MiB cap."
+      - "Start `fs.watch_next` long-poll on a folder, create/modify/remove a nested file, and verify returned event paths and idle `timed_out`."
+    oracles:
+      - "`fs.list` returns directories first with per-entry kind, size, and mtime."
+      - "`fs.read_bytes` / `fs.write_bytes` enforce the 16 MiB bound and round-trip binary bytes accurately."
+      - "`fs.watch_next` reports created, changed, and removed paths under `path` and returns `timed_out` cleanly when idle."
+    ai_probe_hints:
+      - "Verify `fs.watch_next` enforces `too_many_watchers` limit and `fs.stat` reports `missing` for absent paths."

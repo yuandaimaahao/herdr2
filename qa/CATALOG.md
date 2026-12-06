@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 22
-- **Test Cases**: 110
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 71, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 83
-- **By Priority**: `P0`: 65, `P1`: 37, `P2`: 8
+- **Test Cases**: 111
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 72, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 84
+- **By Priority**: `P0`: 65, `P1`: 38, `P2`: 8
 
 ## Feature Coverage
 
@@ -22,7 +22,7 @@
 | `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 8 | 16 / 0 / 0 / 0 |
 | `F07` | `herdr-core` | 上下文 Handoff、Fork、侧聊与代码评审交付 | L1-core-isolated | 4 | 8 / 0 / 0 / 0 |
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
-| `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 7 | 16 / 0 / 0 / 0 |
+| `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
 | `F10` | `herdr-core` | Drove 单守护进程多智能体 DAG 编排与 Worker 协议 | L1-core-isolated, L4-live-llm | 4 | 1 / 0 / 0 / 0 |
 | `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 4 | 0 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 19 / 0 / 0 / 0 |
@@ -167,6 +167,7 @@ Non-agent command execution (`machine.exec`), atomic file operations (`file.read
 | `TC-CORE-044` | 远程目标路径前缀解析与 Viewer 中继 (Remote machine/addr routing & remote viewer relay) | `L1-core-isolated` | `hybrid` | `P2` | linux, macos, windows | rpc:3 |
 | `TC-CORE-045` | 本地 Release 服务与 h2 update 升级回退检查 (releases.rs & h2 update --from / version guard) | `L1-core-isolated` | `scripted` | `P2` | linux, macos, windows | rpc:1 |
 | `TC-CORE-058` | 本地与跨机 Companion Skill 管理与 AI 智能安装 (h2 skill status/install/ai-install --detected-only --on) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2 |
+| `TC-CORE-062` | 通道文件系统查询、二进制读写与递归变更监听 (fs.stat, fs.list, fs.read_bytes, fs.write_bytes, fs.watch_next) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:5 |
 
 ### F10: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
 
