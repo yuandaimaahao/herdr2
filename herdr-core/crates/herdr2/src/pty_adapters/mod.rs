@@ -352,8 +352,9 @@ pub async fn process_pty_checkpoint_job(
         if needs_discover {
             let kind_str = cli_kind.as_str().to_string();
             let cwd_c = cwd.clone();
+            let discover_pid = (cli_kind == PtyCliKind::Agy).then_some(fg_pid).flatten();
             if let Some(found) =
-                tokio::task::spawn_blocking(move || discover_cli_transcript(&kind_str, &cwd_c, 0, None, true))
+                tokio::task::spawn_blocking(move || discover_cli_transcript(&kind_str, &cwd_c, 0, discover_pid, true))
                     .await
                     .ok()
                     .flatten()
@@ -424,14 +425,18 @@ pub async fn process_pty_checkpoint_job(
         let res = tokio::task::spawn_blocking(move || -> (Option<PathBuf>, Option<u64>, Option<String>) {
             // For non-resumed sessions, verify against the foreground process start time so an older
             // session's transcript can never hijack this turn's prompt/session_id.
+            // For `agy`, always pass `fg_pid` so `/proc/<pid>/fd` presence-lock probing detects
+            // in-process `/clear` or `/new` conversation switches even on resumed terminals.
+            let is_agy = kind_str == "agy";
+            let probe_pid = if is_agy || !resumed { fg_pid } else { None };
             let discovered = discover_cli_transcript(
                 &kind_str,
                 &cwd_c,
                 if resumed { 0 } else { started_ms },
-                if resumed { None } else { fg_pid },
+                probe_pid,
                 resumed,
             );
-            let path = if !resumed && discovered.is_some() {
+            let path = if (!resumed || is_agy) && discovered.is_some() {
                 discovered
             } else {
                 tpath_c.as_deref().map(PathBuf::from).filter(|p| p.is_file()).or(discovered)

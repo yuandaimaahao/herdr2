@@ -23,7 +23,7 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 ## 2. How to Call Pair Tools
 
 - **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
-- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--check`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
+- **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status                                   # Check current binding
   h2 pair bind --agent codex                       # Bind headless ACP sub-agent (default)
@@ -31,7 +31,6 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   h2 pair dispatch --stdin \
     --files 'src/types.rs,src/rate_limit.rs,src/router.rs,tests/rate_limit_test.rs' \
     --acceptance 'All unit tests pass; no breaking signature changes' \
-    --check 'cargo check --tests' \
     --verify 'cargo test rate_limit' <<'EOF'
   Implement rate limiter middleware across router call sites and add unit tests.
   EOF

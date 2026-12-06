@@ -1049,12 +1049,21 @@ fn reverse_handler_announces_on_connect_and_reconnect_and_answers_server_calls()
     let wsl1 = MockServer::new("ubuntu-wsl");
     let wsl2 = MockServer::new("ubuntu-wsl");
     let plans = HashMap::from([
-        ("local".to_string(), vec![DialOutcome::Server(local.clone())]),
+        (
+            "local".to_string(),
+            vec![DialOutcome::Server(local.clone())],
+        ),
         (
             "ubuntu-wsl".to_string(),
-            vec![DialOutcome::Server(wsl1.clone()), DialOutcome::Server(wsl2.clone())],
+            vec![
+                DialOutcome::Server(wsl1.clone()),
+                DialOutcome::Server(wsl2.clone()),
+            ],
         ),
-        ("downbox".to_string(), vec![DialOutcome::Fail("down".into())]),
+        (
+            "downbox".to_string(),
+            vec![DialOutcome::Fail("down".into())],
+        ),
     ]);
     let mux = CoreMux::connect(registry(), Arc::new(MockDialer::with_plans(plans)), true).unwrap();
     assert!(mux.wait_online("ubuntu-wsl", Duration::from_secs(5)));
@@ -1069,7 +1078,9 @@ fn reverse_handler_announces_on_connect_and_reconnect_and_answers_server_calls()
                 .unwrap()
                 .push((ep.to_string(), method.to_string(), params.clone()));
             if method == "im.send" {
-                responder(Ok(json!({"ok": true, "echo": params["text"].clone(), "fromEp": ep})));
+                responder(Ok(
+                    json!({"ok": true, "echo": params["text"].clone(), "fromEp": ep}),
+                ));
             } else {
                 responder(Err(json!({"code": "unknown_method", "message": "nope"})));
             }
@@ -1098,7 +1109,9 @@ fn reverse_handler_announces_on_connect_and_reconnect_and_answers_server_calls()
 
     // Drop wsl1 -> supervisor reconnects to wsl2 -> announce fires automatically on wsl2 and reverse RPC works!
     wsl1.shutdown();
-    assert!(wait_until(Duration::from_secs(10), || wsl2.saw("$/im_uplink").is_some()));
+    assert!(wait_until(Duration::from_secs(10), || wsl2
+        .saw("$/im_uplink")
+        .is_some()));
     wsl2.send_reverse(&json!({
         "jsonrpc": "2.0",
         "id": 1_000_002,
@@ -1106,9 +1119,8 @@ fn reverse_handler_announces_on_connect_and_reconnect_and_answers_server_calls()
         "params": {"peerId": "oc_chat", "text": "after reconnect"},
     }));
     assert!(wait_until(Duration::from_secs(5), || {
-        wsl2.seen_reverse_replies().iter().any(|r| {
-            r["id"] == json!(1_000_002)
-                && r["result"]["echo"] == json!("after reconnect")
-        })
+        wsl2.seen_reverse_replies()
+            .iter()
+            .any(|r| r["id"] == json!(1_000_002) && r["result"]["echo"] == json!("after reconnect"))
     }));
 }

@@ -822,8 +822,9 @@ pub struct AppWindow {
     live_order: Vec<String>,
     /// PTY addresses mapped to the root shell PID that has hosted a distinct child foreground PID.
     shell_child_seen: HashMap<String, u64>,
-    /// Live CLI agent PTYs already routed for their observed cwd, cleared when returning to shell.
-    routed_cli_agents: HashMap<String, String>,
+    /// Live CLI agent PTYs already routed for their observed `(space_id, cwd)`,
+    /// cleared when returning to shell, trashed, or moved to a different space.
+    routed_cli_agents: HashMap<String, (String, String)>,
     /// Headless ACP agent currently shown inside the `terminal-peek` dialog overlay.
     peeked_agent: Option<String>,
     /// True when the right side-chat panel was auto-retracted because the focused agent has no side-chats.
@@ -4045,7 +4046,12 @@ impl AppWindow {
         let drop_routed: Vec<String> = self
             .routed_cli_agents
             .keys()
-            .filter(|a| !self.live.contains_key(*a) || !self.is_agent_pty(a))
+            .filter(|a| {
+                !self
+                    .live
+                    .get(*a)
+                    .is_some_and(|r| self.is_live_active_agent(a, r))
+            })
             .cloned()
             .collect();
         for a in drop_routed {

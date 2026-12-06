@@ -66,9 +66,9 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let how_to_call = if is_acp {
-        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `task`, `files_hint` (all coupled files in one verifiable slice), `acceptance`, `constraints`, optional fast `check_cmd`, and `verify_cmd` (use `action: \"diff\"` or `\"rollback\"` as needed)."
+        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `task`, `files_hint` (all coupled files in one verifiable slice), `acceptance`, `constraints`, and `verify_cmd` (use `action: \"diff\"` or `\"rollback\"` as needed)."
     } else {
-        "Run `h2 pair dispatch --stdin --files 'a,b' --acceptance '...' [--check '<fast-cmd>'] --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; use `h2 pair diff` / `h2 pair rollback` as needed)."
+        "Run `h2 pair dispatch --stdin --files 'a,b' --acceptance '...' --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; use `h2 pair diff` / `h2 pair rollback` as needed)."
     };
     let last_note = b
         .history
@@ -235,28 +235,19 @@ pub(crate) fn build_dispatch_prompt(
         let (capped, trunc) = truncate_utf8(cons, MAX_SPEC_FIELD_BYTES);
         body.push_str(&format!("\n\nConstraints:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
     }
-    let ccmd = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let vcmd = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(ccmd) = ccmd {
-        body.push_str(&format!("\n\nQuick check (fast syntax/type check): `{ccmd}`"));
+    if let Some(ccmd) = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("\n\nReference check: `{ccmd}`"));
     }
-    if let Some(vcmd) = vcmd {
-        body.push_str(&format!("\n\nIndependent verification: `{vcmd}`"));
+    if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!(
+            "\n\nIndependent verification: `{vcmd}`\n\
+             (Focus files are starting hints, not a hard boundary. The harness runs `verify_cmd` independently after your turn and deduplicates it if you already ran it cleanly. When finished, reply concisely with what changed, files touched, and any caveats.)"
+        ));
+    } else {
+        body.push_str(
+            "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
+        );
     }
-    let verify_clause = match (ccmd, vcmd) {
-        (Some(ccmd), Some(_)) => format!(
-            "If you need an intermediate check, use `{ccmd}`; run `Independent verification` once at the end (the harness runs `verify_cmd` independently after your turn and deduplicates it when you already ran it cleanly)."
-        ),
-        (None, Some(_)) => "The harness runs the exact `verify_cmd` independently right after your turn and deduplicates it when you already ran it cleanly, so run it once yourself at the end when all edits look clean.".into(),
-        (Some(ccmd), None) => format!("Run `{ccmd}` once after completing your edits to confirm cleanliness."),
-        (None, None) => "If you run a build or test command, run it once after completing all related edits.".into(),
-    };
-    body.push_str(&format!(
-        "\n\nExecution rules:\n\
-         - Batch-edit, verify-last: The main session has already explored the codebase. Read ONLY targeted sections of Focus files (batch read/search calls where possible) and apply ALL related edits across target files before running any build, check, or test command — never run a build/test after each single edit. Focus files are starting anchors, not a hard boundary (creating sibling submodules when modularizing is fine; avoid repo-wide formatters or mass edits outside the target scope). {verify_clause}\n\
-         - Preserve full diagnostics: NEVER pipe build, check, or test commands through `| tail`, `| head`, or narrow single-line `| grep` filters (truncating pipes discard root-cause errors and mask non-zero exit codes). If output may be verbose, redirect once to a temporary log file (`<cmd> > /tmp/h2-verify.log 2>&1`) and inspect it with read/search tools — never re-run an unchanged build/test command just to view different lines.\n\
-         - Reply concisely when finished with: (1) what you changed, (2) files touched, and (3) any caveats."
-    ));
     sections.push(body);
     sections.join("\n\n")
 }
@@ -377,7 +368,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dispatch_prompt_includes_check_cmd_and_universal_anti_thrash_rules() {
+    fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
         let params = PairDispatchParams {
             task: "Update handler and call sites".into(),
             files_hint: vec!["src/handler.ts".into(), "src/routes.ts".into()],
@@ -385,12 +376,14 @@ mod tests {
             verify_cmd: Some("npm test".into()),
             ..Default::default()
         };
+
         let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None);
-        assert!(prompt.contains("Quick check (fast syntax/type check): `npx tsc --noEmit`"));
+        assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
         assert!(prompt.contains("Independent verification: `npm test`"));
-        assert!(prompt.contains("Batch-edit, verify-last:"));
-        assert!(prompt.contains("Preserve full diagnostics: NEVER pipe build, check, or test commands"));
-        assert!(!prompt.to_ascii_lowercase().contains("cargo"));
+        assert!(prompt.contains("Focus files are starting hints, not a hard boundary."));
+        assert!(!prompt.contains("Read ONLY"));
+        assert!(!prompt.contains("Batch-edit"));
+        assert!(!prompt.contains("Preserve full diagnostics"));
 
         let binding: PairBinding = serde_json::from_value(json!({
             "mainAddr": "t1",

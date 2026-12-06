@@ -312,3 +312,98 @@ fn agent_process_exit_and_external_close_sync_close_workspace_impl(cx: &mut gpui
         assert!(this.model.space("sp-shell").is_some(), "a plain shell's exit never closes the workspace");
     });
 }
+
+#[test]
+fn restore_trashed_agent_recreates_cwd_workspace_and_reroutes_stale_cache() {
+    in_own_process("space_auto_close::restore_trashed_agent_recreates_cwd_workspace_and_reroutes_stale_cache_impl");
+}
+
+#[gpui::test]
+fn restore_trashed_agent_recreates_cwd_workspace_and_reroutes_stale_cache_impl(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("restore_trashed_agent_recreates_cwd_workspace_and_reroutes_stale_cache_impl") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.spaces.clear();
+
+        // 1. Two spaces exist: `Work` (/home/u/Work) and `temp3` (/home/u/temp3).
+        this.model.add_space(
+            "sp-work",
+            "",
+            "/home/u/Work",
+            crate::window::Tab::new("tb-w1", "", "p-w1", "t-w1"),
+        );
+        this.model.add_space(
+            "sp-temp3",
+            "",
+            "/home/u/temp3",
+            crate::window::Tab::new("tb-t147", "", "p-t147", "t147"),
+        );
+        this.terminals_listed(
+            json!({
+                "terminals": [
+                    {
+                        "address": "t-w1",
+                        "state": "live",
+                        "argv": ["claude"],
+                        "cwd": "/home/u/Work",
+                        "foreground": { "pid": 100, "name": "claude", "argv": ["claude"], "cwd": "/home/u/Work" },
+                        "status": { "state": "idle", "app": "claude-code" },
+                        "labels": { "herdr.space": "sp-work", "herdr.owner_space": "sp-work", "herdr.tab": "tb-w1" }
+                    },
+                    {
+                        "address": "t147",
+                        "state": "live",
+                        "argv": ["claude"],
+                        "cwd": "/home/u/temp3",
+                        "foreground": { "pid": 101, "name": "claude", "argv": ["claude"], "cwd": "/home/u/temp3" },
+                        "status": { "state": "done", "app": "claude-code" },
+                        "labels": { "herdr.space": "sp-temp3", "herdr.owner_space": "sp-temp3", "herdr.tab": "tb-t147" }
+                    }
+                ],
+                "agents": []
+            }),
+            window,
+            cx,
+        );
+        assert_eq!(
+            this.routed_cli_agents.get("t147"),
+            Some(&("sp-temp3".to_owned(), "/home/u/temp3".to_owned()))
+        );
+
+        // 2. Trashing `t147` auto-closes `sp-temp3` and activates `sp-work`.
+        let out = this.run_as("agent.trash", json!({ "terminal": "t147" }), true, window, cx);
+        assert!(out.get("error").is_none(), "{out}");
+        assert!(this.model.space("sp-temp3").is_none(), "temp3 closes after last agent is trashed");
+        assert_eq!(this.model.active.as_deref(), Some("sp-work"));
+
+        // 3. Restoring `t147` must NOT dump it into active `sp-work`; it must recreate a `/home/u/temp3` workspace.
+        let out = this.run_as("agent.restore", json!({ "terminal": "t147" }), true, window, cx);
+        assert!(out.get("error").is_none(), "{out}");
+        let restored_pane = this.model.pane_of("t147").expect("t147 mounted after restore");
+        let restored_space = this.model.space_of(&restored_pane).expect("t147 space");
+        assert_ne!(restored_space.id, "sp-work", "restored agent must not fall back into unrelated active Work space");
+        assert_eq!(restored_space.folder, "/home/u/temp3");
+        assert_eq!(restored_space.name, "", "unnamed auto-folder workspace stays unnamed");
+        assert_eq!(this.model.space_name(restored_space, "/home/u"), "temp3");
+        assert_eq!(this.model.space("sp-work").unwrap().tabs.len(), 1);
+
+        // 4. Even if `t147` is mounted inside `sp-work` while `routed_cli_agents` still holds an older
+        //    entry for `(old_space, "/home/u/temp3")`, `relocate_cli_agents_to_cwd_spaces` must still relocate it.
+        let recreated_id = restored_space.id.clone();
+        this.routed_cli_agents.insert("t147".into(), (recreated_id.clone(), "/home/u/temp3".into()));
+        let _ = this.model.relocate_pane_to_space(&restored_pane, "sp-work", None, false).unwrap();
+        assert_eq!(this.model.space_of(&restored_pane).map(|s| s.id.as_str()), Some("sp-work"));
+
+        let relocated = this.relocate_cli_agents_to_cwd_spaces(window, cx);
+        assert!(relocated, "stale routed_cli_agents entry for a different space must not block relocation");
+        let final_space = this.model.space_of(&restored_pane).expect("t147 space after relocation");
+        assert_ne!(final_space.id, "sp-work");
+        assert_eq!(final_space.folder, "/home/u/temp3");
+    });
+}

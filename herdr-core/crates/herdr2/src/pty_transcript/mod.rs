@@ -251,6 +251,40 @@ pub(crate) fn terminal_known_session_id(t: &Terminal, hint: Option<&str>) -> Opt
     None
 }
 
+pub(super) fn resolve_pinned_session_id<F>(
+    is_agy: bool,
+    agy_probe: Option<ProcAgyProbe>,
+    checkpoint_sid: Option<&str>,
+    fallback_known_sid: F,
+    acp_sids: &HashSet<String>,
+) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    // For live `agy` processes, `/proc/<pid>/fd` presence-lock probing is the authoritative
+    // source of truth: after an in-process `/clear` or `/new`, a stale `cli_session_id` left in
+    // `checkpoints/<addr>.json` must never override the newly locked conversation (nor resurrect
+    // the old conversation while the process holds no lock).
+    if is_agy
+        && let Some(probe) = agy_probe
+    {
+        match probe {
+            ProcAgyProbe::Locked(cid) => {
+                return (!acp_sids.contains(&cid)).then_some(cid);
+            }
+            ProcAgyProbe::IdleNoLock => return None,
+            ProcAgyProbe::Unavailable => {}
+        }
+    }
+    if let Some(sid) =
+        checkpoint_sid.map(str::trim).filter(|s| !s.is_empty() && (!is_agy || is_valid_agy_cid(s)))
+        && !acp_sids.contains(sid)
+    {
+        return Some(sid.to_string());
+    }
+    fallback_known_sid().filter(|sid| !acp_sids.contains(sid))
+}
+
 /// Populates `pinned_session_id` and `excluded_session_ids` so ACP agents (e.g. side-chat /
 /// handoff / fork agents running in the same cwd) and other terminals never hijack this PTY
 /// terminal's discovered session JSONL.
@@ -268,20 +302,24 @@ pub fn populate_session_affinity(
         }
     }
     let is_agy = snap.agent_hint.as_deref() == Some("agy");
+    let target = st.pty_reg.terminals.values().find(|t| t.address == target_addr).cloned();
+    let agy_probe = if is_agy {
+        target
+            .as_ref()
+            .and_then(|t| t.foreground.as_ref())
+            .and_then(|f| u32::try_from(f.pid).ok())
+            .map(probe_agy_proc)
+    } else {
+        None
+    };
     let own_tc = core.target_checkpoints(st, target_addr);
-    if let Some(sid) =
-        own_tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty() && (!is_agy || is_valid_agy_cid(s)))
-        && !acp_sids.contains(sid)
-    {
-        snap.pinned_session_id = Some(sid.to_string());
-    }
-    if snap.pinned_session_id.is_none()
-        && let Some(target) = st.pty_reg.terminals.values().find(|t| t.address == target_addr)
-        && let Some(sid) = terminal_known_session_id(target, snap.agent_hint.as_deref())
-        && !acp_sids.contains(&sid)
-    {
-        snap.pinned_session_id = Some(sid);
-    }
+    snap.pinned_session_id = resolve_pinned_session_id(
+        is_agy,
+        agy_probe,
+        own_tc.cli_session_id.as_deref(),
+        || target.as_ref().and_then(|t| terminal_known_session_id(t, snap.agent_hint.as_deref())),
+        &acp_sids,
+    );
     for (addr, tc) in &st.checkpoints {
         if addr == target_addr {
             continue;

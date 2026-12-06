@@ -147,7 +147,7 @@ impl ConversationBridge {
                                 cwd.as_deref(),
                                 delta,
                                 Some(&notice),
-                                &mut None,
+                                None,
                                 SendOpts::default(),
                             )
                             .await
@@ -212,7 +212,7 @@ impl ConversationBridge {
                             cwd.as_deref(),
                             delta,
                             exit_notice.as_deref(),
-                            &mut None,
+                            None,
                             SendOpts::default(),
                         )
                         .await
@@ -319,11 +319,13 @@ impl ConversationBridge {
             peer_id: peer_id.to_string(),
             target_addr: target_addr.to_string(),
             started_turn,
+            turn_seq: NEXT_ACP_TURN_SEQ.fetch_add(1, Ordering::Relaxed),
             started_at: now,
             last_stream_at: now.checked_sub(STREAM_THROTTLE).unwrap_or(now),
             last_heartbeat_at: now,
             accumulated_text: String::new(),
             last_activity: None,
+            last_rendered: String::new(),
             stream: None,
             stream_started: false,
             finalized: false,
@@ -336,8 +338,26 @@ impl ConversationBridge {
             baseline_turn: started_turn,
             started_ms: crate::runtime::now_ms(),
         });
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.turns.insert((cfg.id.clone(), target_addr.to_string()), turn);
+        let displaced = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.turns.insert((cfg.id.clone(), target_addr.to_string()), turn)
+        };
+        // A newer message displaces the previous turn: seal its streaming card with everything
+        // already rendered (never drop the user's received reply text) instead of leaking the
+        // orphaned card into the replacement turn's stream.
+        if let Some(prev) = displaced
+            && let Some(stream_arc) = prev.stream
+        {
+            let raw_prev = if !prev.accumulated_text.trim().is_empty() {
+                prev.accumulated_text.trim().to_string()
+            } else {
+                "ℹ️ 已收到后续新消息，已切换到最新回复。".to_string()
+            };
+            let merged = merge_preserving_rendered_body(&prev.last_rendered, &raw_prev);
+            let sealed = self.decorate_feishu_reply(cfg, target_addr, &merged);
+            let guard = stream_arc.lock().await;
+            let _ = guard.finish(&sealed).await;
+        }
     }
 
     pub(super) async fn on_agent_transcript(&self, agent_addr: &str, data: &Value) {
@@ -363,6 +383,8 @@ impl ConversationBridge {
             need_start_stream: bool,
             stream: Option<Arc<tokio::sync::Mutex<Box<dyn StreamSession>>>>,
             render_text: String,
+            turn_seq: u64,
+            last_rendered: String,
         }
 
         let mut jobs: Vec<UpdateJob> = Vec::new();
@@ -407,6 +429,8 @@ impl ConversationBridge {
                     need_start_stream: need_start,
                     stream: turn.stream.clone(),
                     render_text: render,
+                    turn_seq: turn.turn_seq,
+                    last_rendered: turn.last_rendered.clone(),
                 });
             }
         }
@@ -416,31 +440,58 @@ impl ConversationBridge {
             if !gw.capabilities().supports_streaming {
                 continue;
             }
+            let render_out = if let Some(cfg) = self.host.account_config(&job.account_id) {
+                self.decorate_feishu_reply(&cfg, agent_addr, &job.render_text)
+            } else {
+                job.render_text.clone()
+            };
             let stream = if let Some(s) = job.stream {
                 Some(s)
             } else if job.need_start_stream {
                 match gw.start_stream(&job.peer_id, SendOpts::default()).await {
                     Ok(Some(boxed)) => {
-                        let arc = Arc::new(tokio::sync::Mutex::new(boxed));
-                        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                        if let Some(turn) = st.turns.get_mut(&(job.account_id.clone(), agent_addr.to_string())) {
-                            turn.stream = Some(Arc::clone(&arc));
+                        // `start_stream` awaited with the state lock released: the turn may have
+                        // finalized or been displaced by a newer message meanwhile. Re-check and
+                        // seal the orphaned card instead of attaching it to the wrong turn.
+                        let still_current = {
+                            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                            st.turns
+                                .get(&(job.account_id.clone(), agent_addr.to_string()))
+                                .is_some_and(|turn| turn.turn_seq == job.turn_seq && !turn.finalized)
+                        };
+                        if still_current {
+                            let arc = Arc::new(tokio::sync::Mutex::new(boxed));
+                            {
+                                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                                if let Some(turn) = st.turns.get_mut(&(job.account_id.clone(), agent_addr.to_string()))
+                                {
+                                    turn.stream = Some(Arc::clone(&arc));
+                                    turn.last_rendered = render_out.clone();
+                                }
+                            }
+                            Some(arc)
+                        } else {
+                            let _ = boxed.finish(&render_out).await;
+                            None
                         }
-                        Some(arc)
                     }
                     _ => None,
                 }
             } else {
                 None
             };
-            if let Some(stream) = stream {
-                let render_out = if let Some(cfg) = self.host.account_config(&job.account_id) {
-                    self.decorate_feishu_reply(&cfg, agent_addr, &job.render_text)
-                } else {
-                    job.render_text
-                };
+            if let Some(stream) = stream
+                && should_push_pty_stream_update(&job.last_rendered, &render_out)
+            {
                 let guard = stream.lock().await;
-                let _ = guard.update(&render_out).await;
+                if guard.update(&render_out).await.is_ok() {
+                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(turn) = st.turns.get_mut(&(job.account_id.clone(), agent_addr.to_string()))
+                        && turn.turn_seq == job.turn_seq
+                    {
+                        turn.last_rendered = render_out;
+                    }
+                }
             }
         }
     }
@@ -633,23 +684,30 @@ impl ConversationBridge {
                 body.push_str(&digest);
             }
 
-            if body.trim().is_empty() {
-                if let Some(stream) = turn.stream {
-                    let empty_done = self.decorate_feishu_reply(&cfg, agent_addr, "本轮执行已完成（无文本输出）。");
-                    let guard = stream.lock().await;
-                    guard.abort(&empty_done).await;
-                }
-            } else if let Some(stream) = turn.stream {
-                let decorated = self.decorate_feishu_reply(&cfg, agent_addr, &body);
+            // Preserve whatever the streaming card already rendered: an empty/placeholder final
+            // body never overwrites already-received reply text.
+            let merged = merge_preserving_rendered_body(
+                &turn.last_rendered,
+                if body.trim().is_empty() { "本轮执行已完成（无文本输出）。" } else { &body },
+            );
+            if let Some(stream) = turn.stream {
+                let decorated = self.decorate_feishu_reply(&cfg, agent_addr, &merged);
                 let guard = stream.lock().await;
-                if guard.finish(&decorated).await.is_err() {
+                if guard.finish(&decorated).await.is_err() && !merged.contains("无文本输出") {
                     let _ = self
-                        .send_chunked_for_target(&cfg, &gw, &turn.peer_id, Some(agent_addr), &body, SendOpts::default())
+                        .send_chunked_for_target(
+                            &cfg,
+                            &gw,
+                            &turn.peer_id,
+                            Some(agent_addr),
+                            &merged,
+                            SendOpts::default(),
+                        )
                         .await;
                 }
             } else {
                 let _ = self
-                    .send_chunked_for_target(&cfg, &gw, &turn.peer_id, Some(agent_addr), &body, SendOpts::default())
+                    .send_chunked_for_target(&cfg, &gw, &turn.peer_id, Some(agent_addr), &merged, SendOpts::default())
                     .await;
             }
 
