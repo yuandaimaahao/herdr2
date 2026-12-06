@@ -749,7 +749,11 @@ impl AppWindow {
                     return None;
                 }
                 let live_cwd = self.agent_live_cwd(&addr, rec)?;
-                if self.routed_cli_agents.get(&addr).is_some_and(|prev| same_path(prev, &live_cwd)) {
+                if self
+                    .routed_cli_agents
+                    .get(&addr)
+                    .is_some_and(|(prev_space, prev_cwd)| prev_space == &sp_id && same_path(prev_cwd, &live_cwd))
+                {
                     return None;
                 }
                 let fi = self.model.folder_info.get(&addr);
@@ -766,7 +770,7 @@ impl AppWindow {
             };
             let is_remote = machine.is_some();
             if self.space_owns_path_excluding_pane(src_space, &live_cwd, top.as_deref(), repo_top.as_deref(), Some(&pane_id)) {
-                self.routed_cli_agents.insert(addr, live_cwd);
+                self.routed_cli_agents.insert(addr, (src_space_id, live_cwd));
                 continue;
             }
             let effective_repo_top = repo_top
@@ -860,7 +864,7 @@ impl AppWindow {
                     sp.folder = target_folder.clone();
                 }
                 self.model.locked_space_folders.insert(src_space_id.clone(), target_folder);
-                self.routed_cli_agents.insert(addr, live_cwd);
+                self.routed_cli_agents.insert(addr, (src_space_id, live_cwd));
                 relocated = true;
                 continue;
             }
@@ -939,7 +943,7 @@ impl AppWindow {
                 })
                 .detach();
 
-            self.routed_cli_agents.insert(addr, live_cwd);
+            self.routed_cli_agents.insert(addr, (dest_space_id, live_cwd));
             relocated = true;
         }
         relocated

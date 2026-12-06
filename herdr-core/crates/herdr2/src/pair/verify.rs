@@ -728,8 +728,6 @@ pub(crate) async fn revert_collateral(
     }
 }
 
-pub(crate) use super::loop_guard::{anti_thrash_guard, spin_guard, steer_sub_target};
-
 #[cfg(test)]
 mod tests {
     use super::*;

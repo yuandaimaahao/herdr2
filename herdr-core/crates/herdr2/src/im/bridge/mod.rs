@@ -16,6 +16,8 @@ mod pty_watch_tests;
 mod session_meta;
 mod sessions;
 #[cfg(test)]
+mod stream_preserve_tests;
+#[cfg(test)]
 mod tests;
 mod types;
 

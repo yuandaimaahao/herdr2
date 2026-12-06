@@ -187,7 +187,7 @@ macro_rules! methods {
             match method {
                 $($name => {
                     let params: $params = $crate::rpc::parse_params(params)?;
-                    let result: $result = $handler(ctx, params).await?;
+                    let result: $result = Box::pin($handler(ctx, params)).await?;
                     serde_json::to_value(result)
                         .map_err(|e| $crate::rpc::RpcError::internal(e.to_string()))
                 })*

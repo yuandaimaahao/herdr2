@@ -22,25 +22,62 @@ impl AppWindow {
         let on = machine.as_deref();
         self.require_document(on)?;
 
+        let local_home = home();
+        let is_remote = on.is_some();
         let wt_path = self.fork_worktree_info(addr).map(|(p, _, _)| p);
+        let cwd = wt_path
+            .clone()
+            .or_else(|| {
+                entry
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| self.live.get(addr).and_then(|r| self.agent_live_cwd(addr, r)));
+        let restore_folder = cwd.as_deref().map(|c| {
+            let repo_top = self
+                .model
+                .folder_info
+                .get(addr)
+                .and_then(|fi| fi.repo_top().map(str::to_owned))
+                .filter(|t| path_within_or_eq(c, t))
+                .or_else(|| (!is_remote).then(|| local_git_root(c, &local_home)).flatten());
+            repo_top
+                .as_deref()
+                .filter(|t| !model::is_home_like_folder(t, &local_home, is_remote))
+                .unwrap_or(c)
+                .to_owned()
+        });
         let target_space = if let Some(ref wt) = wt_path {
             self.model
                 .spaces
                 .iter()
                 .find(|sp| self.space_matches_worktree(sp, wt, on))
                 .map(|sp| sp.id.clone())
+        } else if let Some(orig) = entry
+            .get("space")
+            .and_then(Value::as_str)
+            .filter(|s| self.model.space(s).is_some_and(|sp| sp.machine.as_deref() == on))
+        {
+            Some(orig.to_owned())
+        } else if let Some(ref c) = cwd {
+            let repo_top = restore_folder
+                .as_deref()
+                .filter(|f| !same_path(f, c));
+            let mut cands: Vec<&str> = Vec::with_capacity(2);
+            cands.push(c.as_str());
+            if let Some(rf) = repo_top {
+                cands.push(rf);
+            }
+            self.find_best_space_for_candidates(&cands, repo_top, on, None, &local_home)
+                .map(|sp| sp.id.clone())
         } else {
-            entry
-                .get("space")
-                .and_then(Value::as_str)
-                .filter(|s| self.model.space(s).is_some_and(|sp| sp.machine.as_deref() == on))
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.model
-                        .active_space()
-                        .filter(|sp| sp.machine.as_deref() == on)
-                        .map(|sp| sp.id.clone())
-                })
+            self.model
+                .active_space()
+                .filter(|sp| sp.machine.as_deref() == on)
+                .map(|sp| sp.id.clone())
                 .or_else(|| {
                     self.model
                         .spaces
@@ -60,13 +97,6 @@ impl AppWindow {
         // Only preserve an explicit user custom name on the restored tab; otherwise keep
         // the tab unnamed so both tab bar and sidebar follow live/semantic titles.
         let tab_name = custom_name.clone().unwrap_or_default();
-        let cwd = wt_path.clone().or_else(|| {
-            entry
-                .get("cwd")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        });
         let is_live = self
             .live
             .get(addr)
@@ -118,12 +148,25 @@ impl AppWindow {
                 }
                 None => {
                     let sp = self.model.fresh_id_on("sp", on);
-                    let space_label = if wt_path.is_some() {
+                    let folder = restore_folder
+                        .clone()
+                        .or_else(|| cwd.clone())
+                        .unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+                    let raw_label = if wt_path.is_some() {
                         ""
                     } else {
                         entry.get("space_name").and_then(Value::as_str).unwrap_or("")
                     };
-                    let folder = cwd.unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+                    let default_label = if is_remote && model::is_remote_home_folder(&folder) {
+                        "~".to_owned()
+                    } else {
+                        model::folder_name(&folder, &local_home)
+                    };
+                    let space_label = if !folder.is_empty() && raw_label == default_label {
+                        ""
+                    } else {
+                        raw_label
+                    };
                     self.model.add_space(&sp, space_label, &folder, tab);
                     if let Some(space) = self.model.space_mut(&sp) {
                         space.machine = machine.clone();
@@ -131,6 +174,7 @@ impl AppWindow {
                     sp
                 }
             };
+            self.routed_cli_agents.remove(addr);
             self.clear_trash_labels_and_keep(addr, &space_id, &ctx_id, on, cx);
             if is_acp {
                 self.focus_mounted_acp(addr, window, cx);
@@ -262,10 +306,22 @@ impl AppWindow {
         let created = if let Some(sp) = target_space {
             self.new_tab(Some(sp), &tab_name, cwd, run_argv, None, None, true, window)?
         } else {
-            let sname = entry.get("space_name").and_then(Value::as_str).unwrap_or("");
+            let folder = restore_folder.clone().or_else(|| cwd.clone());
+            let raw_label = entry.get("space_name").and_then(Value::as_str).unwrap_or("");
+            let sname = match folder.as_deref() {
+                Some(f) if !f.is_empty() => {
+                    let default_label = if is_remote && model::is_remote_home_folder(f) {
+                        "~".to_owned()
+                    } else {
+                        model::folder_name(f, &local_home)
+                    };
+                    if raw_label == default_label { "" } else { raw_label }
+                }
+                _ => raw_label,
+            };
             self.new_space(
                 sname,
-                cwd,
+                folder,
                 (!tab_name.is_empty()).then_some(tab_name.as_str()),
                 run_argv,
                 None,

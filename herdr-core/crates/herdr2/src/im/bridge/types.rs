@@ -4,6 +4,10 @@ use super::*;
 pub(super) static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) static NEXT_PTY_WATCH_ID: AtomicU64 = AtomicU64::new(1);
+/// Monotonic sequence for ACP `ActiveTurn`s so in-flight stream work (`start_stream` awaits,
+/// transcript jobs) can detect that its turn was displaced by a newer message and seal the
+/// orphaned card instead of attaching it to the wrong turn.
+pub(super) static NEXT_ACP_TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(super) const STREAM_THROTTLE: Duration = Duration::from_millis(650);
 pub(super) const PTY_MAX_ANCHORS: usize = 6;
@@ -32,11 +36,16 @@ pub(super) struct ActiveTurn {
     pub(super) target_addr: String,
     #[allow(dead_code)]
     pub(super) started_turn: u64,
+    /// Monotonic id (from [`NEXT_ACP_TURN_SEQ`]) identifying this turn across replacements.
+    pub(super) turn_seq: u64,
     pub(super) started_at: Instant,
     pub(super) last_stream_at: Instant,
     pub(super) last_heartbeat_at: Instant,
     pub(super) accumulated_text: String,
     pub(super) last_activity: Option<String>,
+    /// The last decorated body successfully pushed to `stream`, so a displaced/finalizing turn
+    /// can seal its card with everything already shown instead of wiping rendered reply text.
+    pub(super) last_rendered: String,
     pub(super) stream: Option<Arc<tokio::sync::Mutex<Box<dyn StreamSession>>>>,
     pub(super) stream_started: bool,
     pub(super) finalized: bool,

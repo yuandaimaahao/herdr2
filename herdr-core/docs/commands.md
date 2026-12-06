@@ -70,6 +70,7 @@ More
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
   im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
+  pair bind|dispatch|...      1-to-1 Master/Sub-Agent pairing & review
   schema                      print OpenRPC 1.3.2 JSON Schema
 
 <a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.
@@ -710,6 +711,15 @@ Options:
       --timeout <TIMEOUT>
           Per-run execution timeout in seconds (`0` = unlimited, default 600)
 
+      --notify-im <ACCOUNT>
+          Herdr2 IM bot account ID (e.g. `feishu` or `auto`) to auto-notify after runs
+
+      --notify-im-peer <PEER_ID>
+          IM peer/chat ID (e.g. Feishu `oc_...` or `ou_...`) for post-run notifications (defaults to last active peer)
+
+      --notify-im-on <always|failure|off>
+          When to auto-notify via IM: `always` (default when IM target set), `failure`, or `off`
+
       --paused
           Create paused without scheduling `next_run_at`
 
@@ -811,6 +821,15 @@ Options:
 
       --timeout <TIMEOUT>
           
+
+      --notify-im <ACCOUNT>
+          Set Herdr2 IM bot account ID for post-run notifications (pass `""` to clear)
+
+      --notify-im-peer <PEER_ID>
+          Set IM peer/chat ID for post-run notifications (pass `""` to clear)
+
+      --notify-im-on <always|failure|off>
+          Set IM notification policy: `always`, `failure`, or `off` (pass `""` to clear)
 
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
@@ -1884,6 +1903,7 @@ Options:
       --children-of <CHILDREN_OF>  Only children of this agent or terminal
       --label <K=V>                Only records carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name an agent or terminal for both
+      --here-only                  Skip machines: hear only what happens on this core
   -h, --help                       Print help
 ```
 
@@ -1983,7 +2003,7 @@ Options:
 ## h2 get
 
 ```text
-Show one agent
+Show one agent or terminal
 
 Usage: h2 get [OPTIONS] [AGENT]
 
@@ -1991,8 +2011,9 @@ Arguments:
   [AGENT]  The agent: `a7`, a name, or `machine/a7`
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --compact  Omit large `available_commands` and `config_options` catalogs from JSON output
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 handoff
@@ -2094,7 +2115,7 @@ Options:
 ## h2 im
 
 ```text
-Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `logs`)
+Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `send`, `logs`)
 
 Usage: h2 im [OPTIONS] <COMMAND>
 
@@ -2110,7 +2131,10 @@ Commands:
   login-cancel  Cancel an in-progress QR login flow
   allowlist     Manage sender allowlist (`add <sender>`, `rm <sender>`, `clear`)
   test          Send a test message to the last active peer of an online IM bot
+  send          Send a message through an online Herdr2 IM bot (e.g. Feishu) to a chat/user or last active peer
   logs          Show recent IM diagnostics log lines
+  daemon        Run the standalone IM bot gateway daemon in this process (persistent across core restarts)
+  restart       Restart the standalone IM bot gateway daemon
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2187,6 +2211,18 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 im daemon
+
+```text
+Run the standalone IM bot gateway daemon in this process (persistent across core restarts)
+
+Usage: h2 im daemon [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## h2 im login
 
 ```text
@@ -2250,6 +2286,18 @@ Options:
   -h, --help           Print help
 ```
 
+## h2 im restart
+
+```text
+Restart the standalone IM bot gateway daemon
+
+Usage: h2 im restart [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## h2 im rm
 
 ```text
@@ -2264,6 +2312,25 @@ Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  
   -h, --help          Print help
+```
+
+## h2 im send
+
+```text
+Send a message through an online Herdr2 IM bot (e.g. Feishu) to a chat/user or last active peer
+
+Usage: h2 im send [OPTIONS] [TEXT]
+
+Arguments:
+  [TEXT]  Message text (pass `-` or pipe stdin, or use `--text-file`)
+
+Options:
+  -a, --account <ACCOUNT>  IM bot account ID (e.g. `feishu`). Defaults to auto-selecting an online bot (preferring Feishu)
+      --json               JSON output even in a terminal
+      --to <TO>            Target peer/chat ID (e.g. Feishu `oc_...` chat_id or `ou_...` open_id). Defaults to last active peer
+      --text-file <FILE>   Read message text from a UTF-8 file instead of an inline argument
+      --on <MACHINE>       
+  -h, --help               Print help
 ```
 
 ## h2 im start
@@ -2584,6 +2651,7 @@ Options:
       --all          Include finished agents
       --json         JSON output even in a terminal
       --label <K=V>  Only agents carrying all of these labels (repeatable)
+      --here-only    Skip machines: only this core's own agents
   -h, --help         Print help
 ```
 
@@ -2724,11 +2792,11 @@ Usage: h2 pair [OPTIONS] <COMMAND>
 Commands:
   config      Read global and per-workspace default Pair Mode configuration
   config-set  Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind        Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`)
+  bind        Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
   unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
-  dispatch    Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result
+  dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
   diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
   rollback    Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
@@ -2743,45 +2811,87 @@ Options:
 ## h2 pair bind
 
 ```text
-Bind a headless ACP sub-agent to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an `a*` ID immediately unless `--lazy`)
+Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
 
 Usage: h2 pair bind [OPTIONS]
 
 Options:
       --json
           JSON output even in a terminal
+
       --main <MAIN>
           Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`
+
       --agent <AGENT>
           ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default
+
+      --kind <KIND>
+          Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)
+
+          Possible values:
+          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
+
+      --cli
+          Shorthand for `--kind cli` (background PTY CLI sub-agent)
+
+      --arg <ARGV>
+          Custom CLI command/argument (repeatable) used when `kind` is `cli`
+
+      --clear-args
+          Clear the bound custom CLI command/arguments
+
       --model <MODEL>
           Optional model override
+
       --effort <EFFORT>
           Optional reasoning effort (`low`, `medium`, `high`, `xhigh`)
+
       --fast <FAST>
-          Enable or disable fast execution mode for adapters supporting it (e.g. Codex) [possible values: true, false]
+          Enable or disable fast execution mode for adapters supporting it (e.g. Codex)
+          
+          [possible values: true, false]
+
       --permissions <PERMISSIONS>
-          ACP permission policy (`approve-all` by default) [possible values: approve-all, approve-reads, deny-all, ask]
+          ACP permission policy (`approve-all` by default)
+          
+          [possible values: approve-all, approve-reads, deny-all, ask]
+
       --sandbox <SANDBOX>
-          Run the sub-agent under Herdr2's OS sandbox (default true) [possible values: true, false]
+          Run the sub-agent under Herdr2's OS sandbox (default true)
+          
+          [possible values: true, false]
+
       --auto-checkpoint <AUTO_CHECKPOINT>
-          Capture hidden Git Ref checkpoints before/after each dispatch (default true) [possible values: true, false]
+          Capture hidden Git Ref checkpoints before/after each dispatch (default true)
+          
+          [possible values: true, false]
+
       --auto-sync-context <AUTO_SYNC_CONTEXT>
-          Sync recent main-session context to the sub-agent on first dispatch (default true) [possible values: true, false]
+          Sync recent main-session context to the sub-agent on first dispatch (default true)
+          
+          [possible values: true, false]
+
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
+
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
+
       --system-prompt <SYSTEM_PROMPT>
           Optional system prompt appended to the sub-agent
+
       --cwd <CWD>
           Optional working directory override
+
       --lazy
-          Defer spawning the ACP sub-agent until first dispatch instead of allocating its `a*` session immediately
+          Defer spawning the sub-agent until first dispatch instead of allocating its session immediately
+
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## h2 pair config
@@ -2807,38 +2917,82 @@ Usage: h2 pair config-set [OPTIONS]
 Options:
       --agent <AGENT>
           Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...)
+
       --json
           JSON output even in a terminal
+
+      --kind <KIND>
+          Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)
+
+          Possible values:
+          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
+
+      --cli
+          Shorthand for `--kind cli` (background PTY CLI sub-agent)
+
+      --arg <ARGV>
+          Custom CLI command/argument (repeatable) used when `kind` is `cli`
+
+      --clear-args
+          Clear the configured custom CLI command/arguments
+
       --model <MODEL>
           Default model override
+
       --effort <EFFORT>
           Default reasoning effort (`low`, `medium`, `high`, `xhigh`)
+
       --fast <FAST>
-          Enable or disable fast execution mode for adapters supporting it (e.g. Codex) [possible values: true, false]
+          Enable or disable fast execution mode for adapters supporting it (e.g. Codex)
+          
+          [possible values: true, false]
+
       --permissions <PERMISSIONS>
-          Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`) [possible values: approve-all, approve-reads, deny-all, ask]
+          Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`)
+          
+          [possible values: approve-all, approve-reads, deny-all, ask]
+
       --sandbox <SANDBOX>
-          Enable or disable OS process sandboxing for paired sub-agents [possible values: true, false]
+          Enable or disable OS process sandboxing for paired sub-agents
+          
+          [possible values: true, false]
+
       --auto-checkpoint <AUTO_CHECKPOINT>
-          Enable or disable automatic hidden Git Ref checkpoints around dispatches [possible values: true, false]
+          Enable or disable automatic hidden Git Ref checkpoints around dispatches
+          
+          [possible values: true, false]
+
       --auto-sync-context <AUTO_SYNC_CONTEXT>
-          Enable or disable first-turn distilled context sync from main -> sub [possible values: true, false]
+          Enable or disable first-turn distilled context sync from main -> sub
+          
+          [possible values: true, false]
+
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
+
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
+
       --auto-bind <AUTO_BIND>
-          Auto-bind newly opened main sessions with the default sub-agent [possible values: true, false]
+          Auto-bind newly opened main sessions with the default sub-agent
+          
+          [possible values: true, false]
+
       --workspace <DIR>
           Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default
+
       --clear-workspace <DIR>
           Remove the per-workspace default override for `<DIR>`
+
       --clear-default
           Clear the configured default sub-agent
+
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ## h2 pair diff
@@ -2860,7 +3014,7 @@ Options:
 ## h2 pair dispatch
 
 ```text
-Delegate a concrete task to the paired ACP sub-agent and return its reply, diff stat, and verify result
+Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
 
 Usage: h2 pair dispatch [OPTIONS] [TASK]
 
@@ -2875,8 +3029,11 @@ Options:
       --files <FILES>                Focus file paths (comma-separated or repeatable)
       --acceptance <ACCEPTANCE>      Acceptance criteria for the delegated task
       --constraints <CONSTRAINTS>    Guardrails or out-of-scope constraints
+      --check <CHECK>                Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
       --verify <VERIFY>              Optional shell verification command run independently after the sub-agent completes
       --sync-context <SYNC_CONTEXT>  Force or skip first-turn main->sub context sync [possible values: true, false]
+      --strict-files                 Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification
+      --auto-fix <AUTO_FIX>          Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled) [possible values: true, false]
       --no-wait                      Return immediately without waiting for the sub-agent turn to settle
       --timeout <TIMEOUT>            Timeout in seconds for waiting on this dispatch
       --on <MACHINE>                 Target remote machine (`h2 machine ls`)

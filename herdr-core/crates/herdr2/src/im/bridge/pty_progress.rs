@@ -156,6 +156,59 @@ pub(super) fn should_push_pty_stream_update(last_rendered: &str, next_rendered: 
     next_body.starts_with(prev_core)
 }
 
+/// Extracts the real message body a Feishu streaming card already showed the user, so a later
+/// `finish` can preserve it instead of wiping it: strips the 5-field header, transient waiting /
+/// activity / blocked placeholders, raw-shell previews, and trailing transient suffixes.
+/// Returns `None` when the card never showed real reply text.
+pub(super) fn extract_rendered_core_body(last_rendered: &str) -> Option<String> {
+    let mut core = strip_feishu_reply_header_if_present(last_rendered).to_string();
+    if core.is_empty()
+        || core.starts_with("> ⏳")
+        || core.starts_with("> _")
+        || core.starts_with("> ⚠️")
+        || (core.starts_with("```terminal\n") && core.contains("> ⏳ _CLI "))
+    {
+        return None;
+    }
+    if let Some(idx) = core.rfind("\n\n> _") {
+        core = core[..idx].trim_end().to_string();
+    }
+    if let Some(idx) = core.rfind("\n\n> ⚠️ **") {
+        core = core[..idx].trim_end().to_string();
+    }
+    let core = core.trim_end().to_string();
+    (!core.is_empty()).then_some(core)
+}
+
+/// Merges a turn's final body with whatever the streaming card already rendered, so tool calls,
+/// no-output fallbacks, cancellation notices, or empty turn completions never erase reply text
+/// the user has already received:
+/// - placeholder / empty finals keep the rendered core as-is;
+/// - finals that contain the rendered core (normal accumulated growth) win unchanged;
+/// - blocked-notice-only finals append to the rendered core;
+/// - any other dropped-core final is appended below a `---` separator.
+pub(super) fn merge_preserving_rendered_body(last_rendered: &str, final_body: &str) -> String {
+    let Some(prev_core) = extract_rendered_core_body(last_rendered) else {
+        return final_body.to_string();
+    };
+    let trimmed_final = final_body.trim();
+    if trimmed_final.is_empty()
+        || trimmed_final.contains("执行完成（无新增文本输出）")
+        || trimmed_final.contains("本轮执行已完成（无文本输出）")
+        || trimmed_final.contains("（暂无新增输出）")
+        || trimmed_final.starts_with("ℹ️ 已收到后续新消息")
+    {
+        return prev_core;
+    }
+    if trimmed_final.starts_with(&prev_core) || trimmed_final.contains(&prev_core) {
+        return final_body.to_string();
+    }
+    if trimmed_final.starts_with("> ⚠️") {
+        return format!("{prev_core}\n\n{trimmed_final}");
+    }
+    format!("{prev_core}\n\n---\n\n{trimmed_final}")
+}
+
 fn truncate_activity_snippet(raw: &str, max_chars: usize) -> String {
     let clean = compact_activity_paths(raw.trim());
     if clean.chars().count() <= max_chars {
@@ -277,6 +330,23 @@ pub(super) fn build_pty_stream_preview(
     None
 }
 
+/// Folds a freshly extracted delta into the watcher's latest delta: a transient-only change
+/// (tool activity line, error note) must NEVER wipe already-deliverable reply or plan text.
+/// Returns whether the watcher's change timer should reset.
+pub(super) fn fold_pty_transcript_delta(latest: &mut PtyTranscriptDelta, new_delta: PtyTranscriptDelta) -> bool {
+    if new_delta == *latest {
+        return false;
+    }
+    if !new_delta.has_deliverable() && latest.has_deliverable() {
+        latest.last_activity = new_delta.last_activity;
+        latest.error_message = new_delta.error_message;
+        latest.awaiting_post_tool = new_delta.awaiting_post_tool;
+        return false;
+    }
+    *latest = new_delta;
+    true
+}
+
 impl ConversationBridge {
     /// Evaluates and pushes an incremental PTY stream preview when throttled or due for status
     /// refresh, suppressing raw TUI screen scrapes on structured coding-agent sessions and blocking
@@ -351,6 +421,32 @@ impl ConversationBridge {
             } else {
                 feedback.last_rendered = decorated;
             }
+        }
+    }
+
+    /// Layer-2 watcher closer: finishes the streaming card with the formatted fallback body,
+    /// first preserving whatever the card already rendered (a structured reply must never be
+    /// wiped by a no-output fallback), and falls back to chunked send when `finish` fails.
+    pub(super) async fn finish_pty_layer2_reply(
+        &self,
+        cfg: &ImAccountConfig,
+        gw: &Arc<dyn PlatformGateway>,
+        peer_id: &str,
+        addr: &str,
+        feedback: &mut InitialPtyFeedback,
+        body: &str,
+        send_opts: SendOpts,
+    ) -> bool {
+        if let Some(s) = feedback.stream.take() {
+            let merged = merge_preserving_rendered_body(&feedback.last_rendered, body);
+            let decorated = self.decorate_feishu_reply(cfg, addr, &merged);
+            if s.finish(&decorated).await.is_err() {
+                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &merged, send_opts).await.is_ok()
+            } else {
+                true
+            }
+        } else {
+            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), body, send_opts).await.is_ok()
         }
     }
 }
@@ -435,11 +531,77 @@ pub(super) fn update_queued_turn_gate(
 }
 
 pub(super) fn extract_transcript_delta(entries: &[Entry], cursor: &TranscriptCursor) -> PtyTranscriptDelta {
+    extract_transcript_delta_with_floor(entries, cursor, latest_active_user_index(entries))
+}
+
+/// Collects the indices of genuine `Entry::User` turn boundaries, ignoring any out-of-order
+/// synthetic trailing `Entry::User` (optimistic `merge_sent_prompts` insertions).
+fn genuine_user_indices(entries: &[Entry]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (idx, e) in entries.iter().enumerate() {
+        if let Entry::User { ts_ms, .. } = e {
+            let out_of_order_tail = idx + 1 == entries.len()
+                && *ts_ms > 0
+                && entries[..idx].iter().any(|prev| prev.ts_ms() > ts_ms.saturating_add(999));
+            if !out_of_order_tail {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+/// Scopes a transcript snapshot to exactly one watcher's turn: slice from `before_user_count`'s
+/// own `Entry::User` up to (exclusive) the next genuine user turn, plus that turn's user floor.
+/// A newly arriving Turn #N+1 therefore can neither wipe Turn #N's delta nor leak into it, and
+/// the committed cursor never advances past Turn #N+1's boundary.
+pub(super) fn scope_entries_to_watcher_turn<'a>(
+    entries: &'a [Entry],
+    before_user_count: usize,
+) -> (&'a [Entry], Option<usize>) {
+    let genuine = genuine_user_indices(entries);
+    if genuine.len() > before_user_count {
+        let turn_user_idx = genuine[before_user_count];
+        let end_idx = genuine.get(before_user_count + 1).copied().unwrap_or(entries.len());
+        (&entries[..end_idx], Some(turn_user_idx))
+    } else {
+        // The watcher's own `Entry::User` hasn't flushed yet (or compaction shrank the history):
+        // keep the whole snapshot, floored at the latest genuine user turn.
+        (entries, genuine.last().copied())
+    }
+}
+
+/// [`extract_transcript_delta`] scoped to the watcher's own turn via `before_user_count`, so a
+/// follow-up message arriving mid-watch never erases the in-flight answer or bleeds its reply
+/// into the earlier card. `None` (or a baseline the transcript can no longer satisfy after
+/// context compaction) keeps the legacy whole-snapshot behavior.
+pub(super) fn extract_transcript_delta_for_turn(
+    entries: &[Entry],
+    cursor: &TranscriptCursor,
+    before_user_count: Option<usize>,
+) -> PtyTranscriptDelta {
+    let Some(buc) = before_user_count else {
+        return extract_transcript_delta(entries, cursor);
+    };
+    if genuine_user_indices(entries).len() < buc {
+        // Mid-turn context compaction/truncation dropped earlier turns: keep post-compaction
+        // recovery working identically instead of trusting the stale baseline.
+        return extract_transcript_delta(entries, cursor);
+    }
+    let (scoped, floor) = scope_entries_to_watcher_turn(entries, buc);
+    extract_transcript_delta_with_floor(scoped, cursor, floor)
+}
+
+fn extract_transcript_delta_with_floor(
+    entries: &[Entry],
+    cursor: &TranscriptCursor,
+    floor_user_idx: Option<usize>,
+) -> PtyTranscriptDelta {
     let non_user: Vec<(&Entry, u64)> = entries.iter().filter_map(|e| entry_fingerprint(e).map(|fp| (e, fp))).collect();
 
-    // Hard current-turn floor: entries before the latest genuine `Entry::User` belong to earlier turns
+    // Hard current-turn floor: entries before the turn's own `Entry::User` belong to earlier turns
     // and can never leak, even with an empty cursor or an anchor match that landed earlier.
-    let min_start = latest_active_user_index(entries)
+    let min_start = floor_user_idx
         .map_or(0, |user_idx| entries[..user_idx].iter().filter(|e| entry_fingerprint(e).is_some()).count());
 
     let slice: Vec<&Entry> = if cursor.non_user_len == 0

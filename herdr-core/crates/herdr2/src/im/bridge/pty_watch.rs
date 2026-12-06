@@ -304,7 +304,7 @@ impl ConversationBridge {
         self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
     }
 
-    async fn cancel_pty_turn_feedback(
+    pub(super) async fn cancel_pty_turn_feedback(
         &self,
         cfg: &ImAccountConfig,
         gw: &Arc<dyn PlatformGateway>,
@@ -327,7 +327,10 @@ impl ConversationBridge {
             } else {
                 ("ℹ️ 已收到后续新消息，已切换到最新回复。".to_string(), false)
             };
-            let decorated = self.decorate_feishu_reply(cfg, addr, &preview);
+            // Never overwrite already-rendered reply text with a shorter snippet or the
+            // "follow-up received" notice: merge over the card's rendered body first.
+            let merged = merge_preserving_rendered_body(&feedback.last_rendered, &preview);
+            let decorated = self.decorate_feishu_reply(cfg, addr, &merged);
             if let Err(err) = s.finish(&decorated).await
                 && has_real_content
             {
@@ -337,7 +340,7 @@ impl ConversationBridge {
                     "warn",
                     &format!("canceled stream finish failed for {addr}, falling back to chunked send: {err}"),
                 );
-                let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &preview, opts).await;
+                let _ = self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &merged, opts).await;
             }
         }
         self.unregister_pty_watcher(&cfg.id, addr, feedback.watch_id);
@@ -398,7 +401,7 @@ impl ConversationBridge {
         cwd: Option<&str>,
         delta: PtyTranscriptDelta,
         blocked_notice: Option<&str>,
-        stream: &mut Option<Box<dyn StreamSession>>,
+        feedback: Option<&mut InitialPtyFeedback>,
         send_opts: SendOpts,
     ) -> bool {
         let primary_text = if !delta.assistant_text.trim().is_empty() {
@@ -433,18 +436,25 @@ impl ConversationBridge {
             return false;
         }
 
-        let delivered = if let Some(s) = stream.take() {
-            let decorated = self.decorate_feishu_reply(cfg, addr, &body);
-            if let Err(err) = s.finish(&decorated).await {
-                append_diagnostic(
-                    self.host.paths(),
-                    &cfg.id,
-                    "warn",
-                    &format!("stream finish failed for {addr}, falling back to chunked send: {err}"),
-                );
-                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &body, send_opts).await.is_ok()
+        let delivered = if let Some(fb) = feedback {
+            if let Some(s) = fb.stream.take() {
+                // Preserve whatever the streaming card already rendered (e.g. a short pre-tool
+                // reply) instead of wiping it with the post-tool follow-up text.
+                let merged = merge_preserving_rendered_body(&fb.last_rendered, &body);
+                let decorated = self.decorate_feishu_reply(cfg, addr, &merged);
+                if let Err(err) = s.finish(&decorated).await {
+                    append_diagnostic(
+                        self.host.paths(),
+                        &cfg.id,
+                        "warn",
+                        &format!("stream finish failed for {addr}, falling back to chunked send: {err}"),
+                    );
+                    self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &merged, send_opts).await.is_ok()
+                } else {
+                    true
+                }
             } else {
-                true
+                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &body, send_opts).await.is_ok()
             }
         } else {
             self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &body, send_opts).await.is_ok()
@@ -568,9 +578,14 @@ impl ConversationBridge {
                     &mut saw_working,
                 );
                 if !still_queued {
-                    let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
-                    if new_delta != latest_delta {
-                        latest_delta = new_delta;
+                    // Scope to this watcher's own turn so a follow-up message arriving mid-watch
+                    // never wipes the in-flight answer with an empty delta or leaks its reply here.
+                    let new_delta = extract_transcript_delta_for_turn(
+                        &entries,
+                        &baseline.before_cursor,
+                        Some(baseline.before_user_count),
+                    );
+                    if fold_pty_transcript_delta(&mut latest_delta, new_delta) {
                         last_change = Instant::now();
                     }
                 }
@@ -645,6 +660,10 @@ impl ConversationBridge {
         }
 
         // Final transcript read(s) after settlement so we never miss a slightly delayed JSONL flush.
+        if feedback.cancel.load(Ordering::Relaxed) {
+            self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
+            return;
+        }
         if try_transcript {
             let max_flush_attempts =
                 if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
@@ -653,11 +672,19 @@ impl ConversationBridge {
                     1
                 };
             for attempt in 0..max_flush_attempts {
+                if feedback.cancel.load(Ordering::Relaxed) {
+                    self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
+                    return;
+                }
                 if attempt > 0 {
                     tokio::time::sleep(Duration::from_millis(450)).await;
                 }
                 let entries = self.poll_local_pty_transcript(tid).await;
-                let final_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                let final_delta = extract_transcript_delta_for_turn(
+                    &entries,
+                    &baseline.before_cursor,
+                    Some(baseline.before_user_count),
+                );
                 if final_delta.has_deliverable() {
                     latest_delta = final_delta;
                     latest_entries = entries;
@@ -690,15 +717,17 @@ impl ConversationBridge {
                     baseline.cwd.as_deref(),
                     latest_delta,
                     blocked_notice.as_deref(),
-                    &mut feedback.stream,
+                    Some(&mut feedback),
                     send_opts.clone(),
                 )
                 .await;
             if delivered {
+                // Never advance the cursor past a follow-up turn that arrived mid-watch.
+                let scoped_entries = scope_entries_to_watcher_turn(&latest_entries, baseline.before_user_count).0;
                 self.commit_pty_cursor(
                     &cfg.id,
                     addr,
-                    Some(TranscriptCursor::from_entries(&latest_entries)),
+                    Some(TranscriptCursor::from_entries(scoped_entries)),
                     Some(last_seen),
                     Some(last_turn),
                     Some(blocked_sig),
@@ -723,22 +752,16 @@ impl ConversationBridge {
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        let delivered = if let Some(s) = feedback.stream.take() {
-            let decorated = self.decorate_feishu_reply(cfg, addr, &formatted.body);
-            if s.finish(&decorated).await.is_err() {
-                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
-            } else {
-                true
-            }
-        } else {
-            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
-        };
+        let delivered =
+            self.finish_pty_layer2_reply(cfg, gw, peer_id, addr, &mut feedback, &formatted.body, send_opts).await;
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
         }
         if delivered {
             let next_tc = if try_transcript && !latest_entries.is_empty() {
-                Some(TranscriptCursor::from_entries(&latest_entries))
+                Some(TranscriptCursor::from_entries(
+                    scope_entries_to_watcher_turn(&latest_entries, baseline.before_user_count).0,
+                ))
             } else {
                 None
             };
@@ -850,9 +873,14 @@ impl ConversationBridge {
                         &mut saw_working,
                     );
                     if !still_queued {
-                        let new_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
-                        if new_delta != latest_delta {
-                            latest_delta = new_delta;
+                        // Scope to this watcher's own turn so a follow-up message arriving
+                        // mid-watch never wipes the in-flight answer or leaks the newer reply.
+                        let new_delta = extract_transcript_delta_for_turn(
+                            &entries,
+                            &baseline.before_cursor,
+                            Some(baseline.before_user_count),
+                        );
+                        if fold_pty_transcript_delta(&mut latest_delta, new_delta) {
                             last_change = Instant::now();
                         }
                     }
@@ -933,6 +961,10 @@ impl ConversationBridge {
         }
 
         // Final remote transcript check after settlement.
+        if feedback.cancel.load(Ordering::Relaxed) {
+            self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
+            return;
+        }
         if try_transcript {
             let max_flush_attempts =
                 if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
@@ -941,13 +973,21 @@ impl ConversationBridge {
                     1
                 };
             for attempt in 0..max_flush_attempts {
+                if feedback.cancel.load(Ordering::Relaxed) {
+                    self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
+                    return;
+                }
                 if attempt > 0 {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 if let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
                     self.record_rpc_session_meta(addr, &v);
                     let entries = parse_entries_from_rpc(&v);
-                    let final_delta = extract_transcript_delta(&entries, &baseline.before_cursor);
+                    let final_delta = extract_transcript_delta_for_turn(
+                        &entries,
+                        &baseline.before_cursor,
+                        Some(baseline.before_user_count),
+                    );
                     if final_delta.has_deliverable() {
                         latest_delta = final_delta;
                         latest_entries = entries;
@@ -981,15 +1021,17 @@ impl ConversationBridge {
                     baseline.cwd.as_deref(),
                     latest_delta,
                     blocked_notice.as_deref(),
-                    &mut feedback.stream,
+                    Some(&mut feedback),
                     send_opts.clone(),
                 )
                 .await;
             if delivered {
+                // Never advance the cursor past a follow-up turn that arrived mid-watch.
+                let scoped_entries = scope_entries_to_watcher_turn(&latest_entries, baseline.before_user_count).0;
                 self.commit_pty_cursor(
                     &cfg.id,
                     addr,
-                    Some(TranscriptCursor::from_entries(&latest_entries)),
+                    Some(TranscriptCursor::from_entries(scoped_entries)),
                     Some(last_seen),
                     Some(last_turn),
                     Some(blocked_sig),
@@ -1020,22 +1062,16 @@ impl ConversationBridge {
 
         let formatted =
             format_pty_for_im(&content, addr, cfg.effective_max_chars(), raw_mode, blocked_notice.as_deref());
-        let delivered = if let Some(s) = feedback.stream.take() {
-            let decorated = self.decorate_feishu_reply(cfg, addr, &formatted.body);
-            if s.finish(&decorated).await.is_err() {
-                self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
-            } else {
-                true
-            }
-        } else {
-            self.send_chunked_for_target(cfg, gw, peer_id, Some(addr), &formatted.body, send_opts).await.is_ok()
-        };
+        let delivered =
+            self.finish_pty_layer2_reply(cfg, gw, peer_id, addr, &mut feedback, &formatted.body, send_opts).await;
         if let Some(full_log) = formatted.attachment_text {
             self.send_pty_log_attachment(gw, peer_id, addr, &full_log).await;
         }
         if delivered {
             let next_tc = if try_transcript && !latest_entries.is_empty() {
-                Some(TranscriptCursor::from_entries(&latest_entries))
+                Some(TranscriptCursor::from_entries(
+                    scope_entries_to_watcher_turn(&latest_entries, baseline.before_user_count).0,
+                ))
             } else {
                 None
             };

@@ -20,11 +20,51 @@ pub struct RoutePlan {
     pub fan_out: bool,
 }
 
+/// Returns the primary address-bearing parameter name for `method`, if any.
+fn address_field(method: &str) -> Option<&'static str> {
+    match method {
+        "agent.handoff" | "ai.handoff_recommend" => Some("source"),
+        "agent.review" | "ai.summarize_agent" | "ai.polish_prompt" | "ai.predict_prompt"
+        | "session.list" | "session.read" => Some("target"),
+        _ if method.starts_with("agent.") => Some("agent"),
+        _ if method.starts_with("terminal.") => Some("terminal"),
+        _ if method.starts_with("checkpoint.") => Some("target"),
+        _ if method.starts_with("pair.") => Some("main"),
+        _ => None,
+    }
+}
+
+/// Strips `<endpoint>/` from `obj[key]` when that field names an address on
+/// `endpoint`, so the destination core receives an unqualified local address.
+fn strip_same_endpoint_field(
+    obj: &mut Map<String, Value>,
+    key: &str,
+    endpoint: &str,
+    endpoints: &[EndpointEntry],
+) {
+    let Some(raw) = obj.get(key).and_then(Value::as_str).map(String::from) else {
+        return;
+    };
+    if !raw.contains('/') {
+        return;
+    }
+    if let Some(rest) = raw.strip_prefix(endpoint).and_then(|r| r.strip_prefix('/')) {
+        obj.insert(key.to_string(), Value::String(rest.to_string()));
+        return;
+    }
+    let (ep, local_addr) = split_qualified_address(&raw, endpoints);
+    if ep == endpoint {
+        obj.insert(key.to_string(), Value::String(local_addr.to_string()));
+    }
+}
+
 /// Decides the route for one call. The target lives in `"on"` when given
 /// explicitly, else in the method's address field (`agent` for `agent.*`,
-/// `terminal` for `terminal.*`, `target` for `checkpoint.*`, `main` for
-/// `pair.*`). Unqualified and `local/`-prefixed addresses stay here; an
-/// address prefixed with a configured endpoint's name routes there.
+/// `terminal` for `terminal.*`, `target` for `checkpoint.*` / `ai.*` /
+/// `session.*` / `agent.review`, `source` for `agent.handoff` /
+/// `ai.handoff_recommend`, `main` for `pair.*`). Unqualified and
+/// `local/`-prefixed addresses stay here; an address prefixed with a
+/// configured endpoint's name routes there.
 pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> RoutePlan {
     let mut p = params.clone();
 
@@ -37,6 +77,13 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
         let qualify = on != "local";
         if let Some(obj) = p.as_object_mut() {
             obj.remove("on");
+            if let Some(field) = address_field(method) {
+                strip_same_endpoint_field(obj, field, &on, endpoints);
+            }
+            strip_same_endpoint_field(obj, "caller", &on, endpoints);
+            if method == "agent.handoff" {
+                strip_same_endpoint_field(obj, "into", &on, endpoints);
+            }
         }
         return RoutePlan {
             endpoint: on,
@@ -46,13 +93,7 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
         };
     }
 
-    let field = match method.starts_with("agent.") {
-        true => Some("agent"),
-        false if method.starts_with("terminal.") => Some("terminal"),
-        false if method.starts_with("checkpoint.") => Some("target"),
-        false if method.starts_with("pair.") => Some("main"),
-        _ => None,
-    };
+    let field = address_field(method);
     if let Some(field) = field
         && let Some(raw) = p
             .get(field)
@@ -66,19 +107,12 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
         };
         let local_prefixed = raw.starts_with("local/");
         if endpoint != "local" || local_prefixed {
-            let mut caller_local = None;
             if let Some(obj) = p.as_object_mut() {
-                obj.insert(field.to_string(), Value::String(local_addr.clone()));
-                // A caller qualified with the same endpoint is local over there.
-                let caller = obj.get("caller").and_then(Value::as_str).map(String::from);
-                if let Some(c) = caller {
-                    let (caller_ep, caller_addr) = split_qualified_address(&c, endpoints);
-                    if caller_ep == endpoint && c.contains('/') {
-                        caller_local = Some(caller_addr.to_string());
-                    }
-                }
-                if let Some(c) = caller_local {
-                    obj.insert("caller".to_string(), Value::String(c));
+                obj.insert(field.to_string(), Value::String(local_addr));
+                // A caller or handoff target qualified with the same endpoint is local over there.
+                strip_same_endpoint_field(obj, "caller", &endpoint, endpoints);
+                if method == "agent.handoff" {
+                    strip_same_endpoint_field(obj, "into", &endpoint, endpoints);
                 }
             }
             let qualify = endpoint != "local";
@@ -178,5 +212,113 @@ pub fn qualify_event_json(endpoint: &str, ev_msg: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endpoints::EndpointKind;
+    use serde_json::json;
+
+    fn sample_endpoints() -> Vec<EndpointEntry> {
+        vec![
+            EndpointEntry::local(),
+            EndpointEntry {
+                name: "ubuntu-wsl".to_string(),
+                kind: EndpointKind::Wsl,
+                enabled: true,
+                distro: Some("Ubuntu".to_string()),
+                target: None,
+                via: false,
+                session: None,
+                core_id: None,
+                host: None,
+            },
+            EndpointEntry {
+                name: "devbox".to_string(),
+                kind: EndpointKind::Ssh,
+                enabled: true,
+                distro: None,
+                target: Some("dev@devbox".to_string()),
+                via: false,
+                session: None,
+                core_id: None,
+                host: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn explicit_on_strips_same_endpoint_target_for_polish_and_predict() {
+        let eps = sample_endpoints();
+        for method in [
+            "ai.polish_prompt",
+            "ai.predict_prompt",
+            "session.read",
+            "session.list",
+        ] {
+            let plan = route(
+                method,
+                &json!({
+                    "on": "ubuntu-wsl",
+                    "target": "ubuntu-wsl/t147",
+                    "prompt": "fix bug",
+                }),
+                &eps,
+            );
+            assert_eq!(plan.endpoint, "ubuntu-wsl");
+            assert!(plan.qualify);
+            assert!(plan.params.get("on").is_none());
+            assert_eq!(plan.params["target"], json!("t147"));
+        }
+    }
+
+    #[test]
+    fn implicit_target_routes_and_strips_for_ai_and_review_methods() {
+        let eps = sample_endpoints();
+        for method in [
+            "ai.polish_prompt",
+            "ai.predict_prompt",
+            "ai.summarize_agent",
+            "agent.review",
+            "session.read",
+        ] {
+            let plan = route(method, &json!({ "target": "ubuntu-wsl/t11w" }), &eps);
+            assert_eq!(plan.endpoint, "ubuntu-wsl", "method={method}");
+            assert!(plan.qualify);
+            assert_eq!(plan.params["target"], json!("t11w"), "method={method}");
+        }
+    }
+
+    #[test]
+    fn explicit_on_preserves_other_endpoint_prefix() {
+        let eps = sample_endpoints();
+        let plan = route(
+            "ai.polish_prompt",
+            &json!({
+                "on": "ubuntu-wsl",
+                "target": "devbox/t9",
+            }),
+            &eps,
+        );
+        assert_eq!(plan.endpoint, "ubuntu-wsl");
+        assert_eq!(plan.params["target"], json!("devbox/t9"));
+    }
+
+    #[test]
+    fn handoff_routes_on_source_and_strips_same_endpoint_into() {
+        let eps = sample_endpoints();
+        let plan = route(
+            "agent.handoff",
+            &json!({
+                "source": "ubuntu-wsl/t1",
+                "into": "ubuntu-wsl/t2",
+            }),
+            &eps,
+        );
+        assert_eq!(plan.endpoint, "ubuntu-wsl");
+        assert_eq!(plan.params["source"], json!("t1"));
+        assert_eq!(plan.params["into"], json!("t2"));
     }
 }

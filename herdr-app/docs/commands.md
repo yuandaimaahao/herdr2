@@ -121,12 +121,16 @@ Merge all panes of the source tab beside the target tab's panes (direction: "rig
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
+Split a pane (default: the focused one) "right", "down", "left" or "up" with a new terminal or mod (`ratio`: 5..95 percent for the new pane; `focus`: default true; `keep_open`: keep pane open after `argv` exits; `shell`: "none" runs `argv` directly).
 
 | Argument | Required |
 |---|---|
 | `direction` | yes |
 | `pane` | no |
+| `ratio` | no |
+| `focus` | no |
+| `folder` | no |
+| `keep_open` | no |
 | `argv` | no |
 | `mod` | no |
 | `props` | no |
@@ -151,13 +155,18 @@ Move a pane (default: the focused one) out of a split tab into its own tab besid
 
 ## `terminal.open`
 
-Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the focused pane.
+Start a terminal: as a new tab (place "tab", default), or split "right"/"down"/"left"/"up" of `pane` (default: focused; `ratio`: 5..95 percent; `focus`: default true; `keep_open`: keep pane open after `argv` exits; `shell`: "none" runs `argv` directly).
 
 | Argument | Required |
 |---|---|
 | `argv` | no |
 | `folder` | no |
 | `place` | no |
+| `pane` | no |
+| `ratio` | no |
+| `focus` | no |
+| `keep_open` | no |
+| `one_shot` | no |
 | `name` | no |
 | `shell` | no |
 

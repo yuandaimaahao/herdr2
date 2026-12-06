@@ -47,21 +47,14 @@ impl UplinkLine {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     fn take_reply(&self, reply: &Value) -> bool {
         let Some(id) = reply.get("id").and_then(Value::as_u64) else {
             return false;
         };
-        let tx = self
-            .pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&id);
+        let tx = self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         if let Some(tx) = tx {
             let _ = tx.send(reply.clone());
             true
@@ -73,8 +66,8 @@ impl UplinkLine {
     async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let bytes = serde_json::to_vec(&req)
-            .map_err(|e| RpcError::internal(format!("encode {method} uplink request: {e}")))?;
+        let bytes =
+            serde_json::to_vec(&req).map_err(|e| RpcError::internal(format!("encode {method} uplink request: {e}")))?;
         if bytes.len() > wire::MAX_PAYLOAD {
             return Err(RpcError::invalid_params(format!(
                 "{method} payload exceeds framed limit ({} MB)",
@@ -94,8 +87,7 @@ impl UplinkLine {
             pending.insert(id, tx);
         }
         let _guard = PendingGuard { line: self, id };
-        self.conn
-            .with(|out| out.control(wire::encode(0, wire::DATA, &bytes)));
+        self.conn.with(|out| out.control(wire::encode(0, wire::DATA, &bytes)));
         let reply = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(reply)) => reply,
             Ok(Err(_)) => {
@@ -131,11 +123,7 @@ struct PendingGuard<'a> {
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        self.line
-            .pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.id);
+        self.line.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.id);
     }
 }
 
@@ -179,38 +167,22 @@ impl ImUplinkHub {
 
     pub fn reply_in(&self, conn: &Arc<Conn>, reply: &Value) -> bool {
         let key = conn_key(conn);
-        let line = self
-            .lines
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .find(|l| l.key == key)
-            .cloned();
+        let line = self.lines.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|l| l.key == key).cloned();
         line.is_some_and(|l| l.take_reply(reply))
     }
 
     pub fn has_uplink(&self) -> bool {
-        !self
-            .lines
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_empty()
+        !self.lines.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
     }
 
     pub async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
-        let line = self
-            .lines
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .last()
-            .cloned()
-            .ok_or_else(|| {
-                RpcError::new(
-                    "unavailable",
-                    "no im daemon uplink is attached to this core",
-                    "ensure `h2 im daemon` is running and connected to this endpoint",
-                )
-            })?;
+        let line = self.lines.lock().unwrap_or_else(|p| p.into_inner()).last().cloned().ok_or_else(|| {
+            RpcError::new(
+                "unavailable",
+                "no im daemon uplink is attached to this core",
+                "ensure `h2 im daemon` is running and connected to this endpoint",
+            )
+        })?;
         line.call(method, params, timeout).await
     }
 }
@@ -328,18 +300,9 @@ mod tests {
     }
 
     impl herdr_proto::mux::EndpointDialer for SocketDialer {
-        fn dial(
-            &self,
-            entry: &herdr_proto::endpoints::EndpointEntry,
-        ) -> Result<herdr_proto::mux::FramedIo, String> {
-            let sock = if entry.name == "local" {
-                &self.local_sock
-            } else {
-                &self.wsl_sock
-            };
-            let raw = Arc::new(
-                crate::platform::connect(sock).map_err(|e| format!("dial {}: {e}", entry.name))?,
-            );
+        fn dial(&self, entry: &herdr_proto::endpoints::EndpointEntry) -> Result<herdr_proto::mux::FramedIo, String> {
+            let sock = if entry.name == "local" { &self.local_sock } else { &self.wsl_sock };
+            let raw = Arc::new(crate::platform::connect(sock).map_err(|e| format!("dial {}: {e}", entry.name))?);
             Ok(herdr_proto::mux::FramedIo {
                 reader: Box::new(SharedStream(Arc::clone(&raw))),
                 writer: Box::new(SharedStream(raw)),
@@ -361,10 +324,7 @@ mod tests {
         (root, paths)
     }
 
-    fn spawn_test_server(
-        core: Arc<Core>,
-        bound: crate::platform::Listener,
-    ) -> tokio::task::JoinHandle<()> {
+    fn spawn_test_server(core: Arc<Core>, bound: crate::platform::Listener) -> tokio::task::JoinHandle<()> {
         let mut listener = crate::platform::AsyncListener::serve(bound).unwrap();
         tokio::spawn(async move {
             loop {
@@ -388,16 +348,12 @@ mod tests {
         // with `wsl_core` having zero local IM accounts and no local im.sock.
         let host_bound = crate::platform::AsyncListener::bind(&host_paths.socket).unwrap();
         let wsl_bound = crate::platform::AsyncListener::bind(&wsl_paths.socket).unwrap();
-        let host_core = Core::start(
-            host_paths.clone(),
-            crate::api::CoreInfo { id: "host-id".into(), name: "win-host".into() },
-        )
-        .unwrap();
-        let wsl_core = Core::start(
-            wsl_paths.clone(),
-            crate::api::CoreInfo { id: "wsl-id".into(), name: "ubuntu-wsl".into() },
-        )
-        .unwrap();
+        let host_core =
+            Core::start(host_paths.clone(), crate::api::CoreInfo { id: "host-id".into(), name: "win-host".into() })
+                .unwrap();
+        let wsl_core =
+            Core::start(wsl_paths.clone(), crate::api::CoreInfo { id: "wsl-id".into(), name: "ubuntu-wsl".into() })
+                .unwrap();
         host_core.use_im_daemon.store(true, Ordering::SeqCst);
         wsl_core.use_im_daemon.store(true, Ordering::SeqCst);
 
@@ -444,10 +400,8 @@ mod tests {
             core_id: None,
             host: None,
         });
-        let dialer = Arc::new(SocketDialer {
-            local_sock: host_paths.socket.clone(),
-            wsl_sock: wsl_paths.socket.clone(),
-        });
+        let dialer =
+            Arc::new(SocketDialer { local_sock: host_paths.socket.clone(), wsl_sock: wsl_paths.socket.clone() });
         let mux = herdr_proto::mux::CoreMux::connect(cfg, dialer, true).unwrap();
         crate::im::start_mux(&host_im, &host_paths, Arc::clone(&mux));
 
@@ -486,10 +440,7 @@ mod tests {
         let sent = gw.sent.lock().unwrap().clone();
         assert_eq!(
             sent,
-            vec![(
-                "oc_b24fcfc1ee395e3a729abfe1bcd7dd79".to_string(),
-                "cron report via direct mux uplink".to_string()
-            )]
+            vec![("oc_b24fcfc1ee395e3a729abfe1bcd7dd79".to_string(), "cron report via direct mux uplink".to_string())]
         );
 
         host_im.shutdown();

@@ -147,11 +147,8 @@ async fn call_im_plane(
     params: serde_json::Value,
 ) -> Option<Result<serde_json::Value, RpcError>> {
     let use_daemon = daemon_mode(core);
-    let has_local = if use_daemon {
-        crate::im::daemon::has_local_accounts(&core.paths)
-    } else {
-        core.im.has_any_account()
-    };
+    let has_local =
+        if use_daemon { crate::im::daemon::has_local_accounts(&core.paths) } else { core.im.has_any_account() };
 
     if use_daemon && (method == "im.account.add" || has_local) {
         let local_res = crate::im::daemon::call_daemon(&core.paths, method, params.clone(), true).await;

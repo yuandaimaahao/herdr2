@@ -82,6 +82,62 @@ fn known_session_id_prefers_live_probe_and_saved_cli_over_stale_argv() {
 }
 
 #[test]
+fn resolve_pinned_session_id_prefers_live_agy_probe_over_stale_checkpoint_sid() {
+    let old = "11111111-2222-3333-4444-555555555555";
+    let new = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let acp = "99999999-8888-7777-6666-555555555555";
+    let acp_sids = HashSet::from([acp.to_string()]);
+
+    // Live agy lock wins over stale checkpoint `cli_session_id` after in-process `/clear` or `/new`.
+    let got = resolve_pinned_session_id(
+        true,
+        Some(ProcAgyProbe::Locked(new.to_string())),
+        Some(old),
+        || panic!("fallback should not run when agy probe is Locked"),
+        &acp_sids,
+    );
+    assert_eq!(got.as_deref(), Some(new));
+
+    // Live agy process holding no lock (`IdleNoLock`) must not resurrect stale checkpoint or fallback IDs.
+    let got = resolve_pinned_session_id(
+        true,
+        Some(ProcAgyProbe::IdleNoLock),
+        Some(old),
+        || panic!("fallback should not run when agy probe is IdleNoLock"),
+        &acp_sids,
+    );
+    assert_eq!(got, None);
+
+    // When agy probe is `Unavailable`, fall back to valid checkpoint sid, then terminal known sid.
+    let got = resolve_pinned_session_id(
+        true,
+        Some(ProcAgyProbe::Unavailable),
+        Some(old),
+        || Some(new.to_string()),
+        &acp_sids,
+    );
+    assert_eq!(got.as_deref(), Some(old));
+
+    let got =
+        resolve_pinned_session_id(true, Some(ProcAgyProbe::Unavailable), None, || Some(new.to_string()), &acp_sids);
+    assert_eq!(got.as_deref(), Some(new));
+
+    // ACP-owned session IDs are excluded even when probed.
+    let got = resolve_pinned_session_id(
+        true,
+        Some(ProcAgyProbe::Locked(acp.to_string())),
+        Some(old),
+        || Some(old.to_string()),
+        &acp_sids,
+    );
+    assert_eq!(got, None);
+
+    // Non-agy CLIs keep checkpoint sid priority over fallback.
+    let got = resolve_pinned_session_id(false, None, Some("claude-cp"), || Some("claude-argv".into()), &acp_sids);
+    assert_eq!(got.as_deref(), Some("claude-cp"));
+}
+
+#[test]
 fn extracts_claude_code_jsonl_session() {
     let root = tmp_dir("claude");
     let project = "/tmp/my/repo";

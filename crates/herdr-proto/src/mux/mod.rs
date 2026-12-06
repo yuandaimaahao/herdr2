@@ -263,11 +263,7 @@ impl CoreMux {
     /// When `announce` is `Some((method, params))`, each line also fires that
     /// RPC once its handler is installed so the far core knows this client
     /// serves reverse calls.
-    pub fn set_reverse_handler(
-        &self,
-        announce: Option<(&str, Value)>,
-        handler: MuxReverseHandler,
-    ) {
+    pub fn set_reverse_handler(&self, announce: Option<(&str, Value)>, handler: MuxReverseHandler) {
         let (announce_method, announce_params) = match announce {
             Some((m, p)) => (Some(m.to_string()), p),
             None => (None, json!({})),

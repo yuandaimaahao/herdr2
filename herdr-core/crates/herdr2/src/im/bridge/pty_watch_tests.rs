@@ -5,7 +5,7 @@ use crate::im::platform::{BoxFuture, PlatformCapabilities};
 use crate::paths::Paths;
 use crate::status::Status;
 
-fn make_status(state: &str, msg: &str) -> Status {
+pub(super) fn make_status(state: &str, msg: &str) -> Status {
     Status {
         state: state.into(),
         kind: None,
@@ -16,7 +16,7 @@ fn make_status(state: &str, msg: &str) -> Status {
     }
 }
 
-fn start_core_with_inproc_holder(paths: Paths) -> Arc<Core> {
+pub(super) fn start_core_with_inproc_holder(paths: Paths) -> Arc<Core> {
     let holder_sock = paths.holder_socket.clone();
     std::thread::spawn(move || {
         let _ = crate::holder::run(holder_sock);
@@ -26,12 +26,12 @@ fn start_core_with_inproc_holder(paths: Paths) -> Arc<Core> {
 }
 
 #[derive(Default)]
-struct RecordedStream {
-    updates: Mutex<Vec<String>>,
-    finished: Mutex<Option<String>>,
+pub(super) struct RecordedStream {
+    pub(super) updates: Mutex<Vec<String>>,
+    pub(super) finished: Mutex<Option<String>>,
 }
 
-struct SharedStreamHandle(Arc<RecordedStream>);
+pub(super) struct SharedStreamHandle(pub(super) Arc<RecordedStream>);
 
 impl StreamSession for SharedStreamHandle {
     fn update<'a>(&'a self, full_text: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -55,15 +55,15 @@ impl StreamSession for SharedStreamHandle {
     }
 }
 
-struct MockFeishuGateway {
+pub(super) struct MockFeishuGateway {
     supports_streaming: bool,
     supports_typing: bool,
-    texts: Mutex<Vec<(String, SendOpts)>>,
-    streams: Mutex<Vec<(SendOpts, Arc<RecordedStream>)>>,
+    pub(super) texts: Mutex<Vec<(String, SendOpts)>>,
+    pub(super) streams: Mutex<Vec<(SendOpts, Arc<RecordedStream>)>>,
 }
 
 impl MockFeishuGateway {
-    fn new(supports_streaming: bool, supports_typing: bool) -> Arc<Self> {
+    pub(super) fn new(supports_streaming: bool, supports_typing: bool) -> Arc<Self> {
         Arc::new(Self {
             supports_streaming,
             supports_typing,
@@ -133,11 +133,22 @@ impl PlatformGateway for MockFeishuGateway {
     fn stop(&self) {}
 }
 
-struct MockBridgeHost {
-    paths: ImPaths,
-    cfg: ImAccountConfig,
+pub(super) struct MockBridgeHost {
+    pub(super) paths: ImPaths,
+    pub(super) cfg: ImAccountConfig,
     gw: Arc<dyn PlatformGateway>,
     active: Mutex<Option<String>>,
+}
+
+impl MockBridgeHost {
+    pub(super) fn new(
+        paths: ImPaths,
+        cfg: ImAccountConfig,
+        gw: Arc<dyn PlatformGateway>,
+        active: Option<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self { paths, cfg, gw, active: Mutex::new(active) })
+    }
 }
 
 impl BridgeHost for MockBridgeHost {
