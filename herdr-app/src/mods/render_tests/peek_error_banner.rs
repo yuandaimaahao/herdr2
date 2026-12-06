@@ -184,3 +184,156 @@ export default class Scenario extends Real {
     visual.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn acp_code_blocks_render_copy_buttons_for_top_level_and_nested_markdown(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext};
+    use std::ops::Deref as _;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let program = json!({
+        "key":"claude","name":"Claude","icon":null,"tint":true,"tile":"#112233",
+        "color":"#d97757","shell":false,"agent":true
+    });
+    let mut values = fixture(
+        true,
+        json!({ "terminal": "a14", "acp": true, "tab": true }),
+        updates("current", "current"),
+    );
+    values.insert(
+        "terminals".into(),
+        json!([
+            {
+                "address": "a14",
+                "title": "Claude ACP",
+                "acp": true,
+                "agent": "claude",
+                "state": "live",
+                "status": "idle",
+                "turn": 1,
+                "program": program,
+                "cwd": "/fixture/project"
+            }
+        ]),
+    );
+    values.insert(
+        "agents".into(),
+        json!([
+            {
+                "address": "a14",
+                "agent": "claude",
+                "acp": true,
+                "pane": "p1",
+                "space": "s1",
+                "space_name": "Local",
+                "tab": "tab1",
+                "tab_index": 1,
+                "tab_name": "Claude",
+                "status": "idle",
+                "app": "claude",
+                "program": program,
+                "title": "Claude ACP",
+                "seq": 1,
+                "focused": true
+            }
+        ]),
+    );
+
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-code-copy.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(
+                module(values, calls.clone()).async_function("h2", move |a| {
+                    let first = a.get(0).map(from_host).unwrap_or(Value::Null);
+                    let reply = if first == json!(["read", "--json", "a14"]) {
+                        json!({
+                            "code": 0,
+                            "stdout": serde_json::to_string(&json!({
+                                "complete": true,
+                                "entries": [
+                                    {
+                                        "kind": "user",
+                                        "turn": 1,
+                                        "text": "如何配置 No proxy?",
+                                        "ts_ms": 1700000000000i64
+                                    },
+                                    {
+                                        "kind": "assistant",
+                                        "turn": 1,
+                                        "text": "1. 在 `No proxy for:` 中填入：\n\n   ```text\n   localhost, 127.0.0.1, ::1\n   ```\n\n2. 点击 Apply。\n\n```rust\nfn top_level() {}\n```",
+                                        "ts_ms": 1700000001000i64
+                                    }
+                                ],
+                                "text": ""
+                            }))
+                            .unwrap(),
+                            "stderr": ""
+                        })
+                    } else if first == json!(["get", "--json", "a14"]) {
+                        json!({
+                            "code": 0,
+                            "stdout": serde_json::to_string(&json!({
+                                "address": "a14", "state": "live", "status": "idle", "turn": 1,
+                                "cwd": "/fixture/project", "inbox_len": 0, "config_options": []
+                            }))
+                            .unwrap(),
+                            "stderr": ""
+                        })
+                    } else {
+                        json!({"code": 0, "stdout": "{}", "stderr": ""})
+                    };
+                    Ok(async move { Ok(to_host(&reply)) })
+                }),
+            )
+            .unwrap(),
+    );
+
+    let root_dir = staged.0.join("mods/peek");
+    let runtime = staged.runtime();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&root_dir, window, cx).unwrap()));
+    let view: gpui::Entity<gpui_shell::ScriptView> = window
+        .read_with(cx, |root, cx| root.0.read(cx).content().clone().downcast().unwrap())
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+
+    let snapshot_tree = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    // 1) Top-level code block renders `#acp-codecard-...` with its header Copy button.
+    assert!(
+        snapshot_tree.contains("acp-codecard-") && snapshot_tree.contains("copy-"),
+        "top-level ACP code block must render code card and Copy button: {snapshot_tree}"
+    );
+
+    // 2) List-nested code block (`1. ... \n   ```text\n   localhost, 127.0.0.1, ::1\n   ````)
+    //    paints the native `tv-code-copy` action button inside `TextView.markdown`, and clicking
+    //    it copies the exact code payload to the clipboard!
+    let copy_bounds = visual
+        .debug_bounds("tv-code-copy")
+        .expect("list-nested Markdown code block must paint a `tv-code-copy` button");
+    visual.simulate_click(copy_bounds.center(), Modifiers::default());
+    visual.run_until_parked();
+
+    let clip = visual.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        clip.as_deref(),
+        Some("localhost, 127.0.0.1, ::1"),
+        "clicking native code-block Copy button must copy nested code block text"
+    );
+
+    visual.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

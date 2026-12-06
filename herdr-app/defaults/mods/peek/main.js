@@ -50,6 +50,20 @@ function supportsLinkTooltipHint() {
   }
   return _supportsLinkTooltipHint;
 }
+let _supportsCodeBlockCopy = null;
+function supportsCodeBlockCopy() {
+  if (_supportsCodeBlockCopy !== null) return _supportsCodeBlockCopy;
+  try {
+    TextView.markdown("__probe_code_copy", "", { code_block_copy: true });
+    _supportsCodeBlockCopy = true;
+  } catch {
+    _supportsCodeBlockCopy = false;
+  }
+  return _supportsCodeBlockCopy;
+}
+function withoutCodeBlockCopy(mdOpts) {
+  return supportsCodeBlockCopy() ? { ...mdOpts, code_block_copy: false } : mdOpts;
+}
 const isMermaidLang = (lang) => String(lang ?? "").trim().toLowerCase() === "mermaid";
 const MATH_LANGS = new Set(["math", "latex", "tex"]);
 const isMathLang = (lang) => MATH_LANGS.has(String(lang ?? "").trim().toLowerCase());
@@ -2559,6 +2573,7 @@ export default class Peek extends View {
 
   copyPill(t, key, text, label = tr("Copy", "复制"), iconOnly = false) {
     const copied = this.copiedId === key;
+    const tone = copied ? (t.done ?? t.foreground) : (iconOnly ? t.dim : t.muted);
     return h_flex()
       .id(`copy-${key}`)
       .h(22)
@@ -2566,14 +2581,15 @@ export default class Peek extends View {
       .gap(4)
       .items_center()
       .rounded(6)
+      .when(!iconOnly, (el) => el.border_1().border_color(t.border).bg(t.background))
       .cursor_pointer()
       .text_size(11)
-      .text_color(copied ? (t.done ?? t.foreground) : t.dim)
+      .text_color(tone)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .when(iconOnly && Boolean(label), (el) => el.tooltip(copied ? tr("Copied", "已复制") : label))
       .on_mouse_down("left", stopMouse)
       .on_click((_e, cx) => this.copyText(key, text, cx))
-      .child(svg(copied ? ICONS.check : ICONS.copy).size(11).text_color(copied ? (t.done ?? t.foreground) : t.dim))
+      .child(svg(copied ? ICONS.check : ICONS.copy).size(11).text_color(tone))
       .when(!iconOnly, (el) => el.child(copied ? tr("Copied", "已复制") : label));
   }
 
@@ -2664,6 +2680,11 @@ export default class Peek extends View {
     };
     if (supportsLinkTooltipHint()) {
       opts.link_tooltip_hint = tr("Click to open · Right-click to copy path", "点击打开 · 右键复制路径");
+    }
+    if (supportsCodeBlockCopy()) {
+      opts.code_block_copy = true;
+      opts.code_copy_label = tr("Copy", "复制");
+      opts.code_copied_label = tr("✓ Copied", "✓ 已复制");
     }
     if (cwd) opts.root_dir = cwd;
     return opts;
@@ -4556,7 +4577,7 @@ export default class Peek extends View {
                 .font_family(mono)
                 .text_size(12.5)
                 .child(
-                  TextView.markdown(`acp-mermaid-src-tv-${key}`, fenced, mdOpts)
+                  TextView.markdown(`acp-mermaid-src-tv-${key}`, fenced, withoutCodeBlockCopy(mdOpts))
                     .w_full()
                     .min_w(0)
                     .selectable(true)
@@ -4608,7 +4629,7 @@ export default class Peek extends View {
                 .font_family(mono)
                 .text_size(12.5)
                 .child(
-                  TextView.markdown(`acp-mermaid-fallback-tv-${key}`, fenced, mdOpts)
+                  TextView.markdown(`acp-mermaid-fallback-tv-${key}`, fenced, withoutCodeBlockCopy(mdOpts))
                     .w_full()
                     .min_w(0)
                     .selectable(true)
@@ -4914,7 +4935,7 @@ export default class Peek extends View {
                     .m(-1)
                     .font_family(mono)
                     .text_size(12.5)
-                    .child(TextView.markdown(`acp-cd-${key}`, fenced, mdOpts).w_full().min_w(0).selectable(true).scrollable(false)),
+                    .child(TextView.markdown(`acp-cd-${key}`, fenced, withoutCodeBlockCopy(mdOpts)).w_full().min_w(0).selectable(true).scrollable(false)),
                 ),
             ),
           )
@@ -5286,6 +5307,18 @@ export default class Peek extends View {
             .border_1()
             .border_color(t.border)
             .overflow_hidden()
+            .child(
+              h_flex()
+                .h(26)
+                .pl(10)
+                .pr(6)
+                .items_center()
+                .justify_between()
+                .border_b(1)
+                .border_color(t.border)
+                .child(div().font_family(mono).text_size(11).text_color(t.dim).child("stderr"))
+                .child(this.copyPill(t, `st-${item.id}`, item.text, tr("Copy", "复制"))),
+            )
             .child(
               div()
                 .min_w(0)

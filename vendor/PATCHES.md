@@ -14,7 +14,7 @@ This manifest documents every vendored upstream dependency in the Herdr2 monorep
 
 | Path | Upstream Source | Pinned Revision | Local Patches (`HERDR:`) |
 | :--- | :--- | :--- | :--- |
-| `herdr-app/vendor/gpui-kit` | Internal / GPUI Kit (`gpui-base`, `gpui-shell`) | Workspace rev | Inline ghost-text preview & soft-wrap in multi-line textareas, synchronous completion key interceptor (`set_before_key_handler`), CJK-friendly Markdown emphasis rules, inline `data:image/*` decoding, pure-Rust `regex-fancy` syntax highlighting, cross-machine drag paths, and `@herdr/shared` common JS module resolution. |
+| `herdr-app/vendor/gpui-kit` | Internal / GPUI Kit (`gpui-base`, `gpui-shell`) | Workspace rev | Inline ghost-text preview & soft-wrap in multi-line textareas, synchronous completion key interceptor (`set_before_key_handler`), CJK-friendly Markdown emphasis rules, inline `data:image/*` decoding, Markdown code-block Copy button (`code_block_copy`), pure-Rust `regex-fancy` syntax highlighting, cross-machine drag paths, and `@herdr/shared` common JS module resolution. |
 | `herdr-app/vendor/gpui-pre` | Zed GPUI (`0.3.8` pre) | `=0.3.8` | Production `render-to-image` frame capture without `test-support` deps, OpenType table & unscaled terminal cell metrics, explicit cell-boundary cluster placement, zero-extent collapsed mask clipping fixes. |
 | `herdr-app/vendor/gpui-pre-linux` | Zed GPUI Linux (`0.3.8` pre) | `=0.3.8` | Window maximize -> half-screen tile resize fix, production frame capture. |
 | `herdr-app/vendor/gpui-pre-macos` | Zed GPUI macOS (`0.3.8` pre) | `=0.3.8` | Idle vsync sleep optimization (stops waking `CVDisplayLink` when window has no pending frames), safe native view teardown. |

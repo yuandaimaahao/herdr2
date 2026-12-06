@@ -1188,17 +1188,124 @@ fn materialize_component(
                 }
             }
 
+            let code_copy_cfg = spec.theme.as_ref().and_then(|ts| {
+                ts.code_block_copy.then(|| {
+                    (
+                        SharedString::from(
+                            ts.code_copy_label
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Copy")
+                                .to_string(),
+                        ),
+                        SharedString::from(
+                            ts.code_copied_label
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("✓ Copied")
+                                .to_string(),
+                        ),
+                    )
+                })
+            });
+            let view_id_for_copy = spec.id.clone();
+            let fg_for_copy = tv_style.foreground();
+            let muted_for_copy = tv_style.muted_foreground();
+            let border_for_copy = tv_style.border();
+            let bg_for_copy = tv_style.code_background();
+
             let mut view = match spec.format {
                 crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
                 crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
             }
             .style(tv_style);
-            if matches!(spec.format, crate::spec::TextViewFormat::Markdown)
-                && let Some(syntax_map) = syntax_spec
-            {
-                view = view.shared_code_block_highlighter(cached_code_block_highlighter(
-                    syntax_map,
-                ));
+            if matches!(spec.format, crate::spec::TextViewFormat::Markdown) {
+                if let Some(syntax_map) = syntax_spec {
+                    view = view.shared_code_block_highlighter(cached_code_block_highlighter(
+                        syntax_map,
+                    ));
+                }
+                // HERDR: render inline language label + Copy button on Markdown code blocks
+                // (including indented / list-nested / blockquote code blocks).
+                if let Some((copy_label, copied_label)) = code_copy_cfg {
+                    view = view.code_block_actions(move |code_block, window, cx| {
+                        let span_key = code_block.span_start().unwrap_or(0);
+                        let code_text = code_block.code();
+                        let state_key = SharedString::from(format!(
+                            "tv-cb-copy:{}:{}:{}",
+                            view_id_for_copy,
+                            span_key,
+                            code_text.len()
+                        ));
+                        let copied_entity = window.use_keyed_state(state_key, cx, |_, _| false);
+                        let is_copied = *copied_entity.read(cx);
+                        let lang = code_block.lang().filter(|l| !l.is_empty());
+                        let label_text = if is_copied {
+                            copied_label.clone()
+                        } else {
+                            copy_label.clone()
+                        };
+                        let copy_payload = code_text.to_string();
+                        let copied_for_click = copied_entity.clone();
+
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(gpui::px(6.));
+                        if let Some(lang_str) = lang {
+                            row = row.child(
+                                div()
+                                    .text_size(gpui::px(11.))
+                                    .line_height(gpui::px(16.))
+                                    .text_color(muted_for_copy)
+                                    .child(lang_str),
+                            );
+                        }
+                        row.child(
+                                div()
+                                    .id("code-copy")
+                                    .debug_selector(|| "tv-code-copy".into())
+                                    .px(gpui::px(7.))
+                                    .py(gpui::px(2.))
+                                    .rounded(gpui::px(5.))
+                                    .border_1()
+                                    .border_color(border_for_copy)
+                                    .bg(bg_for_copy)
+                                    .cursor_pointer()
+                                    .text_size(gpui::px(11.))
+                                    .line_height(gpui::px(16.))
+                                    .text_color(if is_copied { fg_for_copy } else { muted_for_copy })
+                                    .hover(move |s| s.text_color(fg_for_copy))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            copy_payload.clone(),
+                                        ));
+                                        copied_for_click.update(cx, |v, cx| {
+                                            *v = true;
+                                            cx.notify();
+                                        });
+                                        let reset_entity = copied_for_click.clone();
+                                        window
+                                            .spawn(cx, async move |cx| {
+                                                cx.background_executor()
+                                                    .timer(std::time::Duration::from_millis(1600))
+                                                    .await;
+                                                let _ = reset_entity.update(cx, |v, cx| {
+                                                    *v = false;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                    })
+                                    .child(label_text),
+                            )
+                    });
+                }
             }
             if let Some(selectable) = behavior.selectable {
                 view = view.selectable(selectable);

@@ -2058,6 +2058,12 @@ impl CodeBlock {
             .unwrap_or_default()
     }
 
+    /// HERDR: byte offset of this code block in the source Markdown document,
+    /// used to key per-block copy feedback state inside `code_block_actions`.
+    pub fn span_start(&self) -> Option<usize> {
+        self.span.map(|s| s.start)
+    }
+
     /// Builds a code block that is not tied to a parsed document.
     ///
     /// [`crate::TextView::code_block_highlighter`] hands a `&CodeBlock` to the
@@ -2220,8 +2226,8 @@ impl CodeBlock {
             .w_full()
             .min_w_0()
             .px_4()
-            .pt(if lang_label.is_some() {
-                px(28.)
+            .pt(if lang_label.is_some() || node_cx.code_block_actions.is_some() {
+                px(30.)
             } else {
                 px(14.)
             })

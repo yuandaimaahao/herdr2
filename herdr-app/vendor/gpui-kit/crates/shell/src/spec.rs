@@ -217,6 +217,10 @@ pub(crate) struct TextViewThemeSpec {
     pub(crate) root_dir: Option<String>,
     pub(crate) allow_data_images: bool,
     pub(crate) link_tooltip_hint: Option<String>,
+    // HERDR: opt-in Copy button on Markdown code blocks inside TextView.
+    pub(crate) code_block_copy: bool,
+    pub(crate) code_copy_label: Option<String>,
+    pub(crate) code_copied_label: Option<String>,
 }
 
 /// A document keeps the authority of the script that described it. Image
