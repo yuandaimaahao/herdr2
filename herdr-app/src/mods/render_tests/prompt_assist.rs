@@ -411,7 +411,8 @@ fn prompt_predict_ui_supports_acp_ghost_text_and_cli_popup(cx: &mut TestAppConte
             this.predictBaseDraft = '';
             this.predictItems = [
                 { label: 'Run tests', text: 'Run cargo test to verify the change', kind: 'verify' },
-                { label: 'Review diff', text: 'Review git diff before committing', kind: 'commit' }
+                { label: 'Review diff', text: 'Review git diff before committing', kind: 'commit' },
+                { label: 'Update docs', text: 'Document the new behavior in README', kind: 'next' }
             ];
             this.predictIdx = 0;
             this.syncPredictGhostText();
@@ -432,8 +433,16 @@ fn prompt_predict_ui_supports_acp_ghost_text_and_cli_popup(cx: &mut TestAppConte
         "peek composer must render prediction banner when suggestions are active: {peek_tree}"
     );
     assert!(
-        peek_tree.contains("acp-predict-opt-0") && peek_tree.contains("acp-predict-opt-1"),
-        "peek prediction banner must render candidate pills: {peek_tree}"
+        peek_tree.contains("acp-predict-opt-0")
+            && peek_tree.contains("acp-predict-opt-1")
+            && peek_tree.contains("acp-predict-opt-2"),
+        "peek prediction banner must render all 3 candidate cards: {peek_tree}"
+    );
+    assert!(
+        peek_tree.contains("Run cargo test to verify the change")
+            && peek_tree.contains("Review git diff before committing")
+            && peek_tree.contains("Document the new behavior in README"),
+        "peek prediction banner must display all 3 full prompt texts simultaneously without switching: {peek_tree}"
     );
 
     // Verify Shift+Tab switches candidate and Tab accepts into input with undo snapshot.

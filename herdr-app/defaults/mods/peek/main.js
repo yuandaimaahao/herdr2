@@ -9,6 +9,7 @@ import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, 
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 import { escapeXml } from "@herdr/shared/svg_utils.js";
+import { renderAcpPredictBanner } from "./predict_banner.js";
 
 const MAX_MERMAID_SVG_CACHE = 64;
 const MAX_MATH_SVG_CACHE = 128;
@@ -2279,6 +2280,7 @@ export default class Peek extends View {
     }
 
     if (this.predictItems.length > 0) {
+      const altOnly = Boolean(e?.modifiers?.alt) && !e?.modifiers?.shift && !e?.modifiers?.control && !e?.modifiers?.platform;
       if (key === "escape" && noMods) {
         this.clearPrediction(cx);
         return true;
@@ -2288,6 +2290,10 @@ export default class Peek extends View {
       }
       if (key === "tab" && shiftOnly) {
         return this.stepPrediction(1, cx);
+      }
+      if (altOnly && (key === "1" || key === "2" || key === "3")) {
+        const idx = Number(key) - 1;
+        if (idx < this.predictItems.length) return this.acceptPrediction(idx, cx);
       }
       if ((key === "up" || key === "down") && noMods && (this.input?.value?.() ?? "") === "") {
         return this.stepPrediction(key === "up" ? -1 : 1, cx);
@@ -7231,176 +7237,9 @@ export default class Peek extends View {
             ),
           )
           .when(Boolean(draftAttachmentsBar), (el) => el.child(draftAttachmentsBar))
-          .when(!ended && (this.predictingPrompt || this.predictItems.length > 0), (el) => {
-            const sky = "#0ea5e9";
-            const activeItem = this.predictItems[this.predictIdx] ?? this.predictItems[0] ?? null;
-            const ghostCovers = Boolean(this.predictGhostSuffix(activeItem));
-            return el.child(
-              v_flex()
-                .id("acp-predict-banner")
-                .w_full()
-                .px(12)
-                .py(7)
-                .gap(6)
-                .bg(withAlpha(sky, "10") ?? t.raised)
-                .border_b(1)
-                .border_color(withAlpha(sky, "36") ?? t.border)
-                .on_mouse_down("left", stopMouse)
-                .child(
-                  h_flex()
-                    .w_full()
-                    .gap(6)
-                    .items_center()
-                    .justify_between()
-                    .child(
-                      h_flex()
-                        .gap(6)
-                        .items_center()
-                        .min_w(0)
-                        .flex_1()
-                        .child(
-                          this.predictingPrompt
-                            ? svg(ICONS.spinner).size(12).flex_none().spin(900).text_color(sky)
-                            : svg(ICONS.zap).size(12).flex_none().text_color(sky),
-                        )
-                        .when(this.predictingPrompt, (row) =>
-                          row.child(
-                            div()
-                              .text_size(11.5)
-                              .text_color(t.foreground)
-                              .child(tr("Predicting next prompt from context…", "正在结合上下文预测提示词…")),
-                          ),
-                        )
-                        .when(!this.predictingPrompt && this.predictItems.length > 0, (row) =>
-                          row
-                            .child(
-                              div()
-                                .flex_none()
-                                .px(5)
-                                .py(1)
-                                .rounded(4)
-                                .bg(withAlpha(sky, "20") ?? t.raised)
-                                .text_size(10)
-                                .font_medium()
-                                .text_color(sky)
-                                .child(
-                                  this.predictMode === "complete"
-                                    ? tr("Complete", "上下文补全")
-                                    : tr("Next prompt", "下一步预测"),
-                                ),
-                            )
-                            .children(
-                              this.predictItems.map((item, idx) => {
-                                const selected = idx === this.predictIdx;
-                                return h_flex()
-                                  .id(`acp-predict-opt-${idx}`)
-                                  .px(7)
-                                  .py(2)
-                                  .gap(4)
-                                  .items_center()
-                                  .rounded(6)
-                                  .border_1()
-                                  .border_color(selected ? withAlpha(sky, "88") ?? sky : t.border)
-                                  .bg(selected ? withAlpha(sky, "22") ?? t.hover : t.background)
-                                  .text_size(11)
-                                  .font_medium()
-                                  .text_color(selected ? t.foreground : t.muted)
-                                  .cursor_pointer()
-                                  .hover((s) => s.bg(withAlpha(sky, "26") ?? t.hover).text_color(t.foreground))
-                                  .tooltip(item.text)
-                                  .on_mouse_down("left", stopMouse)
-                                  .on_hover((hovered, _e, cx) => {
-                                    if (hovered) this.selectPredictionPreview(idx, cx);
-                                  })
-                                  .on_click((_e, cx) => {
-                                    this.acceptPrediction(idx, cx);
-                                  })
-                                  .child(
-                                    div()
-                                      .text_size(10)
-                                      .text_color(selected ? sky : t.dim)
-                                      .child(`${idx + 1}`),
-                                  )
-                                  .child(div().truncate().max_w(130).child(item.label || tr("Suggestion", "建议")));
-                              }),
-                            ),
-                        ),
-                    )
-                    .child(
-                      h_flex()
-                        .gap(6)
-                        .items_center()
-                        .flex_none()
-                        .when(!this.predictingPrompt && this.predictItems.length > 0, (r) =>
-                          r
-                            .child(
-                              div()
-                                .text_size(10)
-                                .text_color(t.dim)
-                                .child(
-                                  this.predictItems.length > 1
-                                    ? tr("Tab accept · Shift+Tab next · Esc", "Tab 采纳 · Shift+Tab 切换 · Esc")
-                                    : tr("Tab accept · Esc", "Tab 采纳 · Esc"),
-                                ),
-                            )
-                            .child(
-                              div()
-                                .id("acp-predict-refresh")
-                                .px(6)
-                                .py(2)
-                                .rounded(5)
-                                .border_1()
-                                .border_color(t.border)
-                                .bg(t.background)
-                                .text_size(10.5)
-                                .text_color(t.muted)
-                                .cursor_pointer()
-                                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                                .tooltip(withShortcut(tr("Generate fresh predictions", "换一批预测"), "prompt.predict"))
-                                .on_mouse_down("left", stopMouse)
-                                .on_click((_e, cx) => this.startPredictPrompt(cx, { bypassCache: true }))
-                                .child(tr("↻ Fresh", "↻ 换一批")),
-                            ),
-                        )
-                        .child(
-                          div()
-                            .id("acp-predict-dismiss")
-                            .px(5)
-                            .py(1)
-                            .rounded(4)
-                            .text_size(11)
-                            .text_color(t.dim)
-                            .cursor_pointer()
-                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                            .tooltip(tr("Dismiss prediction (Esc)", "关闭预测 (Esc)"))
-                            .on_mouse_down("left", stopMouse)
-                            .on_click((_e, cx) => this.clearPrediction(cx))
-                            .child("×"),
-                        ),
-                    ),
-                )
-                .when(!this.predictingPrompt && Boolean(activeItem?.text), (box) =>
-                  box.child(
-                    div()
-                      .id("acp-predict-preview")
-                      .w_full()
-                      .px(8)
-                      .py(5)
-                      .rounded(6)
-                      .bg(t.background)
-                      .border_1()
-                      .border_color(withAlpha(sky, "30") ?? t.border)
-                      .text_size(11.5)
-                      .text_color(ghostCovers ? t.muted : t.foreground)
-                      .cursor_pointer()
-                      .hover((s) => s.border_color(withAlpha(sky, "66") ?? t.border))
-                      .on_mouse_down("left", stopMouse)
-                      .on_click((_e, cx) => this.acceptPrediction(this.predictIdx, cx))
-                      .child(activeItem.text),
-                  ),
-                ),
-            );
-          })
+          .when(!ended && (this.predictingPrompt || this.predictItems.length > 0), (el) =>
+            el.child(renderAcpPredictBanner(this, { t, tr, withAlpha, withShortcut, ICONS, stopMouse })),
+          )
           .child(
             v_flex()
               .id("acp-input-area")
