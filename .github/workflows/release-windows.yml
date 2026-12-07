@@ -1,0 +1,184 @@
+name: Herdr2 Windows Installer (windows-x86_64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.39; defaults to Cargo.toml version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  OTA_TAG: ota-latest
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          CARGO_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' herdr-app/Cargo.toml | head -n 1)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${CARGO_VER}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build drove-web bundle
+        working-directory: drove-web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build herdr-core (windows-x86_64)
+        shell: pwsh
+        env:
+          H2_REQUIRE_WEB_BUNDLE: '1'
+          HERDR2_DEFAULT_RELEASES_URL: https://github.com/${{ github.repository }}/releases/download/${{ env.OTA_TAG }}
+        run: |
+          cd herdr-core
+          cargo build --release --locked -p herdr2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build & package herdr-app (windows-x86_64)
+        shell: bash
+        env:
+          H2_REQUIRE_WEB_BUNDLE: '1'
+          HERDR2_APP_RELEASE: '1'
+          HERDR2_DEFAULT_RELEASES_URL: https://github.com/${{ github.repository }}/releases/download/${{ env.OTA_TAG }}
+        run: |
+          bash herdr-app/scripts/package
+
+      - name: Build Windows Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.prepare.outputs.version }}"
+          $root = (Get-Location).Path
+          $isccCandidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $iscc = $isccCandidates | Select-Object -First 1
+          if (-not $iscc) {
+            choco install -y innosetup --no-progress
+            $iscc = @(
+              (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe not found even after installing innosetup"
+          }
+
+          $stageApp = Join-Path $root "dist\stage-app"
+          $stageCore = Join-Path $root "dist\stage-core"
+          $outDir = Join-Path $root "dist\installers"
+          Remove-Item -Recurse -Force $stageApp, $stageCore -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stageApp, $stageCore, $outDir | Out-Null
+
+          $appArchive = Join-Path $root "herdr-app\dist\herdr2-windows-x86_64.tar.gz"
+          & "$env:SystemRoot\System32\tar.exe" -xzf $appArchive -C $stageApp --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $coreExe = Join-Path $root "herdr-core\target\release\herdr2.exe"
+          Copy-Item $coreExe (Join-Path $stageCore "herdr2-core.exe")
+          Copy-Item $coreExe (Join-Path $stageCore "h2.exe")
+          Copy-Item (Join-Path $root "herdr-core\LICENSE") (Join-Path $stageCore "LICENSE")
+          Copy-Item (Join-Path $root "herdr-core\crates\herdr2\THIRD-PARTY-NOTICES") (Join-Path $stageCore "THIRD-PARTY-NOTICES")
+
+          $iss = Join-Path $root "herdr-app\distribution\windows\herdr2.iss"
+          & $iscc `
+            "/DMyAppVersion=$ver" `
+            "/DAppStageDir=$stageApp" `
+            "/DCoreStageDir=$stageCore" `
+            "/DOutputDir=$outDir" `
+            $iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $expectedExe = Join-Path $outDir "Herdr2-Setup-$ver-windows-x86_64.exe"
+          if (-not (Test-Path $expectedExe)) {
+            throw "Expected installer not found: $expectedExe"
+          }
+          Get-Item $expectedExe | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-installer
+          path: dist/installers/Herdr2-Setup-*-windows-x86_64.exe
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: herdr2-release-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-installer
+          path: dist/installers
+
+      - name: Upload Windows installer & refresh SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          EXE="dist/installers/Herdr2-Setup-${VER}-windows-x86_64.exe"
+          test -s "$EXE"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            python3 scripts/release.py notes \
+              --tag "$TAG" \
+              --version "$VER" \
+              --repo "${{ github.repository }}" \
+              --out dist/release-notes.md
+            gh release create "$TAG" "$EXE" --title "Herdr2 $TAG" --notes-file dist/release-notes.md
+          else
+            gh release upload "$TAG" "$EXE" --clobber
+          fi
+
+          rm -rf dist/release-assets && mkdir -p dist/release-assets
+          gh release download "$TAG" --dir dist/release-assets --clobber
+          (cd dist/release-assets && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
+          gh release upload "$TAG" dist/release-assets/SHA256SUMS.txt --clobber
