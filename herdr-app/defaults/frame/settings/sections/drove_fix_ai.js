@@ -585,7 +585,7 @@ export const droveFixAiMethods = {
     };
 
     return [...byId.values()]
-      .filter((item) => Array.isArray(item.argv) && item.argv.length > 0)
+      .filter((item) => item.installed && Array.isArray(item.argv) && item.argv.length > 0)
       .map((item) => ({ ...item, ready: Boolean(item.installed && !item.probeError) }))
       .sort((a, b) => {
         const ga = group(a);

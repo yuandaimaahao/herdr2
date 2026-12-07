@@ -197,12 +197,10 @@ export const droveRoleCardMethods = {
   },
 
   nextCandidateAgent(chain) {
-    const probed = this.probedAgents();
+    const probed = this.probedAgents().filter((a) => a.installed);
     const used = new Set((chain ?? []).map((c) => c.agent));
-    const unusedInstalled = probed.find((a) => a.installed && !used.has(a.id));
-    if (unusedInstalled) return unusedInstalled.id;
-    const unusedAny = probed.find((a) => !used.has(a.id));
-    if (unusedAny) return unusedAny.id;
+    const unused = probed.find((a) => !used.has(a.id));
+    if (unused) return unused.id;
     const last = chain?.[chain.length - 1]?.agent;
     return probed.find((a) => a.id !== last)?.id ?? "codex";
   },
@@ -235,7 +233,10 @@ export const droveRoleCardMethods = {
       const isPrimary = idx === 0;
       const curAgentInfo = probed.find((a) => a.id === target.agent);
       const curAgentErr = this.agentProbeError(curAgentInfo);
-      const agentItems = probed.map((a) => {
+      // Only installed agents are offered; a configured target stays visible so it can be changed.
+      const agentItems = probed
+        .filter((a) => a.installed || a.id === target.agent)
+        .map((a) => {
         const err = this.agentProbeError(a);
         return {
           value: a.id,

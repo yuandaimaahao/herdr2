@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { notify } from "herdr";
-import { IM_ENABLED_PLATFORMS, DROVE_EFFORTS, DROVE_FALLBACK_AGENTS } from "../catalog.js";
+import { IM_ENABLED_PLATFORMS, DROVE_EFFORTS } from "../catalog.js";
 
 export const imViewMethods = {
   im(t, cx) {
@@ -558,17 +558,12 @@ export const imViewMethods = {
       const probedForMachine = this.imProbedAgentsForMachine(curMachine || null);
       const knownIds = [];
       const seenAgentIds = new Set();
+      // Only installed agents are offered; a saved preset stays selectable so it can be re-chosen.
       for (const a of probedForMachine) {
         const id = String(a?.id ?? "").trim();
-        if (id && !seenAgentIds.has(id)) {
+        if (id && Boolean(a?.installed) && !seenAgentIds.has(id)) {
           seenAgentIds.add(id);
-          knownIds.push({ id, installed: Boolean(a.installed) });
-        }
-      }
-      for (const fallbackId of [...DROVE_FALLBACK_AGENTS, "gemini", ...(curExecutor === "cli" ? ["hermes", "copilot"] : [])]) {
-        if (!seenAgentIds.has(fallbackId)) {
-          seenAgentIds.add(fallbackId);
-          knownIds.push({ id: fallbackId, installed: false });
+          knownIds.push({ id, installed: true });
         }
       }
       if (curPreset && !seenAgentIds.has(curPreset)) {

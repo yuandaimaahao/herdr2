@@ -50,13 +50,19 @@ export const skillsAlertsMethods = {
         if (parsed?.status) this.skillData = parsed.status;
         else await this.loadSkills();
         const hostNote = this.skillMachine ? ` (${this.skillMachine})` : "";
+        const noneApplied = (parsed?.installedCount ?? 0) === 0 && (parsed?.targets ?? []).length === 0;
         this.skillResult = {
           ok: true,
           usedAi: false,
-          summary: this.tr(
-            `Installed ${parsed?.installedCount ?? 0} skill file(s) across ${(parsed?.targets ?? []).length} target(s)${hostNote}.`,
-            `已为${this.skillMachine ? `远程主机 ${this.skillMachine} 的 ` : ""}${(parsed?.targets ?? []).length} 个目标目录安装 ${parsed?.installedCount ?? 0} 个 Skill 文件。`,
-          ),
+          summary: noneApplied
+            ? this.tr(
+                `No installed agents detected${hostNote}; skipped skill installation.`,
+                `${this.skillMachine ? `远程主机 ${this.skillMachine} ` : "本机"}未检测到已安装的 Agent，已跳过 Skill 安装。`,
+              )
+            : this.tr(
+                `Installed ${parsed?.installedCount ?? 0} skill file(s) across ${(parsed?.targets ?? []).length} target(s)${hostNote}.`,
+                `已为${this.skillMachine ? `远程主机 ${this.skillMachine} 的 ` : ""}${(parsed?.targets ?? []).length} 个目标目录安装 ${parsed?.installedCount ?? 0} 个 Skill 文件。`,
+              ),
           targets: parsed?.targets ?? [],
           tips: [],
         };
@@ -171,11 +177,9 @@ export const skillsAlertsMethods = {
         return String(a.name).localeCompare(String(b.name));
       });
     const detectedAgents = agents.filter((a) => a.detected);
-    const activeSkillFilter =
-      this.skillAgentFilter === "detected" && detectedAgents.length === 0
-        ? "all"
-        : (this.skillAgentFilter || "detected");
-    const visibleAgents = activeSkillFilter === "detected" ? detectedAgents : agents;
+    // Only installed agents are ever listed: never fall back to uninstalled `agents`.
+    const visibleAgents = detectedAgents;
+    const noneDetected = this.skillData != null && detectedAgents.length === 0;
     const aiReady = Boolean(this.aiStatus?.configured);
     const busy = Boolean(this.skillInstalling);
     const primaryBtn = (id, label, onClick, disabled = false) =>
@@ -314,7 +318,7 @@ export const skillsAlertsMethods = {
                         ? this.tr("Installing…", "安装中…")
                         : this.tr("Install to All Detected", "一键安装到已检测 Agent"),
                       (_e, cx) => this.installSkills({ all: true }, cx),
-                      busy,
+                      busy || noneDetected,
                     ),
                   ),
               ),
@@ -464,31 +468,19 @@ export const skillsAlertsMethods = {
                   .id("st-skill-filter-bar")
                   .gap(5)
                   .items_center()
-                  .children(
-                    [
-                      { id: "detected", label: this.tr(`Detected (${detectedAgents.length})`, `已检测到 (${detectedAgents.length})`) },
-                      { id: "all", label: this.tr(`All (${agents.length})`, `全部 (${agents.length})`) },
-                    ].map((tab) => {
-                      const on = activeSkillFilter === tab.id;
-                      return div()
-                        .id(`st-skill-filter-${tab.id}`)
-                        .px(9)
-                        .py(3)
-                        .rounded(6)
-                        .border_1()
-                        .border_color(on ? t.accent : t.border)
-                        .bg(on ? (alpha(t.accent, "18") ?? t.raised) : t.surface)
-                        .cursor_pointer()
-                        .text_size(11.5)
-                        .when(on, (el) => el.font_semibold())
-                        .text_color(on ? t.accent : t.muted)
-                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                        .on_click((_e, c) => {
-                          this.skillAgentFilter = tab.id;
-                          c.notify();
-                        })
-                        .child(tab.label);
-                    }),
+                  .child(
+                    div()
+                      .id("st-skill-filter-detected")
+                      .px(9)
+                      .py(3)
+                      .rounded(6)
+                      .border_1()
+                      .border_color(t.accent)
+                      .bg(alpha(t.accent, "18") ?? t.raised)
+                      .text_size(11.5)
+                      .font_semibold()
+                      .text_color(t.accent)
+                      .child(this.tr(`Detected (${detectedAgents.length})`, `已检测到 (${detectedAgents.length})`)),
                   ),
               ),
           )
@@ -500,6 +492,22 @@ export const skillsAlertsMethods = {
               .border_color(t.border)
               .bg(t.surface)
               .overflow_hidden()
+              .when(visibleAgents.length === 0, (el) =>
+                el.child(
+                  div()
+                    .id("st-skill-empty")
+                    .px(14)
+                    .py(14)
+                    .text_size(12)
+                    .text_color(t.dim)
+                    .child(
+                      this.tr(
+                        "No installed agents detected on this machine. Install an Agent CLI and click Rescan.",
+                        "未检测到本机已安装的 Agent，请先安装 Agent CLI 后点击「重新扫描」。",
+                      ),
+                    ),
+                ),
+              )
               .children(
                 visibleAgents.map((a, idx) => {
                   const [stLabel, stColor] = statusBadge(a.status);

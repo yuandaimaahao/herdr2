@@ -27,6 +27,7 @@ import {
   sanitizeCronOutputText,
   sanitizeCronPreviewText,
 } from "../defaults/mods/cron/model.js";
+import { renderGroupedJobsList, statusColor, withAlpha } from "../defaults/mods/cron/groups.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -161,6 +162,7 @@ async function loadCronPanel(opts: {
     "formatDateTime", "formatScheduleRule", "formatJobNextRun",
     "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode", "stripMachineAgentPreset",
     "sanitizeCronOutputText", "sanitizeCronPreviewText",
+    "renderGroupedJobsList", "statusColor", "withAlpha",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
@@ -172,6 +174,7 @@ async function loadCronPanel(opts: {
     formatDateTime, formatScheduleRule, formatJobNextRun,
     extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode, stripMachineAgentPreset,
     sanitizeCronOutputText, sanitizeCronPreviewText,
+    renderGroupedJobsList, statusColor, withAlpha,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };

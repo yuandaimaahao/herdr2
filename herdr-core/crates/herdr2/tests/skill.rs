@@ -345,4 +345,97 @@ mod skill_cli {
         assert!(!rohan.root.join(".cursor/skills").exists());
         assert!(!rohan.root.join(".grok/skills").exists());
     }
+
+    #[test]
+    fn install_without_flags_skips_clean_home_and_creates_no_fallback_dirs() {
+        let mut s = Session::new();
+        s.env.push(isolated_path_env());
+
+        // `--all` WITHOUT `--detected-only` on a clean HOME: zero installs, zero fallback dirs.
+        let inst = s.json(&["skill", "install", "--all"]);
+        assert_eq!(inst["ok"], true, "inst: {inst}");
+        assert_eq!(inst["installedCount"], 0);
+        assert_eq!(inst["targets"].as_array().unwrap().len(), 0);
+        assert!(!s.root.join(".gemini/skills").exists());
+        assert!(!s.root.join(".claude/skills").exists());
+
+        // Plain `h2 skill install` (no flags at all) behaves the same.
+        let plain = s.json(&["skill", "install"]);
+        assert_eq!(plain["ok"], true, "plain: {plain}");
+        assert_eq!(plain["installedCount"], 0);
+        assert_eq!(plain["targets"].as_array().unwrap().len(), 0);
+        assert!(!s.root.join(".gemini/skills").exists());
+    }
+
+    #[test]
+    fn sync_skips_stale_gemini_fallback_dir_when_agy_not_installed() {
+        let mut s = Session::new();
+        s.env.push(isolated_path_env());
+
+        // Leftovers an older build would create: agy fallback dir with a stale skill plus recorded
+        // skill targets, while agy itself is NOT installed (no CLI, no antigravity marker dir).
+        std::fs::create_dir_all(s.root.join(".gemini/skills/herdr2")).unwrap();
+        std::fs::write(s.root.join(".gemini/skills/herdr2/SKILL.md"), "stale agy herdr2").unwrap();
+        let custom = s.root.join("custom-skills/herdr2");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(custom.join("SKILL.md"), "stale custom herdr2").unwrap();
+        let targets_file = s.root.join("config/herdr2/skill_targets.json");
+        std::fs::create_dir_all(targets_file.parent().unwrap()).unwrap();
+        let recorded = s.root.join(".gemini/skills").canonicalize().unwrap();
+        std::fs::write(
+            &targets_file,
+            serde_json::to_vec(&json!([
+                recorded.display().to_string(),
+                custom.parent().unwrap().display().to_string()
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Sync refreshes the recorded custom dir but leaves the undetected agent's stale dir alone.
+        let sync1 = s.json(&["skill", "sync"]);
+        assert_eq!(sync1["ok"], true, "sync1: {sync1}");
+        assert_eq!(sync1["updatedCount"], 1, "sync1: {sync1}");
+        assert_eq!(
+            std::fs::read_to_string(s.root.join(".gemini/skills/herdr2/SKILL.md")).unwrap(),
+            "stale agy herdr2",
+            "undetected agent's stale skill must stay untouched"
+        );
+        assert!(std::fs::read_to_string(custom.join("SKILL.md")).unwrap().contains("name: herdr2"));
+
+        // Once agy IS installed (marker dir present), its stale skill syncs again.
+        std::fs::create_dir_all(s.root.join(".gemini/antigravity")).unwrap();
+        let sync2 = s.json(&["skill", "sync"]);
+        assert_eq!(sync2["updatedCount"], 1, "sync2: {sync2}");
+        assert!(
+            std::fs::read_to_string(s.root.join(".gemini/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
+        );
+    }
+
+    #[test]
+    fn ai_install_fallback_on_clean_home_skips_instead_of_creating_dirs() {
+        let mut s = Session::new();
+        s.env.push(isolated_path_env());
+
+        // No Core AI configured and no detected agents: skip cleanly, create no fallback dir.
+        let res = s.json(&["skill", "ai-install", "--lang", "en"]);
+        assert_eq!(res["ok"], true, "res: {res}");
+        assert_eq!(res["usedAi"], false);
+        assert_eq!(res["installedCount"], 0);
+        assert_eq!(res["targets"].as_array().unwrap().len(), 0);
+        assert_eq!(res["summary"], "No installed coding agents detected; skipped skill installation.");
+        assert!(!s.root.join(".gemini/skills").exists());
+
+        // Same guard remotely: clean remote HOME gets no default .gemini/skills either.
+        let rohan = Session::new();
+        let mut hub = Session::new();
+        hub.env.push(fake_ssh(&hub, &[("rohan", &rohan)]));
+        hub.json(&["machine", "add", "rohan"]);
+        wait_until("rohan connected", || hub.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+        let remote = hub.json(&["skill", "ai-install", "--on", "rohan", "--lang", "en"]);
+        assert_eq!(remote["ok"], true, "remote: {remote}");
+        assert_eq!(remote["installedCount"], 0);
+        assert_eq!(remote["targets"].as_array().unwrap().len(), 0);
+        assert!(!rohan.root.join(".gemini/skills").exists());
+    }
 }

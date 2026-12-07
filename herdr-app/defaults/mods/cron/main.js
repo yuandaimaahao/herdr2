@@ -23,6 +23,7 @@ import {
   sanitizeCronOutputText,
   sanitizeCronPreviewText,
 } from "./model.js";
+import { renderGroupedJobsList, statusColor, withAlpha } from "./groups.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -36,13 +37,6 @@ const MIN_TOP_HEIGHT = 110;
 const MAX_TOP_HEIGHT = 680;
 const DEFAULT_TOP_HEIGHT = 260;
 const PURPLE = "#a855f7";
-
-function withAlpha(hex, alphaHex) {
-  if (typeof hex !== "string") return null;
-  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
-  if (/^#[0-9a-fA-F]{8}$/.test(hex)) return `${hex.slice(0, 7)}${alphaHex}`;
-  return null;
-}
 
 function activeSpaceContext() {
   const sList = typeof spaces === "function" ? spaces() : [];
@@ -148,27 +142,6 @@ function parseJsonResult(res) {
   return text ? JSON.parse(text) : {};
 }
 
-function statusColor(status, t) {
-  switch (status) {
-    case "running":
-      return t.warning ?? "#e5a93c";
-    case "manual":
-      return t.accent ?? "#5b8def";
-    case "scheduled":
-    case "completed":
-      return t.success ?? "#4ec95f";
-    case "failed":
-    case "error":
-    case "timeout":
-      return t.danger ?? "#e5534b";
-    case "missed":
-    case "cancelled":
-    case "paused":
-    default:
-      return t.dim ?? t.muted;
-  }
-}
-
 function badgeLabel(status) {
   switch (status) {
     case "running": return tr("running", "运行中");
@@ -234,6 +207,7 @@ export default class CronPanel extends View {
     this.status = null;
     this.selectedJobId = null;
     this.selectedRunId = null;
+    this.foldedGroups = new Set();
     this.outputContent = "";
     this.runOutputCollapsed = true;
     this.loading = false;
@@ -2193,6 +2167,11 @@ export default class CronPanel extends View {
       );
   }
 
+  toggleWorkspaceGroup(key, cx) {
+    this.foldedGroups.has(key) ? this.foldedGroups.delete(key) : this.foldedGroups.add(key);
+    cx?.notify?.();
+  }
+
   renderJobRow(job, t) {
     const zh = isZh();
     const accent = t.accent ?? "#5b8def";
@@ -3055,7 +3034,17 @@ export default class CronPanel extends View {
           .size_full()
           .min_w(0)
           .overflow_y_scrollbar()
-          .children(this.jobs.map((job) => this.renderJobRow(job, t)))
+          .children(renderGroupedJobsList({ div, svg, v_flex, h_flex }, {
+            jobs: this.jobs,
+            spaces: spaces(),
+            spaceColors: shared("space.colors") ?? {},
+            foldedGroups: this.foldedGroups,
+            onToggleGroup: this.toggleWorkspaceGroup.bind(this),
+            renderJobRow: this.renderJobRow.bind(this),
+            theme: t,
+            isZh: isZh(),
+            tr,
+          }))
           .when(this.jobs.length === 0, (el) =>
             el.child(
               div()

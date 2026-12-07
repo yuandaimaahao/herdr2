@@ -590,27 +590,50 @@ fn write_skills_to_dir(base: &Path, skills: &[&BundledSkill]) -> Result<Vec<Stri
     Ok(written)
 }
 
+fn dir_key(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// Empty-result summary when no installed coding agents were detected.
+fn no_agents_summary(zh: bool) -> String {
+    if zh {
+        "未检测到已安装的 Agent，已跳过 Skill 安装。".into()
+    } else {
+        "No installed coding agents detected; skipped skill installation.".into()
+    }
+}
+
 fn sync_installed_in(paths: &Paths, home: &Path) -> Result<Out, RpcError> {
+    let detected_agents = detect_agents_in(home);
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut push_candidate = |label: String, dir: PathBuf| {
         if !dir.is_dir() {
             return;
         }
-        let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-        if seen.insert(key) {
+        if seen.insert(dir_key(&dir)) {
             candidates.push((label, dir));
         }
     };
 
-    for spec in KNOWN_AGENTS {
-        push_candidate(spec.id.to_string(), join_rel(home, spec.skills_rel));
+    for a in &detected_agents {
+        if a.detected {
+            push_candidate(a.id.clone(), PathBuf::from(&a.skills_dir));
+        }
     }
     for (label, rel) in EXTRA_SKILL_DIRS {
         push_candidate((*label).to_string(), join_rel(home, rel));
     }
+    // Skip recorded targets at an undetected known agent's skills dir: stale fallback from older builds.
+    let extra_keys: BTreeSet<PathBuf> = EXTRA_SKILL_DIRS.iter().map(|(_, rel)| dir_key(&join_rel(home, rel))).collect();
+    let undetected_keys: BTreeSet<PathBuf> =
+        detected_agents.iter().filter(|a| !a.detected).map(|a| dir_key(&PathBuf::from(&a.skills_dir))).collect();
     for raw in load_recorded_targets(paths) {
         let resolved = expand_home_path(&raw.to_string_lossy(), home).unwrap_or(raw);
+        let key = dir_key(&resolved);
+        if undetected_keys.contains(&key) && !extra_keys.contains(&key) {
+            continue;
+        }
         push_candidate("custom".to_string(), resolved);
     }
 
@@ -1013,6 +1036,7 @@ Given the remote machine's home directory, detected coding agent CLIs/config fol
 recommend the exact skill root directories on that remote machine (STRICTLY inside the remote user's home directory) where Herdr2's \
 bundled skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) should be installed.\n\
 If `userHint` specifies particular agents, paths, exclusions, or skill subsets, follow `userHint` strictly.\n\
+Never recommend agents that are not installed/detected on that machine unless `userHint` explicitly requests them.\n\
 Return STRICT JSON only: \
 {\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"drove\",\"drove-add\",\"drove-setup\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
 Never suggest paths outside the remote home directory or containing '..'.";
@@ -1106,14 +1130,6 @@ Never suggest paths outside the remote home directory or containing '..'.";
                 ));
             }
         }
-        if targets.is_empty() && !remote_home.is_empty() {
-            targets.push((
-                "agy".into(),
-                format!("{}/.gemini/skills", remote_home.trim_end_matches('/')),
-                BUNDLED_SKILLS.iter().map(|s| s.id.to_string()).collect(),
-                if zh { "默认远程技能目录".into() } else { "Default remote skills directory".into() },
-            ));
-        }
     }
 
     let mut applied = Vec::new();
@@ -1168,7 +1184,9 @@ Never suggest paths outside the remote home directory or containing '..'.";
     }
 
     if plan_summary.is_empty() {
-        plan_summary = if zh {
+        plan_summary = if applied.is_empty() {
+            no_agents_summary(zh)
+        } else if zh {
             format!("已在远程主机 {machine} 的 {} 个目录安装 {} 个 Skill 文件。", applied.len(), total_files)
         } else {
             format!("Installed {} skill file(s) across {} target(s) on {machine}.", total_files, applied.len())
@@ -1246,7 +1264,7 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
             let home = user_home()?;
             sync_installed_in(paths, &home)
         }
-        SkillAction::Install { all, detected_only, agent, target, skills, on: None } => {
+        SkillAction::Install { agent, target, skills, on: None, .. } => {
             let home = user_home()?;
             let selected = select_skills(&skills)?;
             let mut dirs: Vec<(String, PathBuf)> = Vec::new();
@@ -1274,14 +1292,6 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
                         }
                     }
                 }
-                if dirs.is_empty() && !detected_only {
-                    if all {
-                        dirs.push(("agy".into(), join_rel(&home, &[".gemini", "skills"])));
-                        dirs.push(("claude".into(), join_rel(&home, &[".claude", "skills"])));
-                    } else {
-                        dirs.push(("agy".into(), join_rel(&home, &[".gemini", "skills"])));
-                    }
-                }
             }
 
             let mut results = Vec::new();
@@ -1297,7 +1307,7 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
                 }));
             }
             let summary = if dirs.is_empty() {
-                "no local coding agents detected (skipped fallback due to --detected-only)".to_string()
+                "no installed coding agents detected; skipped skill installation".to_string()
             } else {
                 let list = dirs
                     .iter()
@@ -1328,6 +1338,7 @@ Given the user's OS, home directory, detected coding agent CLIs/config folders, 
 recommend the exact local skill root directories (STRICTLY inside the user's home directory) where Herdr2's \
 bundled skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) should be installed.\n\
 If `userHint` specifies particular agents, paths, exclusions, or skill subsets, follow `userHint` strictly.\n\
+Never recommend agents that are not installed/detected on this machine unless `userHint` explicitly requests them.\n\
 Return STRICT JSON only (no markdown fences needed): \
 {\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"drove\",\"drove-add\",\"drove-setup\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
 Never suggest paths outside the user's home directory or containing '..'.";
@@ -1404,31 +1415,20 @@ Never suggest paths outside the user's home directory or containing '..'.";
 
             // Cover detected agents only when AI was unavailable or no specific userHint asked to skip/filter.
             if resolved_targets.is_empty() && (!used_ai || user_hint.is_empty()) {
-                let fallback_agents: Vec<_> = detected.iter().filter(|a| a.detected).collect();
-                if fallback_agents.is_empty() {
-                    let dir = join_rel(&home, &[".gemini", "skills"]);
-                    resolved_targets.push((
-                        "agy".into(),
-                        dir,
-                        BUNDLED_SKILLS.iter().collect(),
-                        if zh { "默认技能目录".into() } else { "Default skills directory".into() },
-                    ));
-                } else {
-                    for a in fallback_agents {
-                        let dir = PathBuf::from(&a.skills_dir);
-                        let key = dir.display().to_string();
-                        if seen_paths.insert(key) {
-                            resolved_targets.push((
-                                a.id.clone(),
-                                dir,
-                                BUNDLED_SKILLS.iter().collect(),
-                                if zh {
-                                    format!("检测到本地已安装 {}", a.name)
-                                } else {
-                                    format!("Detected local {}", a.name)
-                                },
-                            ));
-                        }
+                for a in detected.iter().filter(|a| a.detected) {
+                    let dir = PathBuf::from(&a.skills_dir);
+                    let key = dir.display().to_string();
+                    if seen_paths.insert(key) {
+                        resolved_targets.push((
+                            a.id.clone(),
+                            dir,
+                            BUNDLED_SKILLS.iter().collect(),
+                            if zh {
+                                format!("检测到本地已安装 {}", a.name)
+                            } else {
+                                format!("Detected local {}", a.name)
+                            },
+                        ));
                     }
                 }
             }
@@ -1478,7 +1478,9 @@ Never suggest paths outside the user's home directory or containing '..'.";
             }
 
             if plan_summary.is_empty() {
-                plan_summary = if zh {
+                plan_summary = if applied.is_empty() {
+                    no_agents_summary(zh)
+                } else if zh {
                     format!(
                         "已为 {} 个目标目录{} {} 个 Herdr2 配套 Skill。",
                         applied.len(),

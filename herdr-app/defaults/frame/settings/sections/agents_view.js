@@ -23,28 +23,17 @@ export const agentsViewMethods = {
     };
 
     const rows = this.detectedAgentRows();
-    const issues = this.agentIssues(rows);
     const installedRows = rows.filter((r) => r.anyInstalled);
-    const missingRows = rows.filter((r) => !r.anyInstalled);
-    const needsActionRows = rows.filter((r) => r.needsAction);
-    const acpReadyCount = rows.filter((r) => r.acpReady).length;
-    const missingAdapterRows = rows.filter((r) => r.adapterMissing);
-    const anyMissingAdapterRows = rows.filter((r) => r.adapterNotInstalled);
-    const managedInstalledRows = rows.filter((r) => r.adapter?.source === "managed");
-    const updatableAdapterRows = rows.filter((r) => r.adapterHasUpdate);
+    const issues = this.agentIssues(installedRows);
+    const needsActionRows = installedRows.filter((r) => r.needsAction);
+    const acpReadyCount = installedRows.filter((r) => r.acpReady).length;
+    const missingAdapterRows = installedRows.filter((r) => r.adapterMissing);
+    const managedInstalledRows = installedRows.filter((r) => r.adapter?.source === "managed");
+    const updatableAdapterRows = installedRows.filter((r) => r.adapterHasUpdate);
 
     const activeFilter =
-      this.agentFilter === "issues" && needsActionRows.length === 0
-        ? "all"
-        : (this.agentFilter || "all");
-    const visibleRows =
-      activeFilter === "installed"
-        ? installedRows
-        : activeFilter === "missing"
-          ? missingRows
-          : activeFilter === "issues"
-            ? needsActionRows
-            : rows;
+      this.agentFilter === "issues" && needsActionRows.length > 0 ? "issues" : "installed";
+    const visibleRows = activeFilter === "issues" ? needsActionRows : installedRows;
 
     const detecting = Boolean(this.droveProbing || this.droveFixKnownLoading);
     const probedTime = this.formatProbeTimestamp(this.droveData?.agents?.probedAt ?? this.droveData?.agents?.probed_at);
@@ -63,7 +52,7 @@ export const agentsViewMethods = {
     const defaultAgent = String(this.person?.default_agent ?? "").trim();
     const defaultAgentItems = [
       { value: "", label: this.tr("Auto (use chosen / last agent)", "自动（按启动时选择）"), active: !defaultAgent },
-      ...rows
+      ...installedRows
         .filter((r) => r.acpSupported)
         .map((r) => ({
           value: r.id,
@@ -124,9 +113,7 @@ export const agentsViewMethods = {
     };
 
     const filterTabs = [
-      { id: "all", label: this.tr(`All (${rows.length})`, `全部 (${rows.length})`) },
       { id: "installed", label: this.tr(`Installed (${installedRows.length})`, `已安装 (${installedRows.length})`) },
-      { id: "missing", label: this.tr(`Not Installed (${missingRows.length})`, `未安装 (${missingRows.length})`) },
     ];
     if (needsActionRows.length > 0) {
       filterTabs.push({
@@ -621,7 +608,7 @@ export const agentsViewMethods = {
                   .flex_wrap()
                   .child(
                     pill(
-                      this.tr(`Agents ${installedRows.length}/${rows.length}`, `已装 Agent ${installedRows.length}/${rows.length}`),
+                      this.tr(`Installed Agents ${installedRows.length}`, `已装 Agent ${installedRows.length}`),
                       installedRows.length > 0 ? t.foreground : t.dim,
                     ),
                   )
@@ -704,15 +691,15 @@ export const agentsViewMethods = {
               .child(
                 v_flex()
                   .gap(2)
-                  .child(this.heading(t, this.tr("Supported Agents & ACP", "支持的智能体与 ACP")))
+                  .child(this.heading(t, this.tr("Installed Agents & ACP", "已安装的智能体与 ACP")))
                   .child(
                     div()
                       .text_size(12)
                       .text_color(t.dim)
                       .child(
                         this.tr(
-                          "All supported agents with Agent CLI status, ACP protocol/adapter status, and one-click install.",
-                          "统一查看所有支持的智能体：Agent CLI 是否安装、ACP 是否就绪，并支持一键安装与更新。",
+                          "Installed agents on the selected machine with Agent CLI status, ACP protocol/adapter status, and one-click updates.",
+                          "统一查看已安装的智能体：Agent CLI 与 ACP 适配器状态，并支持一键安装与更新。",
                         ),
                       ),
                   ),
@@ -737,25 +724,6 @@ export const agentsViewMethods = {
                           tooltip: this.tr(
                             `Install managed ACP adapters for detected CLIs: ${missingAdapterRows.map((r) => r.acpCommand || r.id).join(", ")}`,
                             `为已检测到的 CLI 安装缺失的托管 ACP 适配器：${missingAdapterRows.map((r) => r.acpCommand || r.id).join("、")}`,
-                          ),
-                        },
-                      ),
-                    ),
-                  )
-                  .when(missingAdapterRows.length === 0 && anyMissingAdapterRows.length > 0, (el) =>
-                    el.child(
-                      actionBtn(
-                        "st-ag-adapter-install-all",
-                        this.adapterBusy === "install-all"
-                          ? this.tr("Downloading…", "下载中…")
-                          : this.tr(`Download Other ACP (${anyMissingAdapterRows.length})`, `按需下载其余 ACP (${anyMissingAdapterRows.length})`),
-                        (_e, cx) => this.runAdapterAction(cx, "install-all"),
-                        {
-                          busy: this.adapterBusy === "install-all",
-                          disabled: Boolean(this.adapterBusy),
-                          tooltip: this.tr(
-                            `Optional: pre-download remaining managed ACP adapters (${anyMissingAdapterRows.map((r) => r.acpCommand || r.id).join(", ")}). Not required unless you use them.`,
-                            `可选：预先下载尚未安装的其余托管 ACP 适配器（${anyMissingAdapterRows.map((r) => r.acpCommand || r.id).join("、")}），未使用的智能体无需提前下载。`,
                           ),
                         },
                       ),
@@ -866,7 +834,12 @@ export const agentsViewMethods = {
                     .py(14)
                     .text_size(12)
                     .text_color(t.dim)
-                    .child(this.tr("No agents match this filter.", "当前筛选条件下没有智能体。")),
+                    .child(
+                      this.tr(
+                        "No installed agents detected on the selected machine. Click Detect Environment or install an Agent CLI first.",
+                        "未检测到目标主机上已安装的智能体，请先点击「一键检测环境」或安装 Agent CLI。",
+                      ),
+                    ),
                 ),
               )
               .children(

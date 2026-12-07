@@ -472,6 +472,63 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn cron_panel_groups_jobs_by_workspace_and_folds_groups(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    // The populated fixture has spaces s1=/fixture/project ("Local") and s2=/remote/project ("Remote").
+    let jobs_setup = "this.jobs = [ \
+        { id: 'c1111111', name: 'Local build check', kind: 'acp', agent: 'claude', state: 'scheduled', enabled: true, running: false, \
+         schedule: { kind: 'cron', display: '9am', expr: '0 9 * * *' }, cwd: '/fixture/project' }, \
+        { id: 'c2222222', name: 'Orphan tool task', kind: 'cli', argv: ['make'], state: 'scheduled', enabled: true, running: false, \
+         schedule: { kind: 'cron', display: 'hourly', expr: '0 * * * *' }, cwd: '/opt/tools' }, \
+        { id: 'c3333333', name: 'No workspace task', kind: 'acp', agent: 'codex', state: 'scheduled', enabled: true, running: false, \
+         schedule: { kind: 'manual' } }];";
+    let tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(jobs_setup),
+    )
+    .unwrap();
+    // Workspace groups render for the open space, the standalone cwd, and unassigned jobs.
+    assert!(tree.contains("cron-ws-group-s1"), "{tree}");
+    assert!(tree.contains("cron-ws-body-s1"), "{tree}");
+    assert!(tree.contains("cron-ws-group-opt-tools"), "{tree}");
+    assert!(tree.contains("cron-ws-body-opt-tools"), "{tree}");
+    assert!(tree.contains("cron-ws-group-unassigned"), "{tree}");
+    assert!(tree.contains("Local"), "open space group keeps its name: {tree}");
+    assert!(tree.contains("tools"), "cwd group is labeled by folder basename: {tree}");
+    assert!(tree.contains("cron-job-c1111111"), "{tree}");
+    assert!(tree.contains("cron-job-c2222222"), "{tree}");
+    assert!(tree.contains("cron-job-c3333333"), "{tree}");
+    assert!(tree.contains("chevron-down.svg"), "expanded groups point down: {tree}");
+
+    // Folding one group hides only its body and jobs; other groups stay expanded.
+    let folded_tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(&format!(
+            "{jobs_setup} this.foldedGroups = new Set(['sp:s1']);"
+        )),
+    )
+    .unwrap();
+    assert!(folded_tree.contains("cron-ws-group-s1"), "folded group keeps its header: {folded_tree}");
+    assert!(!folded_tree.contains("cron-ws-body-s1"), "folded group hides its body: {folded_tree}");
+    assert!(!folded_tree.contains("cron-job-c1111111"), "folded group hides its job rows: {folded_tree}");
+    assert!(folded_tree.contains("chevron-right.svg"), "folded group points right: {folded_tree}");
+    assert!(folded_tree.contains("cron-ws-body-opt-tools"), "other groups stay expanded: {folded_tree}");
+    assert!(folded_tree.contains("cron-ws-body-unassigned"), "unassigned group stays expanded: {folded_tree}");
+    assert!(folded_tree.contains("cron-job-c2222222"), "{folded_tree}");
+}
+
+#[gpui::test]
 fn cron_panel_optimizes_schedule_and_prompt_and_submits_model_and_effort(cx: &mut TestAppContext) {
     use gpui::VisualTestContext;
     use std::ops::Deref as _;

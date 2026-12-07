@@ -484,12 +484,24 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         "Deprecated Gemini CLI should no longer appear in supported agents: {probe_err_tree}"
     );
     assert!(
-        probe_err_tree.contains("st-ag-row-opencode"),
-        "Uninstalled supported agent should be shown by default: {probe_err_tree}"
+        !probe_err_tree.contains("st-ag-row-opencode"),
+        "Uninstalled agents must be hidden from Agents & ACP: {probe_err_tree}"
     );
     assert!(
-        probe_err_tree.contains("st-ag-row-cli-opencode"),
-        "Uninstalled supported agent should expose one-click CLI install button: {probe_err_tree}"
+        !probe_err_tree.contains("st-ag-row-cli-opencode"),
+        "Uninstalled agent rows must not expose CLI install buttons: {probe_err_tree}"
+    );
+    assert!(
+        !probe_err_tree.contains("st-ag-filter-missing"),
+        "Not Installed filter tab must be removed (uninstalled agents are hidden): {probe_err_tree}"
+    );
+    assert!(
+        !probe_err_tree.contains("st-ag-filter-all"),
+        "All (uninstalled-including) filter tab must be removed: {probe_err_tree}"
+    );
+    assert!(
+        !probe_err_tree.contains("st-ag-adapter-install-all"),
+        "Download Other ACP button must be removed: {probe_err_tree}"
     );
     assert!(
         probe_err_tree.contains("st-ag-row-ai-grok"),
@@ -579,7 +591,15 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
     .unwrap();
     assert!(
         skills_aligned_tree.contains("st-skill-filter-bar"),
-        "Skills page should render detected/all filter bar: {skills_aligned_tree}"
+        "Skills page should render the detected filter bar: {skills_aligned_tree}"
+    );
+    assert!(
+        skills_aligned_tree.contains("st-skill-filter-detected"),
+        "Skills page should render the Detected indicator pill: {skills_aligned_tree}"
+    );
+    assert!(
+        !skills_aligned_tree.contains("st-skill-filter-all"),
+        "Skills page must not expose an All (uninstalled-including) tab: {skills_aligned_tree}"
     );
     assert!(
         skills_aligned_tree.contains("st-skill-row-hermes"),
@@ -587,7 +607,33 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
     );
     assert!(
         !skills_aligned_tree.contains("st-skill-row-qoder"),
-        "Default Detected filter should hide undetected agents: {skills_aligned_tree}"
+        "Skills page must hide undetected agents even without a filter to switch to: {skills_aligned_tree}"
+    );
+    let empty_skills_tree = describe(
+        cx,
+        &staged,
+        "frame/settings",
+        true,
+        json!({ "section": "skills" }),
+        updates("current", "current"),
+        Some("this.aiStatus = { configured: true }; this.skillData = { home: '/home/dev', agents: [{ id: 'claude', name: 'Claude Code', detected: false, cliDetected: false, detectedBy: [], skillsDir: '/home/dev/.claude/skills', status: 'not_installed' }, { id: 'qoder', name: 'Qoder', detected: false, cliDetected: false, detectedBy: [], skillsDir: '/home/dev/.qoder/skills', status: 'not_installed' }] };"),
+    )
+    .unwrap();
+    assert!(
+        empty_skills_tree.contains("st-skill-empty"),
+        "Skills page with zero detected agents should render an empty state: {empty_skills_tree}"
+    );
+    assert!(
+        empty_skills_tree.contains("No installed agents detected"),
+        "Skills empty state should explain that no installed agents were detected: {empty_skills_tree}"
+    );
+    assert!(
+        !empty_skills_tree.contains("st-skill-row-qoder"),
+        "Skills empty state must still hide uninstalled agents: {empty_skills_tree}"
+    );
+    assert!(
+        !empty_skills_tree.contains("st-skill-row-claude"),
+        "Skills empty state must not list undetected agents: {empty_skills_tree}"
     );
     assert!(
         probe_err_tree.contains("st-dr-agent-errors"),
@@ -672,7 +718,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         true,
         json!({ "section": "agents" }),
         updates("current", "current"),
-        Some("this.agentAiInstallTargetId = 'agy'; this.agentAiInstallAgent = 'codex'; this.agentAiInstallModel = 'gpt-5.4'; this.agentAiInstallEffort = 'xhigh'; this.droveData = { config: { roles: {} }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }] } };"),
+        Some("this.agentAiInstallTargetId = 'agy'; this.agentAiInstallAgent = 'codex'; this.agentAiInstallModel = 'gpt-5.4'; this.agentAiInstallEffort = 'xhigh'; this.droveData = { config: { roles: {} }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'claude', installed: true, models: ['claude-opus-4-6'] }, { id: 'codex', installed: true, models: ['gpt-5.4'] }, { id: 'agy', installed: true, models: ['gemini-4-neon-high'] }] } };"),
     )
     .unwrap();
     assert!(

@@ -83,7 +83,7 @@ export default class Settings extends View {
     this.adapterConfigSaving = false;
     this.adapterError = null;
     this.adapterActionFeedback = {};
-    this.agentFilter = "all"; // "all" | "installed" | "missing" | "issues"
+    this.agentFilter = "installed"; // "installed" | "issues"
     this.adapterRegistryUrlInput = InputState.new({
       placeholder: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     });
@@ -216,7 +216,7 @@ export default class Settings extends View {
     this.skillInstalling = null; // null | "all" | "ai" | "custom" | agentId
     this.skillError = null;
     this.skillResult = null;
-    this.skillAgentFilter = "detected"; // "detected" | "all"
+    this.skillAgentFilter = "detected"; // "detected" only: uninstalled agents are never listed
     this.skillCustomDirInput = InputState.new({ placeholder: this.tr("~/.claude/skills or /custom/skills/dir", "~/.claude/skills 或自定义技能目录") });
     this.skillAiHintInput = InputState.new({ placeholder: this.tr("Optional: specify an agent or custom directory (leave blank to auto-detect all)…", "可选：输入想适配的 Agent 名称或特殊路径（留空则自动全面识别）…") });
     this.imStatus = null;
