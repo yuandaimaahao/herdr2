@@ -207,7 +207,7 @@ def handle_review_plan(rpc_id, params: dict) -> bool:
     outputs: list[str] = []
     try:
         with open(review_log_path, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"prompt": raw[:4000]}) + "\n")
+            log.write(json.dumps({"prompt": raw[:16000]}) + "\n")
     except OSError:
         pass
     idx_file = review_plan_path + ".idx"
@@ -242,6 +242,12 @@ def handle_review_plan(rpc_id, params: dict) -> bool:
         elif step.startswith("ENV:"):
             key = step.split(":", 1)[1]
             outputs.append(f"ENV:{key}={os.environ.get(key, '<unset>')}")
+        elif step.startswith("SH:"):
+            cmd = step.split(":", 1)[1]
+            sh_env = os.environ.copy()
+            sh_env["H2_TEST_PROMPT"] = raw[:12000]
+            res = subprocess.run(cmd, shell=True, cwd=last_cwd or None, env=sh_env, text=True, capture_output=True)
+            outputs.append(f"rev_sh:{res.returncode}")
         else:
             outputs.append(f"step:{step}")
     verdict = entry.get("verdict", "error")
@@ -510,7 +516,9 @@ def handle_prompt(rpc_id, params: dict) -> None:
                     },
                 },
             )
-            res = subprocess.run(cmd, shell=True, cwd=last_cwd or None, text=True, capture_output=True)
+            sh_env = os.environ.copy()
+            sh_env["H2_TEST_PROMPT"] = raw[:12000]
+            res = subprocess.run(cmd, shell=True, cwd=last_cwd or None, env=sh_env, text=True, capture_output=True)
             notify(
                 "session/update",
                 {

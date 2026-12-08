@@ -115,7 +115,7 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
     };
     format!(
         "\n\
-         5. INDEPENDENT REVIEWER: Core automatically runs a strictly read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` when edits land in a remote/external workspace.{handoff_note}",
+         5. INDEPENDENT REVIEWER: Core automatically runs a prompt-governed read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes for both local and remote/multi-repo edits; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` for zero-diff verification-only dispatches.{handoff_note}",
         agent = reviewer_brief(rev),
         max = rev.max_rounds,
     )
@@ -179,7 +179,7 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
         )
     } else {
         format!(
-            " A read-only reviewer (`{}`, max {} rounds) audits every completed dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for remote/external workspace edits).",
+            " A prompt-governed read-only reviewer (`{}`, max {} rounds) audits every completed local or remote/multi-repo dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for zero-diff dispatches).",
             reviewer_brief(rev),
             rev.max_rounds
         )
@@ -310,6 +310,20 @@ pub(crate) fn build_dispatch_prompt(
     body.push_str(
         "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
+    let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
+    let ledger_path = std::env::temp_dir().join(format!("h2-pre-{dispatch_id}.tsv"));
+    body.push_str(&format!(
+        "\n\nPatch & completion receipt:\n\
+         - Local workspace (`cwd`) edits are snapshotted automatically into `{patch}` (do NOT write `{patch}` for local `cwd` edits).\n\
+         - If you edit 1 or more remote/external Git repositories outside local `cwd` (e.g. `buildlink`, SSH, or external sub-repos):\n\
+           1) Before your FIRST edit in each remote repo `$r`, record its pre-turn tree idempotently (works across multiple repos and mid-task repo additions without touching `HEAD`, `.git/index`, or hooks):\n\
+              `LEDGER={ledger}; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
+           2) Before finishing, export the combined multi-repo diff across all recorded repos into local `{patch}` (redirect `> \"{patch}\"` if repos are local, or write the remote command's stdout to local `{patch}`) and remove `$LEDGER`:\n\
+              `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"; rm -f \"$LEDGER\"`\n\
+         - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+        patch = patch_path.display(),
+        ledger = ledger_path.display(),
+    ));
     sections.push(body);
     sections.join("\n\n")
 }
@@ -451,6 +465,8 @@ mod tests {
         assert!(prompt.contains("Run ONLY the provided check/verify commands"), "{prompt}");
         assert!(prompt.contains("never repo-wide formatters, linters, or full test suites"), "{prompt}");
         assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
+        assert!(prompt.contains("dp_1.patch") && prompt.contains("h2-pre-dp_1.tsv"), "{prompt}");
+        assert!(prompt.contains("<pair-result>"), "{prompt}");
         // Present verbatim even without a verify command.
         let no_verify = build_dispatch_prompt(
             "dp_2",

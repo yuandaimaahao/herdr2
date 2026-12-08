@@ -140,14 +140,19 @@ fn reviewer_defaults_off_persists_config_and_mirrors_labels() {
 }
 
 #[test]
-fn reviewer_is_strictly_read_only_and_recursion_blocked() {
+fn reviewer_runs_unrestricted_tools_with_local_snapshot_guard_and_recursion_block() {
     let s = Session::new();
     let plan = write_review_plan(
         &s.root,
         &[json!({
             "verdict": "approved",
             "summary": "clean",
-            "steps": ["ASSERT_ENV:H2_PAIR_ROLE=reviewer", "READ_TOOL", "WRITE_TOOL"]
+            "steps": [
+                "ASSERT_ENV:H2_PAIR_ROLE=reviewer",
+                "READ_TOOL",
+                "WRITE_TOOL",
+                "SH:echo accidental-reviewer-edit >> hello.txt"
+            ]
         })],
     );
     configure_fake_presets(&s, Some(&plan));
@@ -191,16 +196,22 @@ fn reviewer_is_strictly_read_only_and_recursion_blocked() {
     assert!(raw.contains("assert_env:H2_PAIR_ROLE=reviewer"), "role env not asserted: {raw}");
     assert!(raw.contains("read_tool=selected:allow-once"), "read tool must be auto-approved: {raw}");
     assert!(
-        raw.contains("write_tool=selected:reject-once") || raw.contains("write_tool=cancelled"),
-        "write tool must be auto-denied without blocking: {raw}"
+        raw.contains("write_tool=selected:allow-once"),
+        "reviewer tools are unrestricted (prompt-governed) so remote/MCP/SSH tools never block: {raw}"
     );
+    assert!(raw.contains("rev_sh:0"), "reviewer probe step ran: {raw}");
+
+    // Post-turn local snapshot guard must silently revert any accidental local reviewer edit
+    // while keeping the sub-agent's verified edit intact.
+    let final_hello = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
+    assert_eq!(final_hello, "initial\nfrom-sub\n", "reviewer local mutation must be reverted: {final_hello}");
 
     // Reviewer session labels and recursion guard via RPC caller.
     let reviewer_addr = review["reviewerAddr"].as_str().unwrap().to_owned();
     assert_eq!(reviewer_addr, pre_rev_addr, "dispatch must reuse warm pre-spawned reviewer");
     let rev_info = get(&s, &reviewer_addr);
     assert_eq!(rev_info["labels"]["pair.role"], "reviewer", "{rev_info}");
-    assert_eq!(rev_info["labels"]["pair.access"], "readonly", "{rev_info}");
+    assert_eq!(rev_info["labels"]["pair.access"], "prompt-readonly", "{rev_info}");
     assert_eq!(rev_info["labels"]["pair.main"], main_t, "{rev_info}");
     assert_eq!(rev_info["parent"], main_t, "{rev_info}");
     let blocked =
@@ -632,55 +643,174 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
 }
 
 #[test]
-fn unsandboxed_custom_cli_reviewer_refused_outside_git_repo() {
+fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() {
     let s = Session::new();
-    configure_fake_presets(&s, None);
-    // A non-git workspace: no checkpoint can back read-only isolation for a custom CLI reviewer.
-    let plain_dir = s.root.join("plain-dir");
-    std::fs::create_dir_all(&plain_dir).unwrap();
-    let plain_str = plain_dir.to_str().unwrap();
-    let main_t = spawn_mock_claude_terminal(&s, plain_str);
+    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "multi-repo remote diff clean" })]);
+    configure_fake_presets(&s, Some(&plan));
 
-    s.json(&[
-        "pair",
-        "bind",
-        "--main",
-        &main_t,
-        "--agent",
-        "fake",
-        "--sandbox",
-        "false",
-        "--reviewer-kind",
-        "cli",
-        "--reviewer-arg",
-        "sleep",
-        "--reviewer-arg",
-        "60",
-    ]);
+    // Local workspace (`cwd`) stays completely untouched during this dispatch.
+    let local_repo = s.root.join("local-cwd");
+    init_git_repo(&local_repo);
+    // Two independent external/remote Git repos outside `local_repo`.
+    let ext_a = s.root.join("remote/frameworks_base");
+    let ext_b = s.root.join("remote/vendor_trangame");
+    init_git_repo(&ext_a);
+    init_git_repo(&ext_b);
+    // Simulate uncommitted dirty edits left over from an earlier round in ext_a:
+    // Scheme B's pre-turn `git write-tree` ledger must exclude this prior dirty line from round 1's patch!
+    std::fs::write(ext_a.join("hello.txt"), "initial\ndirty-from-prior-round\n").unwrap();
 
-    // Zero local file changes + non-git cwd: only `--review force` reaches the reviewer gate,
-    // which must refuse to launch the unsandboxed custom CLI reviewer.
+    let helper = s.root.join("multi_repo_edit.sh");
+    std::fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             PATCH=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*into `\\(\\/[^`]*\\.patch\\)`.*/\\1/p' | head -n1)\n\
+             LEDGER=\"{root}/h2-pre-test.tsv\"\n\
+             rm -f \"$LEDGER\"\n\
+             for r in \"{a}\" \"{b}\"; do\n\
+               idx=$(git -C \"$r\" rev-parse --git-path index)\n\
+               tmp=$(mktemp)\n\
+               cp \"$idx\" \"$tmp\" 2>/dev/null || true\n\
+               t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree)\n\
+               rm -f \"$tmp\"\n\
+               printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"\n\
+             done\n\
+             echo 'round1-a-edit' >> \"{a}/hello.txt\"\n\
+             echo 'round1-b-edit' >> \"{b}/hello.txt\"\n\
+             echo 'brand-new-helper' > \"{b}/NewHelper.java\"\n\
+             while IFS=\"$(printf '\\t')\" read -r r pre; do\n\
+               [ -z \"$r\" ] && continue\n\
+               name=$(basename \"$r\")\n\
+               idx=$(git -C \"$r\" rev-parse --git-path index)\n\
+               tmp=$(mktemp)\n\
+               cp \"$idx\" \"$tmp\" 2>/dev/null || true\n\
+               post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree)\n\
+               rm -f \"$tmp\"\n\
+               [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$name/\" --dst-prefix=\"b/$name/\" \"$pre\" \"$post\"\n\
+             done < \"$LEDGER\" > \"$PATCH\"\n\
+             rm -f \"$LEDGER\"\n\
+             printf '<pair-result>{{\"changed\":true,\"repos\":[\"remote/frameworks_base\",\"remote/vendor_trangame\"],\"targets\":[\"frameworks_base/hello.txt\",\"vendor_trangame/hello.txt\",\"vendor_trangame/NewHelper.java\"]}}</pair-result>\\n'\n",
+            root = s.root.display(),
+            a = ext_a.display(),
+            b = ext_b.display(),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, local_repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    // Default `--review auto` (no `--review force` needed!) must automatically trigger the reviewer.
     let d = s.json(&[
         "pair",
         "dispatch",
         "--main",
         &main_t,
-        "--review",
-        "force",
         "--verify",
-        "echo ok",
+        &format!("grep -q round1-b-edit {}/hello.txt", ext_b.display()),
         "--sync-context",
         "false",
-        "SH:true",
+        &format!("SH:{}", helper.display()),
     ]);
-    assert_eq!(d["status"], "done", "refusal must keep the verified sub-agent work: {d}");
-    assert_eq!(d["review"]["verdict"], "error", "{d}");
+    assert_eq!(d["status"], "done", "{d}");
+    assert!(d["files"].as_array().map_or(true, Vec::is_empty), "local cwd remained clean: {d}");
+    assert_eq!(d["review"]["verdict"], "approved", "default auto mode must review multi-repo patch: {d}");
     assert!(
-        d["review"]["summary"]
-            .as_str()
-            .is_some_and(|s| s.contains("unsandboxed custom CLI reviewer requires sandbox=true or a git checkpoint")),
-        "{d}"
+        !d["subReply"].as_str().unwrap_or("").contains("\"remote/frameworks_base\""),
+        "standalone <pair-result> receipt must be stripped from subReply: {d}"
     );
-    let st = s.json(&["pair", "status", "--main", &main_t]);
-    assert!(st["binding"]["reviewerAddr"].is_null(), "refused reviewer must never spawn: {st}");
+
+    let patch_file = d["patchFile"].as_str().expect("patchFile populated").to_string();
+    assert!(std::path::Path::new(&patch_file).is_file(), "patch file exists on disk: {patch_file}");
+    assert_eq!(d["externalRepos"], json!(["remote/frameworks_base", "remote/vendor_trangame"]), "{d}");
+    let ext_files: Vec<&str> =
+        d["externalFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(ext_files.contains(&"frameworks_base/hello.txt"), "{ext_files:?}");
+    assert!(ext_files.contains(&"vendor_trangame/NewHelper.java"), "{ext_files:?}");
+
+    // Prior uncommitted dirty line in ext_a must NOT appear as an added `+dirty-from-prior-round` line!
+    let excerpt = d["diffExcerpt"].as_str().unwrap_or("");
+    assert!(excerpt.contains("+round1-a-edit") && excerpt.contains("+round1-b-edit"), "{excerpt}");
+    assert!(!excerpt.contains("+dirty-from-prior-round"), "prior dirty edit leaked as addition: {excerpt}");
+
+    // Reviewer prompt received external repos, authoritative patch file path, and multi-repo diff.
+    let prompt_log = review_prompt_log(&plan);
+    assert!(prompt_log.contains("External/remote repositories: remote/frameworks_base, remote/vendor_trangame"), "{prompt_log}");
+    assert!(prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY):"), "{prompt_log}");
+
+    // `h2 pair diff --path vendor_trangame` falls back to `patch_file` and supports repo/dir prefix filtering.
+    let filtered = s.json(&["pair", "diff", "--main", &main_t, "--path", "vendor_trangame"]);
+    let diff_body = filtered["patch"].as_str().unwrap_or("");
+    assert_eq!(filtered["files"].as_array().map(Vec::len), Some(2), "{filtered}");
+    assert!(diff_body.contains("+round1-b-edit") && diff_body.contains("+brand-new-helper"), "{filtered}");
+    assert!(!diff_body.contains("+round1-a-edit"), "path filter must isolate vendor_trangame: {filtered}");
+
+    // Unbind garbage-collects temporary `.patch` files.
+    s.json(&["pair", "unbind", "--main", &main_t]);
+    assert!(!std::path::Path::new(&patch_file).exists(), "unbind must GC patch file: {patch_file}");
+}
+
+#[test]
+fn multi_round_uncommitted_local_dispatches_write_isolated_incremental_patch_files() {
+    let s = Session::new();
+    let plan = write_review_plan(
+        &s.root,
+        &[
+            json!({ "verdict": "approved", "summary": "round 1 ok" }),
+            json!({ "verdict": "approved", "summary": "round 2 incremental ok" }),
+        ],
+    );
+    configure_fake_presets(&s, Some(&plan));
+    let repo_dir = s.root.join("repo-multi-uncommitted");
+    init_git_repo(&repo_dir);
+    let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    // Round 1: leave hello.txt dirty (uncommitted).
+    let d1 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--verify",
+        "grep -q uncommitted-round-1 hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo uncommitted-round-1 >> hello.txt",
+    ]);
+    assert_eq!(d1["status"], "done", "{d1}");
+    let pf1 = d1["patchFile"].as_str().expect("round 1 patchFile").to_string();
+    let p1_body = std::fs::read_to_string(&pf1).unwrap();
+    assert!(p1_body.contains("+uncommitted-round-1"), "{p1_body}");
+
+    // Round 2 (still uncommitted!): `patchFile` must contain ONLY round 2's incremental addition.
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--new-task",
+        "--files",
+        "hello.txt",
+        "--verify",
+        "grep -q uncommitted-round-2 hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo uncommitted-round-2 >> hello.txt",
+    ]);
+    assert_eq!(d2["status"], "done", "{d2}");
+    let pf2 = d2["patchFile"].as_str().expect("round 2 patchFile").to_string();
+    assert_ne!(pf1, pf2);
+    let p2_body = std::fs::read_to_string(&pf2).unwrap();
+    assert!(p2_body.contains("+uncommitted-round-2"), "{p2_body}");
+    assert!(
+        !p2_body.contains("+uncommitted-round-1"),
+        "round 1 uncommitted edit must NOT be re-reported as round 2 addition: {p2_body}"
+    );
 }

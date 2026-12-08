@@ -292,6 +292,23 @@ pub(super) fn format_dispatch(r: &Value) -> String {
             lines.push("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')".into());
         }
     }
+    if let Some(repos) = r["externalRepos"].as_array()
+        && !repos.is_empty()
+    {
+        let joined: Vec<&str> = repos.iter().filter_map(Value::as_str).collect();
+        lines.push(format!("External repos: {}", joined.join(", ")));
+    }
+    if let Some(ext_files) = r["externalFiles"].as_array()
+        && !ext_files.is_empty()
+    {
+        lines.push("External touched files:".into());
+        for f in ext_files.iter().filter_map(Value::as_str) {
+            lines.push(format!("  {f}"));
+        }
+    }
+    if let Some(pf) = r["patchFile"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Patch file: {pf}"));
+    }
     if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
         let pass = v["ok"].as_bool() == Some(true);
         let tag = if v["skippedDuplicate"].as_bool() == Some(true) {

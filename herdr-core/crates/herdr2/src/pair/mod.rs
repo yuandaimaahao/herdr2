@@ -8,6 +8,7 @@
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
 pub(crate) mod mcp_tool;
+pub(crate) mod patch_file;
 pub(crate) mod prompts;
 pub(crate) mod reviewer;
 pub mod store;
@@ -651,6 +652,7 @@ impl PairRuntime {
             let removed_notice = inner.state.pending_unbind_notices.remove(local);
             if let Some(removed) = inner.state.bindings.remove(local) {
                 // The closed session was a Pair main: tear down its whole binding and children.
+                delete_binding_patch_files(&removed);
                 bound_sub_addr = removed.sub_addr;
                 sync_main_update = Some((local.to_string(), None));
                 gc_target = Some((removed.cwd, local.to_string()));
@@ -696,6 +698,7 @@ impl PairRuntime {
                 if let Some(main_addr) = matched_by_sub {
                     if explicit_user_close || closed_is_trashed {
                         if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                            delete_binding_patch_files(&removed);
                             if removed.full_spec_injected_epoch > 0 {
                                 inner.state.pending_unbind_notices.insert(main_addr.clone());
                             }
@@ -1242,6 +1245,7 @@ impl PairRuntime {
             }
         }
         if let Some(ref old) = removed {
+            delete_binding_patch_files(old);
             spawn_delete_all_pair_refs(old.cwd.clone(), self.session_slug.clone(), main_addr.clone());
         }
         if removed.is_some() || killed_sub.is_some() {
@@ -1389,12 +1393,40 @@ impl PairRuntime {
             let found = if let Some(id) = p.dispatch_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 b.history.iter().rev().find(|r| r.id == id).cloned()
             } else {
-                b.history.iter().rev().find(|r| r.pre_ref.is_some() && r.post_ref.is_some()).cloned()
+                b.history
+                    .iter()
+                    .rev()
+                    .find(|r| (r.pre_ref.is_some() && r.post_ref.is_some()) || r.patch_file.is_some())
+                    .cloned()
             };
             let rec = found
                 .ok_or_else(|| RpcError::new("not_found", "no dispatch checkpoint diff found for this pair", ""))?;
             (b.cwd.clone(), rec)
         };
+        let path_filter = p.path.clone();
+        if (rec.pre_ref.is_none() || rec.post_ref.is_none() || rec.files.is_empty() || !rec.external_files.is_empty())
+            && let Some(ref pf) = rec.patch_file
+            && let Some(saved_patch) = patch_file::read_patch_file_bounded(Path::new(pf))
+        {
+            let all_files = patch_file::parse_unified_diff_stats(&saved_patch);
+            let (files, patch) = if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let filtered_files: Vec<CheckpointFileStat> =
+                    all_files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
+                let filtered_patch = filter_patch_for_path(&saved_patch, filter);
+                (filtered_files, filtered_patch)
+            } else {
+                (all_files, saved_patch)
+            };
+            return Ok(PairDiffResult {
+                dispatch_id: rec.id,
+                main_addr,
+                pre_ref: rec.pre_ref.unwrap_or_else(|| "patch-file:pre".into()),
+                post_ref: rec.post_ref.unwrap_or_else(|| pf.clone()),
+                files,
+                patch,
+                truncated: false,
+            });
+        }
         let (Some(pre_ref), Some(post_ref)) = (rec.pre_ref.clone(), rec.post_ref.clone()) else {
             return Err(RpcError::new(
                 "unavailable",
@@ -1405,7 +1437,6 @@ impl PairRuntime {
                 "",
             ));
         };
-        let path_filter = p.path.clone();
         let diff = tokio::task::spawn_blocking(move || -> Result<checkpoint::CheckpointDiff, String> {
             let repo = checkpoint::probe_repo(Path::new(&cwd))
                 .ok_or_else(|| format!("workspace {cwd} is not a Git repository"))?;
@@ -1418,7 +1449,8 @@ impl PairRuntime {
         let (files, patch, truncated) = if let Some(filter) =
             path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
-            let filtered_files: Vec<CheckpointFileStat> = diff.files.into_iter().filter(|f| f.path == filter).collect();
+            let filtered_files: Vec<CheckpointFileStat> =
+                diff.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
             let filtered_patch = filter_patch_for_path(&diff.patch, filter);
             (filtered_files, filtered_patch, diff.truncated)
         } else {
@@ -1577,9 +1609,10 @@ impl PairRuntime {
             let handoff_this_turn = binding.review_handoff_turn == Some(current_main_turn);
             if !fresh_cycle
                 && handoff_this_turn
-                && !reviewer::hints_disjoint_from_files(
+                && !reviewer::hints_disjoint_from_previous(
                     &p.files_hint,
                     binding.history.last().map_or(&[][..], |r| r.files.as_slice()),
+                    binding.history.last().map_or(&[][..], |r| r.external_files.as_slice()),
                 )
             {
                 return Err(RpcError::new(
@@ -1726,7 +1759,8 @@ impl PairRuntime {
             }
         };
 
-        // 4. Send structured task prompt to sub-agent (`a*` ACP inbox or `t*` PTY input).
+        // 4. Prepare temporary `.patch` slot and send structured task prompt to sub-agent (`a*` ACP or `t*` PTY).
+        let _ = patch_file::prepare_dispatch_patch_slot(&dispatch_id);
         let workspace_notice = detect_workspace_conflicts(core, &main_addr, Some(&sub_addr), &binding.cwd);
         let (inferred_files, inferred_acceptance) = enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await;
         let mut prompt = build_dispatch_prompt(
@@ -1827,6 +1861,9 @@ impl PairRuntime {
                                 summary,
                                 sub_reply,
                                 files: Vec::new(),
+                                patch_file: None,
+                                external_repos: Vec::new(),
+                                external_files: Vec::new(),
                                 unhinted_files: Vec::new(),
                                 reverted_unhinted_files: Vec::new(),
                                 diff_excerpt: String::new(),
@@ -1958,6 +1995,9 @@ impl PairRuntime {
                 pre_ref: pre_ref.clone(),
                 post_ref: None,
                 files: Vec::new(),
+                patch_file: None,
+                external_repos: Vec::new(),
+                external_files: Vec::new(),
                 unhinted_files: Vec::new(),
                 reverted_unhinted_files: Vec::new(),
                 verify: None,
@@ -1981,6 +2021,9 @@ impl PairRuntime {
                 summary: "dispatched asynchronously".into(),
                 sub_reply: String::new(),
                 files: Vec::new(),
+                patch_file: None,
+                external_repos: Vec::new(),
+                external_files: Vec::new(),
                 unhinted_files: Vec::new(),
                 reverted_unhinted_files: Vec::new(),
                 diff_excerpt: String::new(),
@@ -3197,13 +3240,15 @@ async fn finalize_dispatch(
     // Capture post-dispatch checkpoint & diff (even on timeout/cancelled/error if pre_ref exists, so main can inspect/rollback).
     let mut post_ref: Option<String> = None;
     let mut files: Vec<CheckpointFileStat> = Vec::new();
+    let mut raw_local_patch = String::new();
     let mut diff_excerpt = String::new();
     let mut diff_truncated = false;
     if let Some(ref pre) = ctx.pre_ref
-        && let Some((post, fl, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
+        && let Some((post, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
     {
         post_ref = Some(post);
         files = fl;
+        raw_local_patch = raw_patch;
         diff_excerpt = excerpt;
         diff_truncated = trunc;
     }
@@ -3219,6 +3264,7 @@ async fn finalize_dispatch(
                 &ctx,
                 &mut post_ref,
                 &mut files,
+                &mut raw_local_patch,
                 &mut diff_excerpt,
                 &mut diff_truncated,
                 &mut unhinted_files,
@@ -3260,10 +3306,11 @@ async fn finalize_dispatch(
                         )
                         .await;
                         if let Some(ref pre) = ctx.pre_ref
-                            && let Some((post, fl, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
+                            && let Some((post, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
                         {
                             post_ref = Some(post);
                             files = fl;
+                            raw_local_patch = raw_patch;
                             diff_excerpt = excerpt;
                             diff_truncated = trunc;
                             unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
@@ -3272,6 +3319,7 @@ async fn finalize_dispatch(
                             &ctx,
                             &mut post_ref,
                             &mut files,
+                            &mut raw_local_patch,
                             &mut diff_excerpt,
                             &mut diff_truncated,
                             &mut unhinted_files,
@@ -3295,11 +3343,58 @@ async fn finalize_dispatch(
         None
     };
 
+    // Strip `<pair-result>` completion receipt (if emitted) and reconcile unified per-round `.patch` file.
+    let (cleaned_reply, mut sub_receipt) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
+    sub_reply = cleaned_reply;
+    // In case an auto-fix turn appended a second `<pair-result>`, strip and merge it too.
+    if sub_reply.contains("<pair-result>") {
+        let (cleaned2, rec2) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
+        sub_reply = cleaned2;
+        if let Some(r2) = rec2 {
+            let mut merged = sub_receipt.unwrap_or_default();
+            merged.changed |= r2.changed;
+            for rp in r2.repos {
+                if !merged.repos.contains(&rp) {
+                    merged.repos.push(rp);
+                }
+            }
+            for tg in r2.targets {
+                if !merged.targets.contains(&tg) {
+                    merged.targets.push(tg);
+                }
+            }
+            sub_receipt = Some(merged);
+        }
+    }
+
+    let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
+    let external_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
+    let mut external_repos: Vec<String> = sub_receipt.as_ref().map(|r| r.repos.clone()).unwrap_or_default();
+    let mut external_files: Vec<String> = Vec::new();
+    if let Some(ref ext_patch) = external_patch_raw {
+        for stat in patch_file::parse_unified_diff_stats(ext_patch) {
+            if !external_files.contains(&stat.path) {
+                external_files.push(stat.path);
+            }
+        }
+        if diff_excerpt.trim().is_empty() {
+            let (exc, tr) = build_review_diff_excerpt(ext_patch, MAX_DIFF_EXCERPT_BYTES);
+            diff_excerpt = exc;
+            diff_truncated = tr;
+        }
+    }
+    if let Some(ref rec) = sub_receipt {
+        for t in &rec.targets {
+            if !files.iter().any(|f| &f.path == t) && !external_files.contains(t) {
+                external_files.push(t.clone());
+            }
+        }
+    }
+    let combined_patch =
+        patch_file::merge_local_and_external_patches(&raw_local_patch, external_patch_raw.as_deref());
+    let patch_file = patch_file::write_patch_file(&patch_slot, &combined_patch);
+
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
-    // Independent reviewer audit policy: runs only after a clean sub-agent turn + verify pass.
-    // `skip` always skips; `auto` additionally skips no-op (zero local file change) dispatches;
-    // `force` reviews even those (e.g. edits applied in a remote/external workspace). Skips are
-    // reported explicitly so callers can tell an intentional skip from an error.
     let review_applicable =
         ctx.reviewer.is_some() && !is_blocked && !is_timeout && !is_cancelled && !is_error && !verify_failed;
     let review_skipped_reason: Option<String> = if !review_applicable {
@@ -3307,15 +3402,41 @@ async fn finalize_dispatch(
     } else {
         match ctx.review_mode {
             PairReviewMode::Skip => Some("skipped by --review skip".into()),
-            PairReviewMode::Auto if files.is_empty() => {
-                Some("no local file changes (pass --review force for remote edits)".into())
+            PairReviewMode::Force => None,
+            PairReviewMode::Auto => {
+                if !files.is_empty() || external_patch_raw.is_some() {
+                    None
+                } else if let Some(ref rec) = sub_receipt {
+                    if rec.changed {
+                        None
+                    } else {
+                        Some("sub-agent reported no code changes".into())
+                    }
+                } else if let Some((ai_rec, conf)) =
+                    patch_file::detect_unreported_mutation_ai(&ctx.core.ai, &ctx.task, &sub_reply).await
+                {
+                    if ai_rec.changed && conf >= 0.70 {
+                        for rp in ai_rec.repos {
+                            if !external_repos.contains(&rp) {
+                                external_repos.push(rp);
+                            }
+                        }
+                        for tg in ai_rec.targets {
+                            if !external_files.contains(&tg) {
+                                external_files.push(tg);
+                            }
+                        }
+                        None
+                    } else {
+                        Some("no local or remote code changes detected".into())
+                    }
+                } else {
+                    Some("no local file changes (pass --review force for remote edits)".into())
+                }
             }
-            PairReviewMode::Auto | PairReviewMode::Force => None,
         }
     };
     let review_eligible = review_applicable && review_skipped_reason.is_none();
-    // Independent reviewer audit: runs only after a clean sub-agent turn + verify pass with
-    // modified files. Transitions the binding through `Reviewing` so UI/labels stay truthful.
     let mut review: Option<PairReviewResult> = None;
     let mut review_base_ref: Option<String> = None;
     if review_eligible && let Some(rev) = ctx.reviewer.clone() {
@@ -3334,6 +3455,9 @@ async fn finalize_dispatch(
                 base_ref,
                 post_ref.as_deref(),
                 &files,
+                &external_repos,
+                &external_files,
+                patch_file.as_deref(),
                 &diff_excerpt,
                 verify.as_ref(),
                 &sub_reply,
@@ -3405,6 +3529,7 @@ async fn finalize_dispatch(
         final_summary = build_dispatch_summary(
             status_str,
             &files,
+            &external_files,
             &unhinted_files,
             verify.as_ref(),
             breaker_tripped,
@@ -3459,6 +3584,9 @@ async fn finalize_dispatch(
             pre_ref: ctx.pre_ref.clone(),
             post_ref: post_ref.clone(),
             files: files.clone(),
+            patch_file: patch_file.clone(),
+            external_repos: external_repos.clone(),
+            external_files: external_files.clone(),
             unhinted_files: unhinted_files.clone(),
             reverted_unhinted_files: reverted_unhinted_files.clone(),
             verify: verify.clone(),
@@ -3501,6 +3629,9 @@ async fn finalize_dispatch(
         summary: final_summary,
         sub_reply,
         files,
+        patch_file,
+        external_repos,
+        external_files,
         unhinted_files,
         reverted_unhinted_files,
         diff_excerpt,
@@ -3527,6 +3658,15 @@ fn collect_record_refs(rec: &PairDispatchRecord, out: &mut Vec<String>) {
     if let Some(ref r) = rec.post_ref {
         out.push(r.clone());
     }
+    patch_file::delete_dispatch_patch_files(std::slice::from_ref(&rec.id));
+}
+
+fn delete_binding_patch_files(b: &PairBinding) {
+    let mut ids: Vec<String> = b.history.iter().map(|r| r.id.clone()).collect();
+    if let Some(ref active) = b.active_dispatch_id {
+        ids.push(active.clone());
+    }
+    patch_file::delete_dispatch_patch_files(&ids);
 }
 
 fn spawn_delete_pair_refs(cwd: String, refs: Vec<String>) {
@@ -3731,6 +3871,7 @@ Quick safety check: Is this a project you created or one you trust?
             "verify_failed",
             &[],
             &[],
+            &[],
             Some(&failed),
             false,
             Some("Final summary line\nDetails"),
@@ -3741,7 +3882,8 @@ Quick safety check: Is this a project you created or one you trust?
         assert!(summary.contains("Final summary line"), "summary: {summary}");
 
         let failed_none = PairVerifyResult { exit_code: None, ..failed };
-        let summary_none = build_dispatch_summary("verify_failed", &[], &[], Some(&failed_none), false, Some(""), &[]);
+        let summary_none =
+            build_dispatch_summary("verify_failed", &[], &[], &[], Some(&failed_none), false, Some(""), &[]);
         assert!(summary_none.contains("verify failed"), "summary: {summary_none}");
         assert!(!summary_none.contains("None"), "summary: {summary_none}");
     }
@@ -3759,15 +3901,15 @@ Quick safety check: Is this a project you created or one you trust?
             skipped_duplicate: true,
             digest: None,
         };
-        let summary = build_dispatch_summary("done", &[], &[], Some(&passed), false, None, &[]);
+        let summary = build_dispatch_summary("done", &[], &[], &[], Some(&passed), false, None, &[]);
         assert!(summary.contains("verify passed (deduped)"), "summary: {summary}");
 
         let fixed = PairVerifyResult { auto_retried: true, skipped_duplicate: false, ..passed };
-        let summary = build_dispatch_summary("done", &[], &[], Some(&fixed), false, None, &[]);
+        let summary = build_dispatch_summary("done", &[], &[], &[], Some(&fixed), false, None, &[]);
         assert!(summary.contains("verify passed (after 1 auto-fix)"), "summary: {summary}");
 
         let reverted = vec!["vendor/x.js".to_string(), "node_modules/y.js".to_string()];
-        let summary = build_dispatch_summary("done", &[], &[], None, false, None, &reverted);
+        let summary = build_dispatch_summary("done", &[], &[], &[], None, false, None, &reverted);
         assert!(summary.contains("reverted 2 collateral file(s)"), "summary: {summary}");
     }
 }

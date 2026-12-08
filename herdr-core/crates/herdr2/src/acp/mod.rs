@@ -2307,7 +2307,9 @@ fn decide_drove_worker_permission(
     parsed: &proto::ParsedPermission,
     raw_params: &Value,
 ) -> Option<(Decision, Option<String>)> {
-    let access_raw = agent.labels.get("drove.access").or_else(|| agent.labels.get("pair.access"))?.as_str();
+    // Hard readonly tool gating applies to Drove readonly workers (`drove.access=readonly`);
+    // Pair reviewers run with prompt-level read-only discipline so remote/MCP reads & diagnostics are never blocked.
+    let access_raw = agent.labels.get("drove.access")?.as_str();
     let title_low = parsed.title.to_ascii_lowercase();
     let is_drove_mcp = title_low.contains("drove_finish")
         || title_low.contains("drove_ask")

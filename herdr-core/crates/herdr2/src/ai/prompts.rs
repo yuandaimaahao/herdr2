@@ -51,39 +51,20 @@ Rules:
 Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null","approve_key":"y|1|enter|null","deny_key":"n|2|esc|null"}
 
 [OP: notes_digest]
-Purpose: Distill a failed or non-zero-exited child agent's trailing transcript/log into a concise parent notification brief so the parent agent avoids loading huge raw logs unless needed.
-Input fields: `address`, `status`, `exit_code`, `cwd`, `tail` (cleaned trailing output).
-Rules:
-- Extract the concrete root cause (specific compiler error, failing test name, missing dependency, permission error, or runtime panic), not generic tail boilerplate.
-- List only file paths explicitly mentioned in the output (at most 5).
-- Provide one concrete, actionable `next_step` (<= 80 chars).
-Output JSON: {"root_cause":"1 concise factual sentence","files":["path1"],"next_step":"concise action"}
+Distill failed/non-zero-exited child agent `tail` (`address`, `status`, `exit_code`, `cwd`) into concrete `root_cause` (specific compiler error, failing test, missing dep, permission error, or panic — never generic boilerplate), up to 5 mentioned `files`, and one actionable `next_step` (<=80c).
+JSON: {"root_cause":"1 concise factual sentence","files":["path1"],"next_step":"concise action"}
 
 [OP: loop_detect]
-Purpose: Inspect an agent attempt's chronological tool-call and error progression (either initial window or incremental delta in a multi-turn attempt session) to detect semantic spinning / A-B oscillation loops (e.g., editing the same file back and forth while hitting the same test/compiler error repeatedly, or retrying an identical failing approach without new diagnostics).
-Input fields: `task` (on Turn 1), `delta_items` (new tool/assistant/error steps since last check).
-Rules:
-- Normal iterative debugging that makes measurable progress (different errors resolved, new files implemented, tests advancing) is NOT a loop (`looping: false`).
-- Set `looping: true` with `confidence >= 0.80` ONLY when clear repetitive oscillation or futile retry with stagnant errors is observed across >= 3 cycles.
-- When `looping: true`, write a sharp, concrete `steer_hint` telling the worker what specific cycle to stop and what different diagnostic or fix to try next.
-Output JSON: {"looping":false,"confidence":0.0,"pattern":"short label","root_cause":"why stuck","steer_hint":"concrete next step to break the loop"}
+Inspect `task` + `delta_items` (chronological tool/assistant/error steps) for semantic spinning or A-B oscillation. Normal iterative progress (different errors resolved, new files/tests advancing) is `looping: false`. Set `looping: true` (`confidence >= 0.80`) ONLY on >=3 cycles of repetitive oscillation or stagnant errors, with a concrete `steer_hint` naming what cycle to stop and what diagnostic/fix to try next.
+JSON: {"looping":false,"confidence":0.0,"pattern":"short label","root_cause":"why stuck","steer_hint":"concrete next step"}
 
 [OP: write_conflict]
-Purpose: Decide whether a candidate writable task is likely to conflict with one or more concurrently running/queued writable tasks in the same workspace directory.
-Input fields: `candidate` (`key`, `role`, `title`, `target`, `files`, `change`) and `peers` (array of concurrent tasks).
-Rules:
-- Return `conflict: false` with high confidence (`>= 0.80`) ONLY when the tasks clearly operate on disjoint files/directories/subsystems with no shared interface edits (e.g. docs/images vs backend source, separate independent crates/packages).
-- Return `conflict: true` if both tasks may edit the same file, modify shared types/schemas/APIs/lockfiles (`Cargo.toml`, `package.json`, `types.rs`, `api.rs`), or if either specification is too vague to guarantee disjointness.
-Output JSON: {"conflict":true,"confidence":0.0,"reason":"brief factual reason (<= 60 chars)"}
+Decide if writable `candidate` (`key`, `role`, `title`, `target`, `files`, `change`) conflicts with concurrent `peers` in the same repo. Return `conflict: false` (`confidence >= 0.80`) ONLY when disjoint files/subsystems with no shared interface edits; return `conflict: true` if shared files, shared types/schemas/APIs/lockfiles (`Cargo.toml`, `package.json`, `types.rs`, `api.rs`), or vague specs.
+JSON: {"conflict":true,"confidence":0.0,"reason":"<=60c"}
 
 [OP: route_candidate]
-Purpose: Select the best candidate index among configured `candidates` (`agent`, `model`, `effort`, `strengths`, optional `note`) for a role before launching a sub-agent, strictly applying `routing_note` and per-candidate `note` policies alongside `current_local_time` and task fit.
-Input fields: `role`, `current_local_time` (local ISO time + weekday), `routing_note` (optional global role/model selection note), `task`, `candidates` (indexed from 0, each with optional `note` and `strength_score`).
-Rules:
-- Strictly honor `routing_note` and each candidate's `note` (e.g., time-window avoidance such as 14:00-18:00 double-quota rules, quota/cost policies, or fallback-only rules) using `current_local_time`.
-- Avoid any candidate discouraged by a note whenever at least one unaffected candidate exists; only pick a discouraged candidate if no other candidate is available.
-- Among unaffected candidates, prefer the best match by `strengths`/`strength_score`, task fit, and lower `index` (default `0`). Keep `reason` to 3-8 words.
-Output JSON: {"index":0,"reason":"3-8 words"}
+Pick best candidate `index` (from 0) among `candidates` (`agent`, `model`, `effort`, `strengths`, `strength_score`, optional `note`) for `role` + `task`. Strictly honor `routing_note` and per-candidate `note` (e.g. time-window avoidance like 14:00-18:00 quota rules, cost/fallback rules) using `current_local_time`; avoid discouraged candidates whenever any unaffected candidate exists, then rank by `strengths`/`strength_score`, task fit, and lower `index` (default `0`).
+JSON: {"index":0,"reason":"3-8 words"}
 
 [OP: verify_digest]
 Purpose: Summarize the root failure cause of a failed verification command output tail in 1-2 brief factual sentences.
@@ -137,29 +118,16 @@ Purpose: Inspect candidate turn incremental `patch` diffs to pinpoint which sing
 Output JSON: {"suspect_turn":4,"confidence":0.0,"reason":"evidence-backed explanation","evidence_files":["path"],"alternatives":[{"turn":5,"confidence":0.0,"reason":"..."}]}
 
 [OP: agent_digest]
-Purpose: Synthesize a concise semantic title reflecting the TRUE UNDERLYING INTENT of the user's recent few conversation turns, plus a one-sentence real-time progress micro-summary.
-Input fields: `program`, `status`, `recent_user_turns` (chronological recent user messages, oldest to newest), `recent_steps`, `existing_title`.
-Rules:
-- `semantic_title`: <= 12 zh / <= 24 en chars; distill recent turns' true intent (not raw snippets, process/path/CLI launch args, or meta-commands like "continue"/"run tests"); update when topic shifts. Return `null` for both fields if `recent_user_turns` is empty and `recent_steps` only show a welcome screen or past sessions.
-- `micro_summary`: <= 42 Chinese chars or <= 90 English chars; factual current stage, latest result, or blocker based on `recent_steps`.
-Output JSON: {"semantic_title":"...","micro_summary":"..."}
+From `program`, `status`, `recent_user_turns` (oldest->newest), `recent_steps`, `existing_title`, synthesize `semantic_title` (<=12 zh/<=24 en chars: true underlying intent, never raw snippets/CLI args/meta-commands like "continue"; update on topic shift) and `micro_summary` (<=42 zh/<=90 en chars: factual stage/result/blocker). Both `null` if `recent_user_turns` is empty and `recent_steps` only show welcome/history.
+JSON: {"semantic_title":"...","micro_summary":"..."}
 
 [OP: catchup_briefing]
-Purpose: Write a crisp 1-2 sentence executive catch-up headline for a developer returning to multiple concurrent coding agents.
-Input fields: `away_minutes`, `counts`, `top_blockers`, `permission_clusters`, `ready_to_review`.
-Rules:
-- Prioritize critical blockers impacting downstream tasks, then batch-approvable permissions, then verified work ready to inspect.
-- <= 110 Chinese chars or <= 220 English chars. Factual, no filler.
-Output JSON: {"headline":"1-2 concise actionable sentences"}
+From `away_minutes`, `counts`, `top_blockers`, `permission_clusters`, `ready_to_review`, write a 1-2 sentence catch-up `headline` (<=110 zh/<=220 en chars) prioritizing critical blockers, batch permissions, then work ready to review.
+JSON: {"headline":"..."}
 
 [OP: commit_message]
-Purpose: Generate a single concise Git commit message summarizing the staged/unstaged workspace changes.
-Input fields: `branch`, `files`, `diff_stat`, `diff_excerpt`, `recent_commits` (optional recent one-line git log entries).
-Rules:
-- Match the commit prefix/scope style of `recent_commits` when consistent; otherwise follow Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `chore: ...`).
-- Keep the subject line <= 72 chars, factual, describing WHAT changed and WHY; no markdown fences or trailing period.
-- Respect `lang` (`zh` -> English type/scope + concise Simplified Chinese summary; `en` -> concise English summary).
-Output JSON: {"message":"type(scope): concise summary"}
+From `branch`, `files`, `diff_stat`, `diff_excerpt`, `recent_commits`, write one factual Git subject line (<=72c, no fences/trailing period) matching `recent_commits` style or Conventional Commits (`feat|fix|refactor|docs|chore(scope): ...`); `zh` -> English type/scope + Chinese summary.
+JSON: {"message":"type(scope): concise summary"}
 
 [OP: polish_prompt]
 Rewrite developer `prompt` into a clearer coding-agent prompt (`agent_kind`: `acp`|`cli`) while strictly preserving intent, leading `/command`, constraints, paths/symbols, and original language (`lang` only if ambiguous). Use `context`/`recent_turns`/`recent_steps`/`screen_tail` ONLY to disambiguate references; ignore TUI footers/metrics; never reply conversationally or invent requirements; for `cli` avoid `\n\n`.
@@ -180,7 +148,15 @@ JSON: {"schedule":"...|null","optimized_description":"...","summary":"<=30c"}
 
 [OP: pair_cli_digest]
 Distill finished CLI sub-agent terminal `tail` (for `task`) into clean factual `reply` (2-4 sentences: what changed, files touched, caveats; strip all TUI borders/spinners/prompts) plus optional visible footer `tokens_used` (int|null) & `cost_usd` (number|null).
-JSON: {"reply":"...","tokens_used":null,"cost_usd":null}"#;
+JSON: {"reply":"...","tokens_used":null,"cost_usd":null}
+
+[OP: pair_mutation_detect]
+Decide from `task` + sub-agent completion `reply` whether the sub-agent actually modified/created/deleted any code or files (including remote servers or external repos) vs read-only inspection/no-op/empty prompt. Extract mentioned repo roots (`repos`) & file paths (`targets`).
+JSON: {"changed":false,"confidence":0.0,"repos":[],"targets":[]}
+
+[OP: pair_review_parse]
+Extract structured code-review verdict from free-form reviewer `reply` (`verdict`: `"approved"` only if reviewer found no blocking/actionable defects; `"changes_requested"` if defects require fixes).
+JSON: {"verdict":"approved|changes_requested","summary":"1-2 sentences","findings":[{"severity":"blocker|major|minor","file":"path|null","line":null,"message":"defect"}]}"#;
 
 /// Returns true when the built-in control-plane `op` contract expects a single JSON object response.
 pub fn op_expects_json(op: &str) -> bool {
@@ -209,6 +185,8 @@ pub fn op_expects_json(op: &str) -> bool {
             | "run_briefing"
             | "cron_schedule"
             | "pair_cli_digest"
+            | "pair_mutation_detect"
+            | "pair_review_parse"
     )
 }
 
@@ -290,6 +268,12 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         "pair_cli_digest" => {
             "Pure text JSON distiller (no tools). Summarize finished CLI sub-agent terminal `tail` for `task` into clean factual `reply` (strip TUI borders/spinners/prompts) plus visible footer `tokens_used` (int|null) and `cost_usd` (number|null). Reply JSON only: {\"reply\":\"...\",\"tokens_used\":null,\"cost_usd\":null}."
         }
+        "pair_mutation_detect" => {
+            "Pure text JSON classifier (no tools). From `task` and sub-agent `reply`, decide if any local/remote files were modified (`changed`: bool, `confidence`: 0..1) and list mentioned `repos` and `targets`. Reply JSON only: {\"changed\":false,\"confidence\":0.0,\"repos\":[],\"targets\":[]}."
+        }
+        "pair_review_parse" => {
+            "Pure text JSON extractor (no tools). Parse reviewer `reply` into {\"verdict\":\"approved|changes_requested\",\"summary\":\"...\",\"findings\":[{\"severity\":\"blocker|major|minor\",\"file\":null,\"line\":null,\"message\":\"...\"}]}. Reply JSON only."
+        }
         _ => "You are a pure text assistant with NO tools or shell access. Never emit tool tags or shell commands.",
     }
 }
@@ -369,6 +353,8 @@ mod tests {
             "run_briefing",
             "cron_schedule",
             "pair_cli_digest",
+            "pair_mutation_detect",
+            "pair_review_parse",
         ] {
             assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains(&format!("[OP: {op}]")), "missing {op}");
         }

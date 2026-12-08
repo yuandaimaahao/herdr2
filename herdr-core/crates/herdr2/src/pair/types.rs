@@ -395,6 +395,15 @@ pub struct PairDispatchRecord {
     pub post_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
+    /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_file: Option<String>,
+    /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_repos: Vec<String>,
+    /// Remote or external file paths touched outside the local `<cwd>` Git repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_files: Vec<String>,
     /// Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
@@ -753,6 +762,15 @@ pub struct PairDispatchResult {
     pub sub_reply: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
+    /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_file: Option<String>,
+    /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_repos: Vec<String>,
+    /// Remote or external file paths touched outside the local `<cwd>` Git repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_files: Vec<String>,
     /// Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,

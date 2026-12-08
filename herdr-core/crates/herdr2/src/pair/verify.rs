@@ -92,11 +92,19 @@ fn diff_section_path(section: &str) -> Option<String> {
     Some(b_part.trim().to_string())
 }
 
+pub(crate) fn path_matches_filter(path: &str, filter: &str) -> bool {
+    let norm = filter.trim().trim_start_matches("./").trim_end_matches('/');
+    if norm.is_empty() {
+        return true;
+    }
+    let p = path.trim().trim_start_matches("./");
+    p == norm || p.strip_prefix(norm).is_some_and(|rest| rest.starts_with('/'))
+}
+
 pub(crate) fn filter_patch_for_path(patch: &str, target: &str) -> String {
-    let norm = target.trim().trim_start_matches("./");
     let mut out = String::new();
     for section in split_diff_sections(patch) {
-        if diff_section_path(section).is_some_and(|p| p == norm) {
+        if diff_section_path(section).is_some_and(|p| path_matches_filter(&p, target)) {
             out.push_str(section);
         }
     }
@@ -614,6 +622,7 @@ pub(crate) async fn compact_sub_summary(
 pub(crate) fn build_dispatch_summary(
     status: &str,
     files: &[CheckpointFileStat],
+    external_files: &[String],
     unhinted_files: &[String],
     verify: Option<&PairVerifyResult>,
     breaker_tripped: bool,
@@ -622,7 +631,19 @@ pub(crate) fn build_dispatch_summary(
 ) -> String {
     let mut parts = Vec::new();
     match status {
-        "done" | "verify_failed" | "changes_requested" => parts.push(format!("{} file(s) changed", files.len())),
+        "done" | "verify_failed" | "changes_requested" => {
+            if files.is_empty() && !external_files.is_empty() {
+                parts.push(format!("0 local, {} external file(s) changed", external_files.len()));
+            } else if !files.is_empty() && !external_files.is_empty() {
+                parts.push(format!(
+                    "{} local + {} external file(s) changed",
+                    files.len(),
+                    external_files.len()
+                ));
+            } else {
+                parts.push(format!("{} file(s) changed", files.len()));
+            }
+        }
         "blocked" => parts.push("sub-agent blocked awaiting approval/answer".into()),
         "timeout" => parts.push("dispatch timed out (sub-agent stalled/interrupted)".into()),
         "cancelled" => parts.push("dispatch cancelled (interrupted)".into()),
@@ -656,11 +677,11 @@ pub(crate) fn build_dispatch_summary(
     parts.join(" · ")
 }
 
-/// Capture the post-dispatch checkpoint + review diff against `pre_ref`.
+/// Capture the post-dispatch checkpoint + full untruncated patch + review diff excerpt against `pre_ref`.
 pub(crate) async fn capture_post_checkpoint(
     ctx: &super::DispatchFinalizeCtx,
     pre_ref: &str,
-) -> Option<(String, Vec<CheckpointFileStat>, String, bool)> {
+) -> Option<(String, Vec<CheckpointFileStat>, String, String, bool)> {
     let cwd_bg = ctx.cwd.clone();
     let pre_bg = pre_ref.to_string();
     let post_name = super::pair_checkpoint_ref(&ctx.session_slug, &ctx.main_addr, &ctx.dispatch_id, "post");
@@ -673,7 +694,7 @@ pub(crate) async fn capture_post_checkpoint(
     .await
     .ok()??;
     let (excerpt, trunc) = build_review_diff_excerpt(&diff.patch, MAX_DIFF_EXCERPT_BYTES);
-    Some((post, diff.files, excerpt, trunc || diff.truncated))
+    Some((post, diff.files, diff.patch, excerpt, trunc || diff.truncated))
 }
 
 /// Send the ONE self-fix prompt (digest + verify output); returns the sub's new turn number.
@@ -771,6 +792,7 @@ pub(crate) async fn revert_collateral(
     ctx: &DispatchFinalizeCtx,
     post_ref: &mut Option<String>,
     files: &mut Vec<CheckpointFileStat>,
+    raw_local_patch: &mut String,
     diff_excerpt: &mut String,
     diff_truncated: &mut bool,
     unhinted_files: &mut Vec<String>,
@@ -794,10 +816,11 @@ pub(crate) async fn revert_collateral(
     }
     *reverted = collateral;
     if let Some(pre) = ctx.pre_ref.as_deref()
-        && let Some((post2, fl, excerpt, trunc)) = capture_post_checkpoint(ctx, pre).await
+        && let Some((post2, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(ctx, pre).await
     {
         *post_ref = Some(post2);
         *files = fl;
+        *raw_local_patch = raw_patch;
         *diff_excerpt = excerpt;
         *diff_truncated = trunc;
         *unhinted_files = compute_unhinted_files(files, &ctx.files_hint);
@@ -862,7 +885,7 @@ mod tests {
             deleted: 1,
             binary: false,
         }];
-        let summary = build_dispatch_summary("changes_requested", &files, &[], None, false, None, &[]);
+        let summary = build_dispatch_summary("changes_requested", &files, &[], &[], None, false, None, &[]);
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(!summary.contains("encountered an error"), "{summary}");
     }
@@ -887,7 +910,7 @@ mod tests {
             skipped_duplicate: true,
             digest: None,
         };
-        let summary = build_dispatch_summary("done", &files, &[], Some(&verify), false, None, &[]);
+        let summary = build_dispatch_summary("done", &files, &[], &[], Some(&verify), false, None, &[]);
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(summary.contains("verify passed (deduped)"), "{summary}");
         assert!(!summary.contains("verify passed (after 1 auto-fix)"), "{summary}");
@@ -917,6 +940,7 @@ mod tests {
         let summary = build_dispatch_summary(
             "verify_failed",
             &files,
+            &[],
             &[],
             Some(&verify),
             true,
