@@ -246,6 +246,28 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
     }
 }
 
+/// Appends read-only sandbox and non-interactive approval flags for read-only CLI roles (e.g.
+/// Pair Mode reviewers). For Codex, `--sandbox read-only --ask-for-approval never` enforces true
+/// read-only access without blocking on approvals and avoids nested `bwrap` `workspace-write`
+/// failures when Herdr2 already mounts `<cwd>` read-only.
+pub(crate) fn append_cli_readonly_flags(argv: &mut Vec<String>) {
+    if PtyCliKind::detect(argv) != PtyCliKind::Codex {
+        return;
+    }
+    let has_bypass = argv.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox");
+    let has_sandbox = has_bypass || argv.iter().any(|a| a == "--sandbox" || a.starts_with("--sandbox=") || a == "-s");
+    if !has_sandbox {
+        argv.push("--sandbox".into());
+        argv.push("read-only".into());
+    }
+    let has_approval = has_bypass
+        || argv.iter().any(|a| a == "--ask-for-approval" || a.starts_with("--ask-for-approval=") || a == "-a");
+    if !has_approval {
+        argv.push("--ask-for-approval".into());
+        argv.push("never".into());
+    }
+}
+
 fn build_cron_env(job: &CronJob, run_id: &str) -> BTreeMap<String, String> {
     let mut env = job.env.clone();
     env.insert("H2_CRON_JOB_ID".into(), job.id.clone());
@@ -961,6 +983,23 @@ mod tests {
             vec!["codex".to_string(), "--no-daemon".to_string()]
         );
         assert_eq!(resolve_cli_preset_argv("/usr/local/bin/my-agent"), vec!["/usr/local/bin/my-agent".to_string()]);
+    }
+
+    #[test]
+    fn append_cli_readonly_flags_sets_codex_readonly_and_never_approval_without_duplicates() {
+        let mut codex = vec!["codex".into(), "--no-daemon".into()];
+        append_cli_readonly_flags(&mut codex);
+        assert_eq!(codex, vec!["codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+        append_cli_readonly_flags(&mut codex);
+        assert_eq!(codex, vec!["codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+
+        let mut custom = vec!["codex".into(), "-s".into(), "read-only".into(), "-a".into(), "on-request".into()];
+        append_cli_readonly_flags(&mut custom);
+        assert_eq!(custom, vec!["codex", "-s", "read-only", "-a", "on-request"]);
+
+        let mut claude = vec!["claude".into()];
+        append_cli_readonly_flags(&mut claude);
+        assert_eq!(claude, vec!["claude"]);
     }
 
     #[test]

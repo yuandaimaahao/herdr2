@@ -413,18 +413,19 @@ pub(crate) fn restore_paths_from_pre_ref(
     Ok(())
 }
 
-/// True when the sub-agent's most recent terminal run of this exact `verify_cmd` this turn
-/// completed cleanly (and no later mutation forces re-verification) — verify can be deduplicated.
-pub(crate) fn sub_already_verified_cleanly(
+/// Returns the truncated output (possibly empty) of the sub-agent's most recent clean run of
+/// `verify_cmd` this turn when no later mutation forces re-verification; `None` if re-verification
+/// is required.
+pub(crate) fn find_clean_sub_verify_output(
     entries: &[crate::transcript::Entry],
     verify_cmd: &str,
     created_floor_ms: u64,
-) -> bool {
+) -> Option<(String, bool)> {
     let needle = verify_cmd.trim();
     if needle.is_empty() {
-        return false;
+        return None;
     }
-    let mut last_terminal_run: Option<bool> = None;
+    let mut last_terminal_run: Option<(bool, String)> = None;
     for e in entries {
         let crate::transcript::Entry::ToolCall { title, detail, status, tool_kind, ts_ms, .. } = e else {
             continue;
@@ -432,13 +433,17 @@ pub(crate) fn sub_already_verified_cleanly(
         if *ts_ms != 0 && *ts_ms < created_floor_ms {
             continue;
         }
-        let blob = format!("{title}\n{}", detail.as_deref().unwrap_or(""));
+        let detail_str = detail.as_deref().unwrap_or("");
+        let blob = format!("{title}\n{detail_str}");
         if blob.contains(needle) {
             let s = status.to_ascii_lowercase();
             if matches!(s.as_str(), "completed" | "done" | "ok" | "success") {
-                last_terminal_run = Some(true);
+                let raw = detail_str.trim();
+                let cleaned =
+                    raw.strip_prefix(title.trim()).map(str::trim).filter(|rest| !rest.is_empty()).unwrap_or(raw);
+                last_terminal_run = Some((true, cleaned.to_string()));
             } else if matches!(s.as_str(), "failed" | "error" | "cancelled" | "rejected" | "denied") {
-                last_terminal_run = Some(false);
+                last_terminal_run = Some((false, String::new()));
             }
         } else if last_terminal_run.is_some() && !matches!(tool_kind.as_deref().map(str::trim), Some("read" | "search"))
         {
@@ -446,7 +451,21 @@ pub(crate) fn sub_already_verified_cleanly(
             last_terminal_run = None;
         }
     }
-    last_terminal_run == Some(true)
+    match last_terminal_run {
+        Some((true, out)) => Some(head_and_tail_truncate_utf8(&out, MAX_VERIFY_OUTPUT_BYTES)),
+        _ => None,
+    }
+}
+
+/// True when the sub-agent's most recent terminal run of this exact `verify_cmd` this turn
+/// completed cleanly (and no later mutation forces re-verification) — verify can be deduplicated.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sub_already_verified_cleanly(
+    entries: &[crate::transcript::Entry],
+    verify_cmd: &str,
+    created_floor_ms: u64,
+) -> bool {
+    find_clean_sub_verify_output(entries, verify_cmd, created_floor_ms).is_some()
 }
 
 /// Whether a self-fix retry can plausibly help: never for passing/empty output, exit 127,
@@ -546,7 +565,7 @@ pub(crate) fn build_dispatch_summary(
 ) -> String {
     let mut parts = Vec::new();
     match status {
-        "done" | "verify_failed" => parts.push(format!("{} file(s) changed", files.len())),
+        "done" | "verify_failed" | "changes_requested" => parts.push(format!("{} file(s) changed", files.len())),
         "blocked" => parts.push("sub-agent blocked awaiting approval/answer".into()),
         "timeout" => parts.push("dispatch timed out (sub-agent stalled/interrupted)".into()),
         "cancelled" => parts.push("dispatch cancelled (interrupted)".into()),
@@ -761,5 +780,33 @@ mod tests {
             mk_tc("pytest -q", Some("execute"), 13),
         ];
         assert!(sub_already_verified_cleanly(&reverified, "pytest -q", 0));
+
+        let with_out = vec![crate::transcript::Entry::ToolCall {
+            turn: 1,
+            id: "t".into(),
+            title: "pytest -q".into(),
+            tool_kind: Some("execute".into()),
+            status: "completed".into(),
+            detail: Some("pytest -q\n\n33 passed in 0.1s".into()),
+            attachments: Vec::new(),
+            ts_ms: 15,
+        }];
+        let (out, trunc) = find_clean_sub_verify_output(&with_out, "pytest -q", 0).unwrap();
+        assert_eq!(out, "33 passed in 0.1s");
+        assert!(!trunc);
+    }
+
+    #[test]
+    fn build_dispatch_summary_does_not_misclassify_changes_requested_as_error() {
+        let files = vec![CheckpointFileStat {
+            path: "src/a.rs".into(),
+            status: Some("M".into()),
+            added: 5,
+            deleted: 1,
+            binary: false,
+        }];
+        let summary = build_dispatch_summary("changes_requested", &files, &[], None, false, None, &[]);
+        assert!(summary.contains("1 file(s) changed"), "{summary}");
+        assert!(!summary.contains("encountered an error"), "{summary}");
     }
 }

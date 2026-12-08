@@ -457,7 +457,7 @@ impl PairRuntime {
                         b.reviewer_addr = None;
                         changed = true;
                     }
-                    if b.status == PairStatus::Dispatching {
+                    if matches!(b.status, PairStatus::Dispatching | PairStatus::Reviewing) {
                         if let Some(interrupted_id) = b.active_dispatch_id.take() {
                             let orphan_pre =
                                 pair_checkpoint_ref(&self.session_slug, &main_addr, &interrupted_id, "pre");
@@ -3220,13 +3220,15 @@ async fn finalize_dispatch(
             )
             .await;
             let created_floor = ctx.created_ms.saturating_sub(2_000);
-            if sub_already_verified_cleanly(&turn_entries, cmd, created_floor) {
+            if let Some((dedup_output, dedup_truncated)) =
+                find_clean_sub_verify_output(&turn_entries, cmd, created_floor)
+            {
                 Some(PairVerifyResult {
                     cmd: cmd.to_string(),
                     exit_code: Some(0),
                     ok: true,
-                    output: String::new(),
-                    truncated: false,
+                    output: dedup_output,
+                    truncated: dedup_truncated,
                     duration_ms: 0,
                     auto_retried: false,
                     skipped_duplicate: true,

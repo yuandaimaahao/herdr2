@@ -126,3 +126,103 @@ fn pair_dialog_scrolls_when_reviewer_enabled(cx: &mut TestAppContext) {
     gpui_shell::policy::set_default(Policy::new());
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn pair_dialog_renders_config_body_on_tall_window_by_default(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let mut vals = fixture(
+        true,
+        json!({"main":"t1","overlay":"ov-pair-default"}),
+        updates("current", "current"),
+    );
+    // Tall desktop window (`height = 960`) with default state (`reviewerEnabled = false`, `kind = acp`):
+    // `#pair-dialog-scroll` MUST keep an explicit height and render clickable config controls
+    // (must NOT collapse to 0px inside a fit-content Dialog).
+    vals.insert("window".into(), json!({"platform":"linux","width":1440,"height":960}));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    std::fs::write(
+        staged.0.join("main.js"),
+        "import Real from './mods/pair/main.js'; import { setShared } from 'herdr'; export default class S extends Real { async refresh() {} init(p, cx) { super.init(p, cx); this.loading = false; } render(cx) { setShared('test.kind', this.kind); return super.render(cx); } }",
+    )
+    .unwrap();
+    let wrapper_dir = staged.0.clone();
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-pair-default.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(vals, calls.clone()))
+            .unwrap(),
+    );
+    let runtime = staged.runtime();
+    struct FitPairOverlay(gpui::Entity<gpui_shell::ShellRoot>);
+    impl gpui::Render for FitPairOverlay {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div()
+                .w(gpui::px(540.))
+                .max_h(gpui::px(816.))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    gpui::div()
+                        .size_full()
+                        .h_auto()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.0.clone()),
+                )
+        }
+    }
+    let window = cx.add_window(|window, cx| {
+        let root = runtime.try_load(&wrapper_dir, window, cx).unwrap();
+        root.update(cx, |r, cx| r.set_fit_content(true, cx));
+        FitPairOverlay(root)
+    });
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+    }
+    assert_eq!(calls.borrow().shared.get("test.kind"), Some(&json!("acp")));
+
+    // Click the "Background CLI (PTY)" mode pill near the top of the config body (`y = 80..180`).
+    // If `#pair-dialog-scroll` collapsed to 0px, no click in the body can hit `pair-kind-cli`.
+    let mut switched_to_cli = false;
+    for y in (80..=180).step_by(12) {
+        for x in [210.0_f32, 260.0_f32, 310.0_f32] {
+            visual.simulate_click(gpui::point(gpui::px(x), gpui::px(y as f32)), Default::default());
+            visual.run_until_parked();
+            if calls.borrow().shared.get("test.kind") == Some(&json!("cli")) {
+                switched_to_cli = true;
+                break;
+            }
+        }
+        if switched_to_cli {
+            break;
+        }
+    }
+    assert!(
+        switched_to_cli,
+        "default PairDialog on a tall window must render visible, clickable config body controls (not 0px collapse)"
+    );
+    visual.update(|window, _| window.remove_window());
+    gpui_shell::policy::set_default(Policy::new());
+    cx.run_until_parked();
+}

@@ -471,6 +471,7 @@ pub(crate) async fn run_reviewer_turn(
     prompt: &str,
     freshly_spawned: bool,
     use_quiet: bool,
+    pre_context_used: u64,
 ) -> (String, PairTokenUsage, bool) {
     let custom_argv = !rev.argv.is_empty();
     let mut rctx = DispatchFinalizeCtx {
@@ -493,7 +494,7 @@ pub(crate) async fn run_reviewer_turn(
         constraints: None,
         pre_ref: None,
         checkpoint_skipped: true,
-        pre_context_used: 0,
+        pre_context_used,
         after_turn: 0,
         stall_timeout_secs: 0.0,
         created_ms: now_ms(),
@@ -557,7 +558,7 @@ pub(crate) async fn run_reviewer_turn(
     let wait_res = super::telemetry::wait_while_sub_working(&rctx).await;
     match reviewer_target {
         TargetKey::Agent(sub_id) => {
-            let outcome = {
+            let mut outcome = {
                 let mut map = core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
                 map.remove(&(sub_id, after_turn.saturating_add(1)))
                     .or_else(|| map.remove(&(sub_id, after_turn)))
@@ -565,13 +566,29 @@ pub(crate) async fn run_reviewer_turn(
             };
             let st = core.lock();
             let a = st.reg.agents.get(&sub_id);
+            if outcome.usage.context_used == 0
+                && let Some(post_ctx) = a.and_then(|a| a.context_usage.clone())
+            {
+                outcome.usage.context_used = post_ctx.used;
+                outcome.usage.context_size = post_ctx.size;
+            }
+            if outcome.usage.context_used > 0 {
+                outcome.usage.delta_context_tokens = outcome.usage.context_used.saturating_sub(rctx.pre_context_used);
+            }
             let reply = st.transcripts.get(&sub_id).map(|t| t.render(None, true).0).unwrap_or_default();
             let live = a.is_some_and(super::is_acp_sub_healthy);
             (reply, outcome.usage, live)
         }
         TargetKey::Terminal(sub_tid) => {
-            let (reply, _, _, live, _, outcome, _) =
+            let (reply, _, _, live, post_ctx_usage, mut outcome, _) =
                 super::telemetry::extract_cli_sub_post_turn(&rctx, sub_tid, &wait_res, false).await;
+            if let Some(post_ctx) = post_ctx_usage {
+                outcome.usage.context_used = post_ctx.used;
+                outcome.usage.context_size = post_ctx.size;
+                outcome.usage.delta_context_tokens = post_ctx.used.saturating_sub(rctx.pre_context_used);
+            } else if outcome.usage.context_used > 0 {
+                outcome.usage.delta_context_tokens = outcome.usage.context_used.saturating_sub(rctx.pre_context_used);
+            }
             (reply, outcome.usage, live)
         }
     }
@@ -682,9 +699,33 @@ pub(crate) async fn run_dispatch_review(
         prior_review: ctx.prior_review.as_ref(),
     };
     let prompt = build_review_prompt(ctx, &input, cumulative.as_deref());
-    let (raw_reply, usage, reviewer_live) =
-        run_reviewer_turn(&ctx.core, ctx, rev, reviewer_target, &reviewer_addr, &prompt, freshly_spawned, use_quiet)
-            .await;
+    let pre_context_used = if freshly_spawned {
+        0
+    } else {
+        match reviewer_target {
+            TargetKey::Agent(id) => ctx
+                .core
+                .lock()
+                .reg
+                .agents
+                .get(&id)
+                .and_then(|a| a.context_usage.as_ref().map(|c| c.used))
+                .unwrap_or(binding.reviewer_total_usage.context_used),
+            TargetKey::Terminal(_) => binding.reviewer_total_usage.context_used,
+        }
+    };
+    let (raw_reply, usage, reviewer_live) = run_reviewer_turn(
+        &ctx.core,
+        ctx,
+        rev,
+        reviewer_target,
+        &reviewer_addr,
+        &prompt,
+        freshly_spawned,
+        use_quiet,
+        pre_context_used,
+    )
+    .await;
 
     // An unsandboxed CLI reviewer could theoretically edit tracked files: restore the verified
     // post-dispatch snapshot so the reviewer can never corrupt the sub-agent's work.

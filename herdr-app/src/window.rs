@@ -10,6 +10,7 @@ mod agent_trash;
 mod files_routing;
 mod floats;
 mod movable;
+mod pair_close;
 mod pane_drag;
 mod pane_size;
 mod prompt_assist;

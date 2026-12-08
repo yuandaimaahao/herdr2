@@ -5,6 +5,7 @@ mod agents_and_worktrees;
 mod assets_and_launch;
 mod idle_parked_agents;
 mod layouts_and_overlays;
+mod pair_pty_status;
 mod panes_and_models;
 mod space_auto_close;
 mod spaces_and_pair;

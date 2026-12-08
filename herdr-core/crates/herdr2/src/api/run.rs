@@ -1134,6 +1134,9 @@ pub(crate) async fn spawn_pair_cli_terminal(
         return Err(RpcError::invalid_params("CLI sub-agent resolved to an empty command line"));
     }
     crate::cron::runner::append_cli_model_effort(&mut argv, req.model.as_deref(), req.effort.as_deref());
+    if req.access == crate::drove::types::RoleAccessMode::Readonly {
+        crate::cron::runner::append_cli_readonly_flags(&mut argv);
+    }
     let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv);
     let quiet_from_tpl = template_opt.as_ref().map(|t| t.ready_when_quiet);
     let use_quiet = quiet_from_tpl.unwrap_or({

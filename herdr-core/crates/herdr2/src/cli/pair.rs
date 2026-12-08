@@ -900,12 +900,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                             && get_r["bound"].as_bool() == Some(true)
                             && get_r["binding"]["activeDispatchId"].is_string()
                         {
-                            let sub = get_r["binding"]["subAddr"].as_str().unwrap_or("?");
-                            let state = get_r["binding"]["subState"].as_str().unwrap_or("working");
-                            let ctx = get_r["binding"]["totalUsage"]["contextUsed"].as_u64().unwrap_or(0);
                             eprintln!(
-                                "[h2 pair] waiting on {sub} ({}s, state={state}, ctx={ctx})...",
-                                started.elapsed().as_secs()
+                                "{}",
+                                format_dispatch_progress_line(&get_r["binding"], started.elapsed().as_secs())
                             );
                         }
                     }
@@ -1010,5 +1007,56 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
+    }
+}
+
+fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
+    if binding["status"].as_str() == Some("reviewing") {
+        let rev = binding["reviewerAddr"].as_str().unwrap_or("?");
+        let state = binding["reviewerState"].as_str().unwrap_or("working");
+        let ctx = binding["reviewerTotalUsage"]["contextUsed"].as_u64().unwrap_or(0);
+        if ctx > 0 {
+            format!("[h2 pair] reviewing on {rev} ({elapsed_secs}s, state={state}, ctx={ctx})...")
+        } else {
+            format!("[h2 pair] reviewing on {rev} ({elapsed_secs}s, state={state})...")
+        }
+    } else {
+        let sub = binding["subAddr"].as_str().unwrap_or("?");
+        let state = binding["subState"].as_str().unwrap_or("working");
+        let ctx = binding["totalUsage"]["contextUsed"].as_u64().unwrap_or(0);
+        if ctx > 0 {
+            format!("[h2 pair] waiting on {sub} ({elapsed_secs}s, state={state}, ctx={ctx})...")
+        } else {
+            format!("[h2 pair] waiting on {sub} ({elapsed_secs}s, state={state})...")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_dispatch_progress_line_switches_to_reviewer_and_omits_zero_ctx() {
+        let dispatching = json!({
+            "status": "dispatching",
+            "subAddr": "t3t",
+            "subState": "working",
+            "totalUsage": { "contextUsed": 0 }
+        });
+        assert_eq!(format_dispatch_progress_line(&dispatching, 30), "[h2 pair] waiting on t3t (30s, state=working)...");
+
+        let reviewing = json!({
+            "status": "reviewing",
+            "subAddr": "t3t",
+            "subState": "done",
+            "reviewerAddr": "t3v",
+            "reviewerState": "working",
+            "reviewerTotalUsage": { "contextUsed": 75375 }
+        });
+        assert_eq!(
+            format_dispatch_progress_line(&reviewing, 210),
+            "[h2 pair] reviewing on t3v (210s, state=working, ctx=75375)..."
+        );
     }
 }

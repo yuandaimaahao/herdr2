@@ -295,3 +295,72 @@ pub fn wait_until_for(what: &str, timeout: Duration, mut ok: impl FnMut() -> boo
 pub fn pid_alive(pid: i64) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
+
+pub fn init_git_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Herdr2 Test")
+            .env("GIT_AUTHOR_EMAIL", "test@herdr2.local")
+            .env("GIT_COMMITTER_NAME", "Herdr2 Test")
+            .env("GIT_COMMITTER_EMAIL", "test@herdr2.local")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init"]);
+    std::fs::write(dir.join("hello.txt"), "initial\n").unwrap();
+    run_git(&["add", "hello.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+}
+
+pub fn configure_fake_preset(s: &Session) {
+    let parts: Vec<String> = fake_acp_spec().split_whitespace().map(|p| format!("{p:?}")).collect();
+    let conf_dir = s.root.join("config/herdr2");
+    std::fs::create_dir_all(&conf_dir).unwrap();
+    std::fs::write(conf_dir.join("config.toml"), format!("[agents]\nfake = [{}]\n", parts.join(", "))).unwrap();
+}
+
+pub fn rpc_raw(s: &Session, method: &str, params: Value) -> Value {
+    if !s.connect_ok() {
+        let _ = s.json(&["ls"]);
+    }
+    let mut c = s.connect();
+    let _ = c.call(1, "hello", serde_json::json!({ "generation": 1 }));
+    c.call(2, method, params)
+}
+
+pub fn rpc_ok(s: &Session, method: &str, params: Value) -> Value {
+    let resp = rpc_raw(s, method, params);
+    assert!(resp.get("error").is_none(), "rpc {method} failed: {resp}");
+    resp["result"].clone()
+}
+
+pub fn spawn_mock_claude_terminal(s: &Session, cwd: &str) -> String {
+    let bin_dir = s.root.join("mock-cli-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let claude_bin = bin_dir.join("claude");
+    if !claude_bin.exists() {
+        std::fs::write(&claude_bin, "#!/bin/sh\nsleep 60\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let term = rpc_ok(
+        s,
+        "terminal.run",
+        serde_json::json!({
+            "cwd": cwd,
+            "argv": [claude_bin.display().to_string()],
+        }),
+    );
+    term["address"]
+        .as_str()
+        .or_else(|| term["terminal"]["address"].as_str())
+        .unwrap_or_else(|| panic!("no address in {term}"))
+        .to_owned()
+}

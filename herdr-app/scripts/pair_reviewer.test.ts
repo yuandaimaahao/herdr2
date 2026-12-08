@@ -5,6 +5,14 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
+import { DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "../defaults/shared/agent_catalog.js";
+
+// pair/main.js imports these from @herdr/shared/agent_catalog.js (stripped by the harness),
+// so they must be injected as globals alongside `checking` from herdr.
+const agentCatalogGlobals: Record<string, unknown> = {
+  DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe,
+  checking: () => false,
+};
 import { parsePairSlashCommand, supportsPairMain as supportsPairMainPeek } from "../defaults/mods/peek/acp_model.js";
 import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
 
@@ -383,6 +391,7 @@ test("PairDialog constrains #pair-dialog-scroll height when reviewer is enabled 
   let viewportHeight = 900;
   const dialogGlobals: Record<string, unknown> = {
     ...reviewerUi,
+    ...agentCatalogGlobals,
     div: element, v_flex: element, h_flex: element,
     Input: { new: () => element() },
     InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
@@ -411,16 +420,17 @@ test("PairDialog constrains #pair-dialog-scroll height when reviewer is enabled 
   };
   dialog.init({ overlay: "ov-1", main: "t10" }, cx);
 
-  // Collapsed default state on a tall window stays compact (no forced fixed height) while keeping footer pinned outside #pair-dialog-scroll.
+  // Default state on a tall window STILL gives `#pair-dialog-scroll` an explicit height so `Scrollable`
+  // (`size_full`) never collapses the configuration body to 0px inside a fit-content Dialog.
   const collapsed = dialog.render(cx).node;
   const collapsedScroll = findById(collapsed, "pair-dialog-scroll");
   expect(collapsedScroll).toBeTruthy();
-  expect(collapsedScroll.height).toBeUndefined();
+  expect(collapsedScroll.height).toBe(580);
   expect(findById(collapsedScroll, "pair-tg-reviewer")).toBeTruthy();
   expect(findById(collapsedScroll, "pair-act-bind")).toBeNull();
   expect(findById(collapsed, "pair-act-bind")).toBeTruthy();
 
-  // Toggling reviewer ON renders the reviewer card inside #pair-dialog-scroll and assigns an explicit scroll viewport height.
+  // Shorter viewport clamps `#pair-dialog-scroll` to `maxBodyH` while keeping footer pinned outside it.
   viewportHeight = 665; // floor(665 * 0.85) - 130 = 435
   findById(collapsedScroll, "pair-tg-reviewer").click({}, cx);
   expect(dialog.reviewerEnabled).toBe(true);
@@ -440,6 +450,7 @@ test("PairDialog waits for in-flight unbind when opened with awaitUnbind so re-a
   const h2Calls: string[][] = [];
   const dialogGlobals: Record<string, unknown> = {
     ...reviewerUi,
+    ...agentCatalogGlobals,
     div: element, v_flex: element, h_flex: element,
     Input: { new: () => element() },
     InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },

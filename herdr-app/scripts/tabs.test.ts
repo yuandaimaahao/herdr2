@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { formatTokens, formatElapsed, GIT_STATUS_ARGS, parseGitPorcelainV2, formatGitSummary } from "../defaults/mods/pane/git_helpers.js";
 
 // Exercise the shipped tab bar's wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -320,6 +321,11 @@ test("pane header maximize button breaks out split pane into a standalone tab vi
     home: () => "/home/me",
     layout: () => null,
     settings: () => ({ language: "zh-CN" }),
+    formatTokens,
+    formatElapsed,
+    GIT_STATUS_ARGS,
+    parseGitPorcelainV2,
+    formatGitSummary,
   };
   const Pane = new Function(
     ...Object.keys(paneValues),
@@ -467,6 +473,11 @@ test("tabs and pane headers show agent type (ACP / Terminal) and live/paused exe
     home: () => "/home/me",
     layout: () => null,
     settings: () => ({ language: currentLang }),
+    formatTokens,
+    formatElapsed,
+    GIT_STATUS_ARGS,
+    parseGitPorcelainV2,
+    formatGitSummary,
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),
@@ -620,6 +631,11 @@ test("pane header shows agent ID for manual terminal agents and clickable upstre
     home: () => "/home/me",
     layout: () => null,
     settings: () => ({ language: "zh-CN" }),
+    formatTokens,
+    formatElapsed,
+    GIT_STATUS_ARGS,
+    parseGitPorcelainV2,
+    formatGitSummary,
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),

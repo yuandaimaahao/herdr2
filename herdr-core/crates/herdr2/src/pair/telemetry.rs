@@ -438,6 +438,31 @@ pub(crate) async fn extract_cli_sub_post_turn(
     if snap_opt.is_some() || pinned_tr_path.is_some() {
         let created_floor = ctx.created_ms.saturating_sub(2_000);
         let agent_name_fallback = ctx.sub_agent_name.clone();
+        // Claude's `Stop` hook (and Codex's `notify` hook) can wake `wait_while_sub_working` a few
+        // milliseconds before the CLI flushes its final assistant message + turn-end marker to the
+        // session JSONL. Wait briefly for the turn-end marker so `sub_reply` never misses the tail.
+        if !is_timeout && sub_live {
+            let flush_kind = pinned_kind
+                .clone()
+                .or_else(|| snap_opt.as_ref().and_then(|s| s.agent_hint.clone()))
+                .unwrap_or_else(|| agent_name_fallback.clone());
+            if cli_supports_turn_end_marker(&flush_kind) {
+                let flush_path = pinned_tr_path.clone().map(PathBuf::from).or_else(|| {
+                    let snap = snap_opt.as_ref()?;
+                    let k = flush_kind.trim().to_ascii_lowercase();
+                    crate::pty_transcript::discover_cli_transcript(
+                        &k,
+                        &snap.cwd,
+                        snap.started_ms,
+                        snap.fg_pid,
+                        snap.resumed,
+                    )
+                });
+                if let Some(fp) = flush_path {
+                    wait_for_cli_transcript_flush(&fp, &flush_kind, created_floor).await;
+                }
+            }
+        }
         if let Ok((entries, meta)) = tokio::task::spawn_blocking(move || {
             if let Some(ref tp) = pinned_tr_path {
                 let p = Path::new(tp);
@@ -715,7 +740,9 @@ pub(crate) fn parse_cli_turn_token_usage(path: &Path, created_floor_ms: u64) -> 
                 }
             }
             Some("event_msg") if v["payload"]["type"] == "token_count" => {
-                let total = v["payload"]["total_token_usage"]["total_tokens"].as_u64();
+                let total = v["payload"]["info"]["total_token_usage"]["total_tokens"]
+                    .as_u64()
+                    .or_else(|| v["payload"]["total_token_usage"]["total_tokens"].as_u64());
                 if total.is_some() && total == codex_total {
                     continue;
                 }
@@ -737,6 +764,76 @@ pub(crate) fn parse_cli_turn_token_usage(path: &Path, created_floor_ms: u64) -> 
         sum = codex_sum;
     }
     PairTokenUsage { input_tokens: sum.0, cached_read_tokens: sum.1, output_tokens: sum.2, ..Default::default() }
+}
+
+fn cli_supports_turn_end_marker(kind: &str) -> bool {
+    matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code" | "codex")
+}
+
+/// Checks whether a Claude (`stop_hook_summary`/`turn_duration`) or Codex (`task_complete`)
+/// turn-end marker with `timestamp >= created_floor_ms` has been flushed to the JSONL tail.
+pub(crate) fn cli_transcript_turn_flushed(path: &Path, kind: &str, created_floor_ms: u64) -> bool {
+    let is_claude = matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code");
+    let is_codex = kind.trim().eq_ignore_ascii_case("codex");
+    if !is_claude && !is_codex {
+        return true;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = std::io::BufReader::new(file);
+    if len > 32 * 1024 {
+        use std::io::{Seek, SeekFrom};
+        if reader.seek(SeekFrom::Start(len - 32 * 1024)).is_ok() {
+            let mut sink = String::new();
+            let _ = reader.read_line(&mut sink);
+        }
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let ts = v.get("timestamp").and_then(Value::as_str).map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
+        if ts != 0 && ts < created_floor_ms {
+            continue;
+        }
+        if is_claude
+            && v.get("type").and_then(Value::as_str) == Some("system")
+            && matches!(v.get("subtype").and_then(Value::as_str), Some("stop_hook_summary" | "turn_duration"))
+        {
+            return true;
+        }
+        if is_codex
+            && v.get("type").and_then(Value::as_str) == Some("event_msg")
+            && v["payload"]["type"] == "task_complete"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Polls briefly (up to 600ms) for a CLI turn-end marker to flush to disk after a Stop/notify hook.
+async fn wait_for_cli_transcript_flush(path: &Path, kind: &str, created_floor_ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(600);
+    loop {
+        let p = path.to_path_buf();
+        let k = kind.to_string();
+        let flushed = tokio::task::spawn_blocking(move || cli_transcript_turn_flushed(&p, &k, created_floor_ms))
+            .await
+            .unwrap_or(true);
+        if flushed || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 #[cfg(test)]
@@ -777,7 +874,63 @@ mod tests {
         // The middle event repeats cumulative total 65 and is deduplicated away.
         let u3 = parse_cli_turn_token_usage(&p, floor);
         assert_eq!((u3.input_tokens, u3.cached_read_tokens, u3.output_tokens), (120, 10, 24));
+
+        // Real Codex CLI JSONL nests `total_token_usage` inside `payload.info`.
+        let codex_nested = concat!(
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":4,"output_tokens":11},"total_token_usage":{"total_tokens":65}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":4,"output_tokens":11},"total_token_usage":{"total_tokens":65}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":70,"cached_input_tokens":6,"output_tokens":13},"total_token_usage":{"total_tokens":148}}}}"#,
+            "\n",
+        );
+        std::fs::write(&p, codex_nested).unwrap();
+        let u4 = parse_cli_turn_token_usage(&p, floor);
+        assert_eq!((u4.input_tokens, u4.cached_read_tokens, u4.output_tokens), (120, 10, 24));
+
         let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn cli_transcript_turn_flushed_detects_claude_and_codex_turn_end_markers() {
+        let dir = std::env::temp_dir().join(format!("h2-pair-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("claude.jsonl");
+        let floor: u64 = 1_700_000_000_000;
+        std::fs::write(
+            &p,
+            concat!(
+                r#"{"type":"system","subtype":"turn_duration","timestamp":"1699999999000"}"#,
+                "\n",
+                r#"{"type":"assistant","timestamp":"1700000001000","message":{"content":[{"type":"thinking","thinking":"..."}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(!cli_transcript_turn_flushed(&p, "claude-code", floor));
+        std::fs::write(
+            &p,
+            concat!(
+                r#"{"type":"assistant","timestamp":"1700000002000","message":{"content":[{"type":"text","text":"done"}]}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"stop_hook_summary","timestamp":"1700000002010"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(cli_transcript_turn_flushed(&p, "claude", floor));
+
+        let cp = dir.join("codex.jsonl");
+        std::fs::write(&cp, r#"{"type":"response_item","timestamp":"1700000001000","payload":{"type":"message"}}"#)
+            .unwrap();
+        assert!(!cli_transcript_turn_flushed(&cp, "codex", floor));
+        std::fs::write(&cp, r#"{"type":"event_msg","timestamp":"1700000002000","payload":{"type":"task_complete"}}"#)
+            .unwrap();
+        assert!(cli_transcript_turn_flushed(&cp, "codex", floor));
+
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&cp);
         let _ = std::fs::remove_dir(&dir);
     }
 }
