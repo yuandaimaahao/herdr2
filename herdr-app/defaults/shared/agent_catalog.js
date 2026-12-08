@@ -14,15 +14,46 @@ export const DEFAULT_ACP_ALIAS = {
   "dsh-tui": "dsh",
 };
 
-/** True for tokens that leaked from CLI prose (`Tip:`, `default`, headings) instead of model IDs. */
+const NOISE_MODEL_TOKENS = new Set([
+  "default",
+  "default:",
+  "tip:",
+  "tip",
+  "you",
+  "model",
+  "models",
+  "id",
+  "name",
+  "status",
+  "none",
+  "null",
+  "available",
+]);
+
+/** True for tokens that leaked from CLI prose (`Tip:`, `Model`, `default`, headings) instead of model IDs. */
 export function isNoiseModelId(raw) {
   const s = String(raw ?? "").trim();
   if (!s) return true;
+  // Preserve structured JSON-tuple model IDs used by `dsh` (e.g. `["magpie","ergou/grok-4.6"]`).
+  if (s.startsWith('["') && s.endsWith("]")) return false;
   const low = s.toLowerCase();
-  if (low === "default" || low === "tip:" || low === "tip" || low === "you" || low === "default:") return true;
-  if (s.endsWith(":")) return true;
+  if (NOISE_MODEL_TOKENS.has(low)) return true;
+  if (s.endsWith(":") || s.endsWith(".")) return true;
   if (!/^[a-z0-9]/i.test(s)) return true;
   return false;
+}
+
+/** Filters a model list by case-insensitive whitespace-separated tokens (all tokens must match). */
+export function filterCatalogModels(models, query) {
+  const list = Array.isArray(models) ? models : [];
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q) return list;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return list;
+  return list.filter((m) => {
+    const low = String(m ?? "").toLowerCase();
+    return tokens.every((tok) => low.includes(tok));
+  });
 }
 
 function effortOptionId(id) {
@@ -35,11 +66,12 @@ function effortOptionId(id) {
  * filtering noise model IDs and lowercasing `modelEfforts` keys (original keys kept too).
  */
 export function normalizeCatalogMap(rawAgents, aliasMap = {}) {
+  const aliases = { ...DEFAULT_ACP_ALIAS, ...(aliasMap ?? {}) };
   const map = {};
   for (const a of Array.isArray(rawAgents) ? rawAgents : []) {
     const rawId = String(a?.id ?? "").trim().toLowerCase();
     if (!rawId) continue;
-    const id = String(aliasMap[rawId] ?? rawId).toLowerCase();
+    const id = String(aliases[rawId] ?? rawId).toLowerCase();
     const rawModels = (Array.isArray(a.models) ? a.models : [])
       .map((m) => String(m ?? "").trim())
       .filter((m) => m && !isNoiseModelId(m));
@@ -163,11 +195,26 @@ export function mergeAgentCatalogs(baseCatalog, liveCatalog) {
 
 /**
  * True when the snapshot was not a full ACP handshake probe, or when an installed
- * `grok`/`cursor` agent has no error yet still exposes zero models (incomplete catalog).
+ * `grok`/`cursor` agent has no error yet still exposes zero models or polluted
+ * CLI-header noise tokens from a stale cache.
  */
 export function needsCatalogFullProbe(probeSnapshot, catalog) {
   if (!probeSnapshot || typeof probeSnapshot !== "object") return true;
   if (!probeSnapshot.fullProbe) return true;
+  if (Array.isArray(probeSnapshot.agents)) {
+    for (const rawAgent of probeSnapshot.agents) {
+      const rawId = String(rawAgent?.id ?? "").trim().toLowerCase();
+      const key = DEFAULT_ACP_ALIAS[rawId] ?? rawId;
+      if (key !== "grok" && key !== "cursor") continue;
+      if (rawAgent?.installed === false || rawAgent?.error) continue;
+      const rawModels = Array.isArray(rawAgent?.models) ? rawAgent.models : [];
+      const hasPollutedNoise = rawModels.some((m) => {
+        const s = String(m ?? "").trim();
+        return Boolean(s) && s.toLowerCase() !== "default" && isNoiseModelId(s);
+      });
+      if (hasPollutedNoise) return true;
+    }
+  }
   const cat = catalog && typeof catalog === "object" ? catalog : {};
   for (const key of ["grok", "cursor"]) {
     const entry = cat[key];

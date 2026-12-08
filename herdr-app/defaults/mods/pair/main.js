@@ -82,6 +82,7 @@ export default class PairDialog extends View {
     this.diffCache = {};
     this.rollbackConflictId = null;
     this.catalog = {};
+    this.probingModels = false;
 
     this.kind = "acp";
     this.agent = "codex";
@@ -116,7 +117,10 @@ export default class PairDialog extends View {
 
     this.customModelInput = InputState.new({
       value: "",
-      placeholder: tr("Custom model ID…", "输入自定义模型 ID…"),
+      placeholder: tr("Filter models or enter custom ID…", "筛选模型或输入自定义 ID…"),
+    });
+    this.customModelInput.on("change", (_e, cx) => {
+      cx.notify();
     });
     this.customModelInput.on("submit", (_e, cx) => {
       const val = String(this.customModelInput?.value?.() ?? "").trim();
@@ -129,7 +133,10 @@ export default class PairDialog extends View {
 
     this.reviewerCustomModelInput = InputState.new({
       value: "",
-      placeholder: tr("Custom model ID…", "输入自定义模型 ID…"),
+      placeholder: tr("Filter models or enter custom ID…", "筛选模型或输入自定义 ID…"),
+    });
+    this.reviewerCustomModelInput.on("change", (_e, cx) => {
+      cx.notify();
     });
     this.reviewerCustomModelInput.on("submit", (_e, cx) => {
       const val = String(this.reviewerCustomModelInput?.value?.() ?? "").trim();
@@ -161,7 +168,7 @@ export default class PairDialog extends View {
   selectModel(modelId) {
     const clean = String(modelId ?? "").trim();
     this.model = clean;
-    this.customModelInput?.set_value?.(clean);
+    this.customModelInput?.set_value?.("");
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
     if (caps.disableEffort) {
       this.effort = "";
@@ -185,7 +192,7 @@ export default class PairDialog extends View {
   selectReviewerModel(modelId) {
     const clean = String(modelId ?? "").trim();
     this.reviewerModel = clean;
-    this.reviewerCustomModelInput?.set_value?.(clean);
+    this.reviewerCustomModelInput?.set_value?.("");
     const caps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
     if (caps.disableEffort) {
       this.reviewerEffort = "";
@@ -250,6 +257,7 @@ export default class PairDialog extends View {
         }
       }
 
+      let shouldRefreshProbe = false;
       if (probeRes?.code === 0 && probeRes.stdout) {
         try {
           const probe = JSON.parse(probeRes.stdout);
@@ -259,7 +267,13 @@ export default class PairDialog extends View {
           );
           this.catalog = Object.keys(merged).length > 0 ? merged : this.catalog;
           cx?.notify?.();
-          if (needsCatalogFullProbe(probe, this.catalog) && !checking()) {
+          shouldRefreshProbe = needsCatalogFullProbe(probe, this.catalog) && !checking();
+        } catch {}
+      }
+      if (shouldRefreshProbe && !this.probingModels && typeof cx?.spawn === "function") {
+        this.probingModels = true;
+        cx.spawn(async (bgCx) => {
+          try {
             const refresh = await h2(
               ["drove", "probe", "--refresh", "--json", ...(this.machine ? ["--on", this.machine] : [])],
               { timeout: 90000 },
@@ -272,11 +286,13 @@ export default class PairDialog extends View {
               );
               if (Object.keys(fresh).length > 0) {
                 this.catalog = fresh;
-                cx?.notify?.();
               }
             }
+          } catch {} finally {
+            this.probingModels = false;
+            bgCx?.notify?.();
           }
-        } catch {}
+        });
       }
 
       this.bound = Boolean(statusData?.bound);
@@ -305,7 +321,7 @@ export default class PairDialog extends View {
         this.sandbox = spec.sandbox !== false;
         this.autoCheckpoint = spec.autoCheckpoint !== false;
         this.autoSyncContext = spec.autoSyncContext !== false;
-        this.customModelInput?.set_value?.(this.model);
+        this.customModelInput?.set_value?.("");
         this.customArgsInput?.set_value?.(Array.isArray(spec.argv) ? spec.argv.join(" ") : "");
       }
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
@@ -314,7 +330,7 @@ export default class PairDialog extends View {
 
       // Reviewer config rides on the same spec (`spec.reviewer`); off when absent.
       Object.assign(this, hydrateReviewerState(spec, this));
-      this.reviewerCustomModelInput?.set_value?.(this.reviewerModel);
+      this.reviewerCustomModelInput?.set_value?.("");
       const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
       if (revCaps.disableEffort) this.reviewerEffort = "";
       if (revCaps.disableFast) this.reviewerFast = false;
@@ -566,8 +582,10 @@ export default class PairDialog extends View {
       open: this.modelPickerOpen,
       caps,
       customInput: this.customModelInput,
+      loading: Boolean(this.probingModels),
       onToggle: () => {
         this.modelPickerOpen = !this.modelPickerOpen;
+        if (this.modelPickerOpen) this.customModelInput?.set_value?.("");
       },
       onPick: (m) => {
         this.selectModel(m);

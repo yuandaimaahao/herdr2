@@ -3,21 +3,16 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { terminals, agents, panes, spaces, knownAgents, run, h2, props, closeOverlay, theme, settings, shared, setShared, checking } from "herdr";
-import { normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "@herdr/shared/agent_catalog.js";
+import { terminals, agents, panes, spaces, knownAgents, run, h2, props, closeOverlay, theme, settings, shared, setShared, checking, window as appWindow } from "herdr";
+import { DEFAULT_ACP_ALIAS, isNoiseModelId, filterCatalogModels, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "@herdr/shared/agent_catalog.js";
+import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/model_picker.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
 const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"];
 const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
-const ACP_ALIAS = {
-  antigravity: "agy",
-  traecli: "trae",
-  traex: "trae",
-  "trae-cli": "trae",
-  "dsh-tui": "dsh",
-};
+const ACP_ALIAS = { ...DEFAULT_ACP_ALIAS };
 
 const CREATE_MODES = () => [
   { id: "handoff", label: tr("Handoff", "上下文接力"), color: "#3b82f6" },
@@ -108,7 +103,9 @@ export default class Handoff extends View {
       }
     });
 
-    const machine = spaces().find((s) => s.active)?.machine ?? "";
+    const sourceStr = String(props()?.source ?? "").trim();
+    const slashIdx = sourceStr.lastIndexOf("/");
+    const machine = slashIdx > 0 ? sourceStr.slice(0, slashIdx) : (spaces().find((s) => s.active)?.machine ?? "");
     this.knownList = Array.isArray(shared("new-menu.agents")?.[machine]) ? shared("new-menu.agents")[machine] : [];
     this.recentTurns = 8;
     this.customTurnsMode = false;
@@ -137,6 +134,7 @@ export default class Handoff extends View {
     this.model = "";
     this.effort = "";
     this.modelPickerOpen = false;
+    this.probingModels = false;
     // Seed from the per-machine shared cache plus live ACP session models (Grok/Cursor need this).
     this.agentCatalog = mergeAgentCatalogs(
       shared(CATALOG_CACHE_KEY)?.[machine] ?? (machine ? null : shared("handoff.agentCatalog")) ?? {},
@@ -144,7 +142,10 @@ export default class Handoff extends View {
     );
     this.customModelInput = InputState.new({
       value: "",
-      placeholder: tr("Custom model ID…", "自定义模型 ID…"),
+      placeholder: tr("Filter models or enter custom ID…", "筛选模型或输入自定义 ID…"),
+    });
+    this.customModelInput.on("change", (_e, cx) => {
+      cx.notify();
     });
     this.customModelInput.on("submit", (_e, cx) => {
       const val = String(this.customModelInput?.value?.() ?? "").trim();
@@ -201,13 +202,25 @@ export default class Handoff extends View {
             cx.notify();
           };
           const onArgs = machine ? ["--on", machine] : [];
-          const res = await h2(["drove", "settings", "--json", ...onArgs], { timeout: 5000 });
+          // Query `drove probe` directly (never blocks on AI/Magpie network calls like `drove settings`).
+          const res = await h2(["drove", "probe", "--json", ...onArgs], { timeout: 15000 });
           if (res?.code === 0 && res.stdout) {
             const parsed = JSON.parse(res.stdout);
-            saveCatalog(mergeSnapshot(parsed?.agents));
-            if (needsCatalogFullProbe(parsed?.agents, this.agentCatalog) && !checking()) {
-              const refresh = await h2(["drove", "probe", "--refresh", "--json", ...onArgs], { timeout: 90000 }).catch(() => null);
-              if (refresh?.code === 0 && refresh.stdout) saveCatalog(mergeSnapshot(JSON.parse(refresh.stdout)));
+            const snap = Array.isArray(parsed?.agents) ? parsed : parsed?.agents;
+            saveCatalog(mergeSnapshot(snap));
+            if (needsCatalogFullProbe(snap, this.agentCatalog) && !checking()) {
+              this.probingModels = true;
+              cx.notify();
+              try {
+                const refresh = await h2(["drove", "probe", "--refresh", "--json", ...onArgs], { timeout: 90000 }).catch(() => null);
+                if (refresh?.code === 0 && refresh.stdout) {
+                  const freshParsed = JSON.parse(refresh.stdout);
+                  saveCatalog(mergeSnapshot(Array.isArray(freshParsed?.agents) ? freshParsed : freshParsed?.agents));
+                }
+              } finally {
+                this.probingModels = false;
+                cx.notify();
+              }
             }
           }
         } catch {}
@@ -413,12 +426,12 @@ export default class Handoff extends View {
   catalogForPreset(presetKey) {
     const key = ACP_ALIAS[String(presetKey ?? "").toLowerCase()] ?? String(presetKey ?? "").toLowerCase();
     const entry = this.agentCatalog?.[key] ?? null;
-    const rawModels = entry?.rawModels ?? [];
+    const rawModels = entry?.rawModels ?? entry?.models ?? [];
     const modelEfforts = entry?.modelEfforts ?? {};
     const models = [];
     const seen = new Set();
     for (const raw of rawModels) {
-      if (!raw || raw.toLowerCase() === "default") continue;
+      if (!raw || isNoiseModelId(raw)) continue;
       if (key === "agy") {
         const base = stripEffortSuffix(raw);
         const candidate = Object.prototype.hasOwnProperty.call(modelEfforts, base) ? base : raw;
@@ -431,14 +444,17 @@ export default class Handoff extends View {
         models.push(raw);
       }
     }
-    const defaultModel = entry?.defaultModel && entry.defaultModel.toLowerCase() !== "default"
+    const defaultModel = entry?.defaultModel && !isNoiseModelId(entry.defaultModel)
       ? (key === "agy" && Object.prototype.hasOwnProperty.call(modelEfforts, stripEffortSuffix(entry.defaultModel))
           ? stripEffortSuffix(entry.defaultModel)
           : entry.defaultModel)
       : "";
     const selectedBase = this.model ? (key === "agy" ? stripEffortSuffix(this.model) : this.model) : defaultModel;
-    const perModelEffs = selectedBase && Array.isArray(modelEfforts[selectedBase])
-      ? modelEfforts[selectedBase].map((e) => String(e).toLowerCase()).filter((e) => e && e !== "default")
+    const matchedEfforts = selectedBase
+      ? (modelEfforts[selectedBase] ?? modelEfforts[selectedBase.toLowerCase()])
+      : null;
+    const perModelEffs = Array.isArray(matchedEfforts)
+      ? matchedEfforts.map((e) => String(e).toLowerCase()).filter((e) => e && e !== "default")
       : [];
     const rawEffs = perModelEffs.length > 0
       ? perModelEffs
@@ -471,6 +487,7 @@ export default class Handoff extends View {
 
   selectModel(nextModel) {
     this.model = String(nextModel ?? "").trim();
+    this.customModelInput?.set_value?.("");
     const cat = this.catalogForPreset(this.preset);
     if (this.effort && !cat.efforts.includes(this.effort)) {
       this.effort = "";
@@ -836,26 +853,15 @@ export default class Handoff extends View {
             .child(div().w_full().min_w(0).text_size(11).line_height("16px").text_color(t.muted).whitespace_normal().child(desc)),
         );
 
-    return v_flex()
-      .id("handoff-dialog")
-      .track_focus(this.handle)
-      .on_key_down((e, cx) => {
-        if (e.key === "escape") {
-          closeOverlay(p.overlay);
-          cx.stop_propagation();
-        } else if (e.key === "enter" && (e.modifiers?.control || e.modifiers?.platform)) {
-          this.submit();
-          cx.stop_propagation();
-        }
-      })
+    const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
+    const maxOverlayH = rawWinH > 200 ? Math.floor(rawWinH * 0.85) : 0;
+    const needsDialogScroll = maxOverlayH > 0 && (this.modelPickerOpen ? maxOverlayH < 840 : maxOverlayH < 620);
+    const dialogScrollH = needsDialogScroll ? Math.max(260, maxOverlayH - 36) : 0;
+
+    const dialogBody = v_flex()
       .w_full()
       .min_w(0)
-      .overflow_hidden()
-      .p(18)
       .gap(12)
-      .rounded(12)
-      .bg(t.popover)
-      .text_color(t.foreground)
       // Top header: title + source pill + close
       .child(
         h_flex()
@@ -1215,6 +1221,15 @@ export default class Handoff extends View {
               : cat.defaultModel
                 ? `${tr("Default", "默认")} (${cat.defaultModel})`
                 : tr("Default", "默认");
+            const rawQuery = this.modelPickerOpen ? String(this.customModelInput?.value?.() ?? "").trim() : "";
+            const filteredCount = rawQuery ? filterCatalogModels(cat.models, rawQuery).length : cat.models.length;
+            const countBadge = formatModelCountBadge({
+              total: cat.models.length,
+              filtered: filteredCount,
+              filtering: Boolean(rawQuery),
+              loading: Boolean(this.probingModels),
+              tr,
+            });
             return v_flex()
               .w_full()
               .min_w(0)
@@ -1230,7 +1245,18 @@ export default class Handoff extends View {
                       .flex_1()
                       .min_w(0)
                       .gap(6)
-                      .child(sectionLabel(tr("Target Model", "目标模型")))
+                      .child(
+                        h_flex()
+                          .w_full()
+                          .min_w(0)
+                          .items_center()
+                          .justify_between()
+                          .gap(6)
+                          .child(div().text_size(11).font_medium().text_color(t.dim).child(tr("Target Model", "目标模型")))
+                          .when(Boolean(countBadge), (el) =>
+                            el.child(div().id("ho-model-count").flex_none().text_size(10.5).text_color(t.dim).child(countBadge)),
+                          ),
+                      )
                       .child(
                         h_flex()
                           .id("ho-model-toggle")
@@ -1249,10 +1275,12 @@ export default class Handoff extends View {
                           .text_color(this.model ? t.foreground : t.muted)
                           .cursor_pointer()
                           .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                          .tooltip(modelDisplay)
                           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                           .on_click((_e, cx) => {
                             cx.stop_propagation();
                             this.modelPickerOpen = !this.modelPickerOpen;
+                            if (this.modelPickerOpen) this.customModelInput?.set_value?.("");
                             cx.notify();
                           })
                           .child(div().flex_1().min_w(0).truncate().child(modelDisplay))
@@ -1301,143 +1329,28 @@ export default class Handoff extends View {
                       ),
                   ),
               )
-              .when(this.modelPickerOpen, (dropEl) => {
-                const rowCount = 1 + cat.models.length;
-                const listH = Math.min(Math.max(rowCount * 27 + 4, 32), 180);
-                return dropEl.child(
-                  v_flex()
-                    .id("ho-model-dropdown")
-                    .w_full()
-                    .min_w(0)
-                    .p(6)
-                    .gap(4)
-                    .rounded(8)
-                    .bg(t.background)
-                    .border_1()
-                    .border_color(t.border)
-                    .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-                    .child(
-                      div()
-                        .id("ho-model-list")
-                        .w_full()
-                        .h(listH)
-                        .overflow_y_scrollbar()
-                        .child(
-                          v_flex()
-                            .w_full()
-                            .min_w(0)
-                            .gap(2)
-                            .child(
-                              h_flex()
-                                .id("ho-model-opt-default")
-                                .w_full()
-                                .h(25)
-                                .flex_none()
-                                .px(8)
-                                .gap(6)
-                                .items_center()
-                                .justify_between()
-                                .rounded(5)
-                                .bg(!this.model ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                                .text_size(11.5)
-                                .text_color(!this.model ? t.foreground : t.muted)
-                                .cursor_pointer()
-                                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                                .on_click((_e, cx) => {
-                                  cx.stop_propagation();
-                                  this.selectModel("");
-                                  this.modelPickerOpen = false;
-                                  cx.notify();
-                                })
-                                .child(div().flex_1().min_w(0).truncate().child(cat.defaultModel ? `${tr("Default", "默认")} (${cat.defaultModel})` : tr("Default (agent choice)", "默认（跟随 Agent 配置）")))
-                                .when(!this.model, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent))),
-                            )
-                            .children(
-                              cat.models.map((m, idx) => {
-                                const picked = this.model === m;
-                                return h_flex()
-                                  .id(`ho-model-opt-${idx}`)
-                                  .w_full()
-                                  .h(25)
-                                  .flex_none()
-                                  .px(8)
-                                  .gap(6)
-                                  .items_center()
-                                  .justify_between()
-                                  .rounded(5)
-                                  .bg(picked ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                                  .text_size(11.5)
-                                  .text_color(picked ? t.foreground : t.muted)
-                                  .cursor_pointer()
-                                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                                  .on_click((_e, cx) => {
-                                    cx.stop_propagation();
-                                    this.selectModel(m);
-                                    this.modelPickerOpen = false;
-                                    cx.notify();
-                                  })
-                                  .child(div().flex_1().min_w(0).truncate().child(m))
-                                  .when(picked, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)));
-                              }),
-                            ),
-                        ),
-                    )
-                    .child(
-                      h_flex()
-                        .w_full()
-                        .min_w(0)
-                        .pt(4)
-                        .gap(6)
-                        .items_center()
-                        .border_t(1)
-                        .border_color(t.border)
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .child(
-                          Input.new(this.customModelInput)
-                            .id("ho-model-custom-input")
-                            .flex_1()
-                            .min_w(0)
-                            .h(24)
-                            .px(7)
-                            .rounded(5)
-                            .border_1()
-                            .border_color(t.input)
-                            .bg(t.raised)
-                            .text_size(11)
-                            .text_color(t.foreground),
-                        )
-                        .child(
-                          div()
-                            .id("ho-model-custom-ok")
-                            .h(24)
-                            .px(8)
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .rounded(5)
-                            .bg(t.raised)
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(10.5)
-                            .text_color(t.foreground)
-                            .cursor_pointer()
-                            .hover((s) => s.bg(t.hover))
-                            .on_click((_e, cx) => {
-                              cx.stop_propagation();
-                              const val = String(this.customModelInput?.value?.() ?? "").trim();
-                              if (val) {
-                                this.selectModel(val);
-                                this.modelPickerOpen = false;
-                                cx.notify();
-                              }
-                            })
-                            .child(tr("Use", "使用")),
-                        ),
-                    ),
-                );
-              });
+              .when(this.modelPickerOpen, (dropEl) =>
+                dropEl.child(
+                  renderModelDropdownPanel(t, {
+                    idPrefix: "ho-model",
+                    value: this.model,
+                    models: cat.models,
+                    defaultModel: cat.defaultModel,
+                    accent,
+                    customInput: this.customModelInput,
+                    onPick: (m) => {
+                      this.selectModel(m);
+                      this.modelPickerOpen = false;
+                    },
+                    maxListHeight: 180,
+                    rowFontSize: 11.5,
+                    applyLabel: tr("Use", "使用"),
+                    loading: Boolean(this.probingModels),
+                    tr,
+                    withAlpha,
+                  }),
+                ),
+              );
           })())
           // Compact 2-column settings: Runtime + Open Location
           .child(
@@ -1987,6 +1900,42 @@ export default class Handoff extends View {
               })
               .child(copy.submitLabel),
           ),
+      );
+
+    return v_flex()
+      .id("handoff-dialog")
+      .track_focus(this.handle)
+      .on_mouse_down("left", (_e, cx) => {
+        if (this.modelPickerOpen) {
+          this.modelPickerOpen = false;
+          cx.notify();
+        }
+      })
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          if (this.modelPickerOpen) {
+            this.modelPickerOpen = false;
+            cx.notify();
+          } else {
+            closeOverlay(p.overlay);
+          }
+          cx.stop_propagation();
+        } else if (e.key === "enter" && (e.modifiers?.control || e.modifiers?.platform)) {
+          this.submit();
+          cx.stop_propagation();
+        }
+      })
+      .w_full()
+      .min_w(0)
+      .overflow_hidden()
+      .p(18)
+      .rounded(12)
+      .bg(t.popover)
+      .text_color(t.foreground)
+      .child(
+        needsDialogScroll
+          ? div().id("ho-dialog-scroll").w_full().h(dialogScrollH).min_h(0).overflow_y_scrollbar().child(dialogBody)
+          : dialogBody,
       );
   }
 }

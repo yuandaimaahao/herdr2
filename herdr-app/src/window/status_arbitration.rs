@@ -919,6 +919,13 @@ impl AppWindow {
                         this.pending_ai_alerts.push((addr.clone(), alert));
                     }
                     let word_changed = this.model.set_word(&addr, Some(mapped_state.to_owned()), app, false);
+                    if let Some(a) = this.model.agents.get(&addr)
+                        && let Some(obj) = this.live.get_mut(&addr).and_then(Value::as_object_mut)
+                    {
+                        obj.insert("working_since".into(), a.working_since.map_or(Value::Null, |v| json!(v)));
+                        obj.insert("work_ms".into(), a.work_ms.map_or(Value::Null, |v| json!(v)));
+                        obj.insert("total_work_ms".into(), json!(a.total_work_ms));
+                    }
                     if !word_changed
                         && !rec_reported
                         && accepted

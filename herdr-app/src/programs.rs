@@ -715,10 +715,26 @@ mod tests {
             vec!["pwsh.exe", "-NoLogo", "-File", "C:\\Users\\u\\AppData\\Local\\cursor-agent\\cursor-agent.ps1", "-yolo"],
             vec!["node.exe", "/c/Users/u/AppData/Local/cursor-agent/versions/2026.10.22/index.js"],
             vec!["/c/Users/u/AppData/Local/cursor-agent/versions/2026.10.22/node.exe"],
+            vec![
+                "C:\\Program Files\\Git\\usr\\bin\\sh.exe",
+                "/d/Users/u/AppData/Local/cursor-agent/cursor-agent",
+            ],
+            vec![
+                "D:\\Users\\u\\AppData\\Local\\cursor-agent\\versions\\2026.12.04-3564be9\\node.exe",
+                "D:/Users/u/AppData/Local/cursor-agent/versions/2026.12.04-3564be9/index.js",
+            ],
         ];
         for argv in &cases {
             assert_eq!(key(None, argv), "cursor", "{argv:?}");
             assert!(agent(argv), "{argv:?}");
+        }
+        for grok_argv in [
+            vec!["D:\\Users\\u\\.grok\\bin\\grok.exe"],
+            vec!["D:\\Users\\u\\.grok\\bin\\grok.exe", "--always-approve"],
+            vec!["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", "grok"],
+        ] {
+            assert_eq!(key(None, &grok_argv), "grok", "{grok_argv:?}");
+            assert!(agent(&grok_argv), "{grok_argv:?}");
         }
         // Plain commands and non-agent scripts keep the shell.
         assert_eq!(key(None, &["bash.exe", "-c", "echo hi"]), "shell");

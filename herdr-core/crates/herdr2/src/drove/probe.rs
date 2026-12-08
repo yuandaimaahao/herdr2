@@ -1,6 +1,9 @@
 //! ACP agent binary/model discovery and generic AI endpoint connection testing.
 
-use super::probe_models::{parse_cli_models, strip_ansi};
+use super::probe_models::{
+    LocalModelDiscovery, discover_cursor_local_models, discover_grok_local_models, is_noise_model_id,
+    parse_cli_models, sanitize_agent_models, strip_ansi,
+};
 use super::types::{ProbeSnapshot, ProbedAgent, now_iso};
 use crate::acp::presets::{BUILTIN_PRESETS, resolve_acp_command_in_env, resolve_non_shim_binary_in_path};
 use crate::acp::{SpawnSpec, spawn_session};
@@ -177,13 +180,6 @@ pub async fn refresh_installed_status(core: &Core, snap: &mut ProbeSnapshot) -> 
             }
             if !was_installed && now_installed {
                 existing.error = None;
-                if existing.models.is_empty() {
-                    let (models, default_model) = discover_local_models(&id, true, &base_env);
-                    existing.models = models;
-                    if existing.default_model.is_none() {
-                        existing.default_model = default_model;
-                    }
-                }
                 if snap.full_probe {
                     snap.full_probe = false;
                     changed = true;
@@ -193,20 +189,59 @@ pub async fn refresh_installed_status(core: &Core, snap: &mut ProbeSnapshot) -> 
                 existing.models.clear();
                 changed = true;
             }
+            if now_installed {
+                let cleaned_noise = sanitize_agent_models(&id, &mut existing.models, &mut existing.default_model);
+                if cleaned_noise {
+                    changed = true;
+                    if matches!(id.as_str(), "cursor" | "cursor-agent" | "grok") && snap.full_probe {
+                        snap.full_probe = false;
+                    }
+                }
+                let local = discover_local_catalog(&id, true, &base_env, existing.path.as_deref());
+                let before_models = existing.models.len();
+                for m in local.models {
+                    if !is_noise_model_id(&id, &m) {
+                        push_unique(&mut existing.models, &m);
+                    }
+                }
+                if existing.models.len() != before_models {
+                    changed = true;
+                }
+                if existing.default_model.as_deref().is_none_or(|s| s.trim().is_empty())
+                    && let Some(dm) = local.default_model
+                {
+                    existing.default_model = Some(dm);
+                    changed = true;
+                }
+                for (k, v) in local.model_efforts {
+                    if !existing.model_efforts.contains_key(&k) {
+                        existing.model_efforts.insert(k, v);
+                        changed = true;
+                    }
+                }
+                if matches!(id.as_str(), "cursor" | "cursor-agent" | "grok")
+                    && existing.error.is_none()
+                    && existing.models.is_empty()
+                    && snap.full_probe
+                {
+                    snap.full_probe = false;
+                    changed = true;
+                }
+            }
         } else {
-            let (models, default_model) = discover_local_models(&id, now_installed, &base_env);
+            let local = discover_local_catalog(&id, now_installed, &base_env, now_path.as_deref());
             snap.agents.push(ProbedAgent {
                 id,
                 command: now_cmd,
                 installed: now_installed,
                 path: now_path,
                 agent_info: None,
-                models,
-                default_model,
+                models: local.models,
+                default_model: local.default_model,
                 efforts: default_efforts(),
                 default_effort: Some("medium".into()),
                 model_contexts: BTreeMap::new(),
-                model_efforts: BTreeMap::new(),
+                model_efforts: local.model_efforts,
                 error: None,
             });
             if now_installed && snap.full_probe {
@@ -242,19 +277,20 @@ pub async fn probe_agents(core: &Core, skip_acp_handshake: bool) -> ProbeSnapsho
                 None => (None, argv),
             };
             quick_handles.push(tokio::spawn(async move {
-                let (models, default_model) = discover_local_models(&id, installed, &env);
+                let path_str = exe_path.map(|p| p.display().to_string());
+                let local = discover_local_catalog(&id, installed, &env, path_str.as_deref());
                 ProbedAgent {
                     id,
                     command: effective_argv,
                     installed,
-                    path: exe_path.map(|p| p.display().to_string()),
+                    path: path_str,
                     agent_info: None,
-                    models,
-                    default_model,
+                    models: local.models,
+                    default_model: local.default_model,
                     efforts: default_efforts(),
                     default_effort: Some("medium".into()),
                     model_contexts: BTreeMap::new(),
-                    model_efforts: BTreeMap::new(),
+                    model_efforts: local.model_efforts,
                     error: None,
                 }
             }));
@@ -376,12 +412,16 @@ fn format_timeout_error(timeout: Duration, retried: bool, acp_detail: Option<&st
 
 async fn finalize_timed_out_probe(attempt: TimedOutAttempt, retried: bool) -> ProbedAgent {
     let AcpProbeTarget { id, argv, exe_path, env, cwd } = attempt.target;
-    let (local_models, local_default) = discover_local_models(&id, true, &env);
+    let local = discover_local_catalog(&id, true, &env, Some(&exe_path));
     let cli_probe = probe_cli_models(&id, &env, &cwd).await;
     let err_msg = format_timeout_error(attempt.timeout, retried, attempt.detail.as_deref(), cli_probe.error.as_deref());
-    let models = merge_model_lists(&[cli_probe.models, local_models]);
-    let model_efforts = infer_model_efforts_from_variants(&models);
-    let default_model = local_default.or_else(|| models.first().cloned());
+    let mut models = merge_model_lists(&[cli_probe.models, local.models]);
+    let mut default_model = local.default_model.or_else(|| models.first().cloned());
+    sanitize_agent_models(&id, &mut models, &mut default_model);
+    let mut model_efforts = local.model_efforts;
+    for (k, v) in infer_model_efforts_from_variants(&models) {
+        model_efforts.entry(k).or_insert(v);
+    }
     ProbedAgent {
         id,
         command: argv,
@@ -415,7 +455,8 @@ async fn probe_one_acp(
 
 async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> ProbeAttemptOutcome {
     let AcpProbeTarget { id, argv, exe_path, env, cwd } = target;
-    let (local_models, local_default) = discover_local_models(&id, true, &env);
+    let local = discover_local_catalog(&id, true, &env, Some(&exe_path));
+    let (local_models, local_default, local_model_efforts) = (local.models, local.default_model, local.model_efforts);
     if matches!(id.as_str(), "agy" | "antigravity") {
         // `agy acp` takes ~29s to boot CCPA + MCP servers on session/new; `agy models` returns the live catalog in ~5s.
         let (cli_probe, cli_ver) =
@@ -483,16 +524,20 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             // runtimes from stalling the probe.
             if matches!(id.as_str(), "cursor" | "cursor-agent" | "grok")
                 && let Ok(extra) =
-                    started.transport.request("cursor/list_available_models", &json!({}), Duration::from_secs(4)).await
+                    started.transport.request("cursor/list_available_models", &json!({}), Duration::from_secs(8)).await
                 && let Some(models) = extra.get("models").and_then(Value::as_array)
             {
                 for item in models {
-                    let Some(m_id) = item["value"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    let Some(m_id) = item["value"]
+                        .as_str()
+                        .or_else(|| item["modelId"].as_str())
+                        .or_else(|| item["id"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !is_noise_model_id(&id, s))
+                    else {
                         continue;
                     };
-                    if !m_id.eq_ignore_ascii_case("default") {
-                        push_unique(&mut acp_models, m_id);
-                    }
+                    push_unique(&mut acp_models, m_id);
                     if let Some(opts) = item.get("configOptions").and_then(Value::as_array) {
                         if let Some(ctx_opt) = opts.iter().find(|o| o["id"].as_str() == Some("context"))
                             && let Some(choices) = ctx_opt.get("options").and_then(Value::as_array)
@@ -574,15 +619,22 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             // cache (`NODE_COMPILE_CACHE`), state files, and proxy connections.
             let cli_probe = probe_cli_models(&id, &env, &cwd).await;
 
-            let models = merge_model_lists(&[acp_models, cli_probe.models, local_models]);
-            let default_model =
-                acp_default.filter(|s| !s.trim().is_empty()).or(local_default).or_else(|| models.first().cloned());
+            let mut models = merge_model_lists(&[acp_models, cli_probe.models, local_models]);
+            let mut default_model =
+                acp_default.filter(|s| !is_noise_model_id(&id, s)).or(local_default).or_else(|| models.first().cloned());
+            sanitize_agent_models(&id, &mut models, &mut default_model);
+            if default_model.is_none() {
+                default_model = models.first().cloned();
+            }
             if !default_model_contexts.is_empty()
                 && let Some(ref dm) = default_model
             {
                 model_contexts.entry(dm.clone()).or_insert(default_model_contexts);
             }
 
+            for (k, v) in local_model_efforts {
+                model_efforts.entry(k).or_insert(v);
+            }
             for (k, v) in infer_model_efforts_from_variants(&models) {
                 model_efforts.entry(k).or_insert(v);
             }
@@ -616,9 +668,13 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             let cli_probe = probe_cli_models(&id, &env, &cwd).await;
             let err_msg = format_probe_acp_error(&id, &err.message);
             let err_opt = Some(if err_msg.is_empty() { "ACP probe failed".to_string() } else { err_msg });
-            let models = merge_model_lists(&[cli_probe.models, local_models]);
-            let model_efforts = infer_model_efforts_from_variants(&models);
-            let default_model = local_default.or_else(|| models.first().cloned());
+            let mut models = merge_model_lists(&[cli_probe.models, local_models]);
+            let mut default_model = local_default.or_else(|| models.first().cloned());
+            sanitize_agent_models(&id, &mut models, &mut default_model);
+            let mut model_efforts = local_model_efforts;
+            for (k, v) in infer_model_efforts_from_variants(&models) {
+                model_efforts.entry(k).or_insert(v);
+            }
             ProbeAttemptOutcome::Done(ProbedAgent {
                 id,
                 command: argv,
@@ -1032,7 +1088,23 @@ pub(crate) fn discover_local_models(
     installed: bool,
     env: &BTreeMap<String, String>,
 ) -> (Vec<String>, Option<String>) {
+    let found = discover_local_catalog(agent_id, installed, env, None);
+    (found.models, found.default_model)
+}
+
+pub(crate) fn discover_local_catalog(
+    agent_id: &str,
+    installed: bool,
+    env: &BTreeMap<String, String>,
+    exe_path: Option<&str>,
+) -> LocalModelDiscovery {
     let homes = user_home_dirs(env);
+    if matches!(agent_id, "cursor" | "cursor-agent") {
+        return discover_cursor_local_models(&homes, exe_path);
+    }
+    if agent_id == "grok" {
+        return discover_grok_local_models(&homes);
+    }
     if agent_id == "pi"
         && let Some(custom_dir) = env_ignore_case(env, "PI_CODING_AGENT_DIR")
             .map(String::from)
@@ -1044,9 +1116,10 @@ pub(crate) fn discover_local_models(
         let (home_models, home_default) = discover_local_models_in_homes(agent_id, installed, &homes);
         let merged = merge_model_lists(&[models, home_models]);
         let dm = default_model.or(home_default).or_else(|| merged.first().cloned());
-        return (merged, dm);
+        return LocalModelDiscovery { models: merged, default_model: dm, model_efforts: BTreeMap::new() };
     }
-    discover_local_models_in_homes(agent_id, installed, &homes)
+    let (models, default_model) = discover_local_models_in_homes(agent_id, installed, &homes);
+    LocalModelDiscovery { models, default_model, model_efforts: BTreeMap::new() }
 }
 
 pub(crate) fn discover_local_models_in_homes(
@@ -1229,45 +1302,14 @@ pub(crate) fn discover_local_models_in_homes(
             }
         }
         "cursor" | "cursor-agent" => {
-            for home in homes {
-                if let Ok(text) = std::fs::read_to_string(home.join(".cursor/cli-config.json"))
-                    && let Ok(val) = serde_json::from_str::<Value>(&text)
-                {
-                    let m =
-                        val["model"]["modelId"].as_str().or_else(|| val["model"].as_str()).filter(|s| !s.is_empty());
-                    if let Some(m) = m {
-                        default_model.get_or_insert_with(|| m.to_string());
-                        push_unique(&mut models, m);
-                    }
-                }
-            }
-            for curated in ["auto", "claude-4.6-sonnet-thinking", "gpt-5.4", "gemini-2.5-pro"] {
-                push_unique(&mut models, curated);
-            }
+            let found = discover_cursor_local_models(homes, None);
+            models = found.models;
+            default_model = found.default_model;
         }
         "grok" => {
-            for home in homes {
-                if let Ok(text) = std::fs::read_to_string(home.join(".grok/config.toml"))
-                    && let Ok(val) = toml::from_str::<toml::Value>(&text)
-                {
-                    if let Some(m) = val
-                        .get("models")
-                        .and_then(|t| t.get("default"))
-                        .and_then(toml::Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        default_model.get_or_insert_with(|| m.to_string());
-                        push_unique(&mut models, m);
-                    }
-                    if let Some(tbl) = val.get("model").and_then(toml::Value::as_table) {
-                        for mkey in tbl.keys() {
-                            if !mkey.trim().is_empty() {
-                                push_unique(&mut models, mkey);
-                            }
-                        }
-                    }
-                }
-            }
+            let found = discover_grok_local_models(homes);
+            models = found.models;
+            default_model = found.default_model;
         }
         "opencode" => {
             for home in homes {

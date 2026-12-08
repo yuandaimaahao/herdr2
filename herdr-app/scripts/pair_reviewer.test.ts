@@ -5,12 +5,12 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
-import { DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "../defaults/shared/agent_catalog.js";
+import { DEFAULT_ACP_ALIAS, filterCatalogModels, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "../defaults/shared/agent_catalog.js";
 
 // pair/main.js imports these from @herdr/shared/agent_catalog.js (stripped by the harness),
 // so they must be injected as globals alongside `checking` from herdr.
 const agentCatalogGlobals: Record<string, unknown> = {
-  DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe,
+  DEFAULT_ACP_ALIAS, filterCatalogModels, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe,
   checking: () => false,
 };
 import { parsePairSlashCommand, supportsPairMain as supportsPairMainPeek } from "../defaults/mods/peek/acp_model.js";
@@ -19,13 +19,20 @@ import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
 const loadStripped = loadStrippedMod;
 
 // ---------------------------------------------------------------------------
-// reviewer_ui.js (imports `settings` from herdr -> strip harness)
+// model_picker.js + reviewer_ui.js (imports `settings` from herdr -> strip harness)
 // ---------------------------------------------------------------------------
+
+const modelPicker = await loadStripped(
+  "../defaults/shared/model_picker.js",
+  ["div", "svg", "v_flex", "h_flex", "Input", "filterCatalogModels"],
+  [element, element, element, element, { new: () => element() }, filterCatalogModels],
+  ["formatModelCountBadge", "renderModelDropdownPanel"],
+) as any;
 
 const reviewerUi = await loadStripped(
   "../defaults/mods/pair/reviewer_ui.js",
-  ["div", "svg", "v_flex", "h_flex", "Input", "settings"],
-  [element, element, element, element, { new: () => element() }, () => ({ language: "en" })],
+  ["div", "svg", "v_flex", "h_flex", "Input", "settings", "DEFAULT_ACP_ALIAS", "filterCatalogModels", "formatModelCountBadge", "renderModelDropdownPanel"],
+  [element, element, element, element, { new: () => element() }, () => ({ language: "en" }), DEFAULT_ACP_ALIAS, filterCatalogModels, modelPicker.formatModelCountBadge, modelPicker.renderModelDropdownPanel],
   [
     "ACP_PRESETS", "CLI_PRESETS", "EFFORT_LABELS",
     "statusMeta", "formatCompactTokens", "clampReviewRounds", "hydrateReviewerState", "pickHeterogeneousReviewerAgent",
@@ -513,4 +520,119 @@ test("PairDialog waits for in-flight unbind when opened with awaitUnbind so re-a
   await dialog.doBind(cx, "bind");
   expect(closedOverlay).toBe("ov-readd");
   expect(h2Calls.some((a) => a[0] === "pair" && a[1] === "bind" && a.includes("--main") && a.includes("t10"))).toBe(true);
+});
+
+test("PairDialog exposes full cursor/grok model catalog, filters live, and runs background refresh non-blocking", async () => {
+  let filterVal = "";
+  let spawnedBg: Array<() => Promise<void>> = [];
+  const grokModels = [
+    "ergou-grok-4.6",
+    "magpie/cursor/grok-4.7@500k",
+    "magpie/ergou/claude-sonnet-5-5",
+    "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017",
+  ];
+  const cursorModels = [
+    "magpie/cursor/grok-4.7@500k",
+    "magpie/ergou/claude-opus-5-5",
+    "auto",
+  ];
+  const h2Calls: string[][] = [];
+  const dialogGlobals: Record<string, unknown> = {
+    ...reviewerUi,
+    ...agentCatalogGlobals,
+    div: element, v_flex: element, h_flex: element,
+    Input: { new: () => element() },
+    InputState: {
+      new: () => ({
+        on() {},
+        value: () => filterVal,
+        set_value(v: string) { filterVal = v; },
+      }),
+    },
+    terminals: () => [{ address: "t10", name: "Main", cwd: "/work/herdr2", labels: {} }],
+    focused: () => ({ terminal: "t10" }),
+    run() {},
+    h2: async (args: string[]) => {
+      h2Calls.push(args);
+      if (args[0] === "pair" && args[1] === "status") {
+        return { code: 0, stdout: JSON.stringify({ bound: false, main: "t10" }) };
+      }
+      if (args[0] === "pair" && args[1] === "config") {
+        return { code: 0, stdout: JSON.stringify({}) };
+      }
+      if (args[0] === "drove" && args[1] === "probe" && !args.includes("--refresh")) {
+        // Simulate stale pre-fix cache with polluted tokens on cursor.
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            fullProbe: true,
+            agents: [
+              { id: "cursor", installed: true, models: ["ergou-grok-4.6", "Model", "Default", "*"], defaultModel: "ergou-grok-4.6" },
+              { id: "grok", installed: true, models: ["ergou-grok-4.6"], defaultModel: "ergou-grok-4.6" },
+            ],
+          }),
+        };
+      }
+      if (args[0] === "drove" && args[1] === "probe" && args.includes("--refresh")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            fullProbe: true,
+            agents: [
+              { id: "cursor", installed: true, models: cursorModels, defaultModel: cursorModels[0] },
+              { id: "grok", installed: true, models: grokModels, defaultModel: grokModels[1] },
+            ],
+          }),
+        };
+      }
+      return { code: 0, stdout: "{}" };
+    },
+    props: () => ({ overlay: "ov-cg", main: "t10" }),
+    closeOverlay() {},
+    theme: () => ({
+      popover: "#101010", background: "#141414", foreground: "#fff", muted: "#888", dim: "#777",
+      border: "#444", raised: "#1a1a1a", chrome: "#111", hover: "#222", accent: "#3b82f6",
+    }),
+    settings: () => ({ language: "zh-CN" }),
+    notify() {},
+    appWindow: () => ({ platform: "linux", width: 1200, height: 900 }),
+  };
+  const PairDialog = new Function("View", ...Object.keys(dialogGlobals), `${pairDialogSource}; return PairDialog;`)(
+    class {}, ...Object.values(dialogGlobals),
+  );
+  const dialog = new PairDialog();
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    spawn(fn: (c: unknown) => Promise<void>) { spawnedBg.push(() => fn(cx)); },
+    notify() {},
+  };
+  dialog.init({ overlay: "ov-cg", main: "t10" }, cx);
+  // First spawn is `this.refresh(cx)`; run it directly and confirm it finishes BEFORE `--refresh` completes.
+  spawnedBg = [];
+  await dialog.refresh(cx);
+  expect(dialog.loading).toBe(false);
+  expect(dialog.probingModels).toBe(true);
+  expect(dialog.catalog.cursor.models).toEqual(["ergou-grok-4.6"]);
+  expect(spawnedBg.length).toBe(1);
+
+  // Now run the background `--refresh` task and verify full grok/cursor models populate.
+  await spawnedBg[0]();
+  expect(dialog.probingModels).toBe(false);
+  expect(dialog.catalog.grok.models).toEqual(grokModels);
+  expect(dialog.catalog.cursor.models).toEqual(cursorModels);
+  expect(h2Calls.some((a) => a[0] === "drove" && a[1] === "probe" && a.includes("--refresh"))).toBe(true);
+
+  // Open dropdown for `grok`: all 4 models render + count badge shows `4`.
+  dialog.selectAgent("grok");
+  dialog.modelPickerOpen = true;
+  const openTree = dialog.render(cx).node;
+  expect(textOf(findById(openTree, "pair-model-count"))).toBe("4");
+  expect(textOf(findById(openTree, "pair-model-opt-3"))).toBe("magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017");
+
+  // Filter live by typing `"deepseek"`: only matching model remains and badge shows `1/4`.
+  filterVal = "deepseek";
+  const filteredTree = dialog.render(cx).node;
+  expect(textOf(findById(filteredTree, "pair-model-count"))).toBe("1/4");
+  expect(textOf(findById(filteredTree, "pair-model-opt-0"))).toBe("magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017");
+  expect(findById(filteredTree, "pair-model-opt-1")).toBeNull();
 });

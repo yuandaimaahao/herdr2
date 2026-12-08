@@ -7,15 +7,21 @@
 //! compiled only on Windows.
 
 #[cfg(windows)]
+use std::collections::HashSet;
+#[cfg(windows)]
 use std::mem::{size_of, zeroed};
 #[cfg(windows)]
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 #[cfg(windows)]
 use std::ptr::null_mut;
 #[cfg(windows)]
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 #[cfg(windows)]
 use windows_sys::Win32::System::JobObjects::{JobObjectBasicProcessIdList, QueryInformationJobObject};
 #[cfg(windows)]
@@ -69,21 +75,36 @@ fn is_transparent_wrapper(name: &str) -> bool {
 /// The pid in front of terminal `root`, whose job holds everything it started.
 #[cfg(windows)]
 pub(super) fn in_front(job: HANDLE, root: u32) -> u32 {
-    newest_child(root, &unsafe { job_processes(job) }).unwrap_or(root)
+    let mut procs = unsafe { job_processes(job) };
+    let pick = newest_child(root, &procs);
+    // If a POSIX shell inside a breakaway-enabled job (e.g. Git Bash started from PowerShell
+    // or a pre-upgrade holder) broke its child out of the job, discover live descendants via
+    // ToolHelp snapshot so the real foreground CLI is still detected.
+    let needs_scan = procs.iter().any(|p| p.pid == root && is_shell_name(&p.name))
+        && match pick {
+            None => true,
+            Some(pid) => procs
+                .iter()
+                .find(|p| p.pid == pid)
+                .is_some_and(|p| is_shell_name(&p.name) || is_transparent_wrapper(&p.name)),
+        };
+    if needs_scan && unsafe { append_snapshot_descendants(&mut procs) } {
+        return newest_child(root, &procs).unwrap_or(root);
+    }
+    pick.unwrap_or(root)
 }
 
-/// A known shell root's newest child, console hosts aside (Windows starts
-/// them for console programs; they are never what a person is using).
-/// Walks through nested wrapper shells (e.g. Git for Windows `Git\bin\bash.exe`
-/// spawning `Git\usr\bin\bash.exe`) and transparent launchers (`winpty`) so
-/// programs started inside Git Bash are detected, while returning `None`
-/// (root) only when idle at the wrapper's inner shell.
+/// Walks down newest non-host children through shells and transparent wrappers
+/// (`winpty`, `env`), stopping at the first real program (never descending into
+/// a program's own helper/MCP child processes).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
-    let root_proc = procs.iter().find(|p| p.pid == root && is_shell_name(&p.name))?;
-    let mut cur = root_proc;
+fn walk_to_program<'a>(start: &'a Proc, root: u32, procs: &'a [Proc]) -> (&'a Proc, u32) {
+    let mut cur = start;
     let mut depth = 0u32;
     for _ in 0..16 {
+        if !is_shell_name(&cur.name) && !is_transparent_wrapper(&cur.name) {
+            return (cur, depth);
+        }
         let Some(next) = procs
             .iter()
             .filter(|p| p.parent == cur.pid && p.pid != cur.pid && p.pid != root && !is_host_name(&p.name))
@@ -93,25 +114,43 @@ fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
         };
         cur = next;
         depth += 1;
-        if !is_shell_name(&cur.name) && !is_transparent_wrapper(&cur.name) {
-            return Some(cur.pid);
-        }
     }
+    (cur, depth)
+}
+
+/// A known shell root's newest child, console hosts aside (Windows starts
+/// them for console programs; they are never what a person is using).
+/// Walks through nested wrapper shells (e.g. Git for Windows `Git\bin\bash.exe`
+/// spawning `Git\usr\bin\bash.exe` or `zsh.exe`) and transparent launchers (`winpty`)
+/// so programs started inside Git Bash are detected, while returning `None`
+/// (root) only when idle at the wrapper's inner shell.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
+    let root_proc = procs.iter().find(|p| p.pid == root && is_shell_name(&p.name))?;
+    let (cur, depth) = walk_to_program(root_proc, root, procs);
     if !is_shell_name(&cur.name) {
-        // A transparent wrapper with nothing under it (winpty idling): it stands in front.
+        // Real program or an idling transparent wrapper (`winpty`) with nothing under it.
         return Some(cur.pid);
     }
-    // The walk ended on a shell. Manually launched agents often reach the CLI
-    // through multi-hop launchers (`sh`/`cmd`/`powershell` running the npm
-    // wrapper) that exit after spawning `node.exe`, leaving it orphaned in the
-    // job with a dead parent pid: adopt the newest such live orphan.
+    // The walk ended on a shell. Manually launched agents in Git Bash / zsh / MSYS2
+    // frequently live in an orphaned subtree whose intermediate fork/exec stub exited:
+    // e.g. `zsh -> [dead stub] -> sh.exe .../cursor-agent -> node.exe`, or
+    // `bash -> [dead cmd.exe] -> node.exe`. Walk each orphaned root down to its program.
     let live: std::collections::HashSet<u32> = procs.iter().map(|p| p.pid).collect();
-    if let Some(orphan) = procs
-        .iter()
-        .filter(|p| p.pid != root && !is_shell_name(&p.name) && !is_host_name(&p.name) && !live.contains(&p.parent))
-        .max_by_key(|p| p.started)
-    {
-        return Some(orphan.pid);
+    let mut best_prog: Option<&Proc> = None;
+    let mut best_shell: Option<&Proc> = None;
+    for orphan_root in procs.iter().filter(|p| p.pid != root && !is_host_name(&p.name) && !live.contains(&p.parent)) {
+        let (resolved, _) = walk_to_program(orphan_root, root, procs);
+        let slot = if !is_shell_name(&resolved.name) { &mut best_prog } else { &mut best_shell };
+        if slot.is_none_or(|prev| resolved.started > prev.started) {
+            *slot = Some(resolved);
+        }
+    }
+    if let Some(prog) = best_prog {
+        return Some(prog.pid);
+    }
+    if let Some(shell) = best_shell {
+        return Some(shell.pid);
     }
     if cur.pid == root || (depth == 1 && cur.name.eq_ignore_ascii_case(&root_proc.name)) {
         // Idle Git Bash wrapper: `Git\bin\bash.exe` -> `Git\usr\bin\bash.exe`.
@@ -120,6 +159,55 @@ fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
     // A nested shell running a script (`bash .../cursor-agent`, depth >= 2) or a
     // different shell started from this one: it is what the person is using.
     Some(cur.pid)
+}
+
+/// Appends any live non-host processes whose parent chain leads back to a process
+/// already in `procs` (catches children that broke away from the Job Object).
+#[cfg(windows)]
+unsafe fn append_snapshot_descendants(procs: &mut Vec<Proc>) -> bool {
+    let mut seen: HashSet<u32> = procs.iter().map(|p| p.pid).collect();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let snap = unsafe { OwnedHandle::from_raw_handle(snap as _) };
+    let mut all: Vec<(u32, u32)> = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snap.as_raw_handle() as HANDLE, &mut entry) };
+    while ok != 0 {
+        if entry.th32ProcessID != 0 {
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        }
+        ok = unsafe { Process32NextW(snap.as_raw_handle() as HANDLE, &mut entry) };
+    }
+    let mut added_pids: Vec<u32> = Vec::new();
+    let mut frontier: Vec<u32> = seen.iter().copied().collect();
+    for _ in 0..8 {
+        let mut next_frontier = Vec::new();
+        for &(pid, ppid) in &all {
+            if frontier.contains(&ppid) && seen.insert(pid) {
+                added_pids.push(pid);
+                next_frontier.push(pid);
+            }
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    if added_pids.is_empty() {
+        return false;
+    }
+    let before = procs.len();
+    for pid in added_pids {
+        if let Some(p) = unsafe { about(pid) }
+            && !is_host_name(&p.name)
+        {
+            procs.push(p);
+        }
+    }
+    procs.len() > before
 }
 
 /// The job's live processes: a few per terminal, so read one by one (a
@@ -268,5 +356,40 @@ mod tests {
             p(14, 13, 5, "node.exe"),
         ];
         assert_eq!(newest_child(10, &procs), Some(14));
+    }
+
+    #[test]
+    fn git_bash_exec_zsh_with_orphaned_sh_cursor_agent_finds_node_not_mcp_helper() {
+        let p = |pid, parent, started, name: &str| Proc { pid, parent, started, name: name.into() };
+        // Real Windows Git Bash (`~/.bash_profile` -> `exec zsh`) where `zsh` forked a temporary
+        // stub (pid 50976, now exited) that ran `sh.exe .../cursor-agent` -> `node.exe` -> `magpie.exe`.
+        let procs = [
+            p(49424, 18464, 1, "bash.exe"),
+            p(28432, 49424, 2, "bash.exe"),
+            p(34952, 28432, 3, "zsh.exe"),
+            p(54640, 50976, 4, "sh.exe"),
+            p(55204, 54640, 5, "node.exe"),
+            p(2564, 55204, 6, "magpie.exe"),
+        ];
+        assert_eq!(newest_child(49424, &procs), Some(55204));
+
+        // Direct orphaned grok.exe with its own child helper stops at grok.exe.
+        let grok_procs = [
+            p(49424, 18464, 1, "bash.exe"),
+            p(28432, 49424, 2, "bash.exe"),
+            p(34952, 28432, 3, "zsh.exe"),
+            p(60001, 59999, 4, "grok.exe"),
+            p(60002, 60001, 5, "agent-host.exe"),
+        ];
+        assert_eq!(newest_child(49424, &grok_procs), Some(60001));
+
+        // Orphaned script shell before node.exe launches still reports the script shell, not idle zsh.
+        let starting_procs = [
+            p(49424, 18464, 1, "bash.exe"),
+            p(28432, 49424, 2, "bash.exe"),
+            p(34952, 28432, 3, "zsh.exe"),
+            p(54640, 50976, 4, "sh.exe"),
+        ];
+        assert_eq!(newest_child(49424, &starting_procs), Some(54640));
     }
 }

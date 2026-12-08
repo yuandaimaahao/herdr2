@@ -122,10 +122,17 @@ impl DroveRuntime {
 
         let coordinator_secret = crypto::rand_secret();
         write_secret_file(&dpaths.coordinator_token_file, &format!("{coordinator_secret}\n"))?;
-        let disk_cache = load_models_cache(&dpaths);
+        let mut disk_cache = load_models_cache(&dpaths);
         let mut agent_models_cache = disk_cache.agent_models;
-        if let Some(snap) = &disk_cache.probe {
-            for a in &snap.agents {
+        for (id, entry) in &mut agent_models_cache {
+            probe_models::sanitize_agent_models(id, &mut entry.models, &mut entry.default_model);
+        }
+        if let Some(snap) = &mut disk_cache.probe {
+            for a in &mut snap.agents {
+                let had_noise = probe_models::sanitize_agent_models(&a.id, &mut a.models, &mut a.default_model);
+                if had_noise && a.installed && matches!(a.id.as_str(), "cursor" | "cursor-agent" | "grok") {
+                    snap.full_probe = false;
+                }
                 if !a.models.is_empty() && !agent_models_cache.contains_key(&a.id) {
                     agent_models_cache.insert(
                         a.id.clone(),
@@ -245,6 +252,7 @@ impl DroveRuntime {
         {
             let mut map = self.agent_models_cache.lock().unwrap_or_else(|p| p.into_inner());
             for a in &mut snap.agents {
+                probe_models::sanitize_agent_models(&a.id, &mut a.models, &mut a.default_model);
                 if is_full && a.installed && a.error.is_none() && !a.models.is_empty() {
                     map.insert(
                         a.id.clone(),
@@ -260,6 +268,7 @@ impl DroveRuntime {
                     );
                 } else if let Some(saved) = map.get(&a.id) {
                     a.models = merge_unique_models(&a.models, &saved.models);
+                    probe_models::sanitize_agent_models(&a.id, &mut a.models, &mut a.default_model);
                     if a.default_model.as_deref().is_none_or(|s| s.trim().is_empty()) {
                         a.default_model = saved.default_model.clone();
                     }
@@ -579,10 +588,18 @@ impl DroveRuntime {
 
     pub async fn rpc_probe(&self, refresh: bool) -> Result<ProbeSnapshot, RpcError> {
         if !refresh {
-            if self.probe_is_full.load(Ordering::SeqCst)
-                && let Some(cached) = self.probe_cache.lock().unwrap_or_else(|p| p.into_inner()).clone()
-            {
-                return Ok(cached);
+            if self.probe_is_full.load(Ordering::SeqCst) {
+                let cached = self.probe_cache.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Some(mut cached) = cached {
+                    if let Some(core) = self.core()
+                        && probe::refresh_installed_status(&core, &mut cached).await
+                    {
+                        *self.probe_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(cached.clone());
+                        self.probe_is_full.store(cached.full_probe, Ordering::SeqCst);
+                        self.persist_models_cache();
+                    }
+                    return Ok(cached);
+                }
             }
             let core = self.core().ok_or_else(|| RpcError::internal("core unavailable"))?;
             let snap = probe::probe_agents(&core, true).await;
@@ -1091,6 +1108,50 @@ mod tests {
         assert!(reloaded.agents.iter().find(|a| a.id == "agy").unwrap().error.is_none());
         assert!(reloaded.agents.iter().find(|a| a.id == "cursor").unwrap().error.is_none());
         assert_eq!(reloaded.agents.iter().find(|a| a.id == "codex").unwrap().error.as_deref(), Some("auth required"));
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn reopen_sanitizes_polluted_cursor_cache_and_invalidates_full_probe() {
+        let tmp = crate::test_tmp().join(format!("drove-sanitize-cache-{}", crate::platform::random_hex()));
+        let paths = test_paths(&tmp);
+        paths.create_dirs().unwrap();
+        let dpaths = DrovePaths::from_paths(&paths);
+        std::fs::create_dir_all(dpaths.models_cache_file.parent().unwrap()).unwrap();
+        let polluted = config::PersistedModelsCache {
+            updated_at: "2026-12-07T02:45:37Z".into(),
+            probe: Some(ProbeSnapshot {
+                probed_at: "2026-12-07T02:45:37Z".into(),
+                full_probe: true,
+                agents: vec![ProbedAgent {
+                    id: "cursor".into(),
+                    command: vec!["cursor-agent".into(), "acp".into()],
+                    installed: true,
+                    path: Some("/usr/local/bin/cursor-agent".into()),
+                    agent_info: None,
+                    models: vec!["ergou-grok-4.6".into(), "Model".into(), "Default".into(), "*".into(), "grok-4.7".into()],
+                    default_model: Some("Default".into()),
+                    efforts: vec!["medium".into()],
+                    default_effort: Some("medium".into()),
+                    model_contexts: BTreeMap::new(),
+                    model_efforts: BTreeMap::new(),
+                    error: None,
+                }],
+            }),
+            agent_models: BTreeMap::new(),
+            ai_base_url: String::new(),
+            ai_models: vec![],
+        };
+        config::save_models_cache(&dpaths, &polluted);
+
+        let ai = AiRuntime::open(&paths).unwrap();
+        let rt = DroveRuntime::open(&paths, ai).unwrap();
+        let loaded = rt.cached_probe();
+        assert!(!loaded.full_probe, "polluted cursor cache should mark full_probe=false so a clean refresh runs");
+        let cursor = loaded.agents.iter().find(|a| a.id == "cursor").unwrap();
+        assert_eq!(cursor.models, vec!["ergou-grok-4.6", "grok-4.7"]);
+        assert_eq!(cursor.default_model, None);
 
         let _ = std::fs::remove_dir_all(tmp);
     }

@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 import {
   DEFAULT_ACP_ALIAS,
   isNoiseModelId,
+  filterCatalogModels,
   normalizeCatalogMap,
   extractLiveAcpCatalog,
   mergeAgentCatalogs,
@@ -9,13 +10,37 @@ import {
 } from "@herdr/shared/agent_catalog.js";
 
 describe("isNoiseModelId", () => {
-  test("rejects CLI prose leakage and accepts real model IDs", () => {
-    for (const noise of ["", "   ", "default", "DEFAULT", "Tip:", "tip", "you", "default:", "Models:", "[PRO]", "─", "*"]) {
+  test("rejects CLI prose leakage and accepts real model IDs including dsh tuples", () => {
+    for (const noise of ["", "   ", "default", "DEFAULT", "Tip:", "tip", "you", "default:", "Model", "Models", "Models:", "[PRO]", "─", "*", "grok-4.7."]) {
       expect(isNoiseModelId(noise)).toBe(true);
     }
-    for (const real of ["grok-4.7", "claude-4.6-sonnet-thinking", "anthropic/claude-opus-5-5", "qwen2.5-coder:7b", "auto"]) {
+    for (const real of [
+      "grok-4.7",
+      "claude-4.6-sonnet-thinking",
+      "anthropic/claude-opus-5-5",
+      "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017",
+      "qwen2.5-coder:7b",
+      "auto",
+      '["deepseek-official","deepseek-v4-flash"]',
+    ]) {
       expect(isNoiseModelId(real)).toBe(false);
     }
+  });
+});
+
+describe("filterCatalogModels", () => {
+  test("filters case-insensitively by multiple whitespace tokens while keeping order", () => {
+    const models = [
+      "ergou-grok-4.6",
+      "magpie/cursor/grok-4.7@500k",
+      "magpie/ergou/claude-sonnet-5-5",
+      "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017",
+    ];
+    expect(filterCatalogModels(models, "")).toEqual(models);
+    expect(filterCatalogModels(models, "grok 4.7")).toEqual(["magpie/cursor/grok-4.7@500k"]);
+    expect(filterCatalogModels(models, "MAGPIE deepseek")).toEqual([
+      "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017",
+    ]);
   });
 });
 
@@ -179,6 +204,19 @@ describe("needsCatalogFullProbe", () => {
       ),
     );
     expect(needsCatalogFullProbe({ fullProbe: true, agents: [] }, withModels)).toBe(false);
+  });
+
+  test("polluted cached grok/cursor entries trigger a full probe refresh", () => {
+    const pollutedSnap = {
+      fullProbe: true,
+      agents: [
+        { id: "cursor", installed: true, models: ["ergou-grok-4.6", "Model", "Default", "*", "grok-4.7"] },
+        { id: "grok", installed: true, models: ["ergou-grok-4.6"] },
+      ],
+    };
+    const cat = normalizeCatalogMap(pollutedSnap.agents, DEFAULT_ACP_ALIAS);
+    expect(cat.cursor.models).toEqual(["ergou-grok-4.6", "grok-4.7"]);
+    expect(needsCatalogFullProbe(pollutedSnap, cat)).toBe(true);
   });
 
   test("errored or missing grok/cursor entries do not trigger refresh", () => {

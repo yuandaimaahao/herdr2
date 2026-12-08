@@ -4043,6 +4043,7 @@ impl AppWindow {
                 alerts.push((addr.clone(), alert, looking));
             }
             // A finished task always transitions to "done" first; explicit user viewing/interaction clears it to "idle".
+            let word_is_working = word.as_deref() == Some("working");
             changed |= self.model.set_word(&addr, word, app, false);
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let reported = rec.get("reported").and_then(Value::as_bool) == Some(true);
@@ -4053,12 +4054,18 @@ impl AppWindow {
                 None
             };
             changed |= self.model.set_turn(&addr, turn, seen_turn);
-            let core_ws = rec.get("working_since").and_then(Value::as_u64);
-            let core_work_ms = rec.get("work_ms").and_then(Value::as_u64);
-            let core_total_ms = rec.get("total_work_ms").and_then(Value::as_u64);
-            let core_status_ms = rec.get("status_ms").and_then(Value::as_u64);
-            let is_starting = rec.get("raw_state").and_then(Value::as_str) == Some("starting") && turn == 0;
-            changed |= self.model.sync_core_timing(&addr, core_ws, core_work_ms, core_total_ms, core_status_ms, is_starting);
+            let optimistic_working = !is_acp
+                && reported
+                && word_is_working
+                && rec.pointer("/report/state").and_then(Value::as_str) != Some("working");
+            if listed && (is_acp || reported) && !optimistic_working {
+                let core_ws = rec.get("working_since").and_then(Value::as_u64);
+                let core_work_ms = rec.get("work_ms").and_then(Value::as_u64);
+                let core_total_ms = rec.get("total_work_ms").and_then(Value::as_u64);
+                let core_status_ms = rec.get("status_ms").and_then(Value::as_u64);
+                let is_starting = rec.get("raw_state").and_then(Value::as_str) == Some("starting") && turn == 0;
+                changed |= self.model.sync_core_timing(&addr, core_ws, core_work_ms, core_total_ms, core_status_ms, is_starting);
+            }
             if let Some((ai_kind, ai_summary, src)) = should_latch_blocked {
                 self.latch_blocked_hold(&addr, ai_kind, ai_summary, src, cx);
             }

@@ -984,3 +984,51 @@ fn handoff_model_dropdown_scrolls_long_model_lists(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn handoff_dialog_renders_full_cursor_and_grok_models_across_modes_and_compact_windows(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    for kind in ["handoff", "fork", "side-chat"] {
+        for (preset, expected_long) in [
+            ("cursor", "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017"),
+            ("grok", "magpie/cursor/grok-4.7@500k"),
+        ] {
+            let mut vals = fixture(
+                true,
+                json!({"source":"t1","kind":kind,"overlay":"ov-ho-cg"}),
+                updates("current", "current"),
+            );
+            vals.insert("checking".into(), json!(true));
+            vals.insert("window".into(), json!({"platform":"linux","width":1280,"height":680}));
+            let setup = format!(
+                "this.modelPickerOpen = true; this.preset = '{preset}'; \
+                 this.agentCatalog = {{ \
+                   cursor: {{ rawModels: ['ergou-grok-4.6', 'Model', 'Default', '*', 'magpie/cursor/grok-4.7@500k', 'magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017'], defaultModel: 'magpie/cursor/grok-4.7@500k', efforts: ['low', 'medium', 'high'] }}, \
+                   grok: {{ rawModels: ['ergou-grok-4.6', 'You', 'magpie/cursor/grok-4.7@500k', 'magpie/ergou/claude-sonnet-5-5'], defaultModel: 'magpie/cursor/grok-4.7@500k', efforts: ['low', 'medium', 'high', 'xhigh'] }} \
+                 }};"
+            );
+            let tree = describe_with_values(cx, &staged, "mods/handoff", vals, Some(&setup)).unwrap();
+            let dropdown = tree
+                .lines()
+                .find(|line| line.contains("ho-model-dropdown"))
+                .expect("ho-model-dropdown rendered");
+            assert!(
+                dropdown.contains("on_mouse_down") && dropdown.contains("on_scroll_wheel"),
+                "{kind}/{preset}: ho-model-dropdown must stop mouse_down and scroll_wheel: {dropdown}"
+            );
+            assert!(
+                tree.contains("ho-dialog-scroll"),
+                "{kind}/{preset}: compact window with open model picker must enable ho-dialog-scroll"
+            );
+            assert!(
+                tree.contains(expected_long),
+                "{kind}/{preset}: missing full model ID {expected_long}"
+            );
+            assert!(
+                !tree.contains("\"Model\"") && !tree.contains("\"You\""),
+                "{kind}/{preset}: leaked CLI noise token survived into dropdown: {tree}"
+            );
+        }
+    }
+}
+

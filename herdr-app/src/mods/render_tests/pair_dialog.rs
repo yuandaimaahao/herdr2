@@ -226,3 +226,43 @@ fn pair_dialog_renders_config_body_on_tall_window_by_default(cx: &mut TestAppCon
     gpui_shell::policy::set_default(Policy::new());
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn pair_dialog_renders_full_cursor_and_grok_models_with_protected_dropdown(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let vals = fixture(
+        true,
+        json!({"main":"t1","overlay":"ov-pair-cg"}),
+        updates("current", "current"),
+    );
+    for (agent, expected_long) in [
+        ("cursor", "magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017"),
+        ("grok", "magpie/cursor/grok-4.7@500k"),
+    ] {
+        let setup = format!(
+            "this.loading = false; this.agent = '{agent}'; this.modelPickerOpen = true; \
+             this.catalog = {{ \
+               cursor: {{ installed: true, models: ['ergou-grok-4.6', 'magpie/cursor/grok-4.7@500k', 'magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017'], defaultModel: 'magpie/cursor/grok-4.7@500k', efforts: ['low', 'medium', 'high'] }}, \
+               grok: {{ installed: true, models: ['ergou-grok-4.6', 'magpie/cursor/grok-4.7@500k', 'magpie/ergou/claude-sonnet-5-5'], defaultModel: 'magpie/cursor/grok-4.7@500k', efforts: ['low', 'medium', 'high', 'xhigh'] }} \
+             }};"
+        );
+        let tree = describe_with_values(cx, &staged, "mods/pair", vals.clone(), Some(&setup)).unwrap();
+        let dropdown = tree
+            .lines()
+            .find(|line| line.contains("pair-model-dropdown"))
+            .expect("pair-model-dropdown rendered");
+        assert!(
+            dropdown.contains("on_mouse_down") && dropdown.contains("on_scroll_wheel"),
+            "pair-model-dropdown must stop mouse_down (scrollbar drag) and scroll_wheel: {dropdown}"
+        );
+        assert!(
+            tree.contains("pair-model-count"),
+            "pair model header must render count badge for {agent}: {tree}"
+        );
+        assert!(
+            tree.contains(expected_long),
+            "pair model dropdown must render full model ID {expected_long} for {agent}: {tree}"
+        );
+    }
+}

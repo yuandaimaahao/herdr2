@@ -5,6 +5,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { settings } from "herdr";
+import { DEFAULT_ACP_ALIAS, filterCatalogModels } from "@herdr/shared/agent_catalog.js";
+import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/model_picker.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -123,8 +125,9 @@ function stripEffortAndFastSuffix(modelId) {
 }
 
 export function resolvePairModelCapabilities(agent, selectedModel, catalog) {
-  const key = String(agent ?? "").trim().toLowerCase();
-  const entry = catalog?.[key] ?? null;
+  const rawKey = String(agent ?? "").trim().toLowerCase();
+  const key = DEFAULT_ACP_ALIAS[rawKey] ?? rawKey;
+  const entry = catalog?.[key] ?? catalog?.[rawKey] ?? null;
   const effectiveModel = String(selectedModel ?? "").trim() || String(entry?.defaultModel ?? "").trim();
   const isAgy = key === "agy" || key === "antigravity";
 
@@ -262,19 +265,37 @@ export function reviewBadgeInfo(review) {
 // ---------------------------------------------------------------------------
 
 /** Generic model dropdown shared by the sub-agent and reviewer pickers. */
-export function modelDropdown(t, { idPrefix, value, open, caps, customInput, onToggle, onPick }) {
+export function modelDropdown(t, { idPrefix, value, open, caps, customInput, onToggle, onPick, loading = false }) {
   const accent = t.accent ?? "#3b82f6";
   const triggerLabel = value
     ? value
     : caps.defaultModel
       ? `${tr("Default", "默认")} (${caps.defaultModel})`
       : tr("Default (agent choice)", "默认（跟随 Agent 配置）");
-  const rowCount = 1 + caps.models.length;
-  const listH = Math.min(184, Math.max(30, rowCount * 27));
+  const rawQuery = open ? String(customInput?.value?.() ?? "").trim() : "";
+  const allModels = Array.isArray(caps.models) ? caps.models : [];
+  const filteredCount = rawQuery ? filterCatalogModels(allModels, rawQuery).length : allModels.length;
+  const countBadge = formatModelCountBadge({
+    total: allModels.length,
+    filtered: filteredCount,
+    filtering: Boolean(rawQuery),
+    loading,
+    tr,
+  });
 
   return v_flex()
     .gap(5)
-    .child(div().text_size(12).text_color(t.muted).child(tr("Model", "选择模型")))
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(6)
+        .child(div().text_size(12).text_color(t.muted).child(tr("Model", "选择模型")))
+        .when(Boolean(countBadge), (el) =>
+          el.child(div().id(`${idPrefix}-count`).text_size(10.8).text_color(t.dim).child(countBadge)),
+        ),
+    )
     .child(
       h_flex()
         .id(`${idPrefix}-trigger`)
@@ -292,6 +313,7 @@ export function modelDropdown(t, { idPrefix, value, open, caps, customInput, onT
         .text_color(value ? t.foreground : t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(triggerLabel)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -308,139 +330,21 @@ export function modelDropdown(t, { idPrefix, value, open, caps, customInput, onT
     )
     .when(open, (dropEl) =>
       dropEl.child(
-        v_flex()
-          .id(`${idPrefix}-dropdown`)
-          .w_full()
-          .p(6)
-          .gap(6)
-          .rounded(8)
-          .bg(t.background ?? t.popover)
-          .border_1()
-          .border_color(t.border)
-          .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-          .child(
-            div()
-              .id(`${idPrefix}-list`)
-              .w_full()
-              .h(listH)
-              .overflow_y_scrollbar()
-              .child(
-                v_flex()
-                  .w_full()
-                  .min_w(0)
-                  .gap(2)
-                  .child(
-                    h_flex()
-                      .id(`${idPrefix}-opt-default`)
-                      .w_full()
-                      .h(25)
-                      .flex_none()
-                      .px(8)
-                      .gap(6)
-                      .items_center()
-                      .justify_between()
-                      .rounded(5)
-                      .bg(!value ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                      .text_size(11.8)
-                      .text_color(!value ? t.foreground : t.muted)
-                      .cursor_pointer()
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_click((_e, cx) => {
-                        cx.stop_propagation();
-                        onPick("");
-                        cx.notify();
-                      })
-                      .child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .truncate()
-                          .child(caps.defaultModel ? `${tr("Default", "默认")} (${caps.defaultModel})` : tr("Default (agent choice)", "默认（跟随 Agent 配置）")),
-                      )
-                      .when(!value, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent))),
-                  )
-                  .children(
-                    caps.models.map((m, idx) => {
-                      const picked = value === m;
-                      return h_flex()
-                        .id(`${idPrefix}-opt-${idx}`)
-                        .w_full()
-                        .h(25)
-                        .flex_none()
-                        .px(8)
-                        .gap(6)
-                        .items_center()
-                        .justify_between()
-                        .rounded(5)
-                        .bg(picked ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                        .text_size(11.8)
-                        .text_color(picked ? t.foreground : t.muted)
-                        .cursor_pointer()
-                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click((_e, cx) => {
-                          cx.stop_propagation();
-                          onPick(m);
-                          cx.notify();
-                        })
-                        .child(div().flex_1().min_w(0).truncate().child(m))
-                        .when(picked, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)));
-                    }),
-                  ),
-              ),
-          )
-          .child(
-            h_flex()
-              .w_full()
-              .min_w(0)
-              .pt(5)
-              .gap(6)
-              .items_center()
-              .border_t(1)
-              .border_color(t.border)
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .child(
-                Input.new(customInput)
-                  .id(`${idPrefix}-custom-input`)
-                  .flex_1()
-                  .min_w(0)
-                  .h(24)
-                  .px(7)
-                  .rounded(5)
-                  .border_1()
-                  .border_color(t.input ?? t.border)
-                  .bg(t.raised)
-                  .text_size(11.5)
-                  .text_color(t.foreground),
-              )
-              .child(
-                div()
-                  .id(`${idPrefix}-custom-ok`)
-                  .h(24)
-                  .px(9)
-                  .flex_none()
-                  .flex()
-                  .items_center()
-                  .rounded(5)
-                  .bg(t.raised)
-                  .border_1()
-                  .border_color(t.border)
-                  .text_size(11)
-                  .text_color(t.foreground)
-                  .cursor_pointer()
-                  .hover((s) => s.bg(t.hover))
-                  .on_click((_e, cx) => {
-                    cx.stop_propagation();
-                    const val = String(customInput?.value?.() ?? "").trim();
-                    if (val) {
-                      onPick(val);
-                      cx.notify();
-                    }
-                  })
-                  .child(tr("OK", "确定")),
-              ),
-          ),
+        renderModelDropdownPanel(t, {
+          idPrefix,
+          value,
+          models: allModels,
+          defaultModel: caps.defaultModel,
+          accent,
+          customInput,
+          onPick,
+          maxListHeight: 220,
+          rowFontSize: 11.8,
+          applyLabel: tr("OK", "确定"),
+          loading,
+          tr,
+          withAlpha,
+        }),
       ),
     );
 }
@@ -780,8 +684,10 @@ export function renderReviewerConfigCard(d, t) {
         open: d.reviewerModelPickerOpen,
         caps: revCaps,
         customInput: d.reviewerCustomModelInput,
+        loading: Boolean(d.probingModels),
         onToggle: () => {
           d.reviewerModelPickerOpen = !d.reviewerModelPickerOpen;
+          if (d.reviewerModelPickerOpen) d.reviewerCustomModelInput?.set_value?.("");
         },
         onPick: (m) => {
           d.selectReviewerModel(m);

@@ -1088,16 +1088,17 @@ pub fn spawn_pty(
         }
         let console = Arc::new(PseudoConsole(std::sync::Mutex::new(Some(hpc as usize))));
 
-        // Everything it starts goes with it: killed when the job's last handle
-        // closes (us, or the holder dying). Breakaway lets hc's own core and
-        // holders, started from inside, outlive it.
+        // Kill descendants on close. Skip BREAKAWAY_OK for MSYS2/Git Bash shells:
+        // msys-2.0.dll auto-breaks child processes out of breakaway jobs, hiding them.
         let job = CreateJobObjectW(null(), null());
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
         let job = OwnedHandle::from_raw_handle(job as RawHandle);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let allow_breakaway = !argv.first().is_some_and(|a| crate::foreground::is_windows_posix_shell(a));
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | if allow_breakaway { JOB_OBJECT_LIMIT_BREAKAWAY_OK } else { 0 };
         check(SetInformationJobObject(
             job.as_raw_handle() as HANDLE,
             JobObjectExtendedLimitInformation,
