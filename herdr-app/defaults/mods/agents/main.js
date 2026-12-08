@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
-import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub } from "./pair_helpers.js";
+import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer } from "./pair_helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -739,6 +739,14 @@ export default class Agents extends View {
 
   selectAgent(addr) {
     if (addr && typeof setShared === "function") setShared("agents.selected", addr);
+  }
+
+  async waitForLiveTerminal(addr, scx) {
+    for (let i = 0; i < 25; i++) {
+      if (terminals().some((x) => x.address === addr && x.state === "live")) return true;
+      await scx.sleep(25);
+    }
+    return false;
   }
 
   batchResolveCluster(group, approve, cx) {
@@ -1855,7 +1863,9 @@ export default class Agents extends View {
     );
     const subHoverTip = isPairPending
       ? (isPairReviewer
-        ? tr("Independent reviewer agent (click to open Pair settings)", "独立审查员 Agent（点击打开配对设置）")
+        ? (k.labels?.["pair.kind"] === "cli"
+          ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
+          : tr("Independent ACP reviewer agent (click to launch and open conversation)", "独立 ACP 审查员 Agent（点击立即启动并进入对话界面）"))
         : (k.labels?.["pair.kind"] === "cli"
           ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
           : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）")))
@@ -1907,10 +1917,10 @@ export default class Agents extends View {
       .on_click((_e, cx) => {
         if (isPairPending) {
           if (isPairReviewer) {
-            openPairDialogFor(k);
-            return;
+            launchPendingPairReviewer(k, this, cx);
+          } else {
+            launchPendingPairSub(k, this, cx);
           }
-          launchPendingPairSub(k, this, cx);
           return;
         }
         this.selectAgent(k.address);

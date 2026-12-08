@@ -1108,6 +1108,56 @@ impl PairRuntime {
             binding
         };
 
+        let final_binding = if p.spawn_reviewer {
+            if final_binding.spec.active_reviewer().is_none() {
+                sync_main_labels(core, &main_addr, Some(&final_binding));
+                self.notify_change(core);
+                return Err(RpcError::invalid_params("reviewer is not enabled on this binding"));
+            }
+            match self.ensure_reviewer_agent(core, &final_binding).await {
+                Ok((rev_target, rev_addr, _, _)) => {
+                    let main_still_open = is_main_open(core, &main_addr);
+                    let committed = if main_still_open {
+                        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(b) = inner.state.bindings.get_mut(&main_addr)
+                            && b.spec.active_reviewer().is_some()
+                        {
+                            b.reviewer_addr = Some(rev_addr);
+                            b.reviewer_last_active_ms = now_ms();
+                            b.updated_ms = now_ms();
+                            let snap = b.clone();
+                            self.persist_state_locked(&inner.state);
+                            Some(snap)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match committed {
+                        Some(updated) => updated,
+                        None => {
+                            terminate_sub_targets(core, &[rev_target], true).await;
+                            return Err(RpcError::new(
+                                "unavailable",
+                                format!(
+                                    "main session {main_addr} closed or disabled reviewer while starting reviewer agent"
+                                ),
+                                "",
+                            ));
+                        }
+                    }
+                }
+                Err(err) => {
+                    sync_main_labels(core, &main_addr, Some(&final_binding));
+                    self.notify_change(core);
+                    return Err(err);
+                }
+            }
+        } else {
+            final_binding
+        };
+
         sync_main_labels(core, &main_addr, Some(&final_binding));
         self.notify_change(core);
         Ok(enrich_binding(core, final_binding))

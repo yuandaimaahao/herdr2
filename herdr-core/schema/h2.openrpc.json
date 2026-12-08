@@ -21752,6 +21752,16 @@
           }
         },
         {
+          "description": "Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).",
+          "name": "spawnReviewer",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "systemPrompt",
           "required": false,
           "schema": {

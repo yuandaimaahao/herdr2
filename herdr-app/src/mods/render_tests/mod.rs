@@ -248,3 +248,4 @@ mod changes_and_checkpoints;
 mod flash_note_and_side_chat;
 mod prompt_assist;
 mod peek_error_banner;
+mod pair_dialog;

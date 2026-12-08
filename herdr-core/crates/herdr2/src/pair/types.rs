@@ -574,6 +574,9 @@ pub struct PairBindParams {
     /// Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).
     #[serde(default)]
     pub lazy: bool,
+    /// Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).
+    #[serde(default)]
+    pub spawn_reviewer: bool,
     /// Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_enabled: Option<bool>,

@@ -88,6 +88,8 @@ impl AppWindow {
             !cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. })
         };
         let skip_ai_gate = std::env::var("HERDR2_SKIP_AI_GATE").ok().as_deref() == Some("1");
+        let vp = window.viewport_size();
+        let zoom = settings::zoom().max(0.25);
         let mut info = json!({
             "platform": platform,
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
@@ -95,6 +97,8 @@ impl AppWindow {
             "maximized": window.is_maximized(),
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
+            "width": (f32::from(vp.width) / zoom).round(),
+            "height": (f32::from(vp.height) / zoom).round(),
             "skip_ai_gate": skip_ai_gate,
         });
         if cfg!(windows) {

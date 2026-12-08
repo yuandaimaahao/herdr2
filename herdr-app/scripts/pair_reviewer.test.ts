@@ -16,11 +16,13 @@ const loadStripped = loadStrippedMod;
 
 const reviewerUi = await loadStripped(
   "../defaults/mods/pair/reviewer_ui.js",
-  ["settings"],
-  [() => ({ language: "en" })],
+  ["div", "svg", "v_flex", "h_flex", "Input", "settings"],
+  [element, element, element, element, { new: () => element() }, () => ({ language: "en" })],
   [
+    "ACP_PRESETS", "CLI_PRESETS", "EFFORT_LABELS",
     "statusMeta", "formatCompactTokens", "clampReviewRounds", "hydrateReviewerState", "pickHeterogeneousReviewerAgent",
     "buildReviewerBindArgs", "reviewBadgeInfo", "resolvePairModelCapabilities", "modelHasEmbeddedEffort", "modelHasEmbeddedFast",
+    "modelDropdown", "renderUsageRow", "renderHistorySection", "renderReviewerConfigCard",
   ],
 ) as any;
 
@@ -138,17 +140,19 @@ test("resolvePairModelCapabilities still gates effort/fast after relocation", ()
 
 const pairCalls: unknown[][] = [];
 const overlays: unknown[][] = [];
+let nextPairH2Result: { code: number; stdout: string; stderr?: string } = { code: 0, stdout: "" };
 const pairHelpers = await loadStripped(
   "../defaults/mods/agents/pair_helpers.js",
-  ["run", "h2", "notify", "openOverlay", "settings"],
+  ["run", "h2", "exec", "notify", "openOverlay", "settings"],
   [
     (...args: unknown[]) => { pairCalls.push(["run", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
-    (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
+    (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve(nextPairH2Result); },
+    undefined,
     (...args: unknown[]) => { pairCalls.push(["notify", ...args]); },
     (...args: unknown[]) => { overlays.push(args[0]); },
     () => ({ language: "en" }),
   ],
-  ["qualifyPeerAddr", "isPairChild", "lineageBadgeInfo", "synthesizePairPendingKids", "openPairDialogFor", "launchPendingPairSub"],
+  ["qualifyPeerAddr", "isPairChild", "lineageBadgeInfo", "synthesizePairPendingKids", "openPairDialogFor", "launchPendingPairSub", "launchPendingPairReviewer"],
 ) as any;
 
 test("isPairChild classifies sub and reviewer roles only", () => {
@@ -274,7 +278,7 @@ test("parsePairSlashCommand accepts reviewer flags on bind", () => {
 const agentsSource = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
 
-test("agents tree nests live reviewer under main and opens the Pair dialog from its pending row", () => {
+test("agents tree nests live reviewer under main and launches reviewer conversation on left-click of pending row", async () => {
   const claude = { key: "claude", name: "Claude Code", agent: true };
   const codex = { key: "codex", name: "Codex", agent: true };
   const treeOverlays: unknown[][] = [];
@@ -330,7 +334,7 @@ test("agents tree nests live reviewer under main and opens the Pair dialog from 
   );
   const agents = new Agents();
   agents.init({}, { timer: { every() {} } });
-  const cx = { notify() {}, stop_propagation() {} };
+  const cx = { notify() {}, stop_propagation() {}, spawn: (fn: (scx?: any) => unknown) => fn() };
   const tree = agents.render(cx).node;
 
   // Live reviewer nests under t10, never as a top-level row.
@@ -344,18 +348,88 @@ test("agents tree nests live reviewer under main and opens the Pair dialog from 
   revRow.click({}, cx);
   expect(ran).toContainEqual(["terminal.keep", { terminal: "a9", place: "tab" }]);
 
-  // Reviewer pending row (no live reviewer) opens the Pair dialog on left AND right click.
+  // Reviewer pending row (no live reviewer): left-click lazily spawns the reviewer and enters its conversation tab,
+  // while right-click opens the Pair settings dialog.
   ran.length = 0;
+  pairCalls.length = 0;
   overlays.length = 0;
+  nextPairH2Result = { code: 0, stdout: JSON.stringify({ reviewerAddr: "a9", reviewerLive: true }) };
   curTerminals.splice(2, 1); // reviewer gone -> pending row
   const tree2 = agents.render(cx).node;
   const pendingRow = findById(tree2, "sub-pair-reviewer-pending:t10");
   expect(pendingRow).toBeTruthy();
-  pendingRow.click({}, cx);
-  pendingRow.mouseDown[1]({}, cx); // right-click shares the same Pair-dialog action
+  await pendingRow.click({}, cx);
+  expect(overlays).toEqual([]);
+  expect(pairCalls).toContainEqual(["h2", ["pair", "bind", "--main", "t10", "--lazy", "--spawn-reviewer", "--json"], { timeout: 60000 }]);
+  expect(pairCalls).toContainEqual(["run", "terminal.keep", { terminal: "a9", place: "tab" }]);
+
+  pendingRow.mouseDown[1]({}, cx); // right-click still opens Pair settings
   expect(overlays).toEqual([
-    { mod: "pair", kind: "dialog", width: 540, props: { main: "t10" } },
     { mod: "pair", kind: "dialog", width: 540, props: { main: "t10" } },
   ]);
   expect(ran).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// PairDialog layout: scrollable body + pinned footer when reviewer is toggled
+// ---------------------------------------------------------------------------
+
+const pairDialogSource = (await readFile(new URL("../defaults/mods/pair/main.js", import.meta.url), "utf8"))
+  .replace(/^(?:import|export\s+\{)[\s\S]*?from\s+"[^"]+";\n/gm, "")
+  .replace(/^export\s+default\s+/gm, "")
+  .replace(/^export\s+/gm, "");
+
+test("PairDialog constrains #pair-dialog-scroll height when reviewer is enabled and keeps footer actions pinned", () => {
+  let viewportHeight = 900;
+  const dialogGlobals: Record<string, unknown> = {
+    ...reviewerUi,
+    div: element, v_flex: element, h_flex: element,
+    Input: { new: () => element() },
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    terminals: () => [{ address: "t10", name: "Main", labels: {} }],
+    focused: () => ({ terminal: "t10" }),
+    run() {},
+    h2: () => Promise.resolve({ code: 0, stdout: "{}" }),
+    props: () => ({ overlay: "ov-1", main: "t10" }),
+    closeOverlay() {},
+    theme: () => ({
+      popover: "#101010", foreground: "#fff", muted: "#888", dim: "#777",
+      border: "#444", raised: "#1a1a1a", chrome: "#111", hover: "#222", accent: "#3b82f6",
+    }),
+    settings: () => ({ language: "zh-CN" }),
+    notify() {},
+    appWindow: () => ({ platform: "linux", width: 1200, height: viewportHeight }),
+  };
+  const PairDialog = new Function("View", ...Object.keys(dialogGlobals), `${pairDialogSource}; return PairDialog;`)(
+    class {}, ...Object.values(dialogGlobals),
+  );
+  const dialog = new PairDialog();
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    spawn() {},
+    notify() {},
+  };
+  dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+
+  // Collapsed default state on a tall window stays compact (no forced fixed height) while keeping footer pinned outside #pair-dialog-scroll.
+  const collapsed = dialog.render(cx).node;
+  const collapsedScroll = findById(collapsed, "pair-dialog-scroll");
+  expect(collapsedScroll).toBeTruthy();
+  expect(collapsedScroll.height).toBeUndefined();
+  expect(findById(collapsedScroll, "pair-tg-reviewer")).toBeTruthy();
+  expect(findById(collapsedScroll, "pair-act-bind")).toBeNull();
+  expect(findById(collapsed, "pair-act-bind")).toBeTruthy();
+
+  // Toggling reviewer ON renders the reviewer card inside #pair-dialog-scroll and assigns an explicit scroll viewport height.
+  viewportHeight = 665; // floor(665 * 0.85) - 130 = 435
+  findById(collapsedScroll, "pair-tg-reviewer").click({}, cx);
+  expect(dialog.reviewerEnabled).toBe(true);
+
+  const expanded = dialog.render(cx).node;
+  const expandedScroll = findById(expanded, "pair-dialog-scroll");
+  expect(expandedScroll.height).toBe(435);
+  expect(findById(expandedScroll, "pair-reviewer-card")).toBeTruthy();
+  expect(findById(expandedScroll, "pair-rev-round-4")).toBeTruthy();
+  expect(findById(expandedScroll, "pair-act-bind")).toBeNull();
+  expect(findById(expanded, "pair-act-bind")).toBeTruthy();
 });

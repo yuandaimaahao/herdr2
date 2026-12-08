@@ -5,7 +5,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify } from "herdr";
+import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, window as appWindow } from "herdr";
 import {
   ACP_PRESETS,
   CLI_PRESETS,
@@ -687,13 +687,19 @@ export default class PairDialog extends View {
     const hasRollback = (Array.isArray(this.binding?.history) ? this.binding.history : []).some((r) => Boolean(r?.preRef));
     const usageRow = renderUsageRow(this, t);
     const historySection = renderHistorySection(this, t);
+    const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
+    const winH = rawWinH > 200 ? rawWinH : 740;
+    const chromeH = 130 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
+    const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
+    const constrainScrollH =
+      this.reviewerEnabled || historySection !== null || this.modelPickerOpen || this.kind === "cli" || maxBodyH < 520;
+    const scrollViewportH = Math.min(maxBodyH, 580);
 
     return v_flex()
       .id("pair-dialog")
       .track_focus(this.handle)
       .w_full()
-      .p(16)
-      .gap(12)
+      .min_h(0)
       .bg(t.popover)
       .text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => {
@@ -714,235 +720,269 @@ export default class PairDialog extends View {
           }
         }
       })
+      // Pinned header: title, status pill and notices stay visible while the body scrolls.
       .child(
-        h_flex()
-          .items_center()
-          .justify_between()
+        v_flex()
+          .flex_none()
+          .w_full()
+          .px(16)
+          .pt(16)
+          .pb(10)
+          .gap(8)
+          .child(
+            h_flex()
+              .items_center()
+              .justify_between()
+              .child(
+                v_flex()
+                  .gap(2)
+                  .child(
+                    div()
+                      .text_size(14.5)
+                      .font_semibold()
+                      .child(
+                        this.kind === "cli"
+                          ? tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）")
+                          : tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）"),
+                      ),
+                  )
+                  .child(
+                    div()
+                      .text_size(11.8)
+                      .text_color(t.muted)
+                      .child(
+                        this.kind === "cli"
+                          ? tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`)
+                          : tr(`Main session: ${mainTitle} · Sub-agent runs as headless ACP`, `主会话：${mainTitle} · 副 Agent 运行于无头 ACP 会话`),
+                      ),
+                  ),
+              )
+              .when(this.bound, (el) =>
+                el.child(
+                  h_flex()
+                    .px(8)
+                    .h(22)
+                    .gap(5)
+                    .rounded(999)
+                    .items_center()
+                    .bg(`${st.color}22`)
+                    .border_1()
+                    .border_color(`${st.color}66`)
+                    .child(div().size(6).rounded(999).bg(st.color))
+                    .child(div().text_size(11.2).text_color(st.color).child(st.label)),
+                ),
+              ),
+          )
+          .when(Boolean(this.error), (el) =>
+            el.child(
+              div()
+                .px(10)
+                .py(7)
+                .rounded(7)
+                .bg("#ef444420")
+                .border_1()
+                .border_color("#ef444466")
+                .text_size(12)
+                .text_color("#ef4444")
+                .child(this.error),
+            ),
+          )
+          .when(Boolean(this.notice), (el) =>
+            el.child(
+              div()
+                .px(10)
+                .py(7)
+                .rounded(7)
+                .bg("#22c55e20")
+                .border_1()
+                .border_color("#22c55e55")
+                .text_size(12)
+                .text_color("#22c55e")
+                .child(this.notice),
+            ),
+          )
+      )
+      // Scrollable body: explicit viewport height when expanded/constrained so `Scrollable` (`size_full`) has a definite scroll box inside fit-content Dialogs.
+      .child(
+        div()
+          .id("pair-dialog-scroll")
+          .w_full()
+          .min_h(0)
+          .when(constrainScrollH, (el) => el.h(scrollViewportH))
+          .overflow_y_scrollbar()
           .child(
             v_flex()
-              .gap(2)
+              .w_full()
+              .min_w(0)
+              .px(16)
+              .py(4)
+              .gap(12)
               .child(
-                div()
-                  .text_size(14.5)
-                  .font_semibold()
+                v_flex()
+                  .gap(6)
+                  .child(div().text_size(12).text_color(t.muted).child(tr("Sub-Agent Execution Mode", "副手运行形态")))
                   .child(
-                    this.kind === "cli"
-                      ? tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）")
-                      : tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）"),
+                    h_flex()
+                      .gap(6)
+                      .child(
+                        this.pill(
+                          "pair-kind-acp",
+                          tr("Headless ACP (Recommended)", "无头 ACP（推荐）"),
+                          this.kind !== "cli",
+                          (_e, cx) => {
+                            this.kind = "acp";
+                            if (!ACP_PRESETS.includes(this.agent)) {
+                              this.selectAgent("codex");
+                            }
+                            cx.notify();
+                          },
+                        ),
+                      )
+                      .child(
+                        this.pill(
+                          "pair-kind-cli",
+                          tr("Background CLI (PTY)", "后台 CLI（PTY）"),
+                          this.kind === "cli",
+                          (_e, cx) => {
+                            this.kind = "cli";
+                            if (this.permissions === "approve-reads") {
+                              this.permissions = "ask";
+                            }
+                            cx.notify();
+                          },
+                        ),
+                      ),
                   ),
               )
               .child(
-                div()
-                  .text_size(11.8)
-                  .text_color(t.muted)
+                v_flex()
+                  .gap(6)
                   .child(
-                    this.kind === "cli"
-                      ? tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`)
-                      : tr(`Main session: ${mainTitle} · Sub-agent runs as headless ACP`, `主会话：${mainTitle} · 副 Agent 运行于无头 ACP 会话`),
+                    div()
+                      .text_size(12)
+                      .text_color(t.muted)
+                      .child(this.kind === "cli" ? tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设") : tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")),
+                  )
+                  .child(
+                    h_flex()
+                      .flex_wrap()
+                      .gap(6)
+                      .children(
+                        (this.kind === "cli" ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
+                          const inst = this.catalog?.[preset]?.installed;
+                          const label = inst ? `${preset} ●` : preset;
+                          return this.pill(`pair-ag-${preset}`, label, this.agent === preset, (_e, cx) => {
+                            this.selectAgent(preset);
+                            cx.notify();
+                          });
+                        }),
+                      ),
                   ),
-              ),
-          )
-          .when(this.bound, (el) =>
-            el.child(
-              h_flex()
-                .px(8)
-                .h(22)
-                .gap(5)
-                .rounded(999)
-                .items_center()
-                .bg(`${st.color}22`)
-                .border_1()
-                .border_color(`${st.color}66`)
-                .child(div().size(6).rounded(999).bg(st.color))
-                .child(div().text_size(11.2).text_color(st.color).child(st.label)),
-            ),
-          ),
-      )
-      .when(Boolean(this.error), (el) =>
-        el.child(
-          div()
-            .px(10)
-            .py(7)
-            .rounded(7)
-            .bg("#ef444420")
-            .border_1()
-            .border_color("#ef444466")
-            .text_size(12)
-            .text_color("#ef4444")
-            .child(this.error),
-        ),
-      )
-      .when(Boolean(this.notice), (el) =>
-        el.child(
-          div()
-            .px(10)
-            .py(7)
-            .rounded(7)
-            .bg("#22c55e20")
-            .border_1()
-            .border_color("#22c55e55")
-            .text_size(12)
-            .text_color("#22c55e")
-            .child(this.notice),
-        ),
-      )
-      .child(
-        v_flex()
-          .gap(6)
-          .child(div().text_size(12).text_color(t.muted).child(tr("Sub-Agent Execution Mode", "副手运行形态")))
-          .child(
-            h_flex()
-              .gap(6)
-              .child(
-                this.pill(
-                  "pair-kind-acp",
-                  tr("Headless ACP (Recommended)", "无头 ACP（推荐）"),
-                  this.kind !== "cli",
-                  (_e, cx) => {
-                    this.kind = "acp";
-                    if (!ACP_PRESETS.includes(this.agent)) {
-                      this.selectAgent("codex");
-                    }
-                    cx.notify();
-                  },
+              )
+              .child(this.renderModelDropdown(t, caps))
+              .child(this.renderEffortAndFastRow(t, caps))
+              .when(this.kind === "cli", (el) =>
+                el.child(
+                  v_flex()
+                    .gap(5)
+                    .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
+                    .child(
+                      Input.new(this.customArgsInput)
+                        .id("pair-cli-args-input")
+                        .w_full()
+                        .h(28)
+                        .px(9)
+                        .rounded(7)
+                        .border_1()
+                        .border_color(t.input ?? t.border)
+                        .bg(t.raised)
+                        .text_size(11.8)
+                        .text_color(t.foreground),
+                    ),
                 ),
               )
               .child(
-                this.pill(
-                  "pair-kind-cli",
-                  tr("Background CLI (PTY)", "后台 CLI（PTY）"),
-                  this.kind === "cli",
-                  (_e, cx) => {
-                    this.kind = "cli";
-                    if (this.permissions === "approve-reads") {
-                      this.permissions = "ask";
-                    }
-                    cx.notify();
-                  },
-                ),
-              ),
-          ),
-      )
-      .child(
-        v_flex()
-          .gap(6)
-          .child(
-            div()
-              .text_size(12)
-              .text_color(t.muted)
-              .child(this.kind === "cli" ? tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设") : tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")),
+                v_flex()
+                  .gap(6)
+                  .child(div().text_size(12).text_color(t.muted).child(tr("Permissions", "权限策略")))
+                  .child(
+                    h_flex()
+                      .flex_wrap()
+                      .gap(6)
+                      .children(
+                        (this.kind === "cli" ? CLI_PERMS : PERMS).map((pm) =>
+                          this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
+                            this.permissions = pm.id;
+                            cx.notify();
+                          }),
+                        ),
+                      ),
+                  ),
+              )
+              .child(
+                v_flex()
+                  .gap(6)
+                  .child(
+                    this.toggleRow(
+                      "pair-tg-cp",
+                      tr("Auto Checkpoint & Diff", "派发前后自动快照与增量 Diff"),
+                      tr("Capture hidden Git Refs around every dispatch for clean review & 1-click rollback.", "每次委派自动记录隐藏 Git Ref，返回精准 Diff 并支持一键回滚。"),
+                      this.autoCheckpoint,
+                      (_e, cx) => { this.autoCheckpoint = !this.autoCheckpoint; cx.notify(); },
+                    ),
+                  )
+                  .child(
+                    this.toggleRow(
+                      "pair-tg-sync",
+                      tr("Auto Sync Main Context on First Turn", "首次委派自动同步主会话上下文"),
+                      tr("Distill recent main-agent decisions into the sub-agent on first dispatch.", "首次派发时自动蒸馏主会话近期设计结论，避免副手冷启动失忆。"),
+                      this.autoSyncContext,
+                      (_e, cx) => { this.autoSyncContext = !this.autoSyncContext; cx.notify(); },
+                    ),
+                  )
+                  .child(
+                    this.toggleRow(
+                      "pair-tg-sb",
+                      tr("OS Process Sandbox", "OS 级进程沙盒隔离"),
+                      tr("Isolate daemon secrets while keeping the current workspace writable.", "屏蔽敏感密钥与后台状态目录写入，同时保留当前工作区可写。"),
+                      this.sandbox,
+                      (_e, cx) => { this.sandbox = !this.sandbox; cx.notify(); },
+                    ),
+                  )
+                  .child(
+                    this.toggleRow(
+                      "pair-tg-autobind",
+                      tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
+                      tr("Lazily bind your default sub-agent to new supported ACP & CLI sessions (spawns on first dispatch).", "新启动的受支持主会话自动关联默认副手（首次派发时按需拉起）。"),
+                      this.autoBindNew,
+                      (_e, cx) => { this.toggleAutoBindNew(cx); },
+                    ),
+                  )
+                  .child(
+                    this.toggleRow(
+                      "pair-tg-reviewer",
+                      tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
+                      tr("Bind a strictly read-only reviewer that audits sub-agent work and drives up to N fix rounds.", "额外绑定一只强制只读的审查员 Agent，自动审查副手产出并按轮次驱动返修。"),
+                      this.reviewerEnabled,
+                      (_e, cx) => { this.toggleReviewer(cx); },
+                    ),
+                  ),
+              )
+              .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
+              .when(usageRow !== null, (el) => el.child(usageRow))
+              .when(historySection !== null, (el) => el.child(historySection))
           )
-          .child(
-            h_flex()
-              .flex_wrap()
-              .gap(6)
-              .children(
-                (this.kind === "cli" ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
-                  const inst = this.catalog?.[preset]?.installed;
-                  const label = inst ? `${preset} ●` : preset;
-                  return this.pill(`pair-ag-${preset}`, label, this.agent === preset, (_e, cx) => {
-                    this.selectAgent(preset);
-                    cx.notify();
-                  });
-                }),
-              ),
-          ),
       )
-      .child(this.renderModelDropdown(t, caps))
-      .child(this.renderEffortAndFastRow(t, caps))
-      .when(this.kind === "cli", (el) =>
-        el.child(
-          v_flex()
-            .gap(5)
-            .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
-            .child(
-              Input.new(this.customArgsInput)
-                .id("pair-cli-args-input")
-                .w_full()
-                .h(28)
-                .px(9)
-                .rounded(7)
-                .border_1()
-                .border_color(t.input ?? t.border)
-                .bg(t.raised)
-                .text_size(11.8)
-                .text_color(t.foreground),
-            ),
-        ),
-      )
-      .child(
-        v_flex()
-          .gap(6)
-          .child(div().text_size(12).text_color(t.muted).child(tr("Permissions", "权限策略")))
-          .child(
-            h_flex()
-              .flex_wrap()
-              .gap(6)
-              .children(
-                (this.kind === "cli" ? CLI_PERMS : PERMS).map((pm) =>
-                  this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
-                    this.permissions = pm.id;
-                    cx.notify();
-                  }),
-                ),
-              ),
-          ),
-      )
-      .child(
-        v_flex()
-          .gap(6)
-          .child(
-            this.toggleRow(
-              "pair-tg-cp",
-              tr("Auto Checkpoint & Diff", "派发前后自动快照与增量 Diff"),
-              tr("Capture hidden Git Refs around every dispatch for clean review & 1-click rollback.", "每次委派自动记录隐藏 Git Ref，返回精准 Diff 并支持一键回滚。"),
-              this.autoCheckpoint,
-              (_e, cx) => { this.autoCheckpoint = !this.autoCheckpoint; cx.notify(); },
-            ),
-          )
-          .child(
-            this.toggleRow(
-              "pair-tg-sync",
-              tr("Auto Sync Main Context on First Turn", "首次委派自动同步主会话上下文"),
-              tr("Distill recent main-agent decisions into the sub-agent on first dispatch.", "首次派发时自动蒸馏主会话近期设计结论，避免副手冷启动失忆。"),
-              this.autoSyncContext,
-              (_e, cx) => { this.autoSyncContext = !this.autoSyncContext; cx.notify(); },
-            ),
-          )
-          .child(
-            this.toggleRow(
-              "pair-tg-sb",
-              tr("OS Process Sandbox", "OS 级进程沙盒隔离"),
-              tr("Isolate daemon secrets while keeping the current workspace writable.", "屏蔽敏感密钥与后台状态目录写入，同时保留当前工作区可写。"),
-              this.sandbox,
-              (_e, cx) => { this.sandbox = !this.sandbox; cx.notify(); },
-            ),
-          )
-          .child(
-            this.toggleRow(
-              "pair-tg-autobind",
-              tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
-              tr("Lazily bind your default sub-agent to new supported ACP & CLI sessions (spawns on first dispatch).", "新启动的受支持主会话自动关联默认副手（首次派发时按需拉起）。"),
-              this.autoBindNew,
-              (_e, cx) => { this.toggleAutoBindNew(cx); },
-            ),
-          )
-          .child(
-            this.toggleRow(
-              "pair-tg-reviewer",
-              tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
-              tr("Bind a strictly read-only reviewer that audits sub-agent work and drives up to N fix rounds.", "额外绑定一只强制只读的审查员 Agent，自动审查副手产出并按轮次驱动返修。"),
-              this.reviewerEnabled,
-              (_e, cx) => { this.toggleReviewer(cx); },
-            ),
-          ),
-      )
-      .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
-      .when(usageRow !== null, (el) => el.child(usageRow))
-      .when(historySection !== null, (el) => el.child(historySection))
+      // Pinned footer: the action pills stay visible and clickable while the body scrolls.
       .child(
         h_flex()
-          .pt(4)
+          .flex_none()
+          .w_full()
+          .px(16)
+          .pt(10)
+          .pb(14)
+          .border_t(1)
+          .border_color(t.border)
           .items_center()
           .justify_between()
           .gap(8)

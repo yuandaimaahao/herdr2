@@ -2930,6 +2930,9 @@ Options:
       --lazy
           Defer spawning the sub-agent until first dispatch instead of allocating its session immediately
 
+      --spawn-reviewer
+          Also spawn the configured reviewer session immediately instead of waiting for the first review turn
+
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
 

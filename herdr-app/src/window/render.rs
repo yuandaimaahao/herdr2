@@ -457,6 +457,9 @@ impl AppWindow {
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
                 .overflow_hidden()
                 .flex()
+                // Fit-content overlays shrink along the main axis: make it a column so a
+                // dialog taller than `max_h` can shrink (and scroll) its inner content.
+                .when(o.fit, |d| d.flex_col())
                 // Scroll, hover and cursor stop here, not on the pane behind.
                 .occlude()
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))

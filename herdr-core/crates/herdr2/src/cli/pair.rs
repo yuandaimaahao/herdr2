@@ -209,6 +209,9 @@ pub enum PairSub {
         /// Defer spawning the sub-agent until first dispatch instead of allocating its session immediately.
         #[arg(long)]
         lazy: bool,
+        /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
+        #[arg(long)]
+        spawn_reviewer: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -633,6 +636,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             review_rounds,
             cwd,
             lazy,
+            spawn_reviewer,
             on,
         } => {
             let effective_kind = effective_sub_kind(cli, kind)?;
@@ -648,6 +652,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 max_rounds: review_rounds,
             };
             let mut params = json!({ "lazy": lazy });
+            if spawn_reviewer {
+                params["spawnReviewer"] = json!(true);
+            }
             if let Some(m) = main {
                 params["main"] = json!(m);
             }

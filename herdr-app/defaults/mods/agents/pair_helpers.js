@@ -2,7 +2,7 @@
 // pending-row synthesis for both the sub-agent and the independent reviewer, the lazy
 // pair sub-agent launcher, and the Pair dialog opener.
 
-import { run, h2, notify, openOverlay, settings } from "herdr";
+import { run, h2, exec, notify, openOverlay, settings } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -121,25 +121,45 @@ export function openPairDialogFor(k) {
   openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: k?.labels?.["pair.main"] || "" } });
 }
 
-/** Lazily launches a configured-but-not-live pair sub-agent (bind re-run) and mounts it into a tab. */
-export function launchPendingPairSub(k, ctx, cx) {
-  const mainFull = String(k.labels?.["pair.main"] || "");
-  if (!mainFull || ctx._spawningPairMain === mainFull) return;
-  ctx._spawningPairMain = mainFull;
+function launchPendingPairChild(k, ctx, cx, isReviewer) {
+  const mainFull = String(k?.labels?.["pair.main"] || "");
+  const guardField = isReviewer ? "_spawningPairRev" : "_spawningPairMain";
+  if (!mainFull || ctx[guardField] === mainFull) return;
+  ctx[guardField] = mainFull;
   const slashIdx = mainFull.lastIndexOf("/");
   const machine = slashIdx > 0 ? mainFull.slice(0, slashIdx) : null;
   const localMain = slashIdx > 0 ? mainFull.slice(slashIdx + 1) : mainFull;
-  cx.spawn(async () => {
+  const errTitle = isReviewer
+    ? tr("Pair Reviewer Launch Failed", "启动审查员失败")
+    : tr("Pair Sub-Agent Launch Failed", "启动副手失败");
+  const errFallback = isReviewer
+    ? tr("Could not launch independent reviewer agent.", "无法启动独立审查员 Agent。")
+    : tr("Could not launch paired sub-agent.", "无法启动绑定的副手。");
+  cx.spawn(async (scx) => {
     try {
       const args = ["pair", "bind", "--main", localMain];
+      if (isReviewer) args.push("--lazy", "--spawn-reviewer");
       if (machine) args.push("--on", machine);
       args.push("--json");
-      const res = await h2(args, { timeout: 60000 });
+      let res = await h2(args, { timeout: 60000 });
+      if (
+        isReviewer
+        && res?.code !== 0
+        && typeof exec === "function"
+        && /spawn-reviewer/.test(`${res?.stderr || ""} ${res?.stdout || ""}`)
+      ) {
+        res = await exec("h2", args, { timeout: 60000 }).catch(() => res);
+      }
       if (res?.code === 0 && res.stdout) {
         const parsed = JSON.parse(res.stdout);
-        const subAddr = parsed?.subAddr ? qualifyPeerAddr(parsed.subAddr, mainFull) : "";
-        if (subAddr) {
-          run("terminal.keep", { terminal: subAddr, place: "tab" });
+        const rawAddr = isReviewer ? parsed?.reviewerAddr : parsed?.subAddr;
+        const targetAddr = rawAddr ? qualifyPeerAddr(rawAddr, mainFull) : "";
+        if (targetAddr) {
+          if (typeof ctx?.waitForLiveTerminal === "function" && typeof scx?.sleep === "function") {
+            await ctx.waitForLiveTerminal(targetAddr, scx);
+          }
+          ctx?.selectAgent?.(targetAddr);
+          run("terminal.keep", { terminal: targetAddr, place: "tab" });
         }
       } else {
         let errMsg = String(res?.stderr || res?.stdout || "").trim();
@@ -149,8 +169,8 @@ export function launchPendingPairSub(k, ctx, cx) {
         } catch {}
         if (typeof notify === "function") {
           notify({
-            title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
-            body: errMsg || tr("Could not launch paired sub-agent.", "无法启动绑定的副手。"),
+            title: errTitle,
+            body: errMsg || errFallback,
             level: "error",
           });
         }
@@ -158,13 +178,23 @@ export function launchPendingPairSub(k, ctx, cx) {
     } catch (e) {
       if (typeof notify === "function") {
         notify({
-          title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
+          title: errTitle,
           body: String(e?.message || e),
           level: "error",
         });
       }
     } finally {
-      ctx._spawningPairMain = null;
+      ctx[guardField] = null;
     }
   });
+}
+
+/** Lazily launches a configured-but-not-live pair sub-agent (bind re-run) and mounts it into a tab. */
+export function launchPendingPairSub(k, ctx, cx) {
+  launchPendingPairChild(k, ctx, cx, false);
+}
+
+/** Lazily launches a configured-but-not-live independent reviewer agent and mounts its conversation view into a tab. */
+export function launchPendingPairReviewer(k, ctx, cx) {
+  launchPendingPairChild(k, ctx, cx, true);
 }

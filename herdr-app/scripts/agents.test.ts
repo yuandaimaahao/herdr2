@@ -11,9 +11,10 @@ const pairCalls: unknown[][] = [];
 let pairSettings: () => unknown = () => ({ language: "en" });
 const pairHelperSource = (await readFile(new URL("../defaults/mods/agents/pair_helpers.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-const pairHelpers = new Function("run", "h2", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub };`)(
+const pairHelpers = new Function("run", "h2", "exec", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer };`)(
   (...args: unknown[]) => { pairCalls.push(["run", ...args]); },
   (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
+  undefined,
   (...args: unknown[]) => { pairCalls.push(["notify", ...args]); },
   (...args: unknown[]) => { pairCalls.push(["openOverlay", ...args]); },
   () => pairSettings(),

@@ -151,6 +151,15 @@ fn reviewer_is_strictly_read_only_and_recursion_blocked() {
     let bound =
         s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
     assert_eq!(bound["spec"]["reviewer"]["agent"], "fakerev", "{bound}");
+    assert!(bound["reviewerAddr"].is_null(), "default bind keeps reviewer lazy: {bound}");
+
+    // On-demand `--lazy --spawn-reviewer` (used by left Agents sidebar click) warms the reviewer session immediately,
+    // and the subsequent dispatch reuses that exact warm reviewer session.
+    let pre_spawned = s.json(&["pair", "bind", "--main", &main_t, "--lazy", "--spawn-reviewer"]);
+    let pre_rev_addr = pre_spawned["reviewerAddr"].as_str().expect("reviewerAddr allocated").to_owned();
+    assert_eq!(pre_spawned["reviewerLive"], true, "{pre_spawned}");
+    let term_with_rev = rpc_ok(&s, "terminal.get", json!({ "terminal": main_t }));
+    assert_eq!(term_with_rev["labels"]["pair.reviewer"], pre_rev_addr, "{term_with_rev}");
 
     let d = s.json(&[
         "pair",
@@ -180,6 +189,7 @@ fn reviewer_is_strictly_read_only_and_recursion_blocked() {
 
     // Reviewer session labels and recursion guard via RPC caller.
     let reviewer_addr = review["reviewerAddr"].as_str().unwrap().to_owned();
+    assert_eq!(reviewer_addr, pre_rev_addr, "dispatch must reuse warm pre-spawned reviewer");
     let rev_info = get(&s, &reviewer_addr);
     assert_eq!(rev_info["labels"]["pair.role"], "reviewer", "{rev_info}");
     assert_eq!(rev_info["labels"]["pair.access"], "readonly", "{rev_info}");
