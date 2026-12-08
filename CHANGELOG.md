@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.41
+
+### 中文
+
+**VS Code 协同插件与外部编辑器联动**
+- **新增 `herdr-vscode` 协同插件与桌面端一键跳转**：支持从 Herdr2 工作区/文件一键跳转至 VS Code、Cursor、Windsurf、Trae 等外部编辑器（覆盖 Local、WSL 与 Remote-SSH 端点），并在外部编辑器中提供检查点时间轴、Diff、单文件还原、Review 草稿回传与 AI Commit 生成。
+
+**主从协同与审查员体验提升（Pair & Reviewer）**
+- **支持预启动审查员与弹窗自适应滚动**：`h2 pair bind` 新增 `--spawn-reviewer`（`spawnReviewer`）支持按需预热审查员会话；Pair 配置弹窗支持随视口高度纵向滚动。
+- **副手关闭重加流程对齐与 P0/P1/P2 修复**：修复关闭副手后重新添加时的竞态与标签同步问题，使其与首次添加流程完全一致；修复审查员校验、遥测与 Cron 运行器相关边界问题。
+
+**问题修复（Issues #7–#10）**
+- **ACP 选择题卡片与模型探测（#7, #8）**：新增三层 ACP 选择题识别模型（`question_model.js`）及 Cursor/Grok 模型列表探测与共享目录合并（`agent_catalog.js`）。
+- **Windows 前台进程探测与多工作区终端保留（#9, #10）**：优化 Windows Git Bash / 包装脚本前台进程识别，并在工作区切换时保留未休眠的 PTY Agent 视图与实时状态。
+
+### English
+
+**VS Code Companion Extension & External Editor Jump**
+- **`herdr-vscode` extension & one-click jump**: Added the `herdr-vscode` companion extension and desktop jump integration for VS Code, Cursor, Windsurf, and Trae across Local, WSL, and Remote-SSH endpoints, with checkpoint timeline, diff inspection, single-file restore, review drafts, and AI commit generation.
+
+**Pair Mode & Reviewer Improvements**
+- **Pre-spawning reviewer & scrollable Pair dialog**: Added `h2 pair bind --spawn-reviewer` (`spawnReviewer`) to warm reviewer sessions on demand and made the Pair dialog vertically scrollable on compact viewports.
+- **Re-bind parity & P0/P1/P2 fixes**: Fixed race conditions and label synchronization when re-adding a paired sub-agent after closing so it matches the first-bind flow, alongside reviewer verification, telemetry, and cron runner fixes.
+
+**Issue Fixes (#7–#10)**
+- **ACP choice cards & model catalog (#7, #8)**: Added 3-tier ACP choice card detection (`question_model.js`) and fixed Cursor/Grok CLI model probing with shared live catalog merging (`agent_catalog.js`).
+- **Windows foreground detection & space-switch retention (#9, #10)**: Improved Windows Git Bash and wrapper script foreground detection, and added `window/term_retention.rs` to preserve unparked PTY agent views and live status across space switches.
+
 ## v2.0.40
 
 ### 中文
