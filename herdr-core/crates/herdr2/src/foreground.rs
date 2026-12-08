@@ -311,27 +311,30 @@ pub(crate) fn is_cli_foreground(fg: &Foreground) -> bool {
         if raw.starts_with('-') {
             return false;
         }
-        let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).to_ascii_lowercase();
-        let stem = base.strip_suffix(".exe").unwrap_or(&base);
+        let low = raw.to_ascii_lowercase();
+        let base = low.rsplit(['/', '\\']).next().unwrap_or(&low);
+        let stem = [".exe", ".cmd", ".bat", ".ps1", ".sh"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(base);
         let clean = stem.strip_suffix(".real").unwrap_or(stem);
-        matches!(
-            clean,
-            "cursor-agent"
-                | "grok"
-                | "grok-build"
-                | "opencode"
-                | "kimi"
-                | "copilot"
-                | "hermes"
-                | "zcode"
-                | "zcode-cli"
-                | "trae"
-                | "traecli"
-                | "traex"
-                | "trae-cli"
-                | "qoder"
-                | "dsh"
-        )
+        low.contains("/cursor-agent/")
+            || low.contains("\\cursor-agent\\")
+            || matches!(
+                clean,
+                "cursor-agent"
+                    | "grok"
+                    | "grok-build"
+                    | "opencode"
+                    | "kimi"
+                    | "copilot"
+                    | "hermes"
+                    | "zcode"
+                    | "zcode-cli"
+                    | "trae"
+                    | "traecli"
+                    | "traex"
+                    | "trae-cli"
+                    | "qoder"
+                    | "dsh"
+            )
     })
 }
 
@@ -1326,18 +1329,18 @@ mod tests {
 
     #[test]
     fn recognizes_windows_bundled_cursor_agent_as_cli_foreground() {
-        let fg = Foreground {
-            pid: 64740,
-            name: "node.exe".into(),
-            argv: vec![
-                r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\node.exe".into(),
-                r"D:\Users\zhihao.zou\AppData\Local\cursor-agent\versions\2026.10.22-27dcf5f\index.js".into(),
-                "--yolo".into(),
-                "--trust".into(),
-            ],
-            cwd: r"D:\Users\zhihao.zou".into(),
+        let hit = |a: &str| {
+            is_cli_foreground(&Foreground {
+                pid: 64740,
+                name: "node.exe".into(),
+                argv: vec![a.into()],
+                cwd: "D:\\l".into(),
+            })
         };
-        assert!(is_cli_foreground(&fg));
+        assert!(hit(r"D:\l\cursor-agent\versions\1\node.exe"));
+        assert!(hit(r"C:\x\cursor-agent\cursor-agent.CMD"));
+        assert!(hit("/x/cursor-agent.sh"));
+        assert!(hit("/x/cursor-agent/versions/1/index.js"));
     }
 
     #[test]

@@ -4,11 +4,13 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { terminals, agents, panes, spaces, knownAgents, run, h2, props, closeOverlay, theme, settings, shared, setShared, checking } from "herdr";
+import { normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "@herdr/shared/agent_catalog.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
 const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"];
+const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
 const ACP_ALIAS = {
   antigravity: "agy",
   traecli: "trae",
@@ -50,27 +52,6 @@ const EFFORT_LABELS = () => ({
 
 function stripEffortSuffix(modelId) {
   return String(modelId ?? "").replace(/-(low|medium|high|xhigh|max)$/i, "");
-}
-
-function normalizeAgentCatalog(rawAgents) {
-  const map = {};
-  for (const a of Array.isArray(rawAgents) ? rawAgents : []) {
-    const id = ACP_ALIAS[String(a?.id ?? "").toLowerCase()] ?? String(a?.id ?? "").toLowerCase();
-    if (!id) continue;
-    const rawModels = Array.isArray(a.models) ? a.models.map((m) => String(m).trim()).filter(Boolean) : [];
-    const modelEfforts = a.modelEfforts && typeof a.modelEfforts === "object" ? a.modelEfforts : {};
-    const efforts = (Array.isArray(a.efforts) ? a.efforts : [])
-      .map((e) => String(e).trim().toLowerCase())
-      .filter((e) => e && e !== "default");
-    map[id] = {
-      rawModels,
-      defaultModel: typeof a.defaultModel === "string" ? a.defaultModel.trim() : "",
-      efforts,
-      defaultEffort: typeof a.defaultEffort === "string" ? a.defaultEffort.trim().toLowerCase() : "",
-      modelEfforts,
-    };
-  }
-  return map;
 }
 
 function withAlpha(hex, alphaHex) {
@@ -156,7 +137,11 @@ export default class Handoff extends View {
     this.model = "";
     this.effort = "";
     this.modelPickerOpen = false;
-    this.agentCatalog = shared("handoff.agentCatalog") ?? {};
+    // Seed from the per-machine shared cache plus live ACP session models (Grok/Cursor need this).
+    this.agentCatalog = mergeAgentCatalogs(
+      shared(CATALOG_CACHE_KEY)?.[machine] ?? (machine ? null : shared("handoff.agentCatalog")) ?? {},
+      extractLiveAcpCatalog(terminals(), machine, ACP_ALIAS),
+    );
     this.customModelInput = InputState.new({
       value: "",
       placeholder: tr("Custom model ID…", "自定义模型 ID…"),
@@ -203,23 +188,30 @@ export default class Handoff extends View {
           }
         } catch {}
       });
-      if (props()?.source) {
-        cx.spawn(async (cx) => {
-          try {
-            const args = ["drove", "settings", "--json", ...(machine ? ["--on", machine] : [])];
-            const res = await h2(args, { timeout: 5000 });
-            if (res?.code === 0 && res.stdout) {
-              const parsed = JSON.parse(res.stdout);
-              const catalog = normalizeAgentCatalog(parsed?.agents?.agents);
-              if (Object.keys(catalog).length > 0) {
-                this.agentCatalog = catalog;
-                setShared("handoff.agentCatalog", catalog);
-                cx.notify();
-              }
+      cx.spawn(async (cx) => {
+        try {
+          const mergeSnapshot = (snap) => mergeAgentCatalogs(
+            normalizeCatalogMap(snap?.agents, ACP_ALIAS),
+            extractLiveAcpCatalog(terminals(), machine, ACP_ALIAS),
+          );
+          const saveCatalog = (cat) => {
+            if (!cat || Object.keys(cat).length === 0) return;
+            this.agentCatalog = cat;
+            setShared(CATALOG_CACHE_KEY, { ...(shared(CATALOG_CACHE_KEY) ?? {}), [machine]: cat });
+            cx.notify();
+          };
+          const onArgs = machine ? ["--on", machine] : [];
+          const res = await h2(["drove", "settings", "--json", ...onArgs], { timeout: 5000 });
+          if (res?.code === 0 && res.stdout) {
+            const parsed = JSON.parse(res.stdout);
+            saveCatalog(mergeSnapshot(parsed?.agents));
+            if (needsCatalogFullProbe(parsed?.agents, this.agentCatalog) && !checking()) {
+              const refresh = await h2(["drove", "probe", "--refresh", "--json", ...onArgs], { timeout: 90000 }).catch(() => null);
+              if (refresh?.code === 0 && refresh.stdout) saveCatalog(mergeSnapshot(JSON.parse(refresh.stdout)));
             }
-          } catch {}
-        });
-      }
+          }
+        } catch {}
+      });
     }
     this.handle.focus();
   }

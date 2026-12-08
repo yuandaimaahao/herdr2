@@ -1,5 +1,6 @@
 //! ACP agent binary/model discovery and generic AI endpoint connection testing.
 
+use super::probe_models::{parse_cli_models, strip_ansi};
 use super::types::{ProbeSnapshot, ProbedAgent, now_iso};
 use crate::acp::presets::{BUILTIN_PRESETS, resolve_acp_command_in_env, resolve_non_shim_binary_in_path};
 use crate::acp::{SpawnSpec, spawn_session};
@@ -477,7 +478,10 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             let mut model_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut default_model_contexts = Vec::new();
 
-            if matches!(id.as_str(), "cursor" | "cursor-agent")
+            // Grok Build CLI shares Cursor's ACP runtime, so it answers
+            // `cursor/list_available_models` too; a short timeout keeps unsupported
+            // runtimes from stalling the probe.
+            if matches!(id.as_str(), "cursor" | "cursor-agent" | "grok")
                 && let Ok(extra) =
                     started.transport.request("cursor/list_available_models", &json!({}), Duration::from_secs(4)).await
                 && let Some(models) = extra.get("models").and_then(Value::as_array)
@@ -857,96 +861,6 @@ async fn probe_cli_models(agent_id: &str, env: &BTreeMap<String, String>, cwd: &
         return CliModelsProbe { models, error: Some(error) };
     }
     CliModelsProbe { models, error: None }
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    while let Some(&nc) = chars.peek() {
-                        chars.next();
-                        if ('@'..='~').contains(&nc) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(nc) = chars.next() {
-                        if nc == '\x07' {
-                            break;
-                        }
-                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub(crate) fn parse_cli_models(agent_id: &str, text: &str) -> Vec<String> {
-    let cleaned = strip_ansi(text);
-    let mut models = Vec::new();
-    for raw_line in cleaned.split(['\n', '\r']) {
-        let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("──")
-            || line.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
-        {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("fetching ") || lower.starts_with("loading ") || lower.starts_with("available ") {
-            continue;
-        }
-        let id = match agent_id {
-            "agy" | "antigravity" => {
-                // `<id>\t<label>` or `<id>  <label>`
-                let cand = line.split('\t').next().unwrap_or(line).split_whitespace().next().unwrap_or("");
-                if cand.eq_ignore_ascii_case("id")
-                    || cand.eq_ignore_ascii_case("model")
-                    || !cand.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-                {
-                    ""
-                } else {
-                    cand
-                }
-            }
-            "cursor" | "cursor-agent" => {
-                // `<id> - <display name>`
-                line.split(" - ").next().unwrap_or(line).split_whitespace().next().unwrap_or("")
-            }
-            "grok" => {
-                // `grok models` lists entries like `  * ergou-grok-4.6 (default)` or `  - grok-4.7`.
-                if let Some(rest) = line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) {
-                    rest.split_whitespace().next().unwrap_or("")
-                } else {
-                    ""
-                }
-            }
-            "opencode" => {
-                let cand = line.split_whitespace().next().unwrap_or("");
-                if cand.contains('/') { cand } else { "" }
-            }
-            _ => "",
-        };
-        if !id.is_empty() && id.len() <= 120 && !id.starts_with('[') && !id.starts_with('─') {
-            push_unique(&mut models, id);
-        }
-    }
-    models
 }
 
 fn user_home_dirs(env: &BTreeMap<String, String>) -> Vec<PathBuf> {

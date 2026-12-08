@@ -636,7 +636,8 @@ impl AppWindow {
                     }
                     (Value::String(eff_state.to_owned()), eff_summary, eff_kind, eff_sem_title, eff_micro)
                 } else {
-                    (Value::String(base_state.to_owned()), Value::Null, Value::Null, None, None)
+                    // Detached: keep the cached AI verdict.
+                    term_retention::detached_reported_status(base_state, non_blocked_base, self.ai_terminal_states.get(addr))
                 };
                 let cur_status = rec.get("status").unwrap_or(&Value::Null);
                 let cur_summary = rec.get("ai_status_summary").unwrap_or(&Value::Null);
@@ -657,7 +658,10 @@ impl AppWindow {
                     .as_ref()
                     .map(|v| v.read(cx).inferred_agent_state_with_confidence(raw_title, now))
                     .unwrap_or(("idle", false));
-                if !needs_ai {
+                if view.is_none() {
+                    // Detached: never blind "idle"; keep verdict/prev status.
+                    term_retention::detached_unreported_status(raw_title, rec, self.ai_terminal_states.get(addr))
+                } else if !needs_ai {
                     if self.ai_terminal_states.contains_key(addr) {
                         clear_verdicts.push(addr.clone());
                     }
@@ -714,9 +718,7 @@ impl AppWindow {
                         }
                     }
                     (Value::String(eff_state.to_owned()), eff_summary, eff_kind, eff_sem_title, eff_micro)
-                } else {
-                    (Value::String(det.to_owned()), Value::Null, Value::Null, None, None)
-                }
+                } else { unreachable!("view Some above") }
             } else {
                 if self.ai_terminal_states.contains_key(addr) {
                     clear_verdicts.push(addr.clone());

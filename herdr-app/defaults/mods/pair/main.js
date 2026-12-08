@@ -5,7 +5,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, window as appWindow } from "herdr";
+import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
 import {
   ACP_PRESETS,
   CLI_PRESETS,
@@ -21,6 +21,7 @@ import {
   renderHistorySection,
   renderReviewerConfigCard,
 } from "./reviewer_ui.js";
+import { DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "@herdr/shared/agent_catalog.js";
 
 export { resolvePairModelCapabilities, modelHasEmbeddedEffort, modelHasEmbeddedFast } from "./reviewer_ui.js";
 
@@ -224,6 +225,8 @@ export default class PairDialog extends View {
   async refresh(cx) {
     this.loading = true;
     this.error = null;
+    // Seed Grok/Cursor models from live ACP sessions immediately, before `drove probe` resolves.
+    this.catalog = mergeAgentCatalogs(this.catalog, extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS));
     cx?.notify?.();
     try {
       let [statusData, cfgData, probeRes] = await Promise.all([
@@ -250,27 +253,29 @@ export default class PairDialog extends View {
       if (probeRes?.code === 0 && probeRes.stdout) {
         try {
           const probe = JSON.parse(probeRes.stdout);
-          const list = Array.isArray(probe?.agents) ? probe.agents : [];
-          const map = {};
-          for (const a of list) {
-            const id = String(a?.id ?? "").toLowerCase();
-            if (!id) continue;
-            const rawModelEffs = a?.modelEfforts && typeof a.modelEfforts === "object" ? a.modelEfforts : {};
-            const modelEfforts = {};
-            for (const [k, v] of Object.entries(rawModelEffs)) {
-              if (Array.isArray(v)) {
-                modelEfforts[String(k).toLowerCase()] = v.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+          const merged = mergeAgentCatalogs(
+            normalizeCatalogMap(probe?.agents, DEFAULT_ACP_ALIAS),
+            extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS),
+          );
+          this.catalog = Object.keys(merged).length > 0 ? merged : this.catalog;
+          cx?.notify?.();
+          if (needsCatalogFullProbe(probe, this.catalog) && !checking()) {
+            const refresh = await h2(
+              ["drove", "probe", "--refresh", "--json", ...(this.machine ? ["--on", this.machine] : [])],
+              { timeout: 90000 },
+            ).catch(() => null);
+            if (refresh?.code === 0 && refresh.stdout) {
+              const freshProbe = JSON.parse(refresh.stdout);
+              const fresh = mergeAgentCatalogs(
+                normalizeCatalogMap(freshProbe?.agents, DEFAULT_ACP_ALIAS),
+                extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS),
+              );
+              if (Object.keys(fresh).length > 0) {
+                this.catalog = fresh;
+                cx?.notify?.();
               }
             }
-            map[id] = {
-              installed: Boolean(a.installed),
-              models: Array.isArray(a.models) ? a.models.map((m) => String(m).trim()).filter(Boolean) : [],
-              defaultModel: typeof a.defaultModel === "string" ? a.defaultModel.trim() : "",
-              efforts: Array.isArray(a.efforts) ? a.efforts.map((e) => String(e).trim().toLowerCase()).filter(Boolean) : [],
-              modelEfforts,
-            };
           }
-          this.catalog = map;
         } catch {}
       }
 
@@ -706,8 +711,9 @@ export default class PairDialog extends View {
     const winH = rawWinH > 200 ? rawWinH : 740;
     const chromeH = 130 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
-    const constrainScrollH =
-      this.reviewerEnabled || historySection !== null || this.modelPickerOpen || this.kind === "cli" || maxBodyH < 520;
+    // Always pass an explicit height to `#pair-dialog-scroll`: `overflow_y_scrollbar()` wraps its
+    // content in `Scrollable` (`.size_full()` + `overflow_y_scroll`), which collapses to 0px inside
+    // a fit-content (`h_auto`) dialog unless given a definite height.
     const scrollViewportH = Math.min(maxBodyH, 580);
 
     return v_flex()
@@ -817,13 +823,13 @@ export default class PairDialog extends View {
             ),
           )
       )
-      // Scrollable body: explicit viewport height when expanded/constrained so `Scrollable` (`size_full`) has a definite scroll box inside fit-content Dialogs.
+      // Scrollable body: explicit viewport height so `Scrollable` (`size_full`) always has a definite scroll box inside fit-content Dialogs.
       .child(
         div()
           .id("pair-dialog-scroll")
           .w_full()
+          .h(scrollViewportH)
           .min_h(0)
-          .when(constrainScrollH, (el) => el.h(scrollViewportH))
           .overflow_y_scrollbar()
           .child(
             v_flex()

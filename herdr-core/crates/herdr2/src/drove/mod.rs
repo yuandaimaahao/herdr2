@@ -11,6 +11,7 @@ pub mod magpie;
 pub mod notify;
 pub mod pool;
 pub mod probe;
+pub(crate) mod probe_models;
 pub mod protocol;
 pub mod review;
 pub mod roles;

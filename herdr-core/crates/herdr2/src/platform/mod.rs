@@ -226,7 +226,7 @@ mod windows_exec;
 pub use windows_exec::*;
 #[cfg(windows)]
 mod windows_env;
-#[cfg(windows)]
+// Process-tree walk is pure and unit-tested on every platform; its Win32 guts are cfg(windows).
 mod windows_foreground;
 #[cfg(windows)]
 mod windows_session;

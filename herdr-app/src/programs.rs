@@ -458,10 +458,12 @@ fn find_with_real<'a>(t: &'a Table, name: &str) -> Option<(&'a str, &'a Entry)> 
 }
 
 fn find_agent_segment<'a>(t: &'a Table, seg: &str) -> Option<(&'a str, &'a Entry)> {
-    let seg = [".exe", ".cmd", ".bat", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb"]
+    // Windows/MSYS wrappers end in `.CMD`, `.ps1`, `.sh`, …: strip any of them, case-insensitively.
+    let lower = seg.to_ascii_lowercase();
+    let seg = [".exe", ".cmd", ".bat", ".ps1", ".sh", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb"]
         .iter()
-        .find_map(|ext| seg.strip_suffix(ext))
-        .unwrap_or(seg);
+        .find_map(|ext| lower.strip_suffix(ext))
+        .unwrap_or(&lower);
     let seg = strip_real_suffix(seg).unwrap_or(seg);
     let trimmed = seg.strip_suffix("-cli").or_else(|| seg.strip_suffix("-ai"));
     for candidate in std::iter::once(seg).chain(trimmed) {
@@ -534,6 +536,14 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     {
         return resolve(t, None, &words);
     }
+    // On Windows: `pwsh -File <script> [args...]` — the script is the program.
+    if argv.len() >= 3
+        && t.shells.iter().any(|s| s == base(&argv[0]))
+        && matches!(base(&argv[0]), "pwsh" | "powershell")
+        && let Some(pos) = argv[1..].iter().position(|a| a.eq_ignore_ascii_case("-File"))
+    {
+        return resolve(t, None, &argv[pos + 2..]);
+    }
     // On Windows: `cmd.exe [/d] [/s] /k|/c "claude --dangerously-skip-permissions"`.
     if argv.len() >= 3
         && base(&argv[0]).eq_ignore_ascii_case("cmd")
@@ -549,6 +559,58 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         };
         if let Some(words) = words {
             return resolve(t, None, &words);
+        }
+    }
+    // Git Bash / MSYS: `bash /c/.../cursor-agent --yolo` (script operand) or `bash -lc 'cursor-agent'`.
+    if argv.len() >= 2
+        && t.shells.iter().any(|s| s == base(&argv[0]))
+        && matches!(base(&argv[0]), "sh" | "bash" | "zsh" | "dash" | "ksh")
+    {
+        let mut i = 1;
+        while i < argv.len() {
+            let a = &argv[i];
+            let low = a.to_ascii_lowercase();
+            if low == "--" {
+                i += 1;
+                continue;
+            }
+            if let Some(long) = low.strip_prefix("--") {
+                // `--login` and friends take no value; `--rcfile`/`--init-file` take one.
+                i += if long == "rcfile" || long == "init-file" { 2 } else { 1 };
+                continue;
+            }
+            if low.len() > 1 && low.starts_with('-') {
+                if low == "-o" {
+                    i += 2;
+                    continue;
+                }
+                if low.contains('c') && i + 1 < argv.len() {
+                    // `-c`/`-lc`/`-ic`/`-lic <cmd>`: only a known agent word claims the shell.
+                    if let Some(words) = cmd_words(&argv[i + 1]) {
+                        for w in words.iter().filter(|w| !w.starts_with('-')) {
+                            if w.contains('/') || w.contains('\\') {
+                                if let Some((key, e)) = find_agent_in_path(t, w) {
+                                    return shown(key, e, None, false, true);
+                                }
+                            } else if let Some((key, e)) = find_agent_segment(t, base(w)) {
+                                return shown(key, e, None, false, true);
+                            }
+                        }
+                    }
+                    break;
+                }
+                i += 1;
+                continue;
+            }
+            // First non-flag operand: the script the shell runs.
+            if a.contains('/') || a.contains('\\') {
+                if let Some((key, e)) = find_agent_in_path(t, a) {
+                    return shown(key, e, None, false, true);
+                }
+            } else if let Some((key, e)) = find_agent_segment(t, a) {
+                return shown(key, e, None, false, true);
+            }
+            break;
         }
     }
     let Some(first) = argv.first().map(|a| base(a)) else {
@@ -627,6 +689,10 @@ mod tests {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         resolve(&t(), app, &argv)["key"].as_str().unwrap().to_owned()
     }
+    fn agent(argv: &[&str]) -> bool {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        resolve(&t(), None, &argv)["agent"].as_bool().unwrap_or(false)
+    }
 
     #[test]
     fn powershell_words_survive_quotes() {
@@ -634,6 +700,30 @@ mod tests {
         let line = powershell_line(&words);
         assert_eq!(line, "& 'pi' 'it''s \u{2019}\u{2019}fine\u{2019}\u{2019}' '' 'a  b'");
         assert_eq!(powershell_words(&line), Some(words));
+    }
+
+    #[test]
+    fn resolves_windows_git_bash_launched_cursor_agent() {
+        // Script operands, `-c` command strings, `cmd /c`, `pwsh -File`, and bundled
+        // versioned runtimes under `cursor-agent/versions/<ver>/` all resolve to the agent.
+        let cases = [
+            vec!["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "/c/Users/u/.local/bin/cursor-agent"],
+            vec!["sh.exe", "-l", "/c/Users/u/AppData/Local/cursor-agent/cursor-agent", "--yolo"],
+            vec!["bash.exe", "-lc", "exec cursor-agent --yolo"],
+            vec!["C:\\Program Files\\Git\\usr\\bin\\bash.exe", "-c", "cursor-agent"],
+            vec!["cmd.exe", "/d", "/c", "C:\\Users\\u\\AppData\\Local\\cursor-agent\\cursor-agent.CMD"],
+            vec!["pwsh.exe", "-NoLogo", "-File", "C:\\Users\\u\\AppData\\Local\\cursor-agent\\cursor-agent.ps1", "-yolo"],
+            vec!["node.exe", "/c/Users/u/AppData/Local/cursor-agent/versions/2026.10.22/index.js"],
+            vec!["/c/Users/u/AppData/Local/cursor-agent/versions/2026.10.22/node.exe"],
+        ];
+        for argv in &cases {
+            assert_eq!(key(None, argv), "cursor", "{argv:?}");
+            assert!(agent(argv), "{argv:?}");
+        }
+        // Plain commands and non-agent scripts keep the shell.
+        assert_eq!(key(None, &["bash.exe", "-c", "echo hi"]), "shell");
+        assert_eq!(key(None, &["bash.exe", "-l", "/c/work/run-tests.sh"]), "shell");
+        assert!(!agent(&["bash.exe", "-l", "/c/work/run-tests.sh"]));
     }
 
     #[test]

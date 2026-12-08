@@ -1140,6 +1140,24 @@ and `h2 skill install --all` installs the bundled companion skills (`herdr2`, `d
   agent there (`vps/a7`), `h2 exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
+### Asking the user to choose: `herdr-question` blocks
+
+When an ACP adapter cannot emit `elicitation/create` (plain chat text only), end the
+assistant reply with a fenced block and Peek renders the same clickable question card:
+
+````text
+```herdr-question
+{"question":"选择部署方案？","multiSelect":false,
+ "options":[{"value":"cf","label":"Cloudflare","recommended":true},{"value":"frp","label":"FRP 内网穿透"}]}
+```
+````
+
+- Fence info string `herdr-question` (also `herdr-choices` / `herdr_question`, case-insensitive); body is JSON.
+- Single question `{question, header?, multiSelect?/multi_select?, required?, allowCustom?/allow_custom?, defaultValue?/default_value?, options}` or several: `{title?, questions:[...]}`.
+- Each option is `"label"` or `{value?, label?, description?, recommended?}`; `recommended: true` pre-selects an option.
+- The user's pick is sent back as a normal `h2 send` message once the turn finishes; keep `value` short but unambiguous.
+- Plain-text lists (`A. …` / `1. …` plus a "请选择"/"which one" ask) also become cards on finished turns, but the fenced block is the reliable path — plain text is deliberately ignored for informational summaries.
+
 ## Keep in mind
 
 - A task's `cx` belongs to the copy that started it: `cx.notify()` redraws

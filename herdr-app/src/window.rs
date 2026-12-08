@@ -20,6 +20,7 @@ mod space_routing;
 mod splits;
 mod status_arbitration;
 mod status_digests;
+mod term_retention;
 #[cfg(test)]
 mod tests;
 mod titlebar;
@@ -2440,6 +2441,36 @@ impl AppWindow {
                 if added_tab {
                     warm_bg += 1;
                 }
+            }
+        }
+        // Cross-space retention (Windows + WSL both connected): keep live PTY agents in
+        // other spaces attached so VT status tracking survives the space switch.
+        {
+            let wanted: HashSet<&str> = terms.iter().map(|(id, _)| id.as_str()).collect();
+            let attached: HashSet<&str> = self.terms.keys().map(String::as_str).collect();
+            let active_space = self.model.active_space().map(|s| s.id.as_str());
+            let candidates = self
+                .model
+                .spaces
+                .iter()
+                .filter(|s| Some(s.id.as_str()) != active_space)
+                .flat_map(|s| s.tabs.iter().filter(|c| c.settled.is_none()))
+                .flat_map(|c| c.root.terminals())
+                .filter_map(|n| {
+                    n.terminal().map(|a| term_retention::CrossSpacePane {
+                        pane_id: n.id.as_str(),
+                        addr: a,
+                        is_peek_pane: !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a),
+                        rec: self.live.get(a),
+                    })
+                });
+            for p in term_retention::select_cross_space_agent_panes(
+                candidates,
+                &wanted,
+                &attached,
+                term_retention::MAX_CROSS_SPACE_AGENT_TERMS,
+            ) {
+                terms.push((p.pane_id, p.addr));
             }
         }
         for c in self.model.tabs() {

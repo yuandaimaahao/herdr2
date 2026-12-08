@@ -1,0 +1,284 @@
+//! Keeps live PTY agents alive across space switches (Windows + WSL both connected)
+//! and keeps their status honest while their view is detached.
+//!
+//! `sync_inner` attaches views only for the active tab, warm background tabs of the
+//! active space, and panes with open searches — everything else detaches. Without
+//! retention, switching to the WSL space instantly detached every Windows PTY agent,
+//! stalling VT output tracking and making `refresh_inferred_statuses` clobber
+//! `"working"`/`"blocked"` to `"idle"` (a spurious `"done"` alert) because no view
+//! answered. The helpers here are pure and unit-tested on every platform.
+
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+use super::status_arbitration::AiTerminalVerdict;
+
+/// How many live PTY agent panes outside the active space stay attached.
+pub(super) const MAX_CROSS_SPACE_AGENT_TERMS: usize = 16;
+
+/// One live PTY pane candidate from a non-settled tab outside the active space.
+#[derive(Clone, Copy)]
+pub(super) struct CrossSpacePane<'a> {
+    pub pane_id: &'a str,
+    pub addr: &'a str,
+    /// Structured `#peek` pane: rendered from the ACP transcript, no client VT needed.
+    pub is_peek_pane: bool,
+    /// The terminal's live record; `None` means it is not live at all.
+    pub rec: Option<&'a Value>,
+}
+
+/// A pane chosen for cross-space retention.
+pub(super) struct RetainedPane {
+    pub pane_id: String,
+    pub addr: String,
+}
+
+/// Lower sorts first: non-reported agents (they depend 100% on client VT state),
+/// then actively working/blocked ones, then already-attached panes (less churn).
+fn pane_priority(pane: &CrossSpacePane<'_>, attached: &HashSet<&str>) -> [u8; 3] {
+    let reported = pane.rec.and_then(|r| r.get("reported")).and_then(Value::as_bool) == Some(true);
+    let active = pane
+        .rec
+        .and_then(|r| r.pointer("/report/state").or_else(|| r.get("status")))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s == "working" || s == "blocked");
+    [u8::from(reported), u8::from(!active), u8::from(!attached.contains(pane.pane_id))]
+}
+
+/// Picks live PTY agent panes in inactive spaces to keep attached: never `#peek`
+/// panes, ACP addresses/records, parked sessions (they must not be woken), or
+/// plain shells; capped at `limit`, best candidates first.
+pub(super) fn select_cross_space_agent_panes<'a>(
+    candidates: impl IntoIterator<Item = CrossSpacePane<'a>>,
+    already_wanted: &HashSet<&str>,
+    attached: &HashSet<&str>,
+    limit: usize,
+) -> Vec<RetainedPane> {
+    let mut picks: Vec<(CrossSpacePane<'a>, [u8; 3])> = candidates
+        .into_iter()
+        .filter(|p| {
+            let Some(rec) = p.rec else { return false };
+            if already_wanted.contains(p.pane_id) || p.is_peek_pane || crate::window::is_acp_addr(p.addr) {
+                return false;
+            }
+            if rec.get("acp").and_then(Value::as_bool) == Some(true) {
+                return false;
+            }
+            if rec.get("reason").and_then(Value::as_str) == Some("parked") {
+                return false;
+            }
+            rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true)
+                || rec.get("status").and_then(Value::as_str).is_some()
+        })
+        .map(|p| {
+            let key = pane_priority(&p, attached);
+            (p, key)
+        })
+        .collect();
+    picks.sort_by_key(|(_, key)| *key);
+    picks.truncate(limit);
+    picks
+        .into_iter()
+        .map(|(p, _)| RetainedPane { pane_id: p.pane_id.to_owned(), addr: p.addr.to_owned() })
+        .collect()
+}
+
+/// The `(status, ai_summary, ai_kind, semantic_title fill, micro_summary fill)` tuple
+/// `refresh_inferred_statuses` produces, so detached fallbacks match its shape.
+pub(super) type DetachedStatus = (Value, Value, Value, Option<String>, Option<String>);
+
+fn verdict_fields(c: &AiTerminalVerdict) -> DetachedStatus {
+    (
+        Value::String(c.state.to_owned()),
+        (!c.summary.is_empty()).then(|| Value::String(c.summary.clone())).unwrap_or(Value::Null),
+        (!c.kind.is_empty()).then(|| Value::String(c.kind.clone())).unwrap_or(Value::Null),
+        (!c.semantic_title.is_empty()).then(|| c.semantic_title.clone()),
+        (!c.micro_summary.is_empty()).then(|| c.micro_summary.clone()),
+    )
+}
+
+fn plain(state: &str) -> DetachedStatus {
+    (Value::String(state.to_owned()), Value::Null, Value::Null, None, None)
+}
+
+/// Status for an unreported PTY agent whose view is detached (space switch,
+/// reattach in flight, past the retention cap): title inference first, then the
+/// cached AI verdict, then the previous status — never a blind `"idle"`, and the
+/// caller must not clear `ai_terminal_states` while detached.
+pub(super) fn detached_unreported_status(raw_title: &str, rec: &Value, cached: Option<&AiTerminalVerdict>) -> DetachedStatus {
+    let inferred = crate::terminal::infer_pty_agent_state(raw_title, false, false, &[]);
+    if inferred == "working" || inferred == "blocked" {
+        if inferred == "blocked" && cached.is_some_and(|c| c.state == "blocked") {
+            return verdict_fields(cached.unwrap());
+        }
+        return plain(inferred);
+    }
+    if let Some(c) = cached {
+        return verdict_fields(c);
+    }
+    match rec.get("status").and_then(Value::as_str) {
+        Some(s @ ("working" | "blocked" | "done" | "idle")) => plain(s),
+        _ => plain("idle"),
+    }
+}
+
+/// Status for a reported PTY agent whose view is detached: a cached AI verdict
+/// keeps its summary/kind/semantic fields (and a `"blocked"` verdict stays
+/// blocked) instead of wiping them back to the quiet core state.
+pub(super) fn detached_reported_status(
+    base_state: &'static str,
+    non_blocked_base: &'static str,
+    cached: Option<&AiTerminalVerdict>,
+) -> DetachedStatus {
+    match cached {
+        Some(c) => {
+            let state = if c.state == "blocked" { "blocked" } else { non_blocked_base };
+            let mut fields = verdict_fields(c);
+            fields.0 = Value::String(state.to_owned());
+            fields
+        }
+        None => plain(base_state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Instant;
+
+    fn pane<'a>(pane_id: &'a str, addr: &'a str, rec: Option<&'a Value>) -> CrossSpacePane<'a> {
+        CrossSpacePane { pane_id, addr, is_peek_pane: false, rec }
+    }
+
+    #[test]
+    fn cross_space_retention_keeps_live_agents_and_skips_the_rest() {
+        let agent_unreported = json!({"program": {"agent": true}, "status": "working"});
+        let agent_reported = json!({"program": {"agent": true}, "reported": true, "report": {"state": "idle"}});
+        let parked = json!({"program": {"agent": true}, "reason": "parked"});
+        let shell = json!({"program": {"key": "bash"}});
+        let acp_rec = json!({"program": {"agent": true}, "acp": true, "status": "idle"});
+        let cands = [
+            pane("w1", "t1", Some(&agent_unreported)),
+            pane("w2", "t2", Some(&agent_reported)),
+            pane("w3", "t3", Some(&parked)),
+            pane("w4", "t4", Some(&shell)),
+            pane("w5", "a3", Some(&acp_rec)),
+            pane("w6", "t6", None),
+            CrossSpacePane { is_peek_pane: true, ..pane("w7", "t7", Some(&agent_unreported)) },
+        ];
+        let wanted: HashSet<&str> = HashSet::new();
+        let attached: HashSet<&str> = HashSet::new();
+        let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, MAX_CROSS_SPACE_AGENT_TERMS);
+        let ids: Vec<&str> = picks.iter().map(|p| p.pane_id.as_str()).collect();
+        assert_eq!(ids, vec!["w1", "w2"], "only live non-parked non-ACP non-peek agents");
+        // Already-wanted panes never duplicate.
+        let wanted: HashSet<&str> = HashSet::from(["w1"]);
+        let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, MAX_CROSS_SPACE_AGENT_TERMS);
+        assert_eq!(picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), vec!["w2"]);
+    }
+
+    #[test]
+    fn cross_space_retention_prioritizes_and_caps() {
+        let idle_reported = json!({"program": {"agent": true}, "reported": true, "report": {"state": "idle"}});
+        let working_reported = json!({"program": {"agent": true}, "reported": true, "report": {"state": "working"}});
+        let idle_unreported = json!({"program": {"agent": true}, "status": "idle"});
+        let working_unreported = json!({"program": {"agent": true}, "status": "working"});
+        let cands = [
+            pane("r1", "t1", Some(&idle_reported)),
+            pane("r2", "t2", Some(&working_reported)),
+            pane("u1", "t3", Some(&idle_unreported)),
+            pane("u2", "t4", Some(&working_unreported)),
+        ];
+        let wanted: HashSet<&str> = HashSet::new();
+        let attached: HashSet<&str> = HashSet::new();
+        // Priority: unreported-working, unreported-idle, reported-working, reported-idle.
+        let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, MAX_CROSS_SPACE_AGENT_TERMS);
+        assert_eq!(
+            picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(),
+            vec!["u2", "u1", "r2", "r1"]
+        );
+        // The cap keeps only the best two.
+        let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, 2);
+        assert_eq!(picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), vec!["u2", "u1"]);
+        // Already-attached panes outrank unattached equals so views do not churn.
+        let done_unreported = json!({"program": {"agent": true}, "status": "done"});
+        let tied = [pane("u1", "t3", Some(&idle_unreported)), pane("u3", "t5", Some(&done_unreported))];
+        let attached: HashSet<&str> = HashSet::from(["u3"]);
+        let picks = select_cross_space_agent_panes(tied.iter().copied(), &wanted, &attached, 1);
+        assert_eq!(picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), vec!["u3"]);
+    }
+
+    fn verdict(state: &'static str, summary: &str, kind: &str) -> AiTerminalVerdict {
+        AiTerminalVerdict {
+            screen_hash: 7,
+            output_at: None,
+            typed_at: None,
+            state,
+            kind: kind.to_owned(),
+            summary: summary.to_owned(),
+            semantic_title: "Fix login timeout".to_owned(),
+            micro_summary: "editing auth.rs".to_owned(),
+            decided_at: Instant::now(),
+            working_rechecks: 0,
+        }
+    }
+
+    #[test]
+    fn detached_unreported_status_infers_and_preserves() {
+        // Braille spinner title still infers "working" with no view attached.
+        let rec = json!({"status": "idle"});
+        let (want, _, _, _, _) = detached_unreported_status("⠋ Building herdr2…", &rec, None);
+        assert_eq!(want, json!("working"));
+        // A blocked title keeps the cached verdict's summary/kind alongside "blocked".
+        let c = verdict("blocked", "needs permission to run tests", "permission");
+        let (want, summary, kind, sem, micro) = detached_unreported_status("[ ! ] Action required", &rec, Some(&c));
+        assert_eq!(want, json!("blocked"));
+        assert_eq!(summary, json!("needs permission to run tests"));
+        assert_eq!(kind, json!("permission"));
+        assert_eq!(sem.as_deref(), Some("Fix login timeout"));
+        assert_eq!(micro.as_deref(), Some("editing auth.rs"));
+        // Plain title: the cached verdict survives instead of being wiped.
+        let (want, summary, kind, _, _) = detached_unreported_status("claude — herdr2", &rec, Some(&c));
+        assert_eq!(want, json!("blocked"));
+        assert_eq!(summary, json!("needs permission to run tests"));
+        assert_eq!(kind, json!("permission"));
+        // No cue, no verdict: the previous status survives (no false idle/done flip).
+        let working = json!({"status": "working"});
+        let (want, summary, _, _, _) = detached_unreported_status("claude — herdr2", &working, None);
+        assert_eq!(want, json!("working"));
+        assert_eq!(summary, Value::Null);
+        // Nothing known at all: defaults to idle.
+        let (want, _, _, _, _) = detached_unreported_status("", &json!({}), None);
+        assert_eq!(want, json!("idle"));
+    }
+
+    #[test]
+    fn detached_reported_status_keeps_cached_ai_verdicts() {
+        // Quiet core `idle`/`done` no longer wipes an AI-arbitrated blocked verdict.
+        let c = verdict("blocked", "waiting on deploy approval", "permission");
+        let (want, summary, kind, sem, micro) = detached_reported_status("idle", "idle", Some(&c));
+        assert_eq!(want, json!("blocked"));
+        assert_eq!(summary, json!("waiting on deploy approval"));
+        assert_eq!(kind, json!("permission"));
+        assert_eq!(sem.as_deref(), Some("Fix login timeout"));
+        assert_eq!(micro.as_deref(), Some("editing auth.rs"));
+        let (want, summary, kind, _, _) = detached_reported_status("done", "done", Some(&c));
+        assert_eq!(want, json!("blocked"));
+        assert_eq!(summary, json!("waiting on deploy approval"));
+        assert_eq!(kind, json!("permission"));
+        // A non-blocked cached verdict maps onto the non-blocked base state.
+        let w = verdict("working", "compiling", "progress");
+        let (want, summary, _, _, _) = detached_reported_status("idle", "idle", Some(&w));
+        assert_eq!(want, json!("idle"));
+        assert_eq!(summary, json!("compiling"));
+        // No cached verdict: plain base state, AI fields null.
+        let (want, summary, kind, sem, micro) = detached_reported_status("done", "done", None);
+        assert_eq!(want, json!("done"));
+        assert_eq!(summary, Value::Null);
+        assert_eq!(kind, Value::Null);
+        assert_eq!(sem, None);
+        assert_eq!(micro, None);
+    }
+}
