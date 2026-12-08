@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.40
+
+### 中文
+
+**主从协同独立审查员（Pair Reviewer）**
+- **独立只读审查员 Agent**：`h2 pair bind` / `pair_dispatch` 新增可选独立只读审查员（`--reviewer`、`--reviewer-kind`、`--review-rounds 1..=5`、`--no-reviewer`、`--new-task`），在 `--verify` 通过后自动按任务说明与检查点 Diff 进行沙箱只读审查并给出结构化 `verdict` / `findings`，达到上限后自动熔断交还主会话处理。
+- **桌面端审查状态与生命周期对齐**：Pair 配置弹窗新增审查员配置卡片与 `reviewerTotalUsage` 统计，主窗格胶囊、侧栏嵌套行与历史记录展示审查徽标与 findings；关闭审查员仅清理 `pair.reviewer.*` 标签而不解绑副手，关闭主 Agent 时同步级联关闭副手与审查员且不进入回收站。
+
+**定时任务与设置体验**
+- **任务按工作区分组与目标跳转**：Tasks 面板支持按打开的工作区折叠分组（`#6`），运行历史新增执行目标（Run Target）状态徽标与点击跳转聚焦。
+- **未安装 Agent 过滤**：`h2 skill install` / `ai-install` / `sync` 与 Settings 各选择器自动跳过未安装的 Agent（`#5`），避免生成无效默认目录。
+
+**构建与发布**
+- **Windows 安装包 CI 与锁文件**：新增 GitHub Actions Windows Inno Setup 安装包构建工作流，并补齐 `crates/herdr-proto/Cargo.lock`。
+
+### English
+
+**Pair Mode Independent Reviewer**
+- **Strictly read-only Reviewer agent**: Added optional independent read-only reviewer support (`--reviewer`, `--reviewer-kind`, `--review-rounds 1..=5`, `--no-reviewer`, `--new-task`) to `h2 pair bind` and `pair_dispatch`; automatically audits verified dispatches against the task spec and checkpoint diff, returns structured `verdict` / `findings`, and trips an N-round circuit breaker back to the main agent.
+- **Desktop Reviewer UI & lifecycle**: Added the Reviewer configuration card and `reviewerTotalUsage` telemetry to the Pair dialog, review badges/findings to pane pills, nested sidebar rows, and dispatch history; closing the reviewer clears only `pair.reviewer.*` labels without unbinding the sub-agent, while closing the main agent cascades to both pair children without entering the Recycle Bin.
+
+**Tasks (Cron), Settings & Skills**
+- **Workspace grouping & run-target jump**: Grouped Tasks by open workspace (`#6`) and added live run-target badges and click-to-focus jumping in Run History.
+- **Skip uninstalled agents**: Skipped undetected agents in `h2 skill install` / `ai-install` / `sync` and hid uninstalled agents across Settings pickers (`#5`).
+
+**CI & Packaging**
+- **Windows installer workflow & lockfile**: Added GitHub Actions workflow for the Windows Inno Setup installer and committed `crates/herdr-proto/Cargo.lock`.
+
 ## v2.0.39
 
 ### 中文

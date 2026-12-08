@@ -6014,6 +6014,15 @@
               "null"
             ]
           },
+          "lastReviewMainTurn": {
+            "description": "Main-session turn of the most recent reviewer turn (new user turn starts a fresh review cycle).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "lastSyncedMainTurn": {
             "default": 0,
             "description": "Latest main-session turn number whose context was distilled into the paired sub-agent.",
@@ -6053,6 +6062,57 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "reviewBaseRef": {
+            "description": "Cumulative base ref (`pre_ref` of review round 1) for the active subtask's review cycle.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewHandoffTurn": {
+            "description": "Main-session turn in which review hit `max_rounds` and handed fixes to main (blocks re-dispatch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reviewRound": {
+            "default": 0,
+            "description": "Completed non-passing review rounds on the active subtask (`0` when clean).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reviewerAddr": {
+            "description": "Live reviewer session address (`a*`/`t*`), spawned lazily on first review.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewerLastActiveMs": {
+            "default": 0,
+            "description": "Epoch milliseconds of the most recent reviewer activity (for idle TTL hibernation).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reviewerLive": {
+            "default": false,
+            "type": "boolean"
+          },
+          "reviewerState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewerTotalUsage": {
+            "$ref": "#/components/schemas/PairTokenUsage",
+            "description": "Cumulative reviewer token/context telemetry across reviews in this binding."
           },
           "spec": {
             "$ref": "#/components/schemas/PairSubSpec"
@@ -6212,8 +6272,19 @@
             },
             "type": "array"
           },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible."
+          },
           "status": {
-            "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6351,8 +6422,19 @@
             },
             "type": "array"
           },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible)."
+          },
           "status": {
-            "description": "`\"done\" | \"verify_failed\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
+            "description": "`\"done\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6458,6 +6540,12 @@
       },
       "PairResetResult": {
         "properties": {
+          "killedReviewer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "killedSub": {
             "type": [
               "string",
@@ -6475,6 +6563,154 @@
           "mainAddr",
           "status"
         ],
+        "type": "object"
+      },
+      "PairReviewFinding": {
+        "description": "One concrete issue reported by the independent reviewer.",
+        "properties": {
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "description": "`\"blocker\" | \"major\" | \"minor\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "message"
+        ],
+        "type": "object"
+      },
+      "PairReviewResult": {
+        "description": "Result of one independent reviewer turn auditing a completed dispatch.",
+        "properties": {
+          "durationMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/PairReviewFinding"
+            },
+            "type": "array"
+          },
+          "handoffToMain": {
+            "default": false,
+            "description": "`true` when `max_rounds` was reached with unresolved findings: main fixes directly, no further dispatch/review.",
+            "type": "boolean"
+          },
+          "maxRounds": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rawReply": {
+            "type": "string"
+          },
+          "reviewerAddr": {
+            "type": "string"
+          },
+          "round": {
+            "description": "Review round on the active subtask (`1..=max_rounds`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verdict": {
+            "description": "`\"approved\" | \"changes_requested\" | \"error\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewerAddr",
+          "verdict",
+          "round",
+          "maxRounds",
+          "summary",
+          "durationMs"
+        ],
+        "type": "object"
+      },
+      "PairReviewerSpec": {
+        "description": "Optional independent read-only Reviewer agent bound alongside a paired sub-agent.\nThe reviewer audits each completed dispatch (requirement completeness, logic/concurrency/\nedge-case bugs, caller contract regressions) and never edits workspace files itself.",
+        "properties": {
+          "agent": {
+            "default": "",
+            "description": "ACP reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).",
+            "type": "string"
+          },
+          "argv": {
+            "description": "Custom CLI command/arguments used when reviewer `kind` is `cli`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": true,
+            "description": "Master switch: `false` disables the reviewer entirely (no spec is persisted then).",
+            "type": "boolean"
+          },
+          "fast": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PairSubKind",
+            "default": "acp",
+            "description": "Reviewer execution plane (`acp` headless `a*` default, or `cli` background PTY `t*`)."
+          },
+          "maxRounds": {
+            "default": 2,
+            "description": "Max review rounds per subtask (`1..=5`, default 2) before handing fixes to the main agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "PairRollbackResult": {
@@ -6514,6 +6750,7 @@
         "enum": [
           "ready",
           "dispatching",
+          "reviewing",
           "blocked",
           "error"
         ],
@@ -6625,6 +6862,17 @@
             "$ref": "#/components/schemas/PermissionMode",
             "default": "approve-all",
             "description": "ACP permission policy for the paired sub-agent (defaults to `approve-all`)."
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewerSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional independent read-only reviewer agent audited after each dispatch (default off)."
           },
           "sandbox": {
             "default": true,
@@ -9216,7 +9464,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.39"
+    "version": "2.0.40"
   },
   "methods": [
     {
@@ -21385,6 +21633,115 @@
           }
         },
         {
+          "description": "Full reviewer spec override (takes precedence over the individual `reviewer_*` fields).",
+          "name": "reviewer",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewerSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full reviewer spec override (takes precedence over the individual `reviewer_*` fields)."
+          }
+        },
+        {
+          "name": "reviewerAgent",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerArgv",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerEffort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+          "name": "reviewerEnabled",
+          "required": false,
+          "schema": {
+            "description": "Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerFast",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerKind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "description": "Review rounds per subtask (`1..=5`, default 2).",
+          "name": "reviewerMaxRounds",
+          "required": false,
+          "schema": {
+            "description": "Review rounds per subtask (`1..=5`, default 2).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerModel",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "sandbox",
           "required": false,
           "schema": {
@@ -21608,7 +21965,7 @@
       }
     },
     {
-      "description": "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, and diff summary.",
+      "description": "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, independent reviewer audit, and diff summary.",
       "errors": [
         {
           "code": -32000,
@@ -21644,6 +22001,13 @@
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "review_handoff"
+          },
+          "message": "review_handoff"
         },
         {
           "code": -32000,
@@ -21727,6 +22091,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).",
+          "name": "newTask",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).",
+            "type": "boolean"
           }
         },
         {
