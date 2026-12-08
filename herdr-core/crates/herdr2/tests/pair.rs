@@ -1692,3 +1692,94 @@ finally:
         "crashed CLI dispatch must preserve screen error diagnostic & exit_code in subReply: {d_crash}"
     );
 }
+
+#[test]
+fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-rebind");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // 1. ACP main: first bind -> dispatch -> close via `agent.kill` -> status is cleanly unbound ->
+    //    re-bind uses the exact same flow as first bind (fresh bindingEpoch=1, empty history, fresh sub_addr,
+    //    full onboarding context on next turn, dispatch succeeds).
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    let bound1 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let sub1 = bound1["subAddr"].as_str().expect("first sub").to_owned();
+    assert_eq!(bound1["subLive"], true, "{bound1}");
+    let d1 = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "first-turn"]);
+    assert_eq!(d1["status"], "done", "{d1}");
+
+    // Close sub-agent explicitly via `agent.kill` (must unbind atomically before `Job::Orphaned` can race).
+    rpc_ok(&s, "agent.kill", serde_json::json!({ "agent": sub1 }));
+    wait_until("sub1 finished", || get(&s, &sub1)["state"] == "finished");
+    let st_unbound = s.json(&["pair", "status", "--main", &main_a]);
+    assert_eq!(st_unbound["bound"], false, "agent.kill must unbind main cleanly: {st_unbound}");
+    assert!(st_unbound["binding"].is_null(), "{st_unbound}");
+    let main_labels_after_close = &get(&s, &main_a)["labels"];
+    assert!(main_labels_after_close.get("pair.agent").is_none(), "pair.agent cleared: {main_labels_after_close}");
+    assert!(main_labels_after_close.get("pair.sub").is_none(), "pair.sub cleared: {main_labels_after_close}");
+
+    // Re-bind via the exact same first-bind flow (no leftover history / epoch / pending unbind notice).
+    let bound2 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let sub2 = bound2["subAddr"].as_str().expect("second sub").to_owned();
+    assert_ne!(sub2, sub1, "re-bind must spawn a fresh sub-agent");
+    assert_eq!(bound2["subLive"], true, "{bound2}");
+    assert_eq!(bound2["bindingEpoch"], 1, "fresh bindingEpoch like first bind: {bound2}");
+    assert!(
+        bound2.get("history").and_then(|v| v.as_array()).is_none_or(Vec::is_empty),
+        "fresh empty history like first bind: {bound2}"
+    );
+    let main_labels_after_rebind = &get(&s, &main_a)["labels"];
+    assert_eq!(main_labels_after_rebind["pair.agent"], "fake");
+    assert_eq!(main_labels_after_rebind["pair.sub"], sub2);
+
+    // Next turn on main receives fresh full onboarding context (never a stale unbound notice).
+    s.json(&["send", "--wait", &main_a, "turn after rebind"]);
+    let reply_after_rebind = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(
+        reply_after_rebind.contains("<h2-pair") && !reply_after_rebind.contains("event=\"unbound\""),
+        "rebound main must get onboarding context, not stale unbound notice: {reply_after_rebind}"
+    );
+    let d2 = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "second-turn"]);
+    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["subAddr"], sub2);
+
+    // 2. Crash then explicit `agent.rm` (when `sub_addr` is already `None`): must still unbind cleanly
+    //    so re-adding works identically to first bind.
+    let d_crash = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "EXIT:1"]);
+    assert_eq!(d_crash["status"], "error", "{d_crash}");
+    wait_until("sub2 crashed", || get(&s, &sub2)["state"] == "finished");
+    assert_eq!(s.json(&["pair", "status", "--main", &main_a])["bound"], true, "crash preserves binding");
+
+    rpc_ok(&s, "agent.rm", serde_json::json!({ "agent": sub2 }));
+    let st_after_rm = s.json(&["pair", "status", "--main", &main_a]);
+    assert_eq!(st_after_rm["bound"], false, "explicit rm of crashed sub must unbind: {st_after_rm}");
+    assert!(get(&s, &main_a)["labels"].get("pair.agent").is_none());
+
+    let bound3 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let sub3 = bound3["subAddr"].as_str().expect("third sub").to_owned();
+    assert_ne!(sub3, sub2);
+    assert_eq!(bound3["subLive"], true, "{bound3}");
+    let d3 = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "third-turn"]);
+    assert_eq!(d3["status"], "done", "{d3}");
+
+    // 3. `pair.unbind` followed by immediate re-bind on a CLI main terminal.
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let cli_b1 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let cli_sub1 = cli_b1["subAddr"].as_str().unwrap().to_owned();
+    let unbind = s.json(&["pair", "unbind", "--main", &main_t]);
+    assert_eq!(unbind["unbound"], true, "{unbind}");
+    assert_eq!(s.json(&["pair", "status", "--main", &main_t])["bound"], false);
+    assert!(rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": main_t }))["labels"].get("pair.agent").is_none());
+
+    let cli_b2 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let cli_sub2 = cli_b2["subAddr"].as_str().unwrap().to_owned();
+    assert_ne!(cli_sub2, cli_sub1);
+    assert_eq!(cli_b2["subLive"], true, "{cli_b2}");
+    let d_cli = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "cli-rebound"]);
+    assert_eq!(d_cli["status"], "done", "{d_cli}");
+}

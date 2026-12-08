@@ -23,6 +23,7 @@ mod status_digests;
 #[cfg(test)]
 mod tests;
 mod titlebar;
+mod vscode;
 mod worktrees;
 
 pub use shell_probe::shell;
@@ -3743,9 +3744,23 @@ impl AppWindow {
             if !has_pair_agent && live_sub.is_none() {
                 return false;
             }
-            if let (Some(closed), Some(cur)) = (closed_sub.as_deref(), live_sub.as_deref())
-                && cur != closed
+            // A newly bound live sub-agent (`pair.sub`) always supersedes a pending unbind,
+            // whether the unbind closed a live sub-agent (`Some(old)`) or a `pair-pending`
+            // placeholder (`None`).
+            if let Some(cur) = live_sub.as_deref()
+                && closed_sub.as_deref() != Some(cur)
             {
+                return false;
+            }
+            // Likewise, if a brand-new live `pair.role=sub` child of `addr` already appeared in
+            // `self.live` (and is not being closed), the user has re-bound a fresh sub-agent.
+            let has_new_live_sub = self.live.iter().any(|(sub_a, sub_r)| {
+                !self.closing_terminals.contains_key(sub_a)
+                    && is_pair_sub_record(sub_r)
+                    && is_sub_agent_of(sub_a, sub_r, addr)
+                    && closed_sub.as_deref() != Some(sub_a.as_str())
+            });
+            if has_new_live_sub {
                 return false;
             }
             now_pending.saturating_duration_since(*at) < Duration::from_secs(3)
@@ -7414,6 +7429,33 @@ impl AppWindow {
                 }
                 return;
             }
+            "space.open_vscode" => {
+                let id = Self::arg(a, "id").filter(|s| !s.trim().is_empty());
+                let target = Self::arg(a, "target").filter(|s| !s.trim().is_empty());
+                let turn = a
+                    .get("turn")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()));
+                self.cmd_space_open_vscode(id, target, turn);
+                return;
+            }
+            "files.open_vscode" => {
+                let raw_path = Self::arg(a, "path").unwrap_or_default();
+                let line = a
+                    .get("line")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()))
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0);
+                let column = a
+                    .get("column")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()))
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0);
+                let dir = a.get("dir").and_then(Value::as_bool);
+                let on = Self::arg(a, "on").filter(|s| !s.is_empty());
+                let cwd = Self::arg(a, "cwd").filter(|s| !s.is_empty());
+                self.cmd_files_open_vscode(raw_path, line, column, dir, on, cwd);
+                return;
+            }
             "files.reveal" => {
                 let raw_path = Self::arg(a, "path").unwrap_or_default();
                 if raw_path.trim().is_empty() {
@@ -7798,6 +7840,15 @@ impl AppWindow {
                 };
                 self.write_person(|p| p.shell = next, window, cx);
             }
+            "app.editor" => {
+                let raw = Self::arg(a, "editor").unwrap_or_default().trim();
+                let next = if raw.is_empty() || raw.eq_ignore_ascii_case("code") || raw.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(raw.to_owned())
+                };
+                self.write_person(|p| p.editor = next, window, cx);
+            }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {
                     "app.zoom_in" => 1,
@@ -7981,6 +8032,22 @@ impl AppWindow {
             props = json!({});
         }
         props["overlay"] = json!(id);
+        if name == "pair" {
+            let main_target = props
+                .get("main")
+                .or_else(|| props.get("terminal"))
+                .or_else(|| props.get("source"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)));
+            if let Some(ref main_addr) = main_target
+                && self.pending_pair_unbind.contains_key(main_addr)
+            {
+                props["awaitUnbind"] = json!(true);
+            }
+        }
         if cfg!(windows) && name == "new-menu" {
             let _ = installed_windows_shells_cached(true);
             mods::publish_window(self.window_json(window));

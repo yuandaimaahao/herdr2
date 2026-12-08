@@ -1142,7 +1142,19 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }, withShortcut(tr("Split right", "向右分栏"), "pane.split:right")))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }, withShortcut(tr("Split down", "向下分栏"), "pane.split:down")))
         .when(tabPaneCount > 1, el => el.child(this.button(t, `ph-z-${pane}`, "zoom", "pane.detach", { pane }, withShortcut(tr("Maximize to new tab", "最大化为独立标签页"), "pane.detach"))))
-        .when(Boolean(p.terminal), el => el.child(this.button(t, `ph-trash-${pane}`, "trash", "agent.trash", { terminal: p.terminal }, tr("Move to recycle bin", "移入回收站"), true)))
+        .when(Boolean(p.terminal), el => el.child(this.button(
+          t,
+          `ph-trash-${pane}`,
+          "trash",
+          "agent.trash",
+          { terminal: p.terminal },
+          term?.labels?.["pair.role"] === "reviewer"
+            ? tr("Close & disable reviewer", "关闭并停用审查员")
+            : term?.labels?.["pair.role"] === "sub"
+              ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+              : tr("Move to recycle bin", "移入回收站"),
+          true,
+        )))
         .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }, withShortcut(isAgent && st !== "ended" ? tr("Close tab (keep agent in background)", "关闭标签页（Agent 保留在后台）") : tr("Close pane", "关闭窗格"), "pane.close"))));
 
     const summaryRow = h_flex()

@@ -61,6 +61,16 @@ Move a space to a position (1 = first).
 | `id` | yes |
 | `index` | yes |
 
+## `space.open_vscode`
+
+Open a space's folder (default: the active space) in VS Code or the configured external editor, automatically targeting Remote-WSL or Remote-SSH for non-local spaces and optionally deep-linking an agent or checkpoint turn.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `target` | no |
+| `turn` | no |
+
 ## `tab.new`
 
 Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model` and `effort`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
@@ -732,6 +742,19 @@ Open a local file or folder with the operating system's default application.
 | `on` | no |
 | `cwd` | no |
 
+## `files.open_vscode`
+
+Open a local, WSL, or SSH file or folder in VS Code or the configured external editor, optionally jumping to a 1-based line and column.
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `line` | no |
+| `column` | no |
+| `dir` | no |
+| `on` | no |
+| `cwd` | no |
+
 ## `files.reveal`
 
 Reveal a local file or folder in the operating system's file manager (Explorer / Finder / default file manager).
@@ -886,6 +909,14 @@ Set the default local terminal shell ("auto", "powershell", "pwsh", "git-bash", 
 | Argument | Required |
 |---|---|
 | `shell` | yes |
+
+## `app.editor`
+
+Set the external code editor command ("code", "code-insiders", "cursor", "windsurf", "trae", or a custom executable path) used by space.open_vscode and files.open_vscode.
+
+| Argument | Required |
+|---|---|
+| `editor` | yes |
 
 ## `app.zoom_in`
 

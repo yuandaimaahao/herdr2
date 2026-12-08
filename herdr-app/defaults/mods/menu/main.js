@@ -10,6 +10,18 @@ import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
+function editorDisplayName() {
+  const raw = typeof settings === "function" ? String(settings()?.editor ?? "code").trim() : "code";
+  const base = (raw.split(/[\\/]/).pop() || "code").replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+  if (!base || base === "code") return "VS Code";
+  if (base === "code-insiders") return "VS Code Insiders";
+  if (base === "cursor") return "Cursor";
+  if (base === "windsurf") return "Windsurf";
+  if (base === "trae") return "Trae";
+  if (base === "codium" || base === "vscodium") return "VSCodium";
+  return raw;
+}
+
 const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
 
 function supportsPairMain(term, paneInfo = null) {
@@ -140,7 +152,17 @@ function items(p, git) {
         ...(term && isAcp && !isEnded ? [acpPermItem(term)].filter(Boolean) : []),
         ...(term?.manual_status ? [[tr("Reset status to Auto", "恢复自动识别状态"), "agent.status", { terminal: term.address, status: "auto" }]] : []),
         ...(inTab ? [[(isAcp || term?.program?.agent || paneInfo?.status) && !isEnded ? tr("Close pane (keep agent in background)", "关闭窗格（转入后台）") : tr("Close pane", "关闭窗格"), "pane.close", { pane: tg.pane }]] : []),
-        ...(term && (isAcp || term?.program?.agent || paneInfo?.status) ? [[tr("Move to recycle bin", "移入回收站"), "agent.trash", { terminal: term.address }]] : []),
+        ...(term && (isAcp || term?.program?.agent || paneInfo?.status)
+          ? [[
+              term?.labels?.["pair.role"] === "reviewer"
+                ? tr("Close & disable reviewer", "关闭并停用审查员")
+                : term?.labels?.["pair.role"] === "sub"
+                  ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+                  : tr("Move to recycle bin", "移入回收站"),
+              "agent.trash",
+              { terminal: term.address },
+            ]]
+          : []),
       ];
     }
     case "agent": {
@@ -224,17 +246,31 @@ function items(p, git) {
           : []),
         ...(acpTerm ? [acpPermItem(acpTerm)].filter(Boolean) : []),
         [agentPanes.length > 0 && !allEnded ? tr("Close tab (keep agent)", "关闭标签页（保留 Agent）") : tr("Close tab", "关闭标签页"), "tab.close", { id: tg.id }],
-        ...(primaryAgentPane ? [[tr("Move to recycle bin", "移入回收站"), "agent.trash", { terminal: primaryAgentPane.terminal }]] : []),
+        ...(primaryAgentPane
+          ? (() => {
+              const primaryRec = terminals().find((t) => t.address === primaryAgentPane.terminal);
+              const label = primaryRec?.labels?.["pair.role"] === "reviewer"
+                ? tr("Close & disable reviewer", "关闭并停用审查员")
+                : primaryRec?.labels?.["pair.role"] === "sub"
+                  ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+                  : tr("Move to recycle bin", "移入回收站");
+              return [[label, "agent.trash", { terminal: primaryAgentPane.terminal }]];
+            })()
+          : []),
       ];
     }
-    case "space":
+    case "space": {
+      const ed = editorDisplayName();
       return [
         [tr("Rename", "重命名"), "space.rename", { id: tg.id }],
+        [tr(`Open in ${ed}`, `在 ${ed} 中打开`), "space.open_vscode", { id: tg.id }],
         ...(git ? [[tr("New worktree", "新建工作树"), "worktree", { space: tg.id, action: "new" }], [tr("Open worktree", "打开工作树"), "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [[tr("Remove worktree", "移除工作树"), "worktree", { space: tg.id, action: "remove" }]] : []),
         [tr("Close", "关闭"), "space.close", { id: tg.id }],
       ];
+    }
     case "file": {
+      const ed = editorDisplayName();
       const abs = String(tg.absolutePath ?? "").trim();
       const rel = String(tg.relativePath ?? "").trim();
       const rawPath = String(tg.path ?? abs ?? rel ?? "").trim();
@@ -244,6 +280,13 @@ function items(p, git) {
         path: rawPath || openPath,
         ...(tg.line ? { line: tg.line } : {}),
         ...(tg.endLine ? { end_line: tg.endLine } : {}),
+        ...(tg.on ? { on: tg.on } : {}),
+        ...(tg.cwd ? { cwd: tg.cwd } : {}),
+      };
+      const vscodeArgs = {
+        path: openPath || rawPath,
+        ...(tg.line ? { line: tg.line } : {}),
+        ...(tg.dir ? { dir: true } : {}),
         ...(tg.on ? { on: tg.on } : {}),
         ...(tg.cwd ? { cwd: tg.cwd } : {}),
       };
@@ -265,6 +308,9 @@ function items(p, git) {
           : []),
         ...(tg.fromLink && openArgs.path
           ? [[tr("Open in Files panel", "在文件面板中打开"), "files.open", openArgs]]
+          : []),
+        ...(vscodeArgs.path
+          ? [[tr(`Open in ${ed}`, `在 ${ed} 中打开`), "files.open_vscode", vscodeArgs]]
           : []),
         ...(isLocal && openPath && !tg.dir
           ? [[tr("Open with default app", "用默认应用打开"), "files.open_external", localArgs]]
@@ -350,6 +396,9 @@ function menuIcon(command, args) {
   }
   if (command === "files.open_external") {
     return "mods/files/external-link.svg";
+  }
+  if (command === "space.open_vscode" || command === "files.open_vscode") {
+    return "mods/tabs/code.svg";
   }
   if (command === "files.reveal") {
     return "mods/workspace-chrome/folder.svg";
@@ -465,7 +514,7 @@ export default class Menu extends View {
                 it[1].endsWith(".close")
                 || (it[1] === "terminal.keep" && list[i - 1][1] === "agent.rename")
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
-                || ((it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))
+                || ((it[1] === "files.open_vscode" || it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))
                 || (it[1] === "files.rename" && list[i - 1][1] !== "files.rename")
                 || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))

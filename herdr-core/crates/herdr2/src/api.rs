@@ -671,11 +671,21 @@ async fn agent_get(core: Ctx<'_>, p: AgentParams) -> Result<Public, RpcError> {
 async fn agent_kill(core: Ctx<'_>, p: AgentParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
     let addr = crate::agents::address(id);
+    // Unbind/clean up Pair state BEFORE killing so `Job::Orphaned` (`explicit_user_close = false`)
+    // cannot race ahead and preserve the binding with `sub_addr = None` (flashing `pair-pending`).
+    let (mut kill_acp, kill_pty) = core.pair.on_session_closed_collect(core.core, &addr, true);
     if core.lock().reg.agents.get(&id).is_some_and(|a| a.is_live()) {
         core.lock().killing.insert(id);
-        core.kill(&[id]).await;
+        if !kill_acp.contains(&id) {
+            kill_acp.push(id);
+        }
     }
-    core.pair.on_session_closed(core.core, &addr);
+    if !kill_acp.is_empty() {
+        core.kill(&kill_acp).await;
+    }
+    if !kill_pty.is_empty() {
+        core.pty_kill(&kill_pty).await;
+    }
     core.saw(p.caller.as_deref(), id);
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
@@ -688,8 +698,8 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
             terminal_rm(core, TerminalParams { terminal: crate::terminals::address(id), caller: p.caller }).await
         }
         TargetKey::Agent(id) => {
-            let cleanup_wt: Option<(String, String, Option<String>)> = {
-                let mut st = core.lock();
+            {
+                let st = core.lock();
                 if st.reg.agents.get(&id).is_some_and(|a| a.is_live()) {
                     return Err(RpcError::new(
                         "live",
@@ -697,6 +707,13 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                         format!("kill it first: h2 kill {}", crate::agents::address(id)),
                     ));
                 }
+            }
+            let addr = crate::agents::address(id);
+            // Notify Pair runtime BEFORE removing the record so `pair.role` / `pair.main` / `created_ms`
+            // are still readable when unbinding an already-finished sub-agent or reviewer.
+            core.pair.on_session_closed(core.core, &addr);
+            let cleanup_wt: Option<(String, String, Option<String>)> = {
+                let mut st = core.lock();
                 let wt = st.reg.agents.get(&id).and_then(|a| {
                     let lin = a.lineage.as_ref()?;
                     Some((lin.worktree_origin.clone()?, lin.worktree_path.clone()?, lin.worktree_branch.clone()))
@@ -714,8 +731,6 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                 })
                 .await;
             }
-            let addr = crate::agents::address(id);
-            core.pair.on_session_closed(core.core, &addr);
             core.flush_saved().await?;
             Ok(RemoveResult { removed: addr })
         }

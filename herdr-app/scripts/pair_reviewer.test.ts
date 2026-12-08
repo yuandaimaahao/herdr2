@@ -433,3 +433,73 @@ test("PairDialog constrains #pair-dialog-scroll height when reviewer is enabled 
   expect(findById(expandedScroll, "pair-act-bind")).toBeNull();
   expect(findById(expanded, "pair-act-bind")).toBeTruthy();
 });
+
+test("PairDialog waits for in-flight unbind when opened with awaitUnbind so re-adding matches first-time bind flow", async () => {
+  let statusCalls = 0;
+  let closedOverlay: string | null = null;
+  const h2Calls: string[][] = [];
+  const dialogGlobals: Record<string, unknown> = {
+    ...reviewerUi,
+    div: element, v_flex: element, h_flex: element,
+    Input: { new: () => element() },
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    terminals: () => [{ address: "t10", name: "Main", cwd: "/work/herdr2", labels: {} }],
+    focused: () => ({ terminal: "t10" }),
+    run() {},
+    h2: async (args: string[]) => {
+      h2Calls.push(args);
+      if (args[0] === "pair" && args[1] === "status") {
+        statusCalls += 1;
+        // First 2 polls still see the old binding while `pair.unbind` finishes on Core; 3rd poll sees clean unbound state.
+        if (statusCalls < 3) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              bound: true,
+              binding: { mainAddr: "t10", subAddr: "a2", subLive: false, spec: { agent: "codex", kind: "acp" } },
+            }),
+          };
+        }
+        return { code: 0, stdout: JSON.stringify({ bound: false, binding: null, suggestedDefault: { agent: "codex", kind: "acp" } }) };
+      }
+      if (args[0] === "pair" && args[1] === "bind") {
+        return { code: 0, stdout: JSON.stringify({ mainAddr: "t10", subAddr: "a3", subLive: true, spec: { agent: "codex", kind: "acp" } }) };
+      }
+      return { code: 0, stdout: "{}" };
+    },
+    props: () => ({ overlay: "ov-readd", main: "t10", awaitUnbind: true }),
+    closeOverlay: (id: string) => { closedOverlay = id; },
+    theme: () => ({
+      popover: "#101010", foreground: "#fff", muted: "#888", dim: "#777",
+      border: "#444", raised: "#1a1a1a", chrome: "#111", hover: "#222", accent: "#3b82f6",
+    }),
+    settings: () => ({ language: "zh-CN" }),
+    notify() {},
+    appWindow: () => ({ platform: "linux", width: 1200, height: 900 }),
+  };
+  const PairDialog = new Function("View", ...Object.keys(dialogGlobals), `${pairDialogSource}; return PairDialog;`)(
+    class {}, ...Object.values(dialogGlobals),
+  );
+  const dialog = new PairDialog();
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    spawn() {},
+    notify() {},
+    sleep: async () => {},
+  };
+  dialog.init({ overlay: "ov-readd", main: "t10", awaitUnbind: true }, cx);
+  await dialog.refresh(cx);
+
+  expect(statusCalls).toBe(3);
+  expect(dialog.bound).toBe(false);
+  expect(dialog.binding).toBeNull();
+
+  const tree = dialog.render(cx).node;
+  expect(findById(tree, "pair-act-unbind")).toBeNull();
+  expect(findById(tree, "pair-act-reset")).toBeNull();
+  expect(textOf(findById(tree, "pair-act-bind"))).toBe("绑定副手");
+
+  await dialog.doBind(cx, "bind");
+  expect(closedOverlay).toBe("ov-readd");
+  expect(h2Calls.some((a) => a[0] === "pair" && a[1] === "bind" && a.includes("--main") && a.includes("t10"))).toBe(true);
+});

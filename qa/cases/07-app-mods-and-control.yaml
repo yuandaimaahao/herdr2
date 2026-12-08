@@ -200,7 +200,7 @@ cases:
     covers:
       rpc: [drove.settings.set]
       cli: ["herdr2 do", "herdr2 shot"]
-      app_commands: [app.theme, app.language, app.shell, app.zoom_in, app.zoom_out, app.zoom_reset]
+      app_commands: [app.theme, app.language, app.shell, app.editor, app.zoom_in, app.zoom_out, app.zoom_reset]
       mods: []
       frames: [settings]
     preconditions:
@@ -300,7 +300,7 @@ cases:
     covers:
       rpc: []
       cli: ["herdr2 do", "herdr2 shot"]
-      app_commands: [files.new_file, files.new_folder, files.rename, files.delete, files.open_external, files.reveal]
+      app_commands: [files.new_file, files.new_folder, files.rename, files.delete, files.open_vscode, files.open_external, files.reveal]
       mods: [files, confirm, prompt]
       frames: []
     preconditions:

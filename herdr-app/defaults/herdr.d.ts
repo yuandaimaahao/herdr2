@@ -79,7 +79,7 @@ export function playSound(sound: string): null;
  * A rename without a name is asked for;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
  * Spaces: space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
- *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
+ *   space.move {id, index}, space.open_vscode {id?, target?, turn?}, space.select {index | id}, space.next, space.prev.
  * Tabs: tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?} (argv: an agent, task: its first message)
  *   or {name?, space?, folder?, acp: true, agent, task?, model?, effort?, focus?} (an ACP agent tab)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
@@ -410,7 +410,7 @@ export function updates(): {
  *  person's zoom, language ("en" | "zh-CN"), and sounds. terminal_line_height and terminal_cell_width:
  *  number, default 1, clamped to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5.
  *  Layout values override settings.json. */
-export function settings(): Record<string, unknown> & { language?: "en" | "zh-CN" };
+export function settings(): Record<string, unknown> & { language?: "en" | "zh-CN"; editor?: string };
 
 /** Every key binding: { section, keys, action }. */
 export function keys(): { section: string; keys: string; action: string }[];

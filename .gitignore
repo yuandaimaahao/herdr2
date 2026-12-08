@@ -10,6 +10,7 @@ qa/reports/
 
 # Node / TypeScript build artifacts
 **/node_modules/
+herdr-vscode/dist/
 *.tsbuildinfo
 
 # Python bytecode

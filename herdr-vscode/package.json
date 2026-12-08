@@ -1,0 +1,397 @@
+{
+  "name": "herdr2-vscode",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "publisher": "herdr2",
+  "version": "0.1.0",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.88.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "herdr2",
+    "checkpoints",
+    "snapshots",
+    "ai-agent",
+    "code-review",
+    "git"
+  ],
+  "icon": "resources/herdr2.png",
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "bun test ./test",
+    "package": "npm run compile && npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository -o dist/herdr2-vscode.vsix"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "herdr2",
+          "title": "%viewContainer.title%",
+          "icon": "resources/herdr2.svg"
+        }
+      ]
+    },
+    "views": {
+      "herdr2": [
+        {
+          "id": "herdr2.checkpointsView",
+          "name": "%view.checkpoints%",
+          "contextualTitle": "Herdr2"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "herdr2.checkpointsView",
+        "contents": "%welcome.noTarget%"
+      }
+    ],
+    "commands": [
+      {
+        "command": "herdr2.refresh",
+        "title": "%cmd.refresh%",
+        "category": "Herdr2",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "herdr2.selectTarget",
+        "title": "%cmd.selectTarget%",
+        "category": "Herdr2",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "herdr2.snapQuick",
+        "title": "%cmd.snapQuick%",
+        "category": "Herdr2",
+        "icon": "$(add)"
+      },
+      {
+        "command": "herdr2.snapLabeled",
+        "title": "%cmd.snapLabeled%",
+        "category": "Herdr2",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "herdr2.openTurnDiff",
+        "title": "%cmd.openTurnDiff%",
+        "category": "Herdr2",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "herdr2.openFileDiff",
+        "title": "%cmd.openFileDiff%",
+        "category": "Herdr2",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "herdr2.compareRange",
+        "title": "%cmd.compareRange%",
+        "category": "Herdr2",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "herdr2.compareWithWorkingTree",
+        "title": "%cmd.compareWithWorkingTree%",
+        "category": "Herdr2",
+        "icon": "$(diff-modified)"
+      },
+      {
+        "command": "herdr2.restoreTurn",
+        "title": "%cmd.restoreTurn%",
+        "category": "Herdr2",
+        "icon": "$(history)"
+      },
+      {
+        "command": "herdr2.restoreSingleFile",
+        "title": "%cmd.restoreSingleFile%",
+        "category": "Herdr2",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "herdr2.bisect",
+        "title": "%cmd.bisect%",
+        "category": "Herdr2",
+        "icon": "$(search)"
+      },
+      {
+        "command": "herdr2.clearBisect",
+        "title": "%cmd.clearBisect%",
+        "category": "Herdr2",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "herdr2.openPairDiff",
+        "title": "%cmd.openPairDiff%",
+        "category": "Herdr2",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "herdr2.rollbackPairDispatch",
+        "title": "%cmd.rollbackPairDispatch%",
+        "category": "Herdr2",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "herdr2.addReviewComment",
+        "title": "%cmd.addReviewComment%",
+        "category": "Herdr2"
+      },
+      {
+        "command": "herdr2.sendSingleCommentNow",
+        "title": "%cmd.sendSingleCommentNow%",
+        "category": "Herdr2"
+      },
+      {
+        "command": "herdr2.editReviewComment",
+        "title": "%cmd.editReviewComment%",
+        "category": "Herdr2",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "herdr2.saveEditedComment",
+        "title": "%cmd.saveEditedComment%",
+        "category": "Herdr2"
+      },
+      {
+        "command": "herdr2.cancelEditComment",
+        "title": "%cmd.cancelEditComment%",
+        "category": "Herdr2"
+      },
+      {
+        "command": "herdr2.deleteReviewThread",
+        "title": "%cmd.deleteReviewThread%",
+        "category": "Herdr2",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "herdr2.sendAllReviews",
+        "title": "%cmd.sendAllReviews%",
+        "category": "Herdr2",
+        "icon": "$(send)"
+      },
+      {
+        "command": "herdr2.clearAllReviews",
+        "title": "%cmd.clearAllReviews%",
+        "category": "Herdr2",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "herdr2.toggleSteerMode",
+        "title": "%cmd.toggleSteerMode%",
+        "category": "Herdr2",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "herdr2.generateCommitMessage",
+        "title": "%cmd.generateCommitMessage%",
+        "category": "Herdr2",
+        "icon": "$(sparkle)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "herdr2.snapQuick",
+          "when": "view == herdr2.checkpointsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "herdr2.snapLabeled",
+          "when": "view == herdr2.checkpointsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "herdr2.bisect",
+          "when": "view == herdr2.checkpointsView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "herdr2.selectTarget",
+          "when": "view == herdr2.checkpointsView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "herdr2.refresh",
+          "when": "view == herdr2.checkpointsView",
+          "group": "navigation@5"
+        },
+        {
+          "command": "herdr2.compareRange",
+          "when": "view == herdr2.checkpointsView",
+          "group": "1_diff@1"
+        },
+        {
+          "command": "herdr2.sendAllReviews",
+          "when": "view == herdr2.checkpointsView",
+          "group": "2_review@1"
+        },
+        {
+          "command": "herdr2.toggleSteerMode",
+          "when": "view == herdr2.checkpointsView",
+          "group": "2_review@2"
+        },
+        {
+          "command": "herdr2.clearAllReviews",
+          "when": "view == herdr2.checkpointsView",
+          "group": "2_review@3"
+        },
+        {
+          "command": "herdr2.clearBisect",
+          "when": "view == herdr2.checkpointsView && herdr2.hasBisectResult",
+          "group": "3_bisect@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "herdr2.selectTarget",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.targetHeader",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.openTurnDiff",
+          "when": "view == herdr2.checkpointsView && (viewItem == herdr2.turn || viewItem == herdr2.turnCurrent)",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.compareWithWorkingTree",
+          "when": "view == herdr2.checkpointsView && (viewItem == herdr2.turn || viewItem == herdr2.turnCurrent || viewItem == herdr2.turnZero)",
+          "group": "1_compare@1"
+        },
+        {
+          "command": "herdr2.restoreTurn",
+          "when": "view == herdr2.checkpointsView && (viewItem == herdr2.turn || viewItem == herdr2.turnZero)",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr2.restoreTurn",
+          "when": "view == herdr2.checkpointsView && (viewItem == herdr2.turn || viewItem == herdr2.turnZero)",
+          "group": "2_restore@1"
+        },
+        {
+          "command": "herdr2.openFileDiff",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.file",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.restoreSingleFile",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.file",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr2.restoreSingleFile",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.file",
+          "group": "2_restore@1"
+        },
+        {
+          "command": "herdr2.openPairDiff",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.pairDispatch",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.rollbackPairDispatch",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.pairDispatch",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr2.sendAllReviews",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.reviewHeader",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.clearAllReviews",
+          "when": "view == herdr2.checkpointsView && viewItem == herdr2.reviewHeader",
+          "group": "inline@2"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "herdr2.generateCommitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@1"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "herdr2.deleteReviewThread",
+          "when": "commentController == herdr2-review",
+          "group": "inline@1"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "herdr2.addReviewComment",
+          "when": "commentController == herdr2-review && commentThreadIsEmpty",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.sendSingleCommentNow",
+          "when": "commentController == herdr2-review && commentThreadIsEmpty",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr2.addReviewComment",
+          "when": "commentController == herdr2-review && !commentThreadIsEmpty",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "herdr2.editReviewComment",
+          "when": "commentController == herdr2-review",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "herdr2.saveEditedComment",
+          "when": "commentController == herdr2-review",
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr2.cancelEditComment",
+          "when": "commentController == herdr2-review",
+          "group": "inline@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Herdr2",
+      "properties": {
+        "herdr2.h2Path": {
+          "type": "string",
+          "default": "",
+          "description": "%cfg.h2Path%"
+        },
+        "herdr2.session": {
+          "type": "string",
+          "default": "",
+          "description": "%cfg.session%"
+        },
+        "herdr2.enableWorkingTreeComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.enableWorkingTreeComments%"
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.88.0",
+    "typescript": "^5.7.2"
+  }
+}

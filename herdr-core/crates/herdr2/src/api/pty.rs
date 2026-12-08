@@ -154,11 +154,21 @@ pub(super) async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Ter
 pub(super) async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<TerminalPublic, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
     let addr = crate::terminals::address(id);
+    // Unbind/clean up Pair state BEFORE killing so `Job::Orphaned` (`explicit_user_close = false`)
+    // cannot race ahead and preserve the binding with `sub_addr = None` (flashing `pair-pending`).
+    let (kill_acp, mut kill_pty) = core.pair.on_session_closed_collect(core.core, &addr, true);
     if core.lock().pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
         core.lock().pty_killing.insert(id);
-        core.pty_kill(&[id]).await;
+        if !kill_pty.contains(&id) {
+            kill_pty.push(id);
+        }
     }
-    core.pair.on_session_closed(core.core, &addr);
+    if !kill_pty.is_empty() {
+        core.pty_kill(&kill_pty).await;
+    }
+    if !kill_acp.is_empty() {
+        core.kill(&kill_acp).await;
+    }
     core.pty_saw(p.caller.as_deref(), id);
     let result = record_pty(core, id).map(TerminalPublic);
     core.flush_saved().await?;
@@ -167,8 +177,8 @@ pub(super) async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Te
 
 pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, RpcError> {
     let id = resolve_pty(core, &p.terminal)?;
-    let cleanup_wt: Option<(String, String, Option<String>)> = {
-        let mut st = core.lock();
+    {
+        let st = core.lock();
         if st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return Err(RpcError::new(
                 "live",
@@ -176,6 +186,13 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
                 format!("kill it first: h2 kill {}", crate::terminals::address(id)),
             ));
         }
+    }
+    let addr = crate::terminals::address(id);
+    // Notify Pair runtime BEFORE removing the record so `pair.role` / `pair.main` / `created_ms`
+    // are still readable when unbinding an already-finished CLI sub-agent or reviewer.
+    core.pair.on_session_closed(core.core, &addr);
+    let cleanup_wt: Option<(String, String, Option<String>)> = {
+        let mut st = core.lock();
         let wt = st.pty_reg.terminals.get(&id).and_then(|t| {
             let lin = t.lineage.as_ref()?;
             Some((lin.worktree_origin.clone()?, lin.worktree_path.clone()?, lin.worktree_branch.clone()))
@@ -193,8 +210,6 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
         })
         .await;
     }
-    let addr = crate::terminals::address(id);
-    core.pair.on_session_closed(core.core, &addr);
     core.flush_saved().await?;
     Ok(RemoveResult { removed: addr })
 }

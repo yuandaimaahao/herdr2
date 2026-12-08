@@ -529,6 +529,38 @@ export const lookMethods = {
           ),
         ),
       )
+      .child((() => {
+        const editorChoices = [
+          { value: "code", label: "VS Code", meta: "code" },
+          { value: "code-insiders", label: "VS Code Insiders", meta: "code-insiders" },
+          { value: "cursor", label: "Cursor", meta: "cursor" },
+          { value: "windsurf", label: "Windsurf", meta: "windsurf" },
+          { value: "trae", label: "Trae", meta: "trae" },
+          { value: "codium", label: "VSCodium", meta: "codium" },
+        ];
+        const curEditor = String(p.editor ?? s.editor ?? "code").trim() || "code";
+        const editorItems = editorChoices.map((opt) => ({ ...opt, active: opt.value === curEditor }));
+        const curEditorLabel = editorChoices.find((opt) => opt.value === curEditor)?.label ?? curEditor;
+        return this.row(
+          t,
+          this.tr("External code editor", "外部代码编辑器"),
+          this.tr("Editor launched when jumping from a workspace or file (supports Local, WSL, and Remote-SSH).", "从工作区或文件跳转时启动的外部编辑器（自动适配本机、WSL 与 Remote-SSH）。"),
+          this.drovePicker(
+            t,
+            "ext-editor",
+            curEditorLabel,
+            editorItems,
+            (val, cx) => {
+              this.change((q) => {
+                if (!val || val === "code") delete q.editor;
+                else q.editor = val;
+              }, cx);
+            },
+            { width: 220, popupWidth: 280, anchor: "bottom_right" },
+            cx,
+          ),
+        );
+      })())
       .child(fontRow("font", "font_size", this.tr("Terminal font", "终端字体"), s.font_family, DEFAULT_FONT, s.font_size))
       .child(
         this.row(

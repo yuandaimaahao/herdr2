@@ -1103,6 +1103,7 @@ export default class Tabs extends View {
         .children(shown.map(item))
         .when(Boolean(floatingTab), el => el.child(floatingTab)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }), withShortcut(tr("New agent or terminal", "新建智能体或终端"), "mod.open:new-menu")))
+      .when(Boolean(space), el => el.child(button("open-vscode", svg("mods/tabs/code.svg").size(14), () => run("space.open_vscode", {}), withShortcut(tr("Open workspace in VS Code", "在 VS Code 中打开工作区"), "space.open_vscode"))))
       .when(enabled.includes("files"), el => el.child(panelButton("files", tr("Files", "文件"), "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", tr("Changes", "变更"), "mods/changes/changes.svg")))
       .when(enabled.includes("checkpoints"), el => el.child(panelButton("checkpoints", tr("Checkpoints", "快照"), "mods/checkpoints/checkpoints.svg")))

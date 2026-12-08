@@ -553,6 +553,91 @@ fn closing_paired_sub_agent_removes_from_list_and_clears_main_binding(cx: &mut g
         assert!(out_pending.get("error").is_none(), "closing pair-pending row must succeed: {out_pending}");
         assert!(this.live["t1"]["labels"].get("pair.agent").is_none(), "pair.agent cleared on t1");
         assert!(this.live["t1"]["labels"].get("pair.status").is_none(), "pair.status cleared on t1");
+        assert!(this.pending_pair_unbind.contains_key("t1"), "t1 enters pending_pair_unbind");
+
+        // 4. Stale snapshot for `t1` carrying only old `pair.agent` (no live `pair.sub`) is still suppressed,
+        //    while re-adding a fresh live sub-agent (`a3` on `a1`, `a4` on `t1`) immediately clears
+        //    `pending_pair_unbind` and preserves the new `pair.*` labels on both mains!
+        this.terminals_listed(json!({
+            "terminals": [
+                { "address": "term-a", "state": "live", "argv": ["zsh"], "cwd": "/tmp" },
+                {
+                    "address": "t1",
+                    "state": "live",
+                    "keep": true,
+                    "argv": ["claude"],
+                    "cwd": "/tmp",
+                    "labels": { "herdr.space": "space", "pair.agent": "codex", "pair.status": "ready" }
+                }
+            ],
+            "agents": [
+                {
+                    "address": "a1",
+                    "acp": true,
+                    "agent": "claude",
+                    "state": "live",
+                    "keep": true,
+                    "cwd": "/tmp",
+                    "labels": {
+                        "herdr.space": "space",
+                        "herdr.tab": "tb2",
+                        "pair.agent": "codex",
+                        "pair.sub": "a3",
+                        "pair.status": "ready"
+                    }
+                },
+                {
+                    "address": "a3",
+                    "acp": true,
+                    "agent": "codex",
+                    "parent": "a1",
+                    "state": "live",
+                    "keep": false,
+                    "cwd": "/tmp",
+                    "labels": { "pair.role": "sub", "pair.main": "a1" }
+                }
+            ]
+        }), window, cx);
+        assert!(this.live["t1"]["labels"].get("pair.agent").is_none(), "stale pending snapshot on t1 stays suppressed");
+        assert!(!this.pending_pair_unbind.contains_key("a1"), "new live sub a3 clears pending_pair_unbind on a1");
+        assert_eq!(this.live["a1"]["labels"].get("pair.agent"), Some(&json!("codex")));
+        assert_eq!(this.live["a1"]["labels"].get("pair.sub"), Some(&json!("a3")));
+
+        // Re-adding a fresh live sub-agent `a4` on `t1` (after closing `pair-pending:t1` where `closed_sub` was `None`)
+        // must immediately clear `pending_pair_unbind` and keep `t1`'s new `pair.*` labels intact.
+        this.terminals_listed(json!({
+            "terminals": [
+                { "address": "term-a", "state": "live", "argv": ["zsh"], "cwd": "/tmp" },
+                {
+                    "address": "t1",
+                    "state": "live",
+                    "keep": true,
+                    "argv": ["claude"],
+                    "cwd": "/tmp",
+                    "labels": {
+                        "herdr.space": "space",
+                        "pair.agent": "claude",
+                        "pair.sub": "a4",
+                        "pair.status": "ready"
+                    }
+                }
+            ],
+            "agents": [
+                {
+                    "address": "a4",
+                    "acp": true,
+                    "agent": "claude",
+                    "parent": "t1",
+                    "state": "live",
+                    "keep": false,
+                    "cwd": "/tmp",
+                    "labels": { "pair.role": "sub", "pair.main": "t1" }
+                }
+            ]
+        }), window, cx);
+        assert!(!this.pending_pair_unbind.contains_key("t1"), "new live sub a4 clears pending_pair_unbind on t1");
+        assert_eq!(this.live["t1"]["labels"].get("pair.agent"), Some(&json!("claude")));
+        assert_eq!(this.live["t1"]["labels"].get("pair.sub"), Some(&json!("a4")));
     });
 }
 

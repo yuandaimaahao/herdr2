@@ -81,11 +81,12 @@ arch-guard *args:
 arch-baseline:
     python3 scripts/arch_guard.py --update-baseline
 
-# Run tests across guardrails, release scripts, drove-web, herdr-core, and herdr-app.
+# Run tests across guardrails, release scripts, drove-web, herdr-vscode, herdr-core, and herdr-app.
 test:
     python3 scripts/arch_guard.py
     python3 -m unittest discover -s scripts -p "test_*.py"
     cd drove-web && npm run build && bun test
+    cd herdr-vscode && npm run compile && bun test ./test
     cd herdr-core && cargo test --locked
     cd herdr-app && bun scripts/run-mod-tests.ts && cargo test --locked
 

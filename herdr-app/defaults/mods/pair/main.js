@@ -226,11 +226,26 @@ export default class PairDialog extends View {
     this.error = null;
     cx?.notify?.();
     try {
-      const [statusData, cfgData, probeRes] = await Promise.all([
+      let [statusData, cfgData, probeRes] = await Promise.all([
         this.mainLocal ? this.callPair(["status", "--main", this.mainLocal]) : Promise.resolve({ bound: false }),
         this.callPair(["config"]).catch(() => ({})),
         h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
       ]);
+
+      // If the user just closed the previous sub-agent and immediately clicked `+ Pair` while
+      // `pair.unbind` is still finishing on Core, wait briefly until Core reflects the unbind so
+      // re-adding opens with the exact same clean `Bind Sub-Agent` flow as the first time.
+      if (this.mainLocal && Boolean(props()?.awaitUnbind) && Boolean(statusData?.bound)) {
+        for (let attempt = 0; attempt < 25 && Boolean(statusData?.bound); attempt++) {
+          if (typeof cx?.sleep === "function") {
+            await cx.sleep(100);
+          } else {
+            break;
+          }
+          const next = await this.callPair(["status", "--main", this.mainLocal]).catch(() => null);
+          if (next) statusData = next;
+        }
+      }
 
       if (probeRes?.code === 0 && probeRes.stdout) {
         try {

@@ -67,6 +67,11 @@ pub const COMMANDS: &[Command] = &[
         "Move a space to a position (1 = first).",
     ),
     cmd(
+        "space.open_vscode",
+        &[opt("id"), opt("target"), opt("turn")],
+        "Open a space's folder (default: the active space) in VS Code or the configured external editor, automatically targeting Remote-WSL or Remote-SSH for non-local spaces and optionally deep-linking an agent or checkpoint turn.",
+    ),
+    cmd(
         "tab.new",
         &[
             opt("name"),
@@ -482,6 +487,18 @@ pub const COMMANDS: &[Command] = &[
         "Open a local file or folder with the operating system's default application.",
     ),
     cmd(
+        "files.open_vscode",
+        &[
+            req("path"),
+            opt("line"),
+            opt("column"),
+            opt("dir"),
+            opt("on"),
+            opt("cwd"),
+        ],
+        "Open a local, WSL, or SSH file or folder in VS Code or the configured external editor, optionally jumping to a 1-based line and column.",
+    ),
+    cmd(
         "files.reveal",
         &[req("path"), opt("on"), opt("cwd")],
         "Reveal a local file or folder in the operating system's file manager (Explorer / Finder / default file manager).",
@@ -579,6 +596,11 @@ pub const COMMANDS: &[Command] = &[
         "app.shell",
         &[req("shell")],
         "Set the default local terminal shell (\"auto\", \"powershell\", \"pwsh\", \"git-bash\", \"cmd\", or a custom executable path) used for both terminals and CLI agents.",
+    ),
+    cmd(
+        "app.editor",
+        &[req("editor")],
+        "Set the external code editor command (\"code\", \"code-insiders\", \"cursor\", \"windsurf\", \"trae\", or a custom executable path) used by space.open_vscode and files.open_vscode.",
     ),
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),

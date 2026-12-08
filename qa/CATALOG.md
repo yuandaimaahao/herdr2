@@ -26,11 +26,11 @@
 | `F10` | `herdr-core` | Drove 单守护进程多智能体 DAG 编排与 Worker 协议 | L1-core-isolated, L4-live-llm | 4 | 1 / 0 / 0 / 0 |
 | `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 4 | 0 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 19 / 0 / 0 / 0 |
-| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 36 / 10 / 0 |
+| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
-| `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 15 / 29 / 3 |
-| `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 21 / 0 / 3 |
+| `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
+| `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
 | `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 12 / 1 / 5 / 0 |
@@ -217,7 +217,7 @@ Desktop workspace tree (`space.*`, `tab.*`, `pane.*`) and layout engine (`layout
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-APP-001` | Space 工作空间生命周期与 herdr2-app Core 文档持久化 (space.new/close/rename/move/select/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:2, app:7, mods:3 |
+| `TC-APP-001` | Space 工作空间生命周期与 herdr2-app Core 文档持久化 (space.new/close/rename/move/select/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:2, app:8, mods:3 |
 | `TC-APP-002` | Tab 页签生命周期、合并与 Settle 状态切换 (tab.new/close/rename/move/merge/select/settle/unsettle/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:10, mods:2 |
 | `TC-APP-003` | Picker 快速跳转与 Worktree 新建/切换/移除弹窗 (picker & worktree mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:2, mods:2 |
 | `TC-APP-004` | Pane 分屏、分离、缩放、焦点导航与交换 (pane.split/close/detach/zoom/focus/go/swap) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:7, mods:2 |
@@ -266,7 +266,7 @@ QuickJS `gpui-kit` mod VM (`mods.rs`, `mods/**`, `mod_files.rs`), live hot-reloa
 | `TC-APP-018` | Flash Note 闪念浮窗、底部列表与回收站持久化 (flash-note mod) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:2, mods:1 |
 | `TC-APP-019` | 快捷键帮助列表与添加远程机器向导 (help & machine-add mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:3, mods:2 |
 | `TC-APP-025` | CLI Agent 会话面板历史浏览与右键复制 Full-Access 恢复命令 (sessions, tabs & menu mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:2, app:4, mods:3 |
-| `TC-APP-028` | Files 面板文件树新建、重命名、删除、外部应用打开与系统目录定位 (files.new_file/new_folder/rename/delete/open_external/reveal) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:6, mods:3 |
+| `TC-APP-028` | Files 面板文件树新建、重命名、删除、外部应用打开与系统目录定位 (files.new_file/new_folder/rename/delete/open_external/reveal) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:7, mods:3 |
 
 ### F17: 桌面控制套接字、自检截图、设置与热更新链路
 
@@ -278,7 +278,7 @@ Local control socket `$HERDR2_APP_HOME/herdr2-app.sock` (`control.rs`: `commands
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-APP-020` | 本地控制套接字、单实例唤醒与畸形参数校验 (herdr2-app.sock ls/status/commands/do/shot & raise_running) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-APP-021` | Frame 原生屏幕：Command Palette、Welcome 与 Settings Drove 面板 (palette, welcome, settings frames) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:1, app:3, frames:3 |
-| `TC-APP-022` | 主题切换、界面语言与缩放比例控制 (app.theme, app.language, app.zoom_in/out/reset) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:6, frames:1 |
+| `TC-APP-022` | 主题切换、界面语言与缩放比例控制 (app.theme, app.language, app.zoom_in/out/reset) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:7, frames:1 |
 | `TC-APP-023` | 窗口管理与平台应用生命周期命令 (window.minimize/maximize/close & app.quit/hide/hide_others/show_all) | `L2-app-sandbox` | `scripted` | `P1` | linux, macos, windows | app:7 |
 | `TC-APP-024` | 窗口无损重启与 App/UI/Core 三通道更新链路 (app.restart, app.check_updates, app.apply_ui_update, app.update, app.update_core) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:5, frames:1 |
 

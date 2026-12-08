@@ -424,6 +424,9 @@ pub struct Person {
     /// Preferred local terminal shell (`"auto"`, `"powershell"`, `"pwsh"`, `"git-bash"`, `"cmd"`, or custom executable path).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// External code editor command (`"code"` default, `"code-insiders"`, `"cursor"`, `"windsurf"`, `"trae"`, or custom path).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
     /// Fonts for layouts that don't set their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
@@ -545,6 +548,7 @@ impl Default for Person {
             core: None,
             default_agent: None,
             shell: None,
+            editor: None,
             font: None,
             font_size: None,
             font_weight: None,
@@ -611,6 +615,7 @@ pub struct Settings {
     pub language: Language,
     pub sounds: Sounds,
     pub shell: String,
+    pub editor: String,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -660,6 +665,7 @@ impl Default for Settings {
             language: Language::En,
             sounds: Sounds::default(),
             shell: "auto".into(),
+            editor: "code".into(),
         }
     }
 }
@@ -710,6 +716,13 @@ impl Settings {
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && !(cfg!(windows) && s.eq_ignore_ascii_case("wsl")))
                 .unwrap_or("auto")
+                .to_owned(),
+            editor: person
+                .editor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("code")
                 .to_owned(),
         }
     }

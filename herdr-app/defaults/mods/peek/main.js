@@ -8065,7 +8065,11 @@ export default class Peek extends View {
               this.pillButton(
                 t,
                 "acp-kill",
-                tr("Delete", "移入回收站"),
+                k?.labels?.["pair.role"] === "reviewer"
+                  ? tr("Close Reviewer", "关闭并停用审查员")
+                  : k?.labels?.["pair.role"] === "sub"
+                    ? tr("Close Sub-Agent", "关闭并解绑副手")
+                    : tr("Delete", "移入回收站"),
                 () => {
                   run("agent.trash", { terminal });
                   if (!isTab && overlay) closeOverlay(overlay);

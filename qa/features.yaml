@@ -411,6 +411,7 @@ features:
         - space.close
         - space.rename
         - space.move
+        - space.open_vscode
         - space.select
         - space.next
         - space.prev
@@ -585,6 +586,7 @@ features:
         - mod.clone
         - mod.open
         - files.open
+        - files.open_vscode
         - files.open_external
         - files.reveal
         - files.new_file
@@ -640,6 +642,7 @@ features:
         - app.theme
         - app.language
         - app.shell
+        - app.editor
         - app.zoom_in
         - app.zoom_out
         - app.zoom_reset

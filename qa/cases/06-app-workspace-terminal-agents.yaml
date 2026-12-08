@@ -10,7 +10,7 @@ cases:
     covers:
       rpc: [doc.get, doc.set]
       cli: ["herdr2 ls", "herdr2 do"]
-      app_commands: [space.new, space.close, space.rename, space.move, space.select, space.next, space.prev]
+      app_commands: [space.new, space.close, space.rename, space.move, space.open_vscode, space.select, space.next, space.prev]
       mods: [spaces, workspace-chrome, workspace-status]
       frames: []
     preconditions:

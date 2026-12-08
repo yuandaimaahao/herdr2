@@ -597,34 +597,50 @@ impl PairRuntime {
         let mut unbind_scan_main: Option<String> = None;
 
         // Inspect agent/terminal metadata before taking `inner` lock (never lock `inner` while holding `core.lock()`).
-        let (closed_target, is_pair_child, labeled_main, closed_is_trashed) = {
+        let (closed_target, is_pair_child, closed_role, labeled_main, closed_is_trashed, closed_created_ms) = {
             let st = core.lock();
             match TargetKey::parse(local) {
                 Some(TargetKey::Agent(sub_id)) => {
                     if let Some(a) = st.reg.agents.get(&sub_id) {
                         let is_child = is_pair_child_label(&a.labels);
+                        let role = a.labels.get("pair.role").cloned();
                         let labeled_main = a
                             .labels
                             .get("pair.main")
                             .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail).to_string());
-                        (Some(TargetKey::Agent(sub_id)), is_child, labeled_main, is_trashed(&a.labels))
+                        (
+                            Some(TargetKey::Agent(sub_id)),
+                            is_child,
+                            role,
+                            labeled_main,
+                            is_trashed(&a.labels),
+                            a.created_ms,
+                        )
                     } else {
-                        (None, false, None, false)
+                        (None, false, None, None, false, 0)
                     }
                 }
                 Some(TargetKey::Terminal(sub_tid)) => {
                     if let Some(t) = st.pty_reg.terminals.get(&sub_tid) {
                         let is_child = is_pair_child_label(&t.labels);
+                        let role = t.labels.get("pair.role").cloned();
                         let labeled_main = t
                             .labels
                             .get("pair.main")
                             .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail).to_string());
-                        (Some(TargetKey::Terminal(sub_tid)), is_child, labeled_main, is_trashed(&t.labels))
+                        (
+                            Some(TargetKey::Terminal(sub_tid)),
+                            is_child,
+                            role,
+                            labeled_main,
+                            is_trashed(&t.labels),
+                            t.created_ms,
+                        )
                     } else {
-                        (None, false, None, false)
+                        (None, false, None, None, false, 0)
                     }
                 }
-                None => (None, false, None, false),
+                None => (None, false, None, None, false, 0),
             }
         };
 
@@ -640,18 +656,43 @@ impl PairRuntime {
                 gc_target = Some((removed.cwd, local.to_string()));
                 self.persist_state_locked(&inner.state);
             } else {
-                let matched_by_sub = inner
+                let mut matched_by_sub = inner
                     .state
                     .bindings
                     .iter()
                     .find(|(_, b)| b.sub_addr.as_deref() == Some(local))
                     .map(|(main_addr, _)| main_addr.clone());
-                let matched_by_reviewer = inner
+                let mut matched_by_reviewer = inner
                     .state
                     .bindings
                     .iter()
                     .find(|(_, b)| b.reviewer_addr.as_deref() == Some(local))
                     .map(|(main_addr, _)| main_addr.clone());
+                // Fallback when an explicit close/trash/rm arrives after an unexpected exit already
+                // cleared `sub_addr`/`reviewer_addr` to `None`: only match if the binding has not
+                // already been replaced with a newer session (`closed_created_ms >= b.bound_ms`).
+                if matched_by_sub.is_none()
+                    && (explicit_user_close || closed_is_trashed)
+                    && closed_role.as_deref() == Some("sub")
+                    && let Some(ref main_local) = labeled_main
+                    && inner
+                        .state
+                        .bindings
+                        .get(main_local)
+                        .is_some_and(|b| b.sub_addr.is_none() && closed_created_ms >= b.bound_ms)
+                {
+                    matched_by_sub = Some(main_local.clone());
+                }
+                if matched_by_reviewer.is_none()
+                    && (explicit_user_close || closed_is_trashed)
+                    && closed_role.as_deref() == Some("reviewer")
+                    && let Some(ref main_local) = labeled_main
+                    && inner.state.bindings.get(main_local).is_some_and(|b| {
+                        b.reviewer_addr.is_none() && b.spec.reviewer.is_some() && closed_created_ms >= b.bound_ms
+                    })
+                {
+                    matched_by_reviewer = Some(main_local.clone());
+                }
                 if let Some(main_addr) = matched_by_sub {
                     if explicit_user_close || closed_is_trashed {
                         if let Some(removed) = inner.state.bindings.remove(&main_addr) {
@@ -1181,6 +1222,9 @@ impl PairRuntime {
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
+        // Clear main's `pair.*` labels immediately BEFORE terminating sub-agent processes so
+        // UI subscribers never see a dead sub-agent with lingering `pair.agent` (`pair-pending` flash).
+        sync_main_labels(core, &main_addr, None);
         let mut killed_sub = None;
         if p.kill_sub {
             let bound_sub = removed.as_ref().and_then(|b| b.sub_addr.as_deref());
@@ -1197,7 +1241,6 @@ impl PairRuntime {
                     .or_else(|| Some(kill_targets[0].address()));
             }
         }
-        sync_main_labels(core, &main_addr, None);
         if let Some(ref old) = removed {
             spawn_delete_all_pair_refs(old.cwd.clone(), self.session_slug.clone(), main_addr.clone());
         }

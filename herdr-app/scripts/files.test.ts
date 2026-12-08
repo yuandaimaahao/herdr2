@@ -839,17 +839,19 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
   const mi1 = findById(treeZh, "mi-1");
   const mi2 = findById(treeZh, "mi-2");
   const mi3 = findById(treeZh, "mi-3");
-  expect(collectTexts(mi0)).toContain("用默认应用打开");
-  expect(collectTexts(mi1)).toContain("在文件管理器中显示");
-  expect(collectTexts(mi2)).toContain("复制绝对路径");
-  expect(collectTexts(mi3)).toContain("复制相对路径");
+  const mi4 = findById(treeZh, "mi-4");
+  expect(collectTexts(mi0)).toContain("在 VS Code 中打开");
+  expect(collectTexts(mi1)).toContain("用默认应用打开");
+  expect(collectTexts(mi2)).toContain("在文件管理器中显示");
+  expect(collectTexts(mi3)).toContain("复制绝对路径");
+  expect(collectTexts(mi4)).toContain("复制相对路径");
 
   // Click open external & copy absolute path
-  mi0.calls.on_click[0]({}, {});
+  mi1.calls.on_click[0]({}, {});
   expect(closedOverlays).toEqual(["ov-file"]);
   expect(ranCommands).toEqual([["files.open_external", { path: "/home/user/repo/src/main.rs" }]]);
 
-  mi2.calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
+  mi3.calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
   expect(closedOverlays).toEqual(["ov-file", "ov-file"]);
   expect(copied).toEqual(["/home/user/repo/src/main.rs"]);
   expect(notifications).toEqual([{ title: "已复制绝对路径", body: "/home/user/repo/src/main.rs", level: "info" }]);
@@ -864,23 +866,25 @@ test("Files formats absolute paths across POSIX and Windows roots and opens path
     target: { absolutePath: "/home/user/repo/src/utils", relativePath: "src/utils", dir: true },
   };
   const treeEn = view.render();
-  expect(collectTexts(findById(treeEn, "mi-0"))).toContain("Open in file manager");
-  expect(collectTexts(findById(treeEn, "mi-1"))).toContain("Copy absolute path");
-  expect(collectTexts(findById(treeEn, "mi-2"))).toContain("Copy relative path");
-  findById(treeEn, "mi-2").calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
+  expect(collectTexts(findById(treeEn, "mi-0"))).toContain("Open in VS Code");
+  expect(collectTexts(findById(treeEn, "mi-1"))).toContain("Open in file manager");
+  expect(collectTexts(findById(treeEn, "mi-2"))).toContain("Copy absolute path");
+  expect(collectTexts(findById(treeEn, "mi-3"))).toContain("Copy relative path");
+  findById(treeEn, "mi-3").calls.on_click[0]({}, { write_to_clipboard: (t: string) => copied.push(t) });
   expect(copied).toEqual(["src/utils"]);
   expect(notifications).toEqual([{ title: "Copied relative path", body: "src/utils", level: "info" }]);
 
-  // Root folder header (empty relativePath): reveal + absolute path items are shown
+  // Root folder header (empty relativePath): VS Code + reveal + absolute path items are shown
   currentProps = {
     overlay: "ov-root",
     tab: "file",
     target: { absolutePath: "/home/user/repo", relativePath: "", dir: true },
   };
   const treeRoot = view.render();
-  expect(collectTexts(findById(treeRoot, "mi-0"))).toContain("Open in file manager");
-  expect(collectTexts(findById(treeRoot, "mi-1"))).toContain("Copy absolute path");
-  expect(findById(treeRoot, "mi-2")).toBeNull();
+  expect(collectTexts(findById(treeRoot, "mi-0"))).toContain("Open in VS Code");
+  expect(collectTexts(findById(treeRoot, "mi-1"))).toContain("Open in file manager");
+  expect(collectTexts(findById(treeRoot, "mi-2"))).toContain("Copy absolute path");
+  expect(findById(treeRoot, "mi-3")).toBeNull();
 
   // Verify files/main.js wires right-click on both file/folder rows and root header
   expect(source).toContain('this.openPathMenu(path, entry.dir, this.on, { inFilesTree: true });');

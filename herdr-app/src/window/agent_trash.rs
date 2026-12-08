@@ -553,6 +553,18 @@ impl AppWindow {
             (main, doomed, Some(addr.to_owned()))
         };
 
+        let doomed_targets: Vec<(String, bool)> = doomed
+            .iter()
+            .map(|a| {
+                let is_direct_pair_child = self
+                    .live
+                    .get(a)
+                    .or_else(|| self.ended_acp.get(a))
+                    .is_some_and(is_pair_child_record);
+                (a.clone(), is_direct_pair_child)
+            })
+            .collect();
+
         self.close_sub_agent_panes_and_peek(&doomed, window, cx);
 
         if !doomed.is_empty() {
@@ -613,24 +625,31 @@ impl AppWindow {
             }
 
             let mut any_kill_ok = false;
-            for address in doomed {
-                let core_kill = core.clone();
-                let addr_rpc = address.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        if is_acp_addr(&addr_rpc) {
-                            core_kill.call("agent.kill", json!({ "agent": addr_rpc }))
-                        } else {
-                            core_kill.call("terminal.kill", json!({ "terminal": addr_rpc }))
-                        }
-                    })
-                    .await;
-                let ok = result.is_ok();
+            for (address, is_direct_pair_child) in doomed_targets {
+                // `pair.unbind { killSub: true }` already terminates every live `pair.role=sub|reviewer`
+                // child of `main` on Core; only kill non-pair descendants or fall back when `unbind` failed.
+                let ok = if unbind_ok && is_direct_pair_child {
+                    true
+                } else {
+                    let core_kill = core.clone();
+                    let addr_rpc = address.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if is_acp_addr(&addr_rpc) {
+                                core_kill.call("agent.kill", json!({ "agent": addr_rpc }))
+                            } else {
+                                core_kill.call("terminal.kill", json!({ "terminal": addr_rpc }))
+                            }
+                        })
+                        .await;
+                    if let Err(ref e) = result {
+                        tracing::warn!("close pair sub kill {address}: {e:#}");
+                    }
+                    result.is_ok()
+                };
                 if ok {
                     any_kill_ok = true;
-                } else if let Err(ref e) = result {
-                    tracing::warn!("close pair sub kill {address}: {e:#}");
                 }
                 let _ = this.update(cx, |this, _| {
                     if (ok || unbind_ok) && this.live.contains_key(&address) {

@@ -274,7 +274,7 @@ def count_non_platform_cfgs(repo_root: pathlib.Path) -> tuple[int, int]:
 
 def collect_source_sizes(repo_root: pathlib.Path) -> dict[str, int]:
     sizes: dict[str, int] = {}
-    for sub in ("crates", "herdr-core/crates", "herdr-app/src", "herdr-app/defaults", "herdr-app/scripts", "drove-web/src", "scripts"):
+    for sub in ("crates", "herdr-core/crates", "herdr-app/src", "herdr-app/defaults", "herdr-app/scripts", "drove-web/src", "herdr-vscode/src", "scripts"):
         base = repo_root / sub
         if not base.is_dir():
             continue
