@@ -57,7 +57,9 @@ test("git grouping reads refs for normal, detached, unborn and bare worktrees", 
     return result.stdout.toString().trim();
   };
   const execGit = async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd });
+    // Pin the C locale: the mod classifies git's "not a git repository" stderr text, which a
+    // localized git (e.g. zh) would translate and turn a definitive "no repo" into "unsure".
+    const result = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, LANG: "C", LC_ALL: "C" } });
     return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   };
   const h = harness([], new Map(), [], execGit);

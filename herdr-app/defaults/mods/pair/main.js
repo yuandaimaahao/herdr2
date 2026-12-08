@@ -1,26 +1,32 @@
 // 1-to-1 Master / Sub-Agent (Pair Mode) binding and management dialog.
 // Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent may be headless ACP (a*, default) or background CLI PTY (t*).
+// An optional strictly read-only Reviewer agent can ride alongside the sub-agent (config card in reviewer_ui.js).
 // Props: { overlay, main }.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify } from "herdr";
+import {
+  ACP_PRESETS,
+  CLI_PRESETS,
+  EFFORT_LABELS,
+  statusMeta,
+  resolvePairModelCapabilities,
+  clampReviewRounds,
+  pickHeterogeneousReviewerAgent,
+  buildReviewerBindArgs,
+  hydrateReviewerState,
+  modelDropdown,
+  renderUsageRow,
+  renderHistorySection,
+  renderReviewerConfigCard,
+} from "./reviewer_ui.js";
+
+export { resolvePairModelCapabilities, modelHasEmbeddedEffort, modelHasEmbeddedFast } from "./reviewer_ui.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const ACP_PRESETS = ["codex", "claude", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae"];
-const CLI_PRESETS = ["claude", "codex", "agy", "cursor", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "zcode", "dsh", "pi", "kiro", "qoder", "crush", "amp"];
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
-const EFFORT_SUFFIXES = ["-extra-high", "-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal", "-off"];
-const EFFORT_LABELS = () => ({
-  "": tr("Default", "默认"),
-  low: tr("Low", "低"),
-  medium: tr("Med", "中"),
-  high: tr("High", "高"),
-  xhigh: tr("XHigh", "超高"),
-  max: tr("Max", "最高"),
-});
 const PERMS = [
   { id: "approve-all", en: "Approve All (Sandbox)", zh: "全放行（配合沙盒）" },
   { id: "approve-reads", en: "Approve Reads", zh: "仅放行只读" },
@@ -30,13 +36,6 @@ const CLI_PERMS = [
   { id: "approve-all", en: "Auto-Approve (YOLO + Sandbox)", zh: "自主放行（YOLO + 沙盒）" },
   { id: "ask", en: "Interactive Confirm", zh: "交互确认" },
 ];
-
-function withAlpha(hex, alphaHex) {
-  if (typeof hex !== "string") return null;
-  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
-  if (/^#[0-9a-fA-F]{8}$/.test(hex)) return `${hex.slice(0, 7)}${alphaHex}`;
-  return null;
-}
 
 function splitRemoteAddress(raw) {
   const s = String(raw ?? "").trim();
@@ -53,156 +52,10 @@ function qualifyAddress(localAddr, machine) {
   return `${machine}/${s}`;
 }
 
-function statusMeta(status) {
-  switch (String(status ?? "ready").toLowerCase()) {
-    case "dispatching":
-      return { label: tr("Coding…", "编码中…"), color: "#3b82f6" };
-    case "blocked":
-      return { label: tr("Needs approval", "待确认"), color: "#f59e0b" };
-    case "verify_failed":
-      return { label: tr("Verify failed", "验证未通过"), color: "#f97316" };
-    case "rolled_back":
-      return { label: tr("Rolled back", "已回滚"), color: "#94a3b8" };
-    case "timeout":
-      return { label: tr("Timed out", "超时中断"), color: "#ef4444" };
-    case "error":
-      return { label: tr("Error", "异常"), color: "#ef4444" };
-    default:
-      return { label: tr("Ready", "就绪"), color: "#22c55e" };
-  }
-}
-
-function formatCompactTokens(n) {
-  const v = Number(n) || 0;
-  if (v <= 0) return "0";
-  if (v < 1000) return `${Math.round(v)}`;
-  if (v < 1_000_000) return `${(v / 1000).toFixed(v < 10_000 ? 1 : 0)}k`;
-  return `${(v / 1_000_000).toFixed(2)}M`;
-}
-
 function normalizeWsKey(cwd) {
   const s = String(cwd ?? "").trim().replace(/\\/g, "/");
   const stripped = s.replace(/\/+$/, "");
   return !stripped && s.startsWith("/") ? "/" : stripped;
-}
-
-/** Matches Rust `acp::model_has_embedded_effort`. */
-export function modelHasEmbeddedEffort(model) {
-  const lower = String(model ?? "").trim().toLowerCase();
-  if (!lower || lower === "auto" || lower === "default" || lower === "default[]") return false;
-  let slug = lower;
-  const bracketIdx = lower.indexOf("[");
-  if (bracketIdx >= 0 && lower.endsWith("]")) {
-    const inner = lower.slice(bracketIdx + 1, -1);
-    for (const entry of inner.split(",")) {
-      const eq = entry.indexOf("=");
-      if (eq < 0) continue;
-      const k = entry.slice(0, eq).trim();
-      const v = entry.slice(eq + 1).trim();
-      if (
-        (k === "effort" || k === "reasoning_effort" || k === "reasoning" || k === "thought" || k === "thought_level" || k === "thinking")
-        && v && v !== "auto" && v !== "default"
-      ) {
-        return true;
-      }
-    }
-    slug = lower.slice(0, bracketIdx).trim();
-  }
-  if (slug.endsWith("-fast")) slug = slug.slice(0, -5);
-  if (slug.endsWith("-thinking")) return true;
-  return EFFORT_SUFFIXES.some((suf) => slug.endsWith(suf));
-}
-
-/** Detects whether a model ID itself already encodes fast behavior (e.g. `*-fast` or `[fast=true]`). */
-export function modelHasEmbeddedFast(model) {
-  const lower = String(model ?? "").trim().toLowerCase();
-  if (!lower || lower === "auto" || lower === "default") return false;
-  let slug = lower;
-  const bracketIdx = lower.indexOf("[");
-  if (bracketIdx >= 0 && lower.endsWith("]")) {
-    const inner = lower.slice(bracketIdx + 1, -1);
-    for (const entry of inner.split(",")) {
-      const eq = entry.indexOf("=");
-      if (eq < 0) continue;
-      const k = entry.slice(0, eq).trim();
-      const v = entry.slice(eq + 1).trim();
-      if (k === "fast" && v) return true;
-    }
-    slug = lower.slice(0, bracketIdx).trim();
-  }
-  return slug.endsWith("-fast");
-}
-
-function stripEffortAndFastSuffix(modelId) {
-  let s = String(modelId ?? "").trim();
-  const bracketIdx = s.indexOf("[");
-  if (bracketIdx >= 0 && s.endsWith("]")) s = s.slice(0, bracketIdx).trim();
-  if (s.toLowerCase().endsWith("-fast")) s = s.slice(0, -5);
-  for (const suf of EFFORT_SUFFIXES) {
-    if (s.toLowerCase().endsWith(suf)) {
-      s = s.slice(0, -suf.length);
-      break;
-    }
-  }
-  return s;
-}
-
-export function resolvePairModelCapabilities(agent, selectedModel, catalog) {
-  const key = String(agent ?? "").trim().toLowerCase();
-  const entry = catalog?.[key] ?? null;
-  const effectiveModel = String(selectedModel ?? "").trim() || String(entry?.defaultModel ?? "").trim();
-  const isAgy = key === "agy" || key === "antigravity";
-
-  // Effort capability
-  const effortEmbedded = isAgy || modelHasEmbeddedEffort(effectiveModel);
-  const modelEfforts = entry?.modelEfforts ?? {};
-  const baseKey = stripEffortAndFastSuffix(effectiveModel).toLowerCase();
-  let rawEfforts = [];
-  if (baseKey && Array.isArray(modelEfforts[baseKey]) && modelEfforts[baseKey].length > 0) {
-    rawEfforts = modelEfforts[baseKey];
-  } else if (Array.isArray(entry?.efforts) && entry.efforts.length > 0) {
-    rawEfforts = entry.efforts;
-  } else if (!entry) {
-    rawEfforts = ["low", "medium", "high", "xhigh"];
-  }
-  const normalizedEfforts = [];
-  for (const e of rawEfforts) {
-    const v = String(e ?? "").trim().toLowerCase();
-    if (v && v !== "default" && !normalizedEfforts.includes(v)) normalizedEfforts.push(v);
-  }
-  normalizedEfforts.sort((a, b) => {
-    const ia = EFFORT_ORDER.indexOf(a);
-    const ib = EFFORT_ORDER.indexOf(b);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-  });
-  const efforts = normalizedEfforts.length > 0 ? normalizedEfforts : ["low", "medium", "high", "xhigh"];
-  const disableEffort = effortEmbedded || (Boolean(entry) && normalizedEfforts.length === 0);
-  const disabledEffortTip = isAgy
-    ? tr("Antigravity models decide reasoning effort internally", "Antigravity 模型已自带思考强度，由模型本身决定，不可单独选择")
-    : effortEmbedded
-      ? tr("Selected model already encodes its reasoning effort", "当前模型已自带思考强度，由模型本身决定，不可单独选择")
-      : tr("This agent/model does not expose an independent reasoning effort option", "当前 Agent / 模型不支持独立调节思考强度");
-
-  // Fast capability
-  const fastEmbedded = modelHasEmbeddedFast(effectiveModel);
-  const agentSupportsFast = key === "codex";
-  const disableFast = fastEmbedded || !agentSupportsFast;
-  const disabledFastTip = fastEmbedded
-    ? tr("Selected model already encodes Fast mode internally", "当前模型已自带 Fast 属性，由模型本身决定，不可单独切换")
-    : tr("Fast mode is only independently configurable on supported agents (e.g. Codex)", "独立 Fast 加速模式仅支持具备该能力的 Agent / 模型（如 Codex）");
-
-  return {
-    effectiveModel,
-    defaultModel: String(entry?.defaultModel ?? "").trim(),
-    models: Array.isArray(entry?.models) ? entry.models : [],
-    efforts,
-    disableEffort,
-    disabledEffortTip,
-    effortEmbedded,
-    disableFast,
-    disabledFastTip,
-    fastEmbedded,
-  };
 }
 
 export default class PairDialog extends View {
@@ -240,9 +93,24 @@ export default class PairDialog extends View {
     this.autoSyncContext = true;
     this.modelPickerOpen = false;
 
+    // Reviewer agent state (off by default; hydrated from `spec.reviewer` in refresh).
+    this.reviewerEnabled = false;
+    this.reviewerKind = "acp";
+    this.reviewerAgent = "claude";
+    this.reviewerModel = "";
+    this.reviewerEffort = "";
+    this.reviewerFast = false;
+    this.reviewerMaxRounds = 2;
+    this.reviewerModelPickerOpen = false;
+
     this.customArgsInput = InputState.new({
       value: "",
       placeholder: tr("Optional custom CLI launch args (e.g. my-cli --yolo)…", "可选自定义 CLI 启动命令或附加参数…"),
+    });
+
+    this.reviewerCustomArgsInput = InputState.new({
+      value: "",
+      placeholder: tr("Optional reviewer CLI args (e.g. --strict)…", "可选审查员 CLI 附加参数…"),
     });
 
     this.customModelInput = InputState.new({
@@ -254,6 +122,19 @@ export default class PairDialog extends View {
       if (val) {
         this.selectModel(val);
         this.modelPickerOpen = false;
+        cx.notify();
+      }
+    });
+
+    this.reviewerCustomModelInput = InputState.new({
+      value: "",
+      placeholder: tr("Custom model ID…", "输入自定义模型 ID…"),
+    });
+    this.reviewerCustomModelInput.on("submit", (_e, cx) => {
+      const val = String(this.reviewerCustomModelInput?.value?.() ?? "").trim();
+      if (val) {
+        this.selectReviewerModel(val);
+        this.reviewerModelPickerOpen = false;
         cx.notify();
       }
     });
@@ -289,6 +170,39 @@ export default class PairDialog extends View {
     if (caps.disableFast) {
       this.fast = false;
     }
+  }
+
+  selectReviewerAgent(preset) {
+    this.reviewerAgent = preset;
+    this.reviewerModel = "";
+    this.reviewerEffort = "";
+    this.reviewerFast = false;
+    this.reviewerModelPickerOpen = false;
+    this.reviewerCustomModelInput?.set_value?.("");
+  }
+
+  selectReviewerModel(modelId) {
+    const clean = String(modelId ?? "").trim();
+    this.reviewerModel = clean;
+    this.reviewerCustomModelInput?.set_value?.(clean);
+    const caps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
+    if (caps.disableEffort) {
+      this.reviewerEffort = "";
+    } else if (this.reviewerEffort && !caps.efforts.includes(this.reviewerEffort)) {
+      this.reviewerEffort = "";
+    }
+    if (caps.disableFast) {
+      this.reviewerFast = false;
+    }
+  }
+
+  toggleReviewer(cx) {
+    this.reviewerEnabled = !this.reviewerEnabled;
+    if (this.reviewerEnabled) {
+      // Cross-model default: prefer a reviewer from a different vendor than the sub-agent.
+      this.reviewerAgent = pickHeterogeneousReviewerAgent(this.agent, this.reviewerAgent);
+    }
+    cx.notify();
   }
 
   async callPair(args, timeout = 30000) {
@@ -377,6 +291,13 @@ export default class PairDialog extends View {
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       if (caps.disableEffort) this.effort = "";
       if (caps.disableFast) this.fast = false;
+
+      // Reviewer config rides on the same spec (`spec.reviewer`); off when absent.
+      Object.assign(this, hydrateReviewerState(spec, this));
+      this.reviewerCustomModelInput?.set_value?.(this.reviewerModel);
+      const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
+      if (revCaps.disableEffort) this.reviewerEffort = "";
+      if (revCaps.disableFast) this.reviewerFast = false;
     } catch (e) {
       this.error = String(e?.message || e);
     } finally {
@@ -415,20 +336,27 @@ export default class PairDialog extends View {
           common.push("--clear-args");
         }
       }
+      // Reviewer flags (`--no-reviewer` when the toggle is off, keeping earlier config explicit).
+      common.push(
+        ...buildReviewerBindArgs(this, this.catalog, String(this.reviewerCustomArgsInput?.value?.() ?? "")),
+      );
 
       const kindBadge = isCli ? " [CLI]" : "";
       const fastTag = !isCli && !caps.disableFast && this.fast ? " ⚡Fast" : "";
+      const revTag = this.reviewerEnabled
+        ? ` + ${tr("审", "审")}:${this.reviewerAgent} (${clampReviewRounds(this.reviewerMaxRounds)}${tr("rounds", "轮")})`
+        : "";
       if (saveMode === "save_default" || saveMode === true) {
         await this.callPair(["config-set", "--auto-bind", String(this.autoBindNew), ...common]);
         this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认副 Agent 配置。");
         if (typeof notify === "function") {
-          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
+          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}`, level: "info" });
         }
       } else if (saveMode === "save_workspace" && this.mainCwd) {
         await this.callPair(["config-set", "--workspace", this.mainCwd, ...common]);
         this.notice = tr(`Saved default Pair sub-agent for ${this.mainCwd}.`, `已保存当前工作区 (${this.mainCwd}) 默认副手配置。`);
         if (typeof notify === "function") {
-          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}`, level: "info" });
+          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}`, level: "info" });
         }
       } else {
         const bindArgs = ["bind", "--main", this.mainLocal, ...common];
@@ -438,7 +366,7 @@ export default class PairDialog extends View {
         if (typeof notify === "function") {
           notify({
             title: isCli ? tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent") : tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${subTag}`,
+            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag}`,
             level: "info",
           });
         }
@@ -612,189 +540,20 @@ export default class PairDialog extends View {
   }
 
   renderModelDropdown(t, caps) {
-    const accent = t.accent ?? "#3b82f6";
-    const triggerLabel = this.model
-      ? this.model
-      : caps.defaultModel
-        ? `${tr("Default", "默认")} (${caps.defaultModel})`
-        : tr("Default (agent choice)", "默认（跟随 Agent 配置）");
-    const rowCount = 1 + caps.models.length;
-    const listH = Math.min(184, Math.max(30, rowCount * 27));
-
-    return v_flex()
-      .gap(5)
-      .child(div().text_size(12).text_color(t.muted).child(tr("Model", "选择模型")))
-      .child(
-        h_flex()
-          .id("pair-model-trigger")
-          .w_full()
-          .h(30)
-          .px(10)
-          .gap(8)
-          .items_center()
-          .justify_between()
-          .rounded(7)
-          .bg(t.raised)
-          .border_1()
-          .border_color(this.modelPickerOpen || this.model ? accent : t.border)
-          .text_size(12)
-          .text_color(this.model ? t.foreground : t.muted)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.modelPickerOpen = !this.modelPickerOpen;
-            cx.notify();
-          })
-          .child(div().flex_1().min_w(0).truncate().child(triggerLabel))
-          .child(
-            svg(this.modelPickerOpen ? "mods/workspace-chrome/chevron-down.svg" : "mods/workspace-chrome/chevron-right.svg")
-              .size(12)
-              .flex_none()
-              .text_color(t.muted),
-          ),
-      )
-      .when(this.modelPickerOpen, (dropEl) =>
-        dropEl.child(
-          v_flex()
-            .id("pair-model-dropdown")
-            .w_full()
-            .p(6)
-            .gap(6)
-            .rounded(8)
-            .bg(t.background ?? t.popover)
-            .border_1()
-            .border_color(t.border)
-            .on_scroll_wheel((_e, cx) => cx.stop_propagation())
-            .child(
-              div()
-                .id("pair-model-list")
-                .w_full()
-                .h(listH)
-                .overflow_y_scrollbar()
-                .child(
-                  v_flex()
-                    .w_full()
-                    .min_w(0)
-                    .gap(2)
-                    .child(
-                      h_flex()
-                        .id("pair-model-opt-default")
-                        .w_full()
-                        .h(25)
-                        .flex_none()
-                        .px(8)
-                        .gap(6)
-                        .items_center()
-                        .justify_between()
-                        .rounded(5)
-                        .bg(!this.model ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                        .text_size(11.8)
-                        .text_color(!this.model ? t.foreground : t.muted)
-                        .cursor_pointer()
-                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click((_e, cx) => {
-                          cx.stop_propagation();
-                          this.selectModel("");
-                          this.modelPickerOpen = false;
-                          cx.notify();
-                        })
-                        .child(
-                          div()
-                            .flex_1()
-                            .min_w(0)
-                            .truncate()
-                            .child(caps.defaultModel ? `${tr("Default", "默认")} (${caps.defaultModel})` : tr("Default (agent choice)", "默认（跟随 Agent 配置）")),
-                        )
-                        .when(!this.model, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent))),
-                    )
-                    .children(
-                      caps.models.map((m, idx) => {
-                        const picked = this.model === m;
-                        return h_flex()
-                          .id(`pair-model-opt-${idx}`)
-                          .w_full()
-                          .h(25)
-                          .flex_none()
-                          .px(8)
-                          .gap(6)
-                          .items_center()
-                          .justify_between()
-                          .rounded(5)
-                          .bg(picked ? (withAlpha(accent, "1f") ?? t.selected ?? t.hover) : "#00000000")
-                          .text_size(11.8)
-                          .text_color(picked ? t.foreground : t.muted)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click((_e, cx) => {
-                            cx.stop_propagation();
-                            this.selectModel(m);
-                            this.modelPickerOpen = false;
-                            cx.notify();
-                          })
-                          .child(div().flex_1().min_w(0).truncate().child(m))
-                          .when(picked, (ck) => ck.child(svg("mods/workspace-chrome/check.svg").size(11).flex_none().text_color(accent)));
-                      }),
-                    ),
-                ),
-            )
-            .child(
-              h_flex()
-                .w_full()
-                .min_w(0)
-                .pt(5)
-                .gap(6)
-                .items_center()
-                .border_t(1)
-                .border_color(t.border)
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .child(
-                  Input.new(this.customModelInput)
-                    .id("pair-model-custom-input")
-                    .flex_1()
-                    .min_w(0)
-                    .h(24)
-                    .px(7)
-                    .rounded(5)
-                    .border_1()
-                    .border_color(t.input ?? t.border)
-                    .bg(t.raised)
-                    .text_size(11.5)
-                    .text_color(t.foreground),
-                )
-                .child(
-                  div()
-                    .id("pair-model-custom-ok")
-                    .h(24)
-                    .px(9)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .rounded(5)
-                    .bg(t.raised)
-                    .border_1()
-                    .border_color(t.border)
-                    .text_size(11)
-                    .text_color(t.foreground)
-                    .cursor_pointer()
-                    .hover((s) => s.bg(t.hover))
-                    .on_click((_e, cx) => {
-                      cx.stop_propagation();
-                      const val = String(this.customModelInput?.value?.() ?? "").trim();
-                      if (val) {
-                        this.selectModel(val);
-                        this.modelPickerOpen = false;
-                        cx.notify();
-                      }
-                    })
-                    .child(tr("OK", "确定")),
-                ),
-            ),
-        ),
-      );
+    return modelDropdown(t, {
+      idPrefix: "pair-model",
+      value: this.model,
+      open: this.modelPickerOpen,
+      caps,
+      customInput: this.customModelInput,
+      onToggle: () => {
+        this.modelPickerOpen = !this.modelPickerOpen;
+      },
+      onPick: (m) => {
+        this.selectModel(m);
+        this.modelPickerOpen = false;
+      },
+    });
   }
 
   renderEffortAndFastRow(t, caps) {
@@ -921,10 +680,13 @@ export default class PairDialog extends View {
     const mainTitle = curTerm?.labels?.["herdr.name"] || curTerm?.name || this.mainFull || tr("Current Agent", "当前 Agent");
     const subAddrFull = this.binding?.subAddr ? qualifyAddress(this.binding.subAddr, this.machine) : null;
     const subLive = Boolean(this.binding?.subLive && subAddrFull);
+    const reviewerAddrFull = this.binding?.reviewerAddr ? qualifyAddress(this.binding.reviewerAddr, this.machine) : null;
+    const reviewerLive = Boolean(this.binding?.reviewerLive && reviewerAddrFull);
     const st = statusMeta(this.binding?.status);
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
-    const history = Array.isArray(this.binding?.history) ? [...this.binding.history].reverse().slice(0, 4) : [];
-    const hasRollback = history.some((r) => Boolean(r?.preRef));
+    const hasRollback = (Array.isArray(this.binding?.history) ? this.binding.history : []).some((r) => Boolean(r?.preRef));
+    const usageRow = renderUsageRow(this, t);
+    const historySection = renderHistorySection(this, t);
 
     return v_flex()
       .id("pair-dialog")
@@ -935,15 +697,17 @@ export default class PairDialog extends View {
       .bg(t.popover)
       .text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => {
-        if (this.modelPickerOpen) {
+        if (this.modelPickerOpen || this.reviewerModelPickerOpen) {
           this.modelPickerOpen = false;
+          this.reviewerModelPickerOpen = false;
           cx.notify();
         }
       })
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
-          if (this.modelPickerOpen) {
+          if (this.modelPickerOpen || this.reviewerModelPickerOpen) {
             this.modelPickerOpen = false;
+            this.reviewerModelPickerOpen = false;
             cx.notify();
           } else {
             closeOverlay(props()?.overlay);
@@ -1162,153 +926,20 @@ export default class PairDialog extends View {
               this.autoBindNew,
               (_e, cx) => { this.toggleAutoBindNew(cx); },
             ),
+          )
+          .child(
+            this.toggleRow(
+              "pair-tg-reviewer",
+              tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
+              tr("Bind a strictly read-only reviewer that audits sub-agent work and drives up to N fix rounds.", "额外绑定一只强制只读的审查员 Agent，自动审查副手产出并按轮次驱动返修。"),
+              this.reviewerEnabled,
+              (_e, cx) => { this.toggleReviewer(cx); },
+            ),
           ),
       )
-      .when(Boolean(this.binding?.totalUsage || (this.binding?.consecutiveFailures ?? 0) > 0), (el) => {
-        const u = this.binding?.totalUsage ?? {};
-        const inp = Number(u.inputTokens || 0);
-        const out = Number(u.outputTokens || 0);
-        const cached = Number(u.cachedReadTokens || 0);
-        const ctxUsed = Number(u.contextUsed || 0);
-        const fails = Number(this.binding?.consecutiveFailures || 0);
-        const totalIn = inp + cached;
-        const cachePct = totalIn > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / totalIn) * 100))}% cache)` : "";
-        const usageText = (totalIn > 0 || out > 0)
-          ? tr(`Sub-agent tokens: in ${formatCompactTokens(totalIn)}${cachePct} · out ${formatCompactTokens(out)}`, `副手累计 Token：输入 ${formatCompactTokens(totalIn)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
-          : ctxUsed > 0
-            ? tr(`Sub-agent context window: ${formatCompactTokens(ctxUsed)}`, `副手当前上下文占用：${formatCompactTokens(ctxUsed)}`)
-            : "";
-        return el.child(
-          h_flex()
-            .px(9)
-            .py(6)
-            .rounded(6)
-            .bg(t.raised)
-            .items_center()
-            .justify_between()
-            .gap(8)
-            .text_size(11.4)
-            .when(Boolean(usageText), (s) => s.child(div().text_color(t.muted).child(usageText)))
-            .when(fails > 0, (s) =>
-              s.child(
-                div()
-                  .text_color(fails >= 2 ? "#ef4444" : "#f97316")
-                  .font_medium()
-                  .child(
-                    fails >= 2
-                      ? tr(`Circuit breaker: ${fails} consecutive failures`, `熔断告警：已连续失败 ${fails} 轮`)
-                      : tr(`${fails} recent failure`, `近期失败 ${fails} 轮`),
-                  ),
-              ),
-            ),
-        );
-      })
-      .when(history.length > 0, (el) =>
-        el.child(
-          v_flex()
-            .gap(4)
-            .child(div().text_size(12).text_color(t.muted).child(tr("Recent Dispatches (click to inspect Diff / Verify)", "近期委派记录（点击展开 Diff / 验证详情）")))
-            .children(
-              history.map((rec, i) => {
-                const recMeta = statusMeta(rec.status);
-                const expanded = this.expandedDispatchId === rec.id;
-                const dc = this.diffCache[rec.id];
-                const patchPreview = dc?.patch ? String(dc.patch).slice(0, 1600) : "";
-                return v_flex()
-                  .id(`pair-hist-wrap-${i}`)
-                  .rounded(6)
-                  .bg(t.raised)
-                  .border_1()
-                  .border_color(expanded ? (t.accent ?? t.border) : t.border)
-                  .child(
-                    h_flex()
-                      .id(`pair-hist-${i}`)
-                      .px(8)
-                      .py(5)
-                      .items_center()
-                      .justify_between()
-                      .gap(8)
-                      .text_size(11.6)
-                      .cursor_pointer()
-                      .hover((s) => s.bg(t.hover))
-                      .on_click((_e, cx) => {
-                        this.toggleHistoryExpand(cx, rec);
-                      })
-                      .child(div().flex_1().min_w(0).truncate().child(rec.taskTitle || rec.id))
-                      .child(
-                        h_flex()
-                          .flex_none()
-                          .gap(6)
-                          .items_center()
-                          .child(div().text_color(t.muted).child(`${(rec.files || []).length}f`))
-                          .child(div().text_color(recMeta.color).font_medium().child(recMeta.label)),
-                      ),
-                  )
-                  .when(expanded, (exp) =>
-                    exp.child(
-                      v_flex()
-                        .px(8)
-                        .pb(7)
-                        .gap(5)
-                        .border_t(1)
-                        .border_color(t.border)
-                        .text_size(11)
-                        .when(Boolean(rec.summary), (s) => s.child(div().pt(4).text_color(t.muted).child(rec.summary)))
-                        .when(Array.isArray(rec.unhintedFiles) && rec.unhintedFiles.length > 0, (s) =>
-                          s.child(
-                            div()
-                              .text_color("#f97316")
-                              .child(tr(`Out-of-scope files: ${rec.unhintedFiles.join(", ")}`, `越界修改文件：${rec.unhintedFiles.join(", ")}`)),
-                          ),
-                        )
-                        .when(Boolean(rec.verify), (s) =>
-                          s.child(
-                            div()
-                              .px(6)
-                              .py(4)
-                              .rounded(4)
-                              .bg(t.popover)
-                              .text_color(rec.verify?.ok ? "#22c55e" : "#f97316")
-                              .child(`${rec.verify?.ok ? "✓" : "✗"} ${rec.verify?.cmd || ""}${rec.verify?.output ? `\n${String(rec.verify.output).slice(0, 400)}` : ""}`),
-                          ),
-                        )
-                        .when(Boolean(dc?.loading), (s) => s.child(div().text_color(t.dim).child(tr("Loading diff…", "正在加载 Diff…"))))
-                        .when(Boolean(patchPreview), (s) =>
-                          s.child(
-                            div()
-                              .px(6)
-                              .py(4)
-                              .rounded(4)
-                              .bg(t.popover)
-                              .text_color(t.muted)
-                              .child(patchPreview),
-                          ),
-                        )
-                        .when(Boolean(rec.preRef && rec.status !== "rolled_back"), (s) =>
-                          s.child(
-                            h_flex()
-                              .gap(6)
-                              .pt(2)
-                              .child(
-                                this.pill(`pair-hist-rb-${i}`, tr("Rollback This", "回滚此项"), false, (_e, cx) => {
-                                  this.doRollbackDispatch(cx, rec.id, false);
-                                }),
-                              )
-                              .when(this.rollbackConflictId === rec.id, (f) =>
-                                f.child(
-                                  this.pill(`pair-hist-rbf-${i}`, tr("Force Overwrite", "强制覆盖回滚"), true, (_e, cx) => {
-                                    this.doRollbackDispatch(cx, rec.id, true);
-                                  }, "#ef4444"),
-                                ),
-                              ),
-                          ),
-                        ),
-                    ),
-                  );
-              }),
-            ),
-        ),
-      )
+      .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
+      .when(usageRow !== null, (el) => el.child(usageRow))
+      .when(historySection !== null, (el) => el.child(historySection))
       .child(
         h_flex()
           .pt(4)
@@ -1323,6 +954,14 @@ export default class PairDialog extends View {
                   this.pill("pair-act-peek", tr("Peek Sub-Agent", "查看副手"), false, () => {
                     closeOverlay(props()?.overlay);
                     run("terminal.peek", { terminal: subAddrFull });
+                  }),
+                ),
+              )
+              .when(reviewerLive, (el) =>
+                el.child(
+                  this.pill("pair-act-peek-rev", tr("Peek Reviewer", "查看审查员"), false, () => {
+                    closeOverlay(props()?.overlay);
+                    run("terminal.peek", { terminal: reviewerAddrFull });
                   }),
                 ),
               )

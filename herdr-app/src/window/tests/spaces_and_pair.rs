@@ -557,6 +557,192 @@ fn closing_paired_sub_agent_removes_from_list_and_clears_main_binding(cx: &mut g
 }
 
 #[test]
+fn closing_main_agent_also_closes_reviewer_in_ui() {
+    in_own_process("spaces_and_pair::closing_main_agent_cascades_to_pair_reviewer");
+}
+
+#[gpui::test]
+fn closing_main_agent_cascades_to_pair_reviewer(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("spaces_and_pair::closing_main_agent_cascades_to_pair_reviewer") { return; }
+    let (view, cx) = open_window(cx, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    view.update_in(cx, |this, window, cx| {
+        this.model.add_space("space", "test", "/tmp", crate::window::Tab::new("tb1", "shell", "pa", "term-a"));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb2", "Main", crate::window::AppWindow::acp_pane_node("acp-main", "a1")));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb3", "SubTab", crate::window::AppWindow::acp_pane_node("acp-sub", "a2")));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb4", "ReviewTab", crate::window::AppWindow::acp_pane_node("acp-rev", "a9")));
+        this.live.insert("term-a".into(), json!({ "address": "term-a", "state": "live", "argv": ["zsh"] }));
+        this.live.insert("a1".into(), json!({
+            "address": "a1",
+            "acp": true,
+            "agent": "claude",
+            "state": "live",
+            "keep": true,
+            "cwd": "/tmp",
+            "labels": {
+                "herdr.space": "space",
+                "herdr.tab": "tb2",
+                "pair.agent": "codex",
+                "pair.sub": "a2",
+                "pair.status": "ready",
+                "pair.reviewer.agent": "claude",
+                "pair.reviewer": "a9"
+            }
+        }));
+        this.live.insert("a2".into(), json!({
+            "address": "a2",
+            "acp": true,
+            "agent": "codex",
+            "parent": "a1",
+            "state": "live",
+            "keep": false,
+            "cwd": "/tmp",
+            "labels": { "herdr.space": "space", "herdr.tab": "tb3", "pair.role": "sub", "pair.main": "a1" }
+        }));
+        this.live.insert("a9".into(), json!({
+            "address": "a9",
+            "acp": true,
+            "agent": "claude",
+            "state": "live",
+            "keep": false,
+            "cwd": "/tmp",
+            "labels": { "herdr.space": "space", "herdr.tab": "tb4", "pair.role": "reviewer", "pair.main": "a1" }
+        }));
+        this.peeked_agent = Some("a9".into());
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+
+        let out = this.run_as("agent.trash", json!({ "terminal": "a1" }), true, window, cx);
+        assert!(out.get("error").is_none(), "{out}");
+
+        assert!(this.model.acp_pane_of("a1").is_none(), "main pane closed");
+        assert!(this.model.acp_pane_of("a2").is_none(), "sub-agent pane closed");
+        assert!(this.model.acp_pane_of("a9").is_none(), "reviewer pane closed");
+        assert_eq!(this.peeked_agent, None, "peeked reviewer overlay closed");
+        assert!(this.closing_terminals.contains_key("a2"), "paired sub-agent must close");
+        assert!(this.closing_terminals.contains_key("a9"), "pair reviewer must close with its main");
+        assert!(this.live["a1"]["labels"].get("pair.reviewer.agent").is_none(), "reviewer labels cleared on main");
+
+        let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        assert!(!trash.iter().any(|v| v["address"] == json!("a9")), "reviewer must NOT enter recycle bin");
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["address"], json!("a1"));
+    });
+}
+
+#[test]
+fn closing_pair_reviewer_keeps_sub_binding_in_ui() {
+    in_own_process("spaces_and_pair::closing_pair_reviewer_clears_only_reviewer_labels");
+}
+
+#[gpui::test]
+fn closing_pair_reviewer_clears_only_reviewer_labels(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("spaces_and_pair::closing_pair_reviewer_clears_only_reviewer_labels") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    view.update_in(cx, |this, window, cx| {
+        this.model.add_space("space", "test", "/tmp", crate::window::Tab::new("tb1", "shell", "pa", "term-a"));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb2", "Main", crate::window::AppWindow::acp_pane_node("acp-main", "a1")));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb3", "SubTab", crate::window::AppWindow::acp_pane_node("acp-sub", "a2")));
+        this.model.add_tab_unselected("space", crate::window::Tab::with_pane("tb4", "ReviewTab", crate::window::AppWindow::acp_pane_node("acp-rev", "a9")));
+        this.live.insert("term-a".into(), json!({ "address": "term-a", "state": "live", "argv": ["zsh"], "cwd": "/tmp" }));
+        this.live.insert("a1".into(), json!({
+            "address": "a1",
+            "acp": true,
+            "agent": "claude",
+            "state": "live",
+            "keep": true,
+            "cwd": "/tmp",
+            "labels": {
+                "herdr.space": "space",
+                "herdr.tab": "tb2",
+                "pair.agent": "codex",
+                "pair.sub": "a2",
+                "pair.status": "dispatching",
+                "pair.reviewer.agent": "claude",
+                "pair.reviewer.kind": "acp",
+                "pair.reviewer.model": "sonnet",
+                "pair.reviewer.max_rounds": "2",
+                "pair.reviewer": "a9"
+            }
+        }));
+        this.live.insert("a2".into(), json!({
+            "address": "a2",
+            "acp": true,
+            "agent": "codex",
+            "parent": "a1",
+            "state": "live",
+            "keep": true,
+            "cwd": "/tmp",
+            "labels": { "herdr.space": "space", "herdr.tab": "tb3", "pair.role": "sub", "pair.main": "a1" }
+        }));
+        this.live.insert("a9".into(), json!({
+            "address": "a9",
+            "acp": true,
+            "agent": "claude",
+            "state": "live",
+            "keep": false,
+            "cwd": "/tmp",
+            "labels": { "herdr.space": "space", "herdr.tab": "tb4", "pair.role": "reviewer", "pair.main": "a1" }
+        }));
+        this.documents.entry(String::new()).or_default().available = false;
+        this.sync(window, cx);
+
+        // 1. Closing the live reviewer keeps the sub-agent binding fully intact.
+        let out = this.run_as("agent.trash", json!({ "terminal": "a9" }), true, window, cx);
+        assert!(out.get("error").is_none(), "closing reviewer must succeed: {out}");
+        assert!(this.model.acp_pane_of("a9").is_none(), "reviewer pane must close");
+        assert!(this.closing_terminals.contains_key("a9"), "reviewer must be marked closing");
+        assert!(this.model.acp_pane_of("a2").is_some(), "sub-agent pane stays open");
+        assert!(!this.closing_terminals.contains_key("a2"), "sub-agent must keep running");
+        let a1_labels = &this.live["a1"]["labels"];
+        assert_eq!(a1_labels.get("pair.agent"), Some(&json!("codex")), "pair.agent must survive");
+        assert_eq!(a1_labels.get("pair.sub"), Some(&json!("a2")), "pair.sub must survive");
+        assert_eq!(a1_labels.get("pair.status"), Some(&json!("dispatching")), "pair.status must survive");
+        assert!(a1_labels.get("pair.reviewer.agent").is_none(), "pair.reviewer.agent cleared");
+        assert!(a1_labels.get("pair.reviewer.kind").is_none(), "pair.reviewer.kind cleared");
+        assert!(a1_labels.get("pair.reviewer.model").is_none(), "pair.reviewer.model cleared");
+        assert!(a1_labels.get("pair.reviewer.max_rounds").is_none(), "pair.reviewer.max_rounds cleared");
+        assert!(a1_labels.get("pair.reviewer").is_none(), "pair.reviewer addr cleared");
+        assert!(!this.pending_pair_unbind.contains_key("a1"), "no pair.unbind pending for the sub binding");
+
+        let trash = crate::mods::shared("agents.trash").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        assert!(!trash.iter().any(|v| v["address"] == json!("a9")), "reviewer must NOT enter recycle bin");
+
+        // 2. Closing a reviewer-pending placeholder on a CLI main also clears only reviewer labels.
+        this.live.insert("t1".into(), json!({
+            "address": "t1",
+            "state": "live",
+            "keep": true,
+            "argv": ["claude"],
+            "cwd": "/tmp",
+            "labels": {
+                "herdr.space": "space",
+                "pair.agent": "codex",
+                "pair.sub": "t25",
+                "pair.status": "ready",
+                "pair.reviewer.agent": "claude",
+                "pair.reviewer.max_rounds": "3"
+            }
+        }));
+        this.sync(window, cx);
+        let out_pending = this.run_as("agent.trash", json!({ "terminal": "pair-reviewer-pending:t1" }), true, window, cx);
+        assert!(out_pending.get("error").is_none(), "closing reviewer-pending row must succeed: {out_pending}");
+        let t1_labels = &this.live["t1"]["labels"];
+        assert_eq!(t1_labels.get("pair.agent"), Some(&json!("codex")), "CLI main keeps pair.agent");
+        assert_eq!(t1_labels.get("pair.sub"), Some(&json!("t25")), "CLI main keeps pair.sub");
+        assert!(t1_labels.get("pair.reviewer.agent").is_none(), "CLI main clears pair.reviewer.agent");
+        assert!(t1_labels.get("pair.reviewer.max_rounds").is_none(), "CLI main clears pair.reviewer.max_rounds");
+    });
+}
+
+#[test]
 fn finished_paired_sub_agent_tab_never_flickers_in_agents_list() {
     in_own_process("spaces_and_pair::finished_paired_sub_agent_tab_closes_without_ghost_flicker");
 }

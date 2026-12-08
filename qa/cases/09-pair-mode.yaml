@@ -191,3 +191,39 @@ cases:
     oracles:
       - "Background CLI sub-agents (`t*`) never steal focus or auto-adopt into tabs until clicked, extract clean structured JSONL or distilled replies, and reject recursive `pair` calls."
       - "Actively working sub-agents run without wall-clock execution caps; crashes and timeout kills never accidentally unbind the main session."
+
+  - id: TC-PAIR-007
+    feature: F20
+    title: 独立审查员 Agent 桌面端全链路（Reviewer 配置卡片、审查状态/徽标、关闭审查员不解绑副手）
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.bind
+        - pair.get
+      cli:
+        - "h2 pair bind --reviewer"
+        - "h2 pair config"
+      app_commands:
+        - agent.trash
+      mods:
+        - pair
+        - agents
+        - pane
+        - menu
+        - peek
+      frames: []
+    preconditions:
+      - "Isolated herdr2 daemon + window with a Pair-capable main session and mock ACP presets (codex + claude)."
+    steps:
+      - "Open PairDialog: verify the Reviewer toggle is OFF by default; enabling it auto-picks a cross-vendor preset (codex→claude / claude→codex) and shows the Strictly Read-Only card (kind pills, preset pills, model dropdown, effort/fast, 1..5 max-rounds with 2 (Default), CLI args when kind=cli)."
+      - "Bind with reviewer (`--reviewer --reviewer-kind --review-rounds [--reviewer-model/--reviewer-effort/--reviewer-fast/--reviewer-arg|--clear-reviewer-args]`, `--no-reviewer` when off) and verify the toast suffix ` + 审:<agent> (<rounds>轮)`."
+      - "During a dispatch review round verify: main pane Pair pill shows `副手 · <sub> + 审:<rev> · reviewing…` (cyan dot) and peeks the reviewer on click; Agents sidebar nests the reviewer row with the cyan Review badge; PairDialog status shows Reviewing…/审查中… and `reviewerTotalUsage` telemetry; history rows render ✓/⚠/⚡/! review badges with expandable findings."
+      - "Close the reviewer via its hover ×, context menu (Close & disable reviewer), or `pair-reviewer-pending:<main>` row: reviewer pane/peek closes, only `pair.reviewer.*` labels clear on main (`pair.agent`/`pair.sub` survive), and the sub-agent keeps running."
+      - "Close the main agent: both sub-agent and reviewer close with it and neither enters the Recycle Bin."
+      - "Composer `/pair <preset> --reviewer <rev> --review-rounds <n>` and `/pair bind <preset> --no-reviewer` forward reviewer flags; out-of-range rounds are rejected."
+    oracles:
+      - "Reviewer UI is strictly additive: with the toggle off, `pair bind` sends `--no-reviewer` and no reviewer rows/badges/labels appear anywhere."
+      - "Disabling the reviewer never unbinds the sub-agent or disturbs an in-flight dispatch; closing the main always cascades to both pair children without recycle-bin entries."

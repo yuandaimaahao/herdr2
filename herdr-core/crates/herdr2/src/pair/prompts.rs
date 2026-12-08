@@ -84,6 +84,7 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
         PairSubKind::Cli => "A dedicated background CLI sub-agent",
         PairSubKind::Acp => "A dedicated headless ACP sub-agent",
     };
+    let reviewer_attr = reviewer_context_attrs(b);
     format!(
         "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
          {sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
@@ -92,11 +93,44 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
             - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
             - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages).\n\
          3. HOW TO DISPATCH: {how_to_call} Do NOT edit workspace files concurrently while a dispatch is running.\n\
-         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{last_note}{notice_line}\n\
+         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
         main = b.main_addr,
         status = b.status.as_str(),
     )
+}
+
+/// Reviewer attributes appended to the full/micro pair contexts. Empty string when no reviewer
+/// is active, so reviewer-less prompt output stays byte-identical.
+fn reviewer_context_attrs(b: &PairBinding) -> String {
+    let Some(rev) = b.spec.active_reviewer() else {
+        return String::new();
+    };
+    let handoff_note = if b.review_handoff_turn.is_some() {
+        " NOW IN HANDOFF: stop dispatching this subtask to the sub-agent — fix the remaining valid findings directly here in ONE pass, then report to the user (no further review)."
+    } else if b.review_round > 0 {
+        " The last review requested changes: audit the findings, drop false positives, then dispatch ONLY the valid issues as rework to the sub-agent (the reviewer checks resolution next round)."
+    } else {
+        ""
+    };
+    format!(
+        "\n\
+         5. INDEPENDENT REVIEWER: Core automatically runs a strictly read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes; read its `review` verdict and findings before reporting completion.{handoff_note}",
+        agent = reviewer_brief(rev),
+        max = rev.max_rounds,
+    )
+}
+
+fn reviewer_brief(rev: &PairReviewerSpec) -> String {
+    let base = if rev.agent.trim().is_empty() {
+        rev.argv.first().map(String::as_str).unwrap_or("custom").to_string()
+    } else {
+        rev.agent.clone()
+    };
+    match rev.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => format!("{base} ({m})"),
+        None => base,
+    }
 }
 
 pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
@@ -117,14 +151,39 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
     } else {
         String::new()
     };
+    let review_note = micro_reviewer_note(b);
     let notice_line =
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.{notice_line}\n\
+         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
+}
+
+fn micro_reviewer_note(b: &PairBinding) -> String {
+    let Some(rev) = b.spec.active_reviewer() else {
+        return String::new();
+    };
+    if b.review_handoff_turn.is_some() {
+        return format!(
+            " Independent reviewer (max {} rounds) handed this subtask back: fix remaining valid findings directly in main (1 pass, no further dispatch/review).",
+            rev.max_rounds
+        );
+    }
+    if b.review_round > 0 {
+        format!(
+            " Review round {}/{} requested changes: audit findings, drop false positives, dispatch rework for valid ones only.",
+            b.review_round, rev.max_rounds
+        )
+    } else {
+        format!(
+            " A read-only reviewer (`{}`, max {} rounds) audits every completed dispatch before you report completion.",
+            reviewer_brief(rev),
+            rev.max_rounds
+        )
+    }
 }
 
 /// Detects a sibling session actively running heavy/destructive workspace operations

@@ -408,7 +408,7 @@ impl AppWindow {
         if rec.get("state").and_then(Value::as_str) != Some("live")
             || is_trashed_record(rec)
             || is_side_chat_record(rec)
-            || is_pair_sub_record(rec)
+            || is_pair_child_record(rec)
             || rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1")
         {
             return false;

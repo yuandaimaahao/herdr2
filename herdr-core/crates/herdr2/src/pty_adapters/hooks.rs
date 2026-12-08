@@ -161,7 +161,7 @@ pub async fn handle_checkpoint_hook(
         let Some(t) = st.pty_reg.terminals.get(&id) else {
             return json!({});
         };
-        let is_sub = t.labels.get("pair.role").is_some_and(|v| v == "sub");
+        let is_sub = crate::pair::is_pair_child_label(&t.labels);
         let cwd = t
             .foreground
             .as_ref()

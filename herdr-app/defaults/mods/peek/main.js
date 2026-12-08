@@ -1297,8 +1297,8 @@ export default class Peek extends View {
     if (pairCmd) {
       if (pairCmd.action === "invalid") {
         const usage = tr(
-          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy]",
-          "用法：/pair [codex|claude|agy|status|ls|config|diff [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy]",
+          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy] [--reviewer <p>] [--review-rounds <n>] [--no-reviewer]",
+          "用法：/pair [codex|claude|agy|status|ls|config|diff [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy] [--reviewer <预设>] [--review-rounds <轮数>] [--no-reviewer]",
         );
         this.error = pairCmd.help ? usage : `${pairCmd.reason}. ${usage}`;
         this.cx?.notify?.();
@@ -1339,6 +1339,9 @@ export default class Peek extends View {
         if (pairCmd.lazy) args.push("--lazy");
         if (pairCmd.permissions) args.push("--permissions", pairCmd.permissions);
         if (typeof pairCmd.sandbox === "boolean") args.push("--sandbox", String(pairCmd.sandbox));
+        if (pairCmd.noReviewer) args.push("--no-reviewer");
+        if (pairCmd.reviewer) args.push("--reviewer", pairCmd.reviewer);
+        if (pairCmd.reviewRounds) args.push("--review-rounds", String(pairCmd.reviewRounds));
       } else if (pairCmd.action === "unbind") {
         if (pairCmd.keepSub) args.push("--keep-sub");
       } else if (pairCmd.action === "rollback") {

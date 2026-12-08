@@ -793,6 +793,85 @@ fn cron_panel_run_output_sanitizes_block_artifacts_uses_markdown_and_collapses(c
     assert!(!collapsed_tree.contains("cron-output-viewer"), "output viewer should stay collapsed: {collapsed_tree}");
 }
 
+#[gpui::test]
+fn cron_panel_run_history_jumps_to_existing_agent_only(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref as _;
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1) Rendered tree: the run targeting the live `t1` gets a clickable badge and an
+    //    output-viewer jump button; the run targeting the missing `a999` stays plain text.
+    let tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.selectedJobId = 'c1234567'; \
+             this.runs = [ \
+               { run_id: 'r_live', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', \
+                 target: 't1', started_at: '2026-11-30T09:00:00+08:00', duration_ms: 4200, output_preview: 'All green' }, \
+               { run_id: 'r_gone', job_id: 'c1234567', status: 'completed', trigger: 'manual', \
+                 target: 'a999', started_at: '2026-11-29T09:00:00+08:00', output_preview: 'Old run' } \
+             ]; \
+             this.selectedRunId = 'r_live'; \
+             this.runOutputCollapsed = false; \
+             this.outputContent = '# Live Run Output\\nAll checks passed';",
+        ),
+    )
+    .unwrap();
+    assert!(tree.contains("cron-run-target-r_live"), "{tree}");
+    assert!(tree.contains("cron-output-focus-agent"), "{tree}");
+    assert!(tree.contains("t1 ↗"), "{tree}");
+    assert!(!tree.contains("cron-run-target-r_gone"), "{tree}");
+    assert!(tree.contains("[a999]"), "gone target stays plain text: {tree}");
+
+    // 2) focusRunTarget dispatches agent.focus for the existing target (validated against
+    //    commands::validate_args) and produces no run effect for the missing one.
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let values = fixture(true, props(), updates("current", "current"));
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-cron-jump.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(module(values, calls.clone()))
+            .unwrap(),
+    );
+    let runtime = staged.runtime();
+    let root = staged.wrapper(
+        "mods/cron",
+        "this.selectedJobId = 'c1234567'; \
+         this.runs = [ \
+           { run_id: 'r_live', job_id: 'c1234567', status: 'completed', trigger: 'scheduled', target: 't1', started_at: '2026-11-30T09:00:00+08:00' }, \
+           { run_id: 'r_gone', job_id: 'c1234567', status: 'completed', trigger: 'manual', target: 'a999', started_at: '2026-11-29T09:00:00+08:00' } \
+         ]; \
+         cx.spawn(async (acx) => { \
+           this.focusRunTarget(this.runs[0]); \
+           this.focusRunTarget(this.runs[1]); \
+           acx.notify(); \
+         });",
+    );
+    let win = cx.add_window(|window, cx| RootedView(runtime.try_load(&root, window, cx).unwrap()));
+    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
+    visual.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    let effects = calls.borrow().effects.clone();
+    let run_effects: Vec<_> = effects.iter().filter(|(k, _)| k == "run").collect();
+    assert_eq!(run_effects.len(), 1, "only the live target may jump: {effects:?}");
+    assert_eq!(
+        run_effects[0].1,
+        vec![json!("agent.focus"), json!({ "terminal": "t1" })]
+    );
+    visual.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

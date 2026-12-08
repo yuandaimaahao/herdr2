@@ -502,11 +502,12 @@ impl AppWindow {
             if main.is_empty() || (!self.live.contains_key(&main) && !self.ended_acp.contains_key(&main)) {
                 return Err(format!("no running terminal {addr:?}"));
             }
+            // Both pair children (sub-agent and reviewer) close with the binding.
             let mut subs: Vec<String> = self
                 .live
                 .iter()
                 .chain(self.ended_acp.iter())
-                .filter(|(a, r)| is_pair_sub_record(r) && is_sub_agent_of(a, r, &main))
+                .filter(|(a, r)| is_pair_child_record(r) && is_sub_agent_of(a, r, &main))
                 .map(|(a, _)| a.clone())
                 .collect();
             let descendants = self.collect_descendant_sub_agents(&subs);
@@ -515,7 +516,12 @@ impl AppWindow {
                     subs.push(d);
                 }
             }
-            let closed_sub = subs.first().cloned().or_else(|| {
+            let closed_sub = subs.iter().find(|a| {
+                self.live
+                    .get(*a)
+                    .or_else(|| self.ended_acp.get(*a))
+                    .is_some_and(is_pair_sub_record)
+            }).cloned().or_else(|| {
                 self.live
                     .get(&main)
                     .and_then(|r| r.pointer("/labels/pair.sub"))
@@ -534,6 +540,14 @@ impl AppWindow {
             for d in self.collect_descendant_sub_agents(&[addr.to_owned()]) {
                 if !doomed.contains(&d) {
                     doomed.push(d);
+                }
+            }
+            // Unbinding the sub-agent also ends the independent reviewer (`pair.unbind` kills it core-side).
+            if let Some(ref main_addr) = main {
+                for (a, r) in self.live.iter().chain(self.ended_acp.iter()) {
+                    if is_pair_reviewer_record(r) && is_sub_agent_of(a, r, main_addr) && !doomed.contains(a) {
+                        doomed.push(a.clone());
+                    }
                 }
             }
             (main, doomed, Some(addr.to_owned()))
@@ -640,7 +654,140 @@ impl AppWindow {
         Ok(())
     }
 
+    /// Disables the independent reviewer (`pair-reviewer-pending:<main>` placeholder or a live
+    /// `pair.role=reviewer` record) **without unbinding the sub-agent**: closes the reviewer's
+    /// panes/peek, clears only `pair.reviewer.*` labels on the main session, tells the core
+    /// `pair.bind { reviewerEnabled: false }`, and kills the live reviewer.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn close_pair_reviewer_agent(
+        &mut self,
+        addr: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let main_addr = if let Some(raw_main) = addr.strip_prefix("pair-reviewer-pending:") {
+            let main = raw_main.trim().to_owned();
+            if main.is_empty() || (!self.live.contains_key(&main) && !self.ended_acp.contains_key(&main)) {
+                return Err(format!("no running terminal {addr:?}"));
+            }
+            Some(main)
+        } else {
+            let Some(rec) = self.live.get(addr).or_else(|| self.ended_acp.get(addr)).cloned() else {
+                return Err(format!("no running terminal {addr:?}"));
+            };
+            self.resolve_pair_main_addr(addr, Some(&rec))
+        };
+        let doomed: Vec<String> = match &main_addr {
+            Some(main) => self
+                .live
+                .iter()
+                .chain(self.ended_acp.iter())
+                .filter(|(a, r)| is_pair_reviewer_record(r) && is_sub_agent_of(a, r, main))
+                .map(|(a, _)| a.clone())
+                .collect(),
+            None => vec![addr.to_owned()],
+        };
+
+        self.close_sub_agent_panes_and_peek(&doomed, window, cx);
+        if !doomed.is_empty() {
+            let mut trash_list = mods::shared("agents.trash")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let before = trash_list.len();
+            trash_list.retain(|v| {
+                v.get("address")
+                    .and_then(Value::as_str)
+                    .is_none_or(|a| !doomed.iter().any(|d| d == a))
+            });
+            if trash_list.len() != before {
+                self.save_trash_list(trash_list, cx);
+            }
+            for a in &doomed {
+                if self.live.contains_key(a) {
+                    self.closing_terminals.insert(a.clone(), false);
+                }
+            }
+        }
+
+        if let Some(ref main) = main_addr {
+            clear_pair_reviewer_labels_on_record(self.live.get_mut(main));
+        }
+
+        if mods::publish_terminals(self.ordered_live_values()) {
+            self.refresh_snapshot_mods(cx);
+        }
+
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let mut bind_ok = false;
+            if let Some(ref main) = main_addr {
+                let core_bind = core.clone();
+                let main_rpc = main.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (machine, local_main) = match main_rpc.split_once('/') {
+                            Some((m, tail)) => (Some(m.to_owned()), tail.to_owned()),
+                            None => (None, main_rpc),
+                        };
+                        let mut params = json!({ "main": local_main, "reviewerEnabled": false });
+                        if let Some(m) = machine
+                            && let Some(obj) = params.as_object_mut()
+                        {
+                            obj.insert("on".into(), json!(m));
+                        }
+                        core_bind.call("pair.bind", params)
+                    })
+                    .await;
+                match res {
+                    Ok(_) => bind_ok = true,
+                    Err(e) => tracing::warn!("pair.bind reviewer-off {main}: {e:#}"),
+                }
+            }
+
+            for address in doomed {
+                let core_kill = core.clone();
+                let addr_rpc = address.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if is_acp_addr(&addr_rpc) {
+                            core_kill.call("agent.kill", json!({ "agent": addr_rpc }))
+                        } else {
+                            core_kill.call("terminal.kill", json!({ "terminal": addr_rpc }))
+                        }
+                    })
+                    .await;
+                let ok = result.is_ok();
+                if !ok
+                    && let Err(ref e) = result
+                {
+                    tracing::warn!("close pair reviewer kill {address}: {e:#}");
+                }
+                let _ = this.update(cx, |this, _| {
+                    if (ok || bind_ok) && this.live.contains_key(&address) {
+                        this.closing_terminals.insert(address, true);
+                    } else {
+                        this.closing_terminals.remove(&address);
+                    }
+                });
+            }
+        })
+        .detach();
+
+        Ok(())
+    }
+
     pub(super) fn trash_agent(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if addr.starts_with("pair-reviewer-pending:")
+            || self
+                .live
+                .get(addr)
+                .or_else(|| self.ended_acp.get(addr))
+                .is_some_and(is_pair_reviewer_record)
+        {
+            return self.close_pair_reviewer_agent(addr, Some(window), cx);
+        }
         if addr.starts_with("pair-pending:")
             || self
                 .live
@@ -699,8 +846,10 @@ impl AppWindow {
         let was_already_trashed =
             rec_before.as_ref().is_some_and(is_trashed_record) || (rec_before.is_none() && self.model.any_pane_of(t).is_none());
         let is_side_chat = rec_before.as_ref().is_some_and(is_side_chat_record);
-        let is_pair_sub = t.starts_with("pair-pending:") || rec_before.as_ref().is_some_and(is_pair_sub_record);
-        let owner_space = (!was_already_trashed && !is_side_chat && !is_pair_sub)
+        let is_pair_child = t.starts_with("pair-pending:")
+            || t.starts_with("pair-reviewer-pending:")
+            || rec_before.as_ref().is_some_and(is_pair_child_record);
+        let owner_space = (!was_already_trashed && !is_side_chat && !is_pair_child)
             .then(|| self.resolve_agent_owner_space(t, rec_before.as_ref()))
             .flatten();
         let sub_addrs = self.collect_descendant_sub_agents(&[t.to_owned()]);
@@ -716,7 +865,7 @@ impl AppWindow {
                 .is_some_and(|sp| {
                     sp.tabs.len() == 1
                         && self.model.tab_of(&pane).is_some_and(|tab| tab.root.panes().len() == 1)
-                        && (is_side_chat || is_pair_sub || self.space_has_active_workspace_agent(&sp.id, &exclude))
+                        && (is_side_chat || is_pair_child || self.space_has_active_workspace_agent(&sp.id, &exclude))
                 });
             if keep_space_alive {
                 let space_id = self.model.space_of(&pane).map(|s| s.id.clone()).unwrap_or_default();

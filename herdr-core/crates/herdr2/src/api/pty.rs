@@ -773,7 +773,7 @@ pub(crate) async fn spawn_pair_cli_pty(
     title: String,
     mut labels_map: BTreeMap<String, String>,
     extra_env: BTreeMap<String, String>,
-    sandbox: bool,
+    sandbox_access: Option<crate::drove::types::RoleAccessMode>,
 ) -> Result<(u32, String), RpcError> {
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
@@ -849,17 +849,9 @@ pub(crate) async fn spawn_pair_cli_pty(
         }
         core.save_target_checkpoints(&mut st, tc);
 
-        let spawn_argv = if sandbox {
-            crate::drove::sandbox::wrap_worker_argv(
-                &argv,
-                &core.drove.paths,
-                &cwd,
-                crate::drove::types::RoleAccessMode::Writable,
-                true,
-            )
-            .0
-        } else {
-            argv.clone()
+        let spawn_argv = match sandbox_access {
+            Some(access) => crate::drove::sandbox::wrap_worker_argv(&argv, &core.drove.paths, &cwd, access, true).0,
+            None => argv.clone(),
         };
         {
             let term = st.pty_reg.terminals.get_mut(&id).expect("just created");

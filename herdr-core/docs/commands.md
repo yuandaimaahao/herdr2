@@ -2881,6 +2881,49 @@ Options:
       --system-prompt <SYSTEM_PROMPT>
           Optional system prompt appended to the sub-agent
 
+      --reviewer <AGENT>
+          Enable an independent read-only reviewer agent (`<AGENT>` ACP preset)
+
+      --reviewer-enabled <REVIEWER_ENABLED>
+          Enable/disable the reviewer (`--no-reviewer` removes it entirely)
+          
+          [possible values: true, false]
+
+      --no-reviewer
+          Disable and remove the bound reviewer
+
+      --reviewer-kind <REVIEWER_KIND>
+          Reviewer execution plane: `acp` (default) or `cli`
+
+          Possible values:
+          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
+
+      --reviewer-cli
+          Shorthand for `--reviewer-kind cli`
+
+      --reviewer-arg <ARG>
+          Reviewer custom CLI command/argument (repeatable)
+
+      --clear-reviewer-args
+          Clear the reviewer's custom CLI command/arguments
+
+      --reviewer-model <REVIEWER_MODEL>
+          Reviewer model override
+
+      --reviewer-effort <REVIEWER_EFFORT>
+          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`)
+
+      --reviewer-fast <REVIEWER_FAST>
+          Reviewer fast execution mode
+          
+          [possible values: true, false]
+
+      --review-rounds <N>
+          Review rounds per subtask (`1..=5`, default 2)
+          
+          [alias: --reviewer-max-rounds]
+
       --cwd <CWD>
           Optional working directory override
 
@@ -2979,6 +3022,49 @@ Options:
           
           [possible values: true, false]
 
+      --reviewer <AGENT>
+          Enable an independent read-only reviewer agent (`<AGENT>` ACP preset)
+
+      --reviewer-enabled <REVIEWER_ENABLED>
+          Enable/disable the reviewer (`--no-reviewer` removes it entirely)
+          
+          [possible values: true, false]
+
+      --no-reviewer
+          Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer
+
+      --reviewer-kind <REVIEWER_KIND>
+          Reviewer execution plane: `acp` (default) or `cli`
+
+          Possible values:
+          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
+
+      --reviewer-cli
+          Shorthand for `--reviewer-kind cli`
+
+      --reviewer-arg <ARG>
+          Reviewer custom CLI command/argument (repeatable)
+
+      --clear-reviewer-args
+          Clear the reviewer's custom CLI command/arguments
+
+      --reviewer-model <REVIEWER_MODEL>
+          Reviewer model override
+
+      --reviewer-effort <REVIEWER_EFFORT>
+          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`)
+
+      --reviewer-fast <REVIEWER_FAST>
+          Reviewer fast execution mode
+          
+          [possible values: true, false]
+
+      --review-rounds <N>
+          Review rounds per subtask (`1..=5`, default 2)
+          
+          [alias: --reviewer-max-rounds]
+
       --workspace <DIR>
           Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default
 
@@ -3035,6 +3121,7 @@ Options:
       --strict-files                 Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification
       --auto-fix <AUTO_FIX>          Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled) [possible values: true, false]
       --no-wait                      Return immediately without waiting for the sub-agent turn to settle
+      --new-task                     Start a fresh review cycle for an unrelated subtask (resets reviewer rounds)
       --timeout <TIMEOUT>            Timeout in seconds for waiting on this dispatch
       --on <MACHINE>                 Target remote machine (`h2 machine ls`)
   -h, --help                         Print help

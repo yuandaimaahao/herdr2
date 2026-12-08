@@ -24,9 +24,11 @@ import {
   sanitizeCronPreviewText,
 } from "./model.js";
 import { renderGroupedJobsList, statusColor, withAlpha } from "./groups.js";
+import { splitMachineAddress, runTargetOf, resolveExistingRunTarget, focusResolvedTarget, renderRunTargetBadge, runRowTooltip, outputFocusBtn, pickFocusedAgent } from "./run_target.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
+const hostList = (fn, ...args) => (typeof fn === "function" ? fn(...args) : null);
 
 const POLL_INTERVAL_MS = 5000;
 const MAX_OUTPUT_CHARS = 24000;
@@ -51,46 +53,12 @@ function activeSpaceContext() {
 }
 
 function activeFocusedAgent() {
-  const aList = typeof agents === "function" ? agents() : null;
-  const liveAgents = Array.isArray(aList)
-    ? aList.filter((a) => a?.address && a.status !== "ended" && a.state !== "ended")
-    : null;
-  const liveSet = liveAgents ? new Set(liveAgents.map((a) => a.address)) : null;
-
-  const foc = typeof focused === "function" ? focused() : null;
-  const termAddr = typeof foc?.terminal === "string" && foc.terminal.trim() ? foc.terminal.trim() : null;
-  const agentAddr = typeof foc?.agent === "string" && foc.agent.trim() ? foc.agent.trim() : null;
-  const selectedAddr = typeof shared === "function"
-    ? (() => {
-        const v = shared("agents.selected");
-        return typeof v === "string" && v.trim() ? v.trim() : null;
-      })()
-    : null;
-
-  if (liveSet) {
-    // 1) Currently focused tab/pane is a live ACP or CLI agent.
-    if (termAddr && liveSet.has(termAddr)) return termAddr;
-    // 2) An agent is marked focused in the agents snapshot (and not overridden by a plain shell tab).
-    if (!termAddr) {
-      const focAgent = liveAgents.find((a) => a.focused);
-      if (focAgent?.address) return focAgent.address;
-      if (selectedAddr && liveSet.has(selectedAddr)) return selectedAddr;
-      if (agentAddr && liveSet.has(agentAddr)) return agentAddr;
-    }
-    return null;
-  }
-
-  return agentAddr || termAddr || selectedAddr || null;
-}
-
-function splitMachineAddress(addr) {
-  const raw = typeof addr === "string" ? addr.trim() : "";
-  if (!raw) return { machine: null, local: "" };
-  const idx = raw.indexOf("/");
-  if (idx > 0) {
-    return { machine: raw.slice(0, idx), local: raw.slice(idx + 1) };
-  }
-  return { machine: null, local: raw };
+  const selected = hostList(shared, "agents.selected");
+  return pickFocusedAgent(
+    hostList(agents),
+    hostList(focused),
+    typeof selected === "string" && selected.trim() ? selected.trim() : null,
+  );
 }
 
 function qualifyTargetAddress(target) {
@@ -112,10 +80,6 @@ function isTargetPresentInUi(addr) {
   const trList = typeof shared === "function" ? shared("agents.trash") : null;
   if (Array.isArray(trList) && trList.some((it) => it?.address === addr)) return true;
   return false;
-}
-
-function formatShortTime(iso, epochMs = null) {
-  return formatDateTime(iso, epochMs);
 }
 
 function formatDuration(ms) {
@@ -389,6 +353,20 @@ export default class CronPanel extends View {
     cx?.notify?.();
   }
 
+  resolveRunTarget(rec) {
+    return resolveExistingRunTarget(runTargetOf(rec, this.jobs), {
+      machine: activeSpaceContext().machine,
+      agents: hostList(agents),
+      terminals: hostList(terminals),
+      panes: hostList(panes),
+      trashed: hostList(shared, "agents.trash"),
+    });
+  }
+
+  focusRunTarget(rec) {
+    return focusResolvedTarget(this.resolveRunTarget(rec), { run, setShared });
+  }
+
   toggleRunOutput(runRecord, cx) {
     if (!runRecord?.run_id) return;
     const isCurrentlyExpanded =
@@ -400,6 +378,7 @@ export default class CronPanel extends View {
     }
     this.selectedRunId = runRecord.run_id;
     this.runOutputCollapsed = false;
+    if (this.runsViewMode !== "trash") this.focusRunTarget(runRecord);
     if (this.confirmPurgeRunId && this.confirmPurgeRunId !== runRecord.run_id) {
       this.confirmPurgeRunId = null;
     }
@@ -1877,7 +1856,7 @@ export default class CronPanel extends View {
                       [
                         aiRes.summary || tr("Schedule optimized", "调度计划已优化"),
                         `${tr("Expr", "表达式")}: ${aiRes.schedule}`,
-                        aiRes.nextRunAt ? `${tr("Next", "下次")}: ${formatShortTime(aiRes.nextRunAt)}` : null,
+                        aiRes.nextRunAt ? `${tr("Next", "下次")}: ${formatDateTime(aiRes.nextRunAt)}` : null,
                       ]
                         .filter(Boolean)
                         .join(" · "),
@@ -2636,6 +2615,8 @@ export default class CronPanel extends View {
         isTrashView && runRec && this.confirmPurgeRunId === runRec.run_id,
       );
       const outputKey = runRec?.run_id || this.selectedRunId || "current";
+      const runTargetRaw = runTargetOf(runRec, this.jobs);
+      const liveTarget = this.resolveRunTarget(runRec);
       return v_flex()
         .id("cron-output-viewer")
         .flex_none()
@@ -2684,6 +2665,7 @@ export default class CronPanel extends View {
                 .gap(4)
                 .flex_none()
                 .items_center()
+                .when(Boolean(liveTarget), (b) => b.child(outputFocusBtn(miniBtn, runTargetRaw, liveTarget, tr, () => this.focusRunTarget(runRec))))
                 .child(
                   miniBtn(
                     "cron-output-collapse",
@@ -2783,6 +2765,8 @@ export default class CronPanel extends View {
       const trashAge = isTrashView && r.trashed_at_ms ? formatTrashAge(r.trashed_at_ms, now, zh) : "";
       const previewText = sanitizeCronPreviewText(r.error || r.output_preview || "");
       const hasExpandable = Boolean(r.output_path || previewText || isExpanded);
+      const runTargetRaw = runTargetOf(r, this.jobs);
+      const liveTarget = this.resolveRunTarget(r);
 
       return v_flex()
         .flex_none()
@@ -2805,7 +2789,7 @@ export default class CronPanel extends View {
             .tooltip(
               isExpanded
                 ? tr("Click to collapse run output", "点击收起执行输出")
-                : tr("Click to inspect run output", "点击展开查看执行输出"),
+                : runRowTooltip(isTrashView, liveTarget, tr),
             )
             .on_click((_e, cx) => this.toggleRunOutput(r, cx))
             .child(
@@ -2826,8 +2810,8 @@ export default class CronPanel extends View {
                 .child(div().size(6).rounded_full().flex_none().bg(c))
                 .child(div().flex_none().font_medium().text_color(c).child(badgeLabel(r.status)))
                 .child(div().flex_none().text_color(t.muted).child(r.trigger || ""))
-                .when(Boolean(r.target), (el) => el.child(div().flex_none().text_color(t.muted).child(`[${r.target}]`)))
-                .child(div().flex_1().min_w(0).truncate().text_color(t.dim ?? t.muted).child(formatShortTime(r.started_at, r.started_at_ms)))
+                .when(Boolean(runTargetRaw), (el) => el.child(renderRunTargetBadge({ div, h_flex }, { runId: r.run_id, rawTarget: runTargetRaw, liveTarget, isTrashView, accent, theme: t, tr, withAlpha, onFocus: () => this.focusRunTarget(r) })))
+                .child(div().flex_1().min_w(0).truncate().text_color(t.dim ?? t.muted).child(formatDateTime(r.started_at, r.started_at_ms)))
                 .when(typeof r.duration_ms === "number", (el) =>
                   el.child(div().flex_none().text_color(t.dim ?? t.muted).child(formatDuration(r.duration_ms))),
                 )

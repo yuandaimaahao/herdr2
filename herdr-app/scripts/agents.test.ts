@@ -1,11 +1,26 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
+import { element, findById, textOf } from "./test_harness.ts";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
 
+// pair_helpers.js imports from "herdr", so load it through the same strip harness.
+const pairCalls: unknown[][] = [];
+let pairSettings: () => unknown = () => ({ language: "en" });
+const pairHelperSource = (await readFile(new URL("../defaults/mods/agents/pair_helpers.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+const pairHelpers = new Function("run", "h2", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub };`)(
+  (...args: unknown[]) => { pairCalls.push(["run", ...args]); },
+  (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
+  (...args: unknown[]) => { pairCalls.push(["notify", ...args]); },
+  (...args: unknown[]) => { pairCalls.push(["openOverlay", ...args]); },
+  () => pairSettings(),
+);
+
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
+  pairSettings = (globals.settings as (() => unknown) | undefined) ?? (() => ({ language: "en" }));
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
@@ -18,6 +33,7 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     summarizeBriefingButtonState,
     isAutoCustomName,
     isTellingTitle,
+    ...pairHelpers,
     checking: () => true,
     ...globals,
   };
@@ -109,42 +125,6 @@ test("tab labels prefer the first agent, then focused terminal, then first termi
     ["agent", "first-agent"], ["focused", "focused-shell"], ["first", "first"],
   ]);
 });
-
-// Lightweight element descriptions: execute conditional builders and retain text,
-// without running input callbacks or pretending to exercise native GPUI layout.
-function element() {
-  const node = { id: "", children: [] as any[] };
-  const el: any = new Proxy(node, { get: (_, method) => {
-    if (method === "node") return node;
-    return (...args: any[]) => {
-      if (method === "id") node.id = args[0];
-      if (method === "on_click") (node as any).click = args[0];
-      if (method === "on_mouse_down") (node as any).mouseDown = args;
-      if (method === "on_hover") (node as any).hover = args[0];
-      if (method === "bg") (node as any).bg = args[0];
-      if (method === "h") (node as any).height = args[0];
-      if (method === "tooltip") (node as any).tooltip = args[0];
-      if (method === "size_full") (node as any).sizeFull = true;
-      if (method === "child") node.children.push(args[0]?.node ?? args[0]);
-      if (method === "children") node.children.push(...args[0].map((child: any) => child?.node ?? child));
-      if (method === "when" && args[0]) args[1](el);
-      return el;
-    };
-  } });
-  return el;
-}
-function textOf(node: any): string {
-  return typeof node === "string" ? node : (node?.children ?? []).map(textOf).join(" ");
-}
-function findById(node: any, id: string): any {
-  if (!node || typeof node !== "object") return null;
-  if (node.id === id) return node;
-  for (const child of node.children ?? []) {
-    const hit = findById(child, id);
-    if (hit) return hit;
-  }
-  return null;
-}
 
 test("a failed agent check keeps cached launchable agents and shows an error instead of missing agents", async () => {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))

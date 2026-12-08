@@ -2,6 +2,7 @@
 //! background PTY CLI `t*` via `--kind cli`) collaboration CLI.
 
 use super::Out;
+use super::pair_fmt::{format_config, format_dispatch, format_list, format_status, spec_display};
 use crate::client;
 use crate::pair::types::{PairSubKind, PairSubSpec};
 use crate::paths::Paths;
@@ -73,6 +74,39 @@ pub enum PairSub {
         /// Auto-bind newly opened main sessions with the default sub-agent.
         #[arg(long)]
         auto_bind: Option<bool>,
+        /// Enable an independent read-only reviewer agent (`<AGENT>` ACP preset).
+        #[arg(long, value_name = "AGENT")]
+        reviewer: Option<String>,
+        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+        #[arg(long)]
+        reviewer_enabled: Option<bool>,
+        /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
+        #[arg(long)]
+        no_reviewer: bool,
+        /// Reviewer execution plane: `acp` (default) or `cli`.
+        #[arg(long, value_enum)]
+        reviewer_kind: Option<PairSubKind>,
+        /// Shorthand for `--reviewer-kind cli`.
+        #[arg(long)]
+        reviewer_cli: bool,
+        /// Reviewer custom CLI command/argument (repeatable).
+        #[arg(long = "reviewer-arg", value_name = "ARG")]
+        reviewer_argv: Vec<String>,
+        /// Clear the reviewer's custom CLI command/arguments.
+        #[arg(long)]
+        clear_reviewer_args: bool,
+        /// Reviewer model override.
+        #[arg(long)]
+        reviewer_model: Option<String>,
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        reviewer_effort: Option<String>,
+        /// Reviewer fast execution mode.
+        #[arg(long)]
+        reviewer_fast: Option<bool>,
+        /// Review rounds per subtask (`1..=5`, default 2).
+        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+        review_rounds: Option<u32>,
         /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
         #[arg(long, value_name = "DIR")]
         workspace: Option<String>,
@@ -136,6 +170,39 @@ pub enum PairSub {
         /// Optional system prompt appended to the sub-agent.
         #[arg(long)]
         system_prompt: Option<String>,
+        /// Enable an independent read-only reviewer agent (`<AGENT>` ACP preset).
+        #[arg(long, value_name = "AGENT")]
+        reviewer: Option<String>,
+        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+        #[arg(long)]
+        reviewer_enabled: Option<bool>,
+        /// Disable and remove the bound reviewer.
+        #[arg(long)]
+        no_reviewer: bool,
+        /// Reviewer execution plane: `acp` (default) or `cli`.
+        #[arg(long, value_enum)]
+        reviewer_kind: Option<PairSubKind>,
+        /// Shorthand for `--reviewer-kind cli`.
+        #[arg(long)]
+        reviewer_cli: bool,
+        /// Reviewer custom CLI command/argument (repeatable).
+        #[arg(long = "reviewer-arg", value_name = "ARG")]
+        reviewer_argv: Vec<String>,
+        /// Clear the reviewer's custom CLI command/arguments.
+        #[arg(long)]
+        clear_reviewer_args: bool,
+        /// Reviewer model override.
+        #[arg(long)]
+        reviewer_model: Option<String>,
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        reviewer_effort: Option<String>,
+        /// Reviewer fast execution mode.
+        #[arg(long)]
+        reviewer_fast: Option<bool>,
+        /// Review rounds per subtask (`1..=5`, default 2).
+        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+        review_rounds: Option<u32>,
         /// Optional working directory override.
         #[arg(long)]
         cwd: Option<String>,
@@ -215,6 +282,9 @@ pub enum PairSub {
         /// Return immediately without waiting for the sub-agent turn to settle.
         #[arg(long)]
         no_wait: bool,
+        /// Start a fresh review cycle for an unrelated subtask (resets reviewer rounds).
+        #[arg(long)]
+        new_task: bool,
         /// Timeout in seconds for waiting on this dispatch.
         #[arg(long)]
         timeout: Option<f64>,
@@ -291,21 +361,83 @@ fn effective_sub_kind(cli: bool, kind: Option<PairSubKind>) -> Result<Option<Pai
     Ok(if cli { Some(PairSubKind::Cli) } else { kind })
 }
 
-/// Human-readable sub-spec: agent preset, or the CLI argv when `agent` is empty.
-fn spec_display(spec: &Value) -> String {
-    let agent = spec["agent"].as_str().filter(|s| !s.is_empty());
-    let argv: Vec<&str> =
-        spec["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    match (agent, argv.as_slice()) {
-        (Some(a), []) => (*a).to_string(),
-        (Some(a), args) => format!("{a} {}", args.join(" ")),
-        (None, args) if !args.is_empty() => args.join(" "),
-        (None, _) => "?".into(),
-    }
+/// Reviewer CLI flags shared by `pair bind` and `pair config-set`.
+struct ReviewerFlags {
+    agent: Option<String>,
+    enabled: Option<bool>,
+    kind: Option<PairSubKind>,
+    argv: Vec<String>,
+    clear_args: bool,
+    model: Option<String>,
+    effort: Option<String>,
+    fast: Option<bool>,
+    max_rounds: Option<u32>,
 }
 
-fn spec_kind(spec: &Value) -> &str {
-    spec["kind"].as_str().unwrap_or("acp")
+impl ReviewerFlags {
+    fn is_empty(&self) -> bool {
+        self.agent.is_none()
+            && self.enabled.is_none()
+            && self.kind.is_none()
+            && self.argv.is_empty()
+            && !self.clear_args
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.fast.is_none()
+            && self.max_rounds.is_none()
+    }
+
+    /// Applies the flags onto a local `PairSubSpec` (`config-set` path: spec is then serialized).
+    fn apply_to_spec(&self, spec: &mut PairSubSpec) {
+        if self.is_empty() {
+            return;
+        }
+        let mut bp = crate::pair::types::PairBindParams {
+            reviewer_agent: self.agent.clone(),
+            reviewer_enabled: self.enabled,
+            reviewer_kind: self.kind,
+            reviewer_argv: (!self.argv.is_empty() || self.clear_args).then(|| self.argv.clone()),
+            reviewer_model: self.model.clone(),
+            reviewer_effort: self.effort.clone(),
+            reviewer_fast: self.fast,
+            reviewer_max_rounds: self.max_rounds,
+            ..Default::default()
+        };
+        if self.clear_args && self.argv.is_empty() {
+            bp.reviewer_argv = Some(Vec::new());
+        }
+        crate::pair::apply_bind_reviewer_params(&bp, spec);
+    }
+
+    /// Pushes the flags as camelCase RPC params (`pair.bind` path: server merges them).
+    fn push_rpc(&self, params: &mut Value) {
+        if let Some(a) = &self.agent {
+            params["reviewerAgent"] = json!(a);
+        }
+        if let Some(e) = self.enabled {
+            params["reviewerEnabled"] = json!(e);
+        }
+        if let Some(k) = self.kind {
+            params["reviewerKind"] = json!(k);
+        }
+        if self.clear_args {
+            params["reviewerArgv"] = json!([]);
+        } else if !self.argv.is_empty() {
+            params["reviewerArgv"] = json!(self.argv);
+        }
+        if let Some(m) = &self.model {
+            params["reviewerModel"] = json!(m);
+        }
+        if let Some(e) = &self.effort {
+            params["reviewerEffort"] = json!(e);
+        }
+        if let Some(f) = self.fast {
+            params["reviewerFast"] = json!(f);
+        }
+        if let Some(r) = self.max_rounds {
+            params["reviewerMaxRounds"] = json!(r);
+        }
+    }
 }
 
 fn rpc_call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -341,12 +473,34 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             timeout,
             idle_ttl,
             auto_bind,
+            reviewer,
+            reviewer_enabled,
+            no_reviewer,
+            reviewer_kind,
+            reviewer_cli,
+            reviewer_argv,
+            clear_reviewer_args,
+            reviewer_model,
+            reviewer_effort,
+            reviewer_fast,
+            review_rounds,
             workspace,
             clear_workspace,
             clear_default,
             on,
         } => {
             let effective_kind = effective_sub_kind(cli, kind)?;
+            let rev_flags = ReviewerFlags {
+                agent: reviewer,
+                enabled: if no_reviewer { Some(false) } else { reviewer_enabled },
+                kind: effective_sub_kind(reviewer_cli, reviewer_kind)?,
+                argv: reviewer_argv,
+                clear_args: clear_reviewer_args,
+                model: reviewer_model,
+                effort: reviewer_effort,
+                fast: reviewer_fast,
+                max_rounds: review_rounds,
+            };
             let mut params = json!({ "clearDefault": clear_default });
             if let Some(m) = on.clone() {
                 params["on"] = json!(m);
@@ -369,7 +523,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 || auto_checkpoint.is_some()
                 || auto_sync_context.is_some()
                 || timeout.is_some()
-                || idle_ttl.is_some();
+                || idle_ttl.is_some()
+                || !rev_flags.is_empty();
             if has_sub_fields {
                 let mut cur_params = json!({});
                 if let Some(m) = on {
@@ -435,6 +590,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 if let Some(ttl) = idle_ttl {
                     spec.idle_ttl_sec = ttl;
                 }
+                rev_flags.apply_to_spec(&mut spec);
                 let spec_val = serde_json::to_value(spec).map_err(|e| RpcError::internal(e.to_string()))?;
                 if let Some(ws) = workspace {
                     params["workspace"] = json!(ws);
@@ -464,11 +620,33 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             timeout,
             idle_ttl,
             system_prompt,
+            reviewer,
+            reviewer_enabled,
+            no_reviewer,
+            reviewer_kind,
+            reviewer_cli,
+            reviewer_argv,
+            clear_reviewer_args,
+            reviewer_model,
+            reviewer_effort,
+            reviewer_fast,
+            review_rounds,
             cwd,
             lazy,
             on,
         } => {
             let effective_kind = effective_sub_kind(cli, kind)?;
+            let rev_flags = ReviewerFlags {
+                agent: reviewer,
+                enabled: if no_reviewer { Some(false) } else { reviewer_enabled },
+                kind: effective_sub_kind(reviewer_cli, reviewer_kind)?,
+                argv: reviewer_argv,
+                clear_args: clear_reviewer_args,
+                model: reviewer_model,
+                effort: reviewer_effort,
+                fast: reviewer_fast,
+                max_rounds: review_rounds,
+            };
             let mut params = json!({ "lazy": lazy });
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -517,6 +695,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(sp) = system_prompt {
                 params["systemPrompt"] = json!(sp);
             }
+            rev_flags.push_rpc(&mut params);
             if let Some(d) = cwd {
                 params["cwd"] = json!(d);
             }
@@ -535,7 +714,15 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 Some(sub) => format!(" [{sub}]"),
                 None => " (lazy)".into(),
             };
-            let human = format!("Bound {main_a} -> {kind_upper} sub-agent {sub_agent}{model_str}{sub_tag}");
+            let mut human = format!("Bound {main_a} -> {kind_upper} sub-agent {sub_agent}{model_str}{sub_tag}");
+            if let Some(rev) = r["spec"].get("reviewer").filter(|v| v.is_object()) {
+                let rev_kind = rev["kind"].as_str().unwrap_or("acp");
+                human.push_str(&format!(
+                    " + reviewer {} [read-only {rev_kind}, max {} rounds]",
+                    spec_display(rev),
+                    rev["maxRounds"]
+                ));
+            }
             Ok(Out { json: r, human })
         }
         PairSub::Unbind { main, keep_sub, on } => {
@@ -599,6 +786,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             strict_files,
             auto_fix,
             no_wait,
+            new_task,
             timeout,
             on,
         } => {
@@ -662,6 +850,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(af) = auto_fix {
                 params["autoFix"] = json!(af);
+            }
+            if new_task {
+                params["newTask"] = json!(true);
             }
             if let Some(t) = timeout {
                 params["timeout"] = json!(t);
@@ -812,279 +1003,5 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-    }
-}
-
-fn format_config(r: &Value) -> String {
-    let mut lines = Vec::new();
-    if let Some(sub) = r.get("defaultSub").filter(|v| !v.is_null()) {
-        let kind = spec_kind(sub);
-        let model = sub["model"].as_str().unwrap_or("default");
-        let effort = sub["effort"].as_str().unwrap_or("default");
-        let perm = sub["permissions"].as_str().unwrap_or("approve-all");
-        lines.push(format!(
-            "Default {kind} sub-agent: {} (model={model}, effort={effort}, permissions={perm})",
-            spec_display(sub)
-        ));
-    } else {
-        lines.push("Default sub-agent: (not configured)".into());
-    }
-    let auto_bind = r["autoBindNewSessions"].as_bool().unwrap_or(false);
-    lines.push(format!("Auto-bind new sessions: {auto_bind}"));
-    if let Some(ws) = r.get("workspaces").and_then(Value::as_object)
-        && !ws.is_empty()
-    {
-        lines.push(format!("Workspace overrides: {}", ws.len()));
-        for (dir, spec) in ws {
-            lines.push(format!("  {dir} -> {} [{}]", spec_display(spec), spec_kind(spec)));
-        }
-    }
-    lines.join("\n")
-}
-
-fn format_status(r: &Value) -> String {
-    let main_a = r["mainAddr"].as_str().unwrap_or("?");
-    if r["bound"].as_bool() != Some(true) {
-        let hint = r
-            .get("suggestedDefault")
-            .filter(|v| !v.is_null())
-            .map(|v| format!(" (default configured: {}; run `h2 pair bind`)", spec_display(v)))
-            .unwrap_or_else(|| " (run `h2 pair bind --agent <preset>`)".into());
-        return format!("{main_a}: not bound{hint}");
-    }
-    let b = &r["binding"];
-    let kind = spec_kind(&b["spec"]);
-    let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
-    let sub = b["subAddr"].as_str().unwrap_or("lazy");
-    let status = b["status"].as_str().unwrap_or("ready");
-    let mut lines =
-        vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
-    if let Some(err) = b["lastError"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("Last error: {err}"));
-    }
-    if let Some(u) = b.get("totalUsage").filter(|v| v.is_object()) {
-        let inp = u["inputTokens"].as_u64().unwrap_or(0);
-        let out = u["outputTokens"].as_u64().unwrap_or(0);
-        let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
-        let ctx_used = u["contextUsed"].as_u64().unwrap_or(0);
-        let delta_ctx = u["deltaContextTokens"].as_u64().unwrap_or(0);
-        if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
-            lines.push(format!("Sub-agent context: used={ctx_used} (+{delta_ctx})"));
-        } else {
-            let total_in = inp.saturating_add(cached);
-            let cache_str = if cached > 0 && total_in > 0 {
-                let pct = ((cached as f64 / total_in as f64) * 100.0).round() as u64;
-                format!(" (+{cached} cached, {pct}% hit)")
-            } else {
-                String::new()
-            };
-            lines.push(format!("Sub-agent usage: in={inp}{cache_str}, out={out}, context_used={ctx_used}"));
-        }
-    }
-    if let Some(hist) = b["history"].as_array()
-        && let Some(last) = hist.last()
-    {
-        lines.push(format!(
-            "Last dispatch: {} [{}] {}",
-            last["id"].as_str().unwrap_or("?"),
-            last["status"].as_str().unwrap_or("?"),
-            last["summary"].as_str().unwrap_or(""),
-        ));
-    }
-    lines.join("\n")
-}
-
-fn format_list(r: &Value) -> String {
-    let bindings = r["bindings"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if bindings.is_empty() {
-        return format!("No active pair bindings.\n{}", format_config(&r["config"]));
-    }
-    let mut lines =
-        vec![format!("{:<8} {:<16} {:<5} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "KIND", "SUB", "STATUS", "CWD")];
-    for b in bindings {
-        let main_a = b["mainAddr"].as_str().unwrap_or("-");
-        let sub = b["subAddr"].as_str().unwrap_or("lazy");
-        let status = b["status"].as_str().unwrap_or("-");
-        let cwd = b["cwd"].as_str().unwrap_or("-");
-        lines.push(format!(
-            "{main_a:<8} {:<16} {:<5} {sub:<10} {status:<12} {cwd}",
-            spec_display(&b["spec"]),
-            spec_kind(&b["spec"]),
-        ));
-    }
-    lines.join("\n")
-}
-
-fn format_dispatch(r: &Value) -> String {
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "Dispatch {} [{}] via {} ({} ms)",
-        r["dispatchId"].as_str().unwrap_or("?"),
-        r["status"].as_str().unwrap_or("?"),
-        r["subAddr"].as_str().unwrap_or("?"),
-        r["elapsedMs"].as_u64().unwrap_or(0),
-    ));
-    if let Some(summary) = r["summary"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("Summary: {summary}"));
-    }
-    if r["circuitBreakerTripped"].as_bool() == Some(true) {
-        lines.push(format!(
-            "Circuit breaker: {} consecutive failed dispatches — rollback and complete directly in main session.",
-            r["consecutiveFailures"].as_u64().unwrap_or(2)
-        ));
-    }
-    if let Some(u) = r.get("usage").filter(|v| v.is_object()) {
-        let inp = u["inputTokens"].as_u64().unwrap_or(0);
-        let out = u["outputTokens"].as_u64().unwrap_or(0);
-        let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
-        let ctx_used = u["contextUsed"].as_u64().unwrap_or(0);
-        let delta_ctx = u["deltaContextTokens"].as_u64().unwrap_or(0);
-        if inp == 0 && out == 0 && (ctx_used > 0 || delta_ctx > 0) {
-            lines.push(format!("Context: used={ctx_used}, +context={delta_ctx}"));
-        } else {
-            let total_in = inp.saturating_add(cached);
-            let cache_str = if cached > 0 && total_in > 0 {
-                let pct = ((cached as f64 / total_in as f64) * 100.0).round() as u64;
-                format!(" (+{cached} cached, {pct}% hit)")
-            } else {
-                String::new()
-            };
-            lines.push(format!("Tokens: in={inp}{cache_str}, out={out}, +context={delta_ctx}"));
-        }
-    }
-    if let Some(unhinted) = r["unhintedFiles"].as_array()
-        && !unhinted.is_empty()
-    {
-        let joined: Vec<&str> = unhinted.iter().filter_map(Value::as_str).collect();
-        lines.push(format!("Out-of-hint files: {}", joined.join(", ")));
-    }
-    if let Some(reverted) = r["revertedUnhintedFiles"].as_array()
-        && !reverted.is_empty()
-    {
-        let joined: Vec<&str> = reverted.iter().filter_map(Value::as_str).collect();
-        lines.push(format!("Reverted collateral files: {}", joined.join(", ")));
-    }
-    if let Some(files) = r["files"].as_array()
-        && !files.is_empty()
-    {
-        lines.push("Changed files:".into());
-        for f in files {
-            lines.push(format!(
-                "  {} (+{} / -{})",
-                f["path"].as_str().unwrap_or("?"),
-                f["added"].as_u64().unwrap_or(0),
-                f["deleted"].as_u64().unwrap_or(0),
-            ));
-        }
-        if !matches!(r["status"].as_str(), Some("done" | "dispatching")) {
-            lines.push("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')".into());
-        }
-    }
-    if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
-        let pass = v["ok"].as_bool() == Some(true);
-        let tag = if v["skippedDuplicate"].as_bool() == Some(true) {
-            "PASS · deduped"
-        } else if pass && v["autoRetried"].as_bool() == Some(true) {
-            "PASS · after 1 auto-fix"
-        } else if pass {
-            "PASS"
-        } else {
-            "FAIL"
-        };
-        lines.push(format!("Verify [{tag}]: {}", v["cmd"].as_str().unwrap_or("")));
-        if let Some(out) = v["output"].as_str().filter(|s| !s.is_empty()) {
-            lines.push(out.to_string());
-        }
-        if !pass && let Some(d) = v["digest"].as_str().filter(|s| !s.is_empty()) {
-            lines.push(format!("Verify root cause: {d}"));
-        }
-    }
-    if let Some(reply) = r["subReply"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("\nSub-agent reply:\n{reply}"));
-    }
-    if let Some(diff) = r["diffExcerpt"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("\nDiff excerpt:\n{diff}"));
-        if r["diffTruncated"].as_bool() == Some(true) {
-            lines.push("(diff truncated; run `h2 pair diff --path <file>` for full patch)".into());
-        }
-    }
-    lines.join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_status_shows_last_error_and_cache_hit_percentage() {
-        let v = json!({
-            "mainAddr": "t:main",
-            "bound": true,
-            "binding": {
-                "spec": { "agent": "claude", "model": "glm" },
-                "subAddr": "a1",
-                "status": "error",
-                "lastError": "spawn failed",
-                "totalUsage": {
-                    "inputTokens": 76398,
-                    "cachedReadTokens": 306496,
-                    "outputTokens": 4404,
-                    "contextUsed": 45825
-                }
-            }
-        });
-        let out = format_status(&v);
-        assert!(out.contains("Last error: spawn failed"), "out: {out}");
-        assert!(out.contains("(+306496 cached, 80% hit)"), "out: {out}");
-    }
-
-    #[test]
-    fn format_dispatch_shows_changed_files_and_hint_on_non_done_status() {
-        let v = json!({
-            "dispatchId": "dp_1",
-            "status": "timeout",
-            "subAddr": "a1",
-            "elapsedMs": 1200,
-            "files": [{ "path": "src/a.rs", "added": 3, "deleted": 1 }]
-        });
-        let out = format_dispatch(&v);
-        assert!(out.contains("Changed files:"), "out: {out}");
-        assert!(out.contains("src/a.rs (+3 / -1)"), "out: {out}");
-        assert!(out.contains("(inspect with 'h2 pair diff' or revert with 'h2 pair rollback')"), "out: {out}");
-    }
-
-    #[test]
-    fn format_status_and_dispatch_show_context_only_when_in_and_out_zero() {
-        let status_v = json!({
-            "mainAddr": "t:main",
-            "bound": true,
-            "binding": {
-                "spec": { "agent": "claude" },
-                "status": "ready",
-                "totalUsage": {
-                    "inputTokens": 0,
-                    "outputTokens": 0,
-                    "contextUsed": 4096,
-                    "deltaContextTokens": 4096
-                }
-            }
-        });
-        let status_out = format_status(&status_v);
-        assert!(status_out.contains("Sub-agent context: used=4096 (+4096)"), "out: {status_out}");
-
-        let dispatch_v = json!({
-            "dispatchId": "dp_2",
-            "status": "done",
-            "subAddr": "a1",
-            "elapsedMs": 100,
-            "usage": {
-                "inputTokens": 0,
-                "outputTokens": 0,
-                "contextUsed": 4096,
-                "deltaContextTokens": 4096
-            }
-        });
-        let dispatch_out = format_dispatch(&dispatch_v);
-        assert!(dispatch_out.contains("Context: used=4096, +context=4096"), "out: {dispatch_out}");
     }
 }

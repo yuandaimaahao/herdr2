@@ -9,6 +9,7 @@ import {
   statusColor,
   withAlpha,
 } from "../defaults/mods/cron/groups.js";
+import * as runTarget from "../defaults/mods/cron/run_target.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -110,8 +111,9 @@ async function loadPanel(opts: {
   const names = [
     "View", ...Object.keys(ui), ...Object.keys(host),
     ...Object.keys(model), "renderGroupedJobsList", "statusColor", "withAlpha",
+    ...Object.keys(runTarget),
   ];
-  const args = [View, ...Object.values(ui), ...Object.values(host), ...Object.values(model), renderGroupedJobsList, statusColor, withAlpha];
+  const args = [View, ...Object.values(ui), ...Object.values(host), ...Object.values(model), renderGroupedJobsList, statusColor, withAlpha, ...Object.values(runTarget)];
   const CronPanel = new Function(...names, `${stripped}\nreturn CronPanel;`)(...args);
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };

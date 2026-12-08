@@ -247,7 +247,7 @@ pub async fn process_pty_checkpoint_job(
     turn_ended: bool,
     reported_turn: u64,
 ) {
-    if core.lock().pty_reg.terminals.get(&id).is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub")) {
+    if core.lock().pty_reg.terminals.get(&id).is_some_and(|t| crate::pair::is_pair_child_label(&t.labels)) {
         return;
     }
     // If this terminal is running a resumed CLI (`claude -c`, `claude --resume`, `codex resume`)

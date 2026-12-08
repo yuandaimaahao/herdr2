@@ -34,6 +34,20 @@ reject_image = "--reject-image" in sys.argv
 hang_init = "--hang-init" in sys.argv
 emit_commands = "--emit-commands" in sys.argv
 
+review_plan_path: str | None = None
+for i, a in enumerate(sys.argv):
+    if a == "--review-plan" and i + 1 < len(sys.argv):
+        review_plan_path = sys.argv[i + 1]
+review_plan_path = review_plan_path or os.environ.get("H2_FAKE_REVIEW_PLAN") or None
+review_log_path: str | None = (review_plan_path + ".log") if review_plan_path else None
+review_plan: list[dict] = []
+if review_plan_path and os.path.isfile(review_plan_path):
+    try:
+        with open(review_plan_path, encoding="utf-8") as fh:
+            review_plan = json.load(fh)
+    except Exception:
+        review_plan = []
+
 TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGMUMgn7z8DAwAAACQ0BnfdmzRUAAAAASUVORK5CYII="
 
 
@@ -178,9 +192,74 @@ def strip_wrapper(text: str) -> str:
     return text.strip()
 
 
+def handle_review_plan(rpc_id, params: dict) -> bool:
+    """Programmable reviewer mode (`--review-plan <PATH>` / `H2_FAKE_REVIEW_PLAN`).
+
+    Reads & advances a JSON array of scripted review responses. Each entry may run
+    scripted tool-permission probes (`steps`: READ_TOOL / WRITE_TOOL / ENV:<KEY> /
+    ASSERT_ENV:<KEY>=<VAL>), and emits its `verdict`/`summary`/`findings` as the turn
+    reply. The received prompt snippet is appended to `<PATH>.log`. Returns True when
+    the plan handled this prompt."""
+    if not review_plan_path:
+        return False
+    blocks = params.get("prompt", [])
+    raw = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+    outputs: list[str] = []
+    try:
+        with open(review_log_path, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"prompt": raw[:4000]}) + "\n")
+    except OSError:
+        pass
+    idx_file = review_plan_path + ".idx"
+
+    def next_index() -> int:
+        try:
+            with open(idx_file, encoding="utf-8") as fh:
+                return int(fh.read().strip() or "0")
+        except OSError:
+            return 0
+
+    idx = next_index()
+    entry: dict = review_plan[idx] if idx < len(review_plan) else {"verdict": "error", "summary": "review plan exhausted"}
+    try:
+        with open(idx_file, "w", encoding="utf-8") as fh:
+            fh.write(str(idx + 1))
+    except OSError:
+        pass
+    for step in entry.get("steps", []):
+        step = str(step)
+        if step == "READ_TOOL":
+            out = request_permission(f"tc-rd-{idx}", "Read README.md", "read")
+            outputs.append(f"read_tool={out.get('outcome')}:{out.get('optionId', '')}")
+        elif step == "WRITE_TOOL":
+            out = request_permission(f"tc-wr-{idx}", "Edit output.txt", "edit")
+            outputs.append(f"write_tool={out.get('outcome')}:{out.get('optionId', '')}")
+        elif step.startswith("ASSERT_ENV:"):
+            spec = step.split(":", 1)[1]
+            key, _, want = spec.partition("=")
+            got = os.environ.get(key, "<unset>")
+            outputs.append(f"assert_env:{key}={got}" + ("" if got == want else f"!=EXPECTED:{want}"))
+        elif step.startswith("ENV:"):
+            key = step.split(":", 1)[1]
+            outputs.append(f"ENV:{key}={os.environ.get(key, '<unset>')}")
+        else:
+            outputs.append(f"step:{step}")
+    verdict = entry.get("verdict", "error")
+    summary = entry.get("summary", "")
+    findings = entry.get("findings", [])
+    payload = {"verdict": verdict, "summary": summary, "findings": findings}
+    text = "\n".join(outputs)
+    reply = (text + "\n" if text else "") + f"<pair-review>{json.dumps(payload)}</pair-review>\n"
+    emit_text(reply)
+    reply_ok(rpc_id, {"stopReason": "end_turn"})
+    return True
+
+
 def handle_prompt(rpc_id, params: dict) -> None:
     cancel_event.clear()
     blocks = params.get("prompt", [])
+    if handle_review_plan(rpc_id, params):
+        return
     if reject_image and any(isinstance(b, dict) and b.get("type") == "image" for b in blocks):
         reply_err(rpc_id, -32602, "image content blocks rejected by adapter")
         return

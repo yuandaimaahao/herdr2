@@ -967,7 +967,7 @@ pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value
             .filter(|a| {
                 a.is_live()
                     && ((a.die_with_parent && a.parent.as_deref() == Some(address.as_str()))
-                        || (a.labels.get("pair.role").is_some_and(|v| v == "sub")
+                        || (crate::pair::is_pair_child_label(&a.labels)
                             && a.labels.get("pair.main").map(String::as_str) == Some(address.as_str())))
             })
             .map(|a| a.id())

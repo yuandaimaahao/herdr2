@@ -1,0 +1,361 @@
+// Pair Reviewer UI tests: reviewer_ui.js pure helpers (hydration, CLI args, badges, status meta),
+// pair_helpers.js (classification, badges, pending-row synthesis), agents sidebar tree rows,
+// supportsPairMain exclusion across mods, and /pair slash-command reviewer flags.
+
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
+import { parsePairSlashCommand, supportsPairMain as supportsPairMainPeek } from "../defaults/mods/peek/acp_model.js";
+import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
+
+const loadStripped = loadStrippedMod;
+
+// ---------------------------------------------------------------------------
+// reviewer_ui.js (imports `settings` from herdr -> strip harness)
+// ---------------------------------------------------------------------------
+
+const reviewerUi = await loadStripped(
+  "../defaults/mods/pair/reviewer_ui.js",
+  ["settings"],
+  [() => ({ language: "en" })],
+  [
+    "statusMeta", "formatCompactTokens", "clampReviewRounds", "hydrateReviewerState", "pickHeterogeneousReviewerAgent",
+    "buildReviewerBindArgs", "reviewBadgeInfo", "resolvePairModelCapabilities", "modelHasEmbeddedEffort", "modelHasEmbeddedFast",
+  ],
+) as any;
+
+test("statusMeta covers reviewer lifecycle statuses with dedicated colors", () => {
+  expect(reviewerUi.statusMeta("dispatching").color).toBe("#3b82f6");
+  const reviewing = reviewerUi.statusMeta("reviewing");
+  expect(reviewing.label).toBe("Reviewing…");
+  expect(reviewing.color).toBe("#06b6d4");
+  const rework = reviewerUi.statusMeta("changes_requested");
+  expect(rework.label).toBe("Needs rework");
+  expect(rework.color).toBe("#f59e0b");
+  expect(reviewerUi.statusMeta("ready").label).toBe("Ready");
+});
+
+test("formatCompactTokens renders compact token counts", () => {
+  expect(reviewerUi.formatCompactTokens(0)).toBe("0");
+  expect(reviewerUi.formatCompactTokens(940)).toBe("940");
+  expect(reviewerUi.formatCompactTokens(4200)).toBe("4.2k");
+  expect(reviewerUi.formatCompactTokens(2_400_000)).toBe("2.40M");
+});
+
+test("clampReviewRounds keeps rounds within 1..=5 (0/unset -> default 2)", () => {
+  expect(reviewerUi.clampReviewRounds(2)).toBe(2);
+  expect(reviewerUi.clampReviewRounds(0)).toBe(2);
+  expect(reviewerUi.clampReviewRounds(9)).toBe(5);
+  expect(reviewerUi.clampReviewRounds(null)).toBe(2);
+});
+
+test("hydrateReviewerState is off by default and hydrates from spec.reviewer", () => {
+  const off = reviewerUi.hydrateReviewerState(null, {});
+  expect(off.reviewerEnabled).toBe(false);
+  expect(off.reviewerMaxRounds).toBe(2);
+
+  const on = reviewerUi.hydrateReviewerState({ reviewer: { enabled: true, agent: "claude", kind: "cli", model: "sonnet", effort: "high", fast: true, maxRounds: 9 } }, {});
+  expect(on.reviewerEnabled).toBe(true);
+  expect(on.reviewerKind).toBe("cli");
+  expect(on.reviewerAgent).toBe("claude");
+  expect(on.reviewerModel).toBe("sonnet");
+  expect(on.reviewerEffort).toBe("high");
+  expect(on.reviewerFast).toBe(true);
+  expect(on.reviewerMaxRounds).toBe(5); // clamped
+
+  // A reviewer object without `enabled` counts as enabled (core semantics).
+  const implicit = reviewerUi.hydrateReviewerState({ reviewer: { agent: "codex", maxRounds: 3 } }, {});
+  expect(implicit.reviewerEnabled).toBe(true);
+  expect(implicit.reviewerMaxRounds).toBe(3);
+
+  // Disabled state keeps prior selection so re-enabling feels sticky.
+  const sticky = reviewerUi.hydrateReviewerState(null, { reviewerKind: "cli", reviewerAgent: "gemini", reviewerMaxRounds: 4 });
+  expect(sticky.reviewerEnabled).toBe(false);
+  expect(sticky.reviewerKind).toBe("cli");
+  expect(sticky.reviewerAgent).toBe("gemini");
+  expect(sticky.reviewerMaxRounds).toBe(2);
+});
+
+test("pickHeterogeneousReviewerAgent prefers a cross-vendor reviewer", () => {
+  expect(reviewerUi.pickHeterogeneousReviewerAgent("codex", "")).toBe("claude");
+  expect(reviewerUi.pickHeterogeneousReviewerAgent("claude", "")).toBe("codex");
+  expect(reviewerUi.pickHeterogeneousReviewerAgent("codex", "codex")).toBe("claude");
+  expect(reviewerUi.pickHeterogeneousReviewerAgent("codex", "gemini")).toBe("gemini");
+});
+
+test("buildReviewerBindArgs emits --no-reviewer when disabled and full flags when enabled", () => {
+  expect(reviewerUi.buildReviewerBindArgs({ reviewerEnabled: false }, {}, "")).toEqual(["--no-reviewer"]);
+
+  const base = reviewerUi.buildReviewerBindArgs({
+    reviewerEnabled: true, reviewerKind: "acp", reviewerAgent: "claude", reviewerModel: "", reviewerEffort: "", reviewerFast: false, reviewerMaxRounds: 2,
+  }, {}, "");
+  expect(base).toEqual(["--reviewer", "claude", "--reviewer-kind", "acp", "--review-rounds", "2"]);
+
+  const full = reviewerUi.buildReviewerBindArgs({
+    reviewerEnabled: true, reviewerKind: "cli", reviewerAgent: "codex", reviewerModel: "gpt-5.3", reviewerEffort: "high", reviewerFast: false, reviewerMaxRounds: 3,
+  }, { codex: { defaultModel: "", models: [], efforts: ["low", "medium", "high"] } }, "--strict --deep");
+  expect(full).toEqual([
+    "--reviewer", "codex", "--reviewer-kind", "cli", "--review-rounds", "3",
+    "--reviewer-model", "gpt-5.3", "--reviewer-effort", "high",
+    "--reviewer-arg", "--strict", "--reviewer-arg", "--deep",
+  ]);
+
+  // CLI reviewer without custom args clears previous argv; fast stays ACP-only (like the sub-agent dialog).
+  const cleared = reviewerUi.buildReviewerBindArgs({
+    reviewerEnabled: true, reviewerKind: "cli", reviewerAgent: "codex", reviewerModel: "", reviewerEffort: "", reviewerFast: true, reviewerMaxRounds: 2,
+  }, {}, "");
+  expect(cleared).toEqual(["--reviewer", "codex", "--reviewer-kind", "cli", "--review-rounds", "2", "--clear-reviewer-args"]);
+
+  // Non-codex reviewer never emits --reviewer-fast (capability disabled).
+  const noFast = reviewerUi.buildReviewerBindArgs({
+    reviewerEnabled: true, reviewerKind: "acp", reviewerAgent: "claude", reviewerModel: "", reviewerEffort: "", reviewerFast: true, reviewerMaxRounds: 2,
+  }, {}, "");
+  expect(noFast).toEqual(["--reviewer", "claude", "--reviewer-kind", "acp", "--review-rounds", "2"]);
+});
+
+test("reviewBadgeInfo maps verdicts to compact round badges", () => {
+  expect(reviewerUi.reviewBadgeInfo(null)).toBeNull();
+  expect(reviewerUi.reviewBadgeInfo({ verdict: "approved", round: 1, maxRounds: 2 })).toEqual({ text: "✓ R1/2", color: "#22c55e" });
+  expect(reviewerUi.reviewBadgeInfo({ verdict: "changes_requested", round: 1, maxRounds: 2 })).toEqual({ text: "⚠ R1/2", color: "#f59e0b" });
+  expect(reviewerUi.reviewBadgeInfo({ verdict: "changes_requested", round: 2, maxRounds: 2, handoffToMain: true })).toEqual({ text: "⚡ R2/2→Main", color: "#ef4444" });
+  expect(reviewerUi.reviewBadgeInfo({ verdict: "error", round: 1, maxRounds: 2 })).toEqual({ text: "! R1/2", color: "#94a3b8" });
+});
+
+test("resolvePairModelCapabilities still gates effort/fast after relocation", () => {
+  const agy = reviewerUi.resolvePairModelCapabilities("agy", "", {});
+  expect(agy.disableEffort).toBe(true);
+  const codex = reviewerUi.resolvePairModelCapabilities("codex", "", {});
+  expect(codex.disableFast).toBe(false);
+  const claude = reviewerUi.resolvePairModelCapabilities("claude", "", {});
+  expect(claude.disableFast).toBe(true);
+  expect(reviewerUi.modelHasEmbeddedEffort("gpt-5.3-codex-high")).toBe(true);
+  expect(reviewerUi.modelHasEmbeddedFast("sonnet-fast")).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// pair_helpers.js (imports herdr -> strip harness with recorders)
+// ---------------------------------------------------------------------------
+
+const pairCalls: unknown[][] = [];
+const overlays: unknown[][] = [];
+const pairHelpers = await loadStripped(
+  "../defaults/mods/agents/pair_helpers.js",
+  ["run", "h2", "notify", "openOverlay", "settings"],
+  [
+    (...args: unknown[]) => { pairCalls.push(["run", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
+    (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
+    (...args: unknown[]) => { pairCalls.push(["notify", ...args]); },
+    (...args: unknown[]) => { overlays.push(args[0]); },
+    () => ({ language: "en" }),
+  ],
+  ["qualifyPeerAddr", "isPairChild", "lineageBadgeInfo", "synthesizePairPendingKids", "openPairDialogFor", "launchPendingPairSub"],
+) as any;
+
+test("isPairChild classifies sub and reviewer roles only", () => {
+  expect(pairHelpers.isPairChild({ labels: { "pair.role": "sub" } })).toBe(true);
+  expect(pairHelpers.isPairChild({ labels: { "pair.role": "reviewer" } })).toBe(true);
+  expect(pairHelpers.isPairChild({ labels: {} })).toBe(false);
+  expect(pairHelpers.isPairChild({ labels: { "pair.role": "other" } })).toBe(false);
+});
+
+test("lineageBadgeInfo renders a dedicated cyan reviewer badge", () => {
+  const badge = pairHelpers.lineageBadgeInfo({ labels: { "pair.role": "reviewer" } });
+  expect(badge).toEqual({ label: "Review", color: "#06b6d4", bg: "#06b6d422", border: "#06b6d455" });
+  expect(pairHelpers.lineageBadgeInfo({ labels: { "pair.role": "sub" } }).label).toBe("Pair");
+  expect(pairHelpers.lineageBadgeInfo({ lineage: { kind: "fork" } }).label).toBe("Fork");
+  expect(pairHelpers.lineageBadgeInfo({ labels: {} })).toBeNull();
+});
+
+test("synthesizePairPendingKids emits sub and reviewer pending rows only when not live", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const codex = { key: "codex", name: "Codex", agent: true };
+  const mainRec = {
+    address: "t10",
+    state: "live",
+    program: claude,
+    labels: {
+      "pair.agent": "codex",
+      "pair.model": "gpt-5.3-codex",
+      "pair.status": "ready",
+      "pair.reviewer.agent": "claude",
+      "pair.reviewer.kind": "acp",
+      "pair.reviewer.model": "sonnet",
+    },
+  };
+
+  // No live pair children: both pending rows appear.
+  const both = pairHelpers.synthesizePairPendingKids([mainRec], "t10", []);
+  expect(both.map((r: any) => r.address)).toEqual(["pair-pending:t10", "pair-reviewer-pending:t10"]);
+  const [subPending, revPending] = both;
+  expect(subPending.labels["pair.role"]).toBe("sub");
+  expect(subPending.labels["pair.display"]).toBe("codex · gpt-5.3-codex");
+  expect(revPending.labels["pair.role"]).toBe("reviewer");
+  expect(revPending.labels["pair.display"]).toBe("claude · sonnet");
+  expect(revPending.parent).toBe("t10");
+
+  // Live sub-agent: only the reviewer pending row remains.
+  const liveSub = { address: "a15", state: "live", program: codex, labels: { "pair.role": "sub", "pair.main": "t10" } };
+  const onlyRev = pairHelpers.synthesizePairPendingKids([mainRec, liveSub], "t10", [liveSub]);
+  expect(onlyRev.map((r: any) => r.address)).toEqual(["pair-reviewer-pending:t10"]);
+
+  // Live reviewer: only the sub pending row remains (and none when both are live).
+  const liveRev = { address: "a9", state: "live", program: claude, labels: { "pair.role": "reviewer", "pair.main": "t10" } };
+  const onlySub = pairHelpers.synthesizePairPendingKids([mainRec, liveSub, liveRev], "t10", [liveSub, liveRev]);
+  expect(onlySub).toEqual([]);
+
+  // No reviewer configured: never a reviewer pending row.
+  const noRevMain = { ...mainRec, labels: { ...mainRec.labels, "pair.reviewer.agent": "" } };
+  const none = pairHelpers.synthesizePairPendingKids([noRevMain], "t10", []);
+  expect(none.map((r: any) => r.address)).toEqual(["pair-pending:t10"]);
+});
+
+test("openPairDialogFor opens the pair dialog anchored at the row's main session", () => {
+  pairHelpers.openPairDialogFor({ labels: { "pair.main": "t10" } });
+  expect(overlays).toEqual([{ mod: "pair", kind: "dialog", width: 540, props: { main: "t10" } }]);
+});
+
+// ---------------------------------------------------------------------------
+// supportsPairMain excludes reviewer records in every copy
+// ---------------------------------------------------------------------------
+
+test("supportsPairMain returns false for reviewer records in peek", () => {
+  const reviewer = { acp: true, labels: { "pair.role": "reviewer", "pair.main": "a1" } };
+  expect(supportsPairMainPeek(reviewer)).toBe(false);
+  const sub = { acp: true, labels: { "pair.role": "sub", "pair.main": "a1" } };
+  expect(supportsPairMainPeek(sub)).toBe(false);
+  const main = { acp: true, labels: { "pair.agent": "codex" } };
+  expect(supportsPairMainPeek(main)).toBe(true);
+});
+
+test("pane and menu mods exclude reviewer records from supportsPairMain", async () => {
+  for (const rel of ["../defaults/mods/pane/main.js", "../defaults/mods/menu/main.js"]) {
+    const src = await readFile(new URL(rel, import.meta.url), "utf8");
+    expect(src.includes('term?.labels?.["pair.role"] === "reviewer"'), `${rel} reviewer exclusion`).toBe(true);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// /pair slash commands: reviewer flags
+// ---------------------------------------------------------------------------
+
+test("parsePairSlashCommand accepts reviewer flags on bind", () => {
+  expect(parsePairSlashCommand("/pair codex --reviewer claude --review-rounds 3")).toEqual({
+    action: "bind",
+    agent: "codex",
+    model: "",
+    effort: "",
+    reviewer: "claude",
+    reviewRounds: 3,
+  });
+  expect(parsePairSlashCommand("/pair bind codex --no-reviewer")).toEqual({
+    action: "bind",
+    agent: "codex",
+    model: "",
+    effort: "",
+    noReviewer: true,
+  });
+  expect(parsePairSlashCommand("/pair claude --reviewer=gemini")).toEqual({
+    action: "bind",
+    agent: "claude",
+    model: "",
+    effort: "",
+    reviewer: "gemini",
+  });
+  const bad = parsePairSlashCommand("/pair codex --review-rounds 9");
+  expect(bad?.action).toBe("invalid");
+  const badZero = parsePairSlashCommand("/pair codex --review-rounds 0");
+  expect(badZero?.action).toBe("invalid");
+});
+
+// ---------------------------------------------------------------------------
+// Agents sidebar tree: reviewer rows nest under main, click opens Pair dialog
+// ---------------------------------------------------------------------------
+
+const agentsSource = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+
+test("agents tree nests live reviewer under main and opens the Pair dialog from its pending row", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const codex = { key: "codex", name: "Codex", agent: true };
+  const treeOverlays: unknown[][] = [];
+  const ran: Array<[string, any]> = [];
+  const curAgents = [
+    { address: "t10", pane: "p1", tab: "tb1", space: "sp1", space_name: "herdr2", program: claude, title: "Main", status: "idle", seq: 1 },
+    { address: "a15", pane: null, tab: null, space: "headless:local", space_name: "headless", acp: true, program: codex, title: "codex", status: "working", seq: 2 },
+  ];
+  const curTerminals = [
+    {
+      address: "t10", state: "live", status: "idle", program: claude,
+      labels: {
+        "herdr.space": "sp1", "herdr.tab": "tb1",
+        "pair.agent": "codex", "pair.sub": "a15", "pair.status": "reviewing",
+        "pair.reviewer.agent": "claude", "pair.reviewer": "a9",
+      },
+    },
+    { address: "a15", state: "live", status: "working", acp: true, parent: "t10", program: codex, labels: { "pair.role": "sub", "pair.main": "t10", "pair.display": "codex · gpt-5.3-codex" } },
+    { address: "a9", state: "live", status: "idle", acp: true, program: claude, labels: { "pair.role": "reviewer", "pair.main": "t10", "pair.display": "claude · sonnet" } },
+  ];
+  const globals: Record<string, unknown> = {
+    resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing,
+    mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle,
+    ...pairHelpers,
+    checking: () => true,
+    agents: () => curAgents,
+    terminals: () => curTerminals,
+    panes: () => [{ pane: "p1", tab: "tb1", terminal: "t10", program: claude }],
+    focused: () => ({ space: "sp1", tab: "tb1", pane: "p1", terminal: "t10" }),
+    spaces: () => [{ id: "sp1", name: "herdr2", folder: "/work/herdr2", tabs: [{ id: "tb1", name: "1", named: false }] }],
+    machines: () => [{ name: "local", state: "connected" }],
+    settings: () => ({ language: "en" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: () => null,
+    setShared() {},
+    setAgentOrder() {},
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); },
+    openOverlay: (o: any) => { treeOverlays.push(o); return `ov-${treeOverlays.length}`; },
+    closeOverlay() {},
+    notify() {},
+    h2: () => Promise.resolve({ code: 0, stdout: "{}" }),
+    keys: () => [],
+    window: () => ({ platform: "linux" }),
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6", popover: "#101010" }),
+    div: element, v_flex: element, h_flex: element, svg: element, image: element,
+    Popup: { new: () => element() },
+    Input: { new: () => element() },
+    InputState: { new: () => ({ on() {}, value: () => "" }) },
+  };
+  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${agentsSource}; return Agents;`)(
+    class {}, storage, () => ({}), (...args: unknown[]) => { ran.push(args as [string, any]); }, ...Object.values(globals),
+  );
+  const agents = new Agents();
+  agents.init({}, { timer: { every() {} } });
+  const cx = { notify() {}, stop_propagation() {} };
+  const tree = agents.render(cx).node;
+
+  // Live reviewer nests under t10, never as a top-level row.
+  expect(findById(tree, "ag-a9")).toBeNull();
+  const revRow = findById(tree, "sub-a9");
+  expect(revRow).toBeTruthy();
+  expect(textOf(findById(revRow, "sub-kind-a9"))).toBe("Review");
+  expect(textOf(revRow)).toContain("claude · sonnet");
+
+  // Clicking the live reviewer keeps it as a tab (terminal.keep), like any pair child.
+  revRow.click({}, cx);
+  expect(ran).toContainEqual(["terminal.keep", { terminal: "a9", place: "tab" }]);
+
+  // Reviewer pending row (no live reviewer) opens the Pair dialog on left AND right click.
+  ran.length = 0;
+  overlays.length = 0;
+  curTerminals.splice(2, 1); // reviewer gone -> pending row
+  const tree2 = agents.render(cx).node;
+  const pendingRow = findById(tree2, "sub-pair-reviewer-pending:t10");
+  expect(pendingRow).toBeTruthy();
+  pendingRow.click({}, cx);
+  pendingRow.mouseDown[1]({}, cx); // right-click shares the same Pair-dialog action
+  expect(overlays).toEqual([
+    { mod: "pair", kind: "dialog", width: 540, props: { main: "t10" } },
+    { mod: "pair", kind: "dialog", width: 540, props: { main: "t10" } },
+  ]);
+  expect(ran).toEqual([]);
+});

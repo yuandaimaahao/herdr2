@@ -8,6 +8,7 @@ pub mod proto;
 pub mod transport;
 pub mod warm_pool;
 
+use crate::pair::is_pair_child_label;
 use crate::permissions::{self, Decision, PublicPermission, PublicPermissionOption, PublicQuestion};
 use crate::platform;
 use crate::rpc::RpcError;
@@ -1411,12 +1412,7 @@ async fn run_actor(
                         _ => {}
                     }
                 }
-                let is_pair_sub = core
-                    .lock()
-                    .reg
-                    .agents
-                    .get(&id)
-                    .is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"));
+                let is_pair_sub = core.lock().reg.agents.get(&id).is_some_and(|a| is_pair_child_label(&a.labels));
                 if !is_pair_sub && session_is_current(&core, id, token) {
                     if acp_turn_may_mutate_files(&core, id, turn_num) {
                         let _ = crate::checkpoint::capture_target_checkpoint(
@@ -1550,9 +1546,12 @@ fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64
 async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
     let (addr, acp_sid, is_pair_sub, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
-        let Some((addr, acp_sid, is_pair_sub)) = st.reg.agents.get(&id).map(|a| {
-            (a.address.clone(), a.acp_session_id.clone(), a.labels.get("pair.role").is_some_and(|v| v == "sub"))
-        }) else {
+        let Some((addr, acp_sid, is_pair_sub)) = st
+            .reg
+            .agents
+            .get(&id)
+            .map(|a| (a.address.clone(), a.acp_session_id.clone(), is_pair_child_label(&a.labels)))
+        else {
             return raw_prompt.to_string();
         };
         let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -2154,7 +2153,7 @@ fn finish_turn(
                 detail: turn_usage_detail,
             });
         }
-        if a.labels.get("pair.role").is_some_and(|v| v == "sub") {
+        if is_pair_child_label(&a.labels) {
             pair_sub_usage = Some((a.context_usage, turn_usage_detail));
         }
     }
@@ -2243,7 +2242,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                     let prev = a.context_usage;
                     effective_usage = AcpContextUsage::merge(prev, usage);
                     drove_wid = a.labels.get("drove.worker").cloned();
-                    is_pair_sub = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+                    is_pair_sub = is_pair_child_label(&a.labels);
                     if prev != Some(effective_usage) {
                         a.context_usage = Some(effective_usage);
                         core.emit(
@@ -2282,7 +2281,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                     let a = st.reg.agents.get(&id);
                     (
                         a.and_then(|a| a.labels.get("drove.worker").cloned()),
-                        a.is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub")),
+                        a.is_some_and(|a| is_pair_child_label(&a.labels)),
                     )
                 };
                 if is_pair_sub {
@@ -2308,7 +2307,7 @@ fn decide_drove_worker_permission(
     parsed: &proto::ParsedPermission,
     raw_params: &Value,
 ) -> Option<(Decision, Option<String>)> {
-    let access_raw = agent.labels.get("drove.access")?.as_str();
+    let access_raw = agent.labels.get("drove.access").or_else(|| agent.labels.get("pair.access"))?.as_str();
     let title_low = parsed.title.to_ascii_lowercase();
     let is_drove_mcp = title_low.contains("drove_finish")
         || title_low.contains("drove_ask")

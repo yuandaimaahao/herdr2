@@ -16,7 +16,7 @@ function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
@@ -184,9 +184,11 @@ function items(p, git) {
         ...(term ? [[pinned ? tr("Unpin agent", "取消置顶") : tr("Pin to top", "置顶"), "terminal.pin", { terminal: tg.terminal, pinned: !pinned }]] : []),
         ...(tg.pane && !isSideChat ? [[!isEnded ? tr("Close pane (keep in background)", "关闭窗格（转入后台）") : tr("Close pane", "关闭窗格"), "pane.close", { pane: tg.pane }]] : []),
         [
-          term?.labels?.["pair.role"] === "sub"
-            ? tr("Close & unbind sub-agent", "关闭并解绑副手")
-            : tr("Move to recycle bin", "移入回收站"),
+          term?.labels?.["pair.role"] === "reviewer"
+            ? tr("Close & disable reviewer", "关闭并停用审查员")
+            : term?.labels?.["pair.role"] === "sub"
+              ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+              : tr("Move to recycle bin", "移入回收站"),
           "agent.trash",
           { terminal: tg.terminal },
         ],

@@ -46,3 +46,12 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 2. **Always review the returned diff and verification result** before reporting completion to the user.
 3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
 4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.
+
+## 4. Independent Reviewer Agent (optional, off by default)
+
+When the user enables a reviewer (`h2 pair bind --reviewer <AGENT>`, rounds via `--review-rounds 1..=5`, default 2; remove with `--no-reviewer`), Core automatically runs a **strictly read-only reviewer** after every dispatch whose `--verify` passes:
+
+1. The reviewer audits requirement completeness, logic/concurrency/edge-case bugs, and caller contract regressions (never style nitpicks) against the task spec and checkpoint diff, returning `review.verdict` + `findings` on the dispatch result.
+2. `status == "changes_requested"` with `review.handoffToMain == false`: **audit the findings first** — drop false positives — then dispatch ONLY the valid issues as rework to the same sub-agent (the reviewer verifies resolution next round, so don't delegate brand-new unrelated work in the same round).
+3. `review.handoffToMain == true` (max rounds reached): **stop dispatching this subtask**. Fix the remaining valid findings directly in the main session in one pass, then report to the user. Further re-dispatches of the same subtask return a `review_handoff` error until `--new-task` (unrelated subtask) or a new user turn.
+4. Reviewer failures never destroy the sub-agent's verified work (`review.verdict == "error"` keeps `status == "done"`); killing the reviewer disables it while the paired sub-agent stays bound and warm.

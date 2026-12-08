@@ -20,6 +20,7 @@ mod im;
 mod machine;
 mod output;
 mod pair;
+mod pair_fmt;
 mod run;
 mod server;
 mod session;

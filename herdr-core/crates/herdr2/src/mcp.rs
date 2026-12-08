@@ -303,60 +303,11 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             (method, Value::Object(obj))
         }
         "h2_pair" => {
-            let mut obj = args.as_object().cloned().unwrap_or_default();
-            let action = obj.remove("action").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-            let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
-            if is_pair_sub && !matches!(action.as_str(), "status" | "get" | "list" | "ls" | "diff") {
-                return tool_error(
-                    "pair sub-agent cannot invoke pair orchestration mutations or dispatches (recursive delegation is disabled)"
-                        .into(),
-                );
-            }
-            if let Some(caller) = &me
-                && !obj.contains_key("caller")
-            {
-                obj.insert("caller".into(), json!(caller));
-            }
-            // Accept snake_case aliases for ergonomics in LLM tool calls.
-            for (snake, camel) in [
-                ("files_hint", "filesHint"),
-                ("check_cmd", "checkCmd"),
-                ("verify_cmd", "verifyCmd"),
-                ("sync_context", "syncContext"),
-                ("strict_files", "strictFiles"),
-                ("auto_fix", "autoFix"),
-                ("dispatch_id", "dispatchId"),
-                ("kill_sub", "killSub"),
-                ("auto_checkpoint", "autoCheckpoint"),
-                ("auto_sync_context", "autoSyncContext"),
-                ("dispatch_timeout_sec", "dispatchTimeoutSec"),
-                ("idle_ttl_sec", "idleTtlSec"),
-                ("system_prompt", "systemPrompt"),
-            ] {
-                if !obj.contains_key(camel)
-                    && let Some(v) = obj.remove(snake)
-                {
-                    obj.insert(camel.into(), v);
-                }
-            }
-            let method = match action.as_str() {
-                "status" | "get" => "pair.get",
-                "list" | "ls" => "pair.list",
-                "bind" => "pair.bind",
-                "unbind" => "pair.unbind",
-                "dispatch" => "pair.dispatch",
-                "steer" => "pair.steer",
-                "diff" => "pair.diff",
-                "rollback" => "pair.rollback",
-                "reset" => "pair.reset",
-                "config" => "pair.config.get",
-                other => {
-                    return tool_error(format!(
-                        "unknown h2_pair action {other:?} (use status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config)"
-                    ));
-                }
+            let (method, params) = match crate::pair::mcp_tool::route(me.as_deref(), &args) {
+                Ok(routed) => routed,
+                Err(text) => return tool_error(text),
             };
-            (method, Value::Object(obj))
+            (method, params)
         }
         other => {
             return tool_error(format!("unknown tool {other:?}"));
@@ -848,55 +799,12 @@ fn tool_definitions() -> Value {
         cron_tool_definition(),
         im_send_tool_definition(),
     ]);
-    let is_pair_sub = std::env::var("H2_PAIR_ROLE").is_ok_and(|v| v.eq_ignore_ascii_case("sub"));
-    if !is_pair_sub && let Some(arr) = tools.as_array_mut() {
-        arr.push(pair_tool_definition());
+    if !crate::pair::mcp_tool::is_pair_child_env()
+        && let Some(arr) = tools.as_array_mut()
+    {
+        arr.push(crate::pair::mcp_tool::pair_tool_definition());
     }
     tools
-}
-
-fn pair_tool_definition() -> Value {
-    json!({
-        "name": "h2_pair",
-        "description": "1-to-1 paired sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Sub-agents are headless ACP agents by default or background PTY CLI sessions (kind='cli'). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt` & `verify`.",
-        "inputSchema": {
-            "type": "object",
-            "required": ["action"],
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "rollback", "reset", "config"]
-                },
-                "main": { "type": "string" },
-                "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
-                "kind": { "type": "string", "enum": ["acp", "cli"], "description": "Sub-agent execution plane: acp (default, headless ACP a*) or cli (background PTY CLI t*)" },
-                "argv": { "type": "array", "items": { "type": "string" }, "description": "Optional custom CLI command/arguments when kind='cli'" },
-                "model": { "type": "string" },
-                "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
-                "fast": { "type": "boolean" },
-                "permissions": { "type": "string", "enum": ["approve-all", "approve-reads", "ask", "deny-all"] },
-                "sandbox": { "type": "boolean" },
-                "lazy": { "type": "boolean" },
-                "idle_ttl_sec": { "type": "integer", "minimum": 0 },
-                "task": { "type": "string", "description": "Actionable task spec for dispatch" },
-                "title": { "type": "string" },
-                "files_hint": { "type": "array", "items": { "type": "string" } },
-                "acceptance": { "type": "string" },
-                "constraints": { "type": "string" },
-                "check_cmd": { "type": "string", "description": "Optional fast syntax/type check command" },
-                "verify_cmd": { "type": "string", "description": "Independent shell verification command" },
-                "sync_context": { "type": "boolean" },
-                "wait": { "type": "boolean" },
-                "timeout": { "type": "number" },
-                "text": { "type": "string", "description": "Steering guidance text" },
-                "interrupt": { "type": "boolean" },
-                "dispatch_id": { "type": "string" },
-                "path": { "type": "string" },
-                "force": { "type": "boolean", "description": "Force full snapshot overwrite on rollback conflict" },
-                "kill_sub": { "type": "boolean" }
-            }
-        }
-    })
 }
 
 fn cron_tool_definition() -> Value {

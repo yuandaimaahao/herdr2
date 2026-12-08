@@ -17,6 +17,9 @@ pub const MAX_DIFF_EXCERPT_BYTES: usize = 16 * 1024;
 pub const MAX_VERIFY_OUTPUT_BYTES: usize = 4 * 1024;
 pub const MAX_SUB_REPLY_BYTES: usize = 12 * 1024;
 pub const REWORK_CIRCUIT_BREAKER_LIMIT: u32 = 2;
+pub const DEFAULT_REVIEWER_MAX_ROUNDS: u32 = 2;
+pub const MIN_REVIEWER_MAX_ROUNDS: u32 = 1;
+pub const MAX_REVIEWER_MAX_ROUNDS: u32 = 5;
 
 fn default_true() -> bool {
     true
@@ -28,6 +31,21 @@ fn default_one() -> u64 {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn default_reviewer_max_rounds() -> u32 {
+    DEFAULT_REVIEWER_MAX_ROUNDS
+}
+
+/// `true` when `role` marks a Pair Mode child session (`sub` or `reviewer`) that must never
+/// act as a Pair main agent or invoke pair orchestration recursively.
+pub fn is_pair_child_role(role: Option<&str>) -> bool {
+    role.is_some_and(|v| matches!(v, "sub" | "reviewer"))
+}
+
+/// Label-map variant of [`is_pair_child_role`] reading `labels["pair.role"]`.
+pub fn is_pair_child_label(labels: &BTreeMap<String, String>) -> bool {
+    is_pair_child_role(labels.get("pair.role").map(String::as_str))
 }
 
 fn default_timeout_sec() -> u64 {
@@ -118,6 +136,55 @@ impl PairSubKind {
     }
 }
 
+/// Optional independent read-only Reviewer agent bound alongside a paired sub-agent.
+/// The reviewer audits each completed dispatch (requirement completeness, logic/concurrency/
+/// edge-case bugs, caller contract regressions) and never edits workspace files itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairReviewerSpec {
+    /// Master switch: `false` disables the reviewer entirely (no spec is persisted then).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// ACP reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).
+    #[serde(default)]
+    pub agent: String,
+    /// Reviewer execution plane (`acp` headless `a*` default, or `cli` background PTY `t*`).
+    #[serde(default)]
+    pub kind: PairSubKind,
+    /// Custom CLI command/arguments used when reviewer `kind` is `cli`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    /// Max review rounds per subtask (`1..=5`, default 2) before handing fixes to the main agent.
+    #[serde(default = "default_reviewer_max_rounds")]
+    pub max_rounds: u32,
+}
+
+impl PairReviewerSpec {
+    pub fn with_agent(agent: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            agent: agent.into(),
+            kind: PairSubKind::Acp,
+            argv: Vec::new(),
+            model: None,
+            effort: None,
+            fast: None,
+            max_rounds: DEFAULT_REVIEWER_MAX_ROUNDS,
+        }
+    }
+
+    /// Clamps `max_rounds` into `MIN_REVIEWER_MAX_ROUNDS..=MAX_REVIEWER_MAX_ROUNDS`.
+    pub fn clamp_rounds(&mut self) {
+        self.max_rounds = self.max_rounds.clamp(MIN_REVIEWER_MAX_ROUNDS, MAX_REVIEWER_MAX_ROUNDS);
+    }
+}
+
 /// Configuration for a paired sub-agent (headless ACP by default, or a background PTY CLI session).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +228,9 @@ pub struct PairSubSpec {
     /// Optional system prompt appended to the sub-agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// Optional independent read-only reviewer agent audited after each dispatch (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<PairReviewerSpec>,
 }
 
 impl PairSubSpec {
@@ -179,7 +249,13 @@ impl PairSubSpec {
             dispatch_timeout_sec: DEFAULT_DISPATCH_TIMEOUT_SEC,
             idle_ttl_sec: DEFAULT_IDLE_TTL_SEC,
             system_prompt: None,
+            reviewer: None,
         }
+    }
+
+    /// The active reviewer spec, or `None` when no reviewer is configured/enabled.
+    pub fn active_reviewer(&self) -> Option<&PairReviewerSpec> {
+        self.reviewer.as_ref().filter(|r| r.enabled)
     }
 }
 
@@ -205,6 +281,7 @@ pub enum PairStatus {
     #[default]
     Ready,
     Dispatching,
+    Reviewing,
     Blocked,
     Error,
 }
@@ -214,10 +291,47 @@ impl PairStatus {
         match self {
             Self::Ready => "ready",
             Self::Dispatching => "dispatching",
+            Self::Reviewing => "reviewing",
             Self::Blocked => "blocked",
             Self::Error => "error",
         }
     }
+}
+
+/// One concrete issue reported by the independent reviewer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairReviewFinding {
+    /// `"blocker" | "major" | "minor"`.
+    pub severity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub message: String,
+}
+
+/// Result of one independent reviewer turn auditing a completed dispatch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairReviewResult {
+    pub reviewer_addr: String,
+    /// `"approved" | "changes_requested" | "error"`.
+    pub verdict: String,
+    /// Review round on the active subtask (`1..=max_rounds`).
+    pub round: u32,
+    pub max_rounds: u32,
+    /// `true` when `max_rounds` was reached with unresolved findings: main fixes directly, no further dispatch/review.
+    #[serde(default)]
+    pub handoff_to_main: bool,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<PairReviewFinding>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub raw_reply: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<PairTokenUsage>,
+    pub duration_ms: u64,
 }
 
 /// Result of an optional independent verification command executed after a dispatch.
@@ -266,9 +380,12 @@ pub struct PairDispatchRecord {
     pub reverted_unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
+    /// Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<PairReviewResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<PairTokenUsage>,
-    /// `"dispatching" | "done" | "verify_failed" | "blocked" | "error" | "timeout" | "rolled_back"`.
+    /// `"dispatching" | "done" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
     pub status: String,
     pub summary: String,
     pub created_ms: u64,
@@ -312,6 +429,27 @@ pub struct PairBinding {
     /// Total completed dispatches executed under this binding.
     #[serde(default)]
     pub total_dispatches: u64,
+    /// Live reviewer session address (`a*`/`t*`), spawned lazily on first review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_addr: Option<String>,
+    /// Completed non-passing review rounds on the active subtask (`0` when clean).
+    #[serde(default)]
+    pub review_round: u32,
+    /// Cumulative base ref (`pre_ref` of review round 1) for the active subtask's review cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_base_ref: Option<String>,
+    /// Main-session turn of the most recent reviewer turn (new user turn starts a fresh review cycle).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_main_turn: Option<u64>,
+    /// Main-session turn in which review hit `max_rounds` and handed fixes to main (blocks re-dispatch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_handoff_turn: Option<u64>,
+    /// Cumulative reviewer token/context telemetry across reviews in this binding.
+    #[serde(default, skip_serializing_if = "PairTokenUsage::is_empty")]
+    pub reviewer_total_usage: PairTokenUsage,
+    /// Epoch milliseconds of the most recent reviewer activity (for idle TTL hibernation).
+    #[serde(default)]
+    pub reviewer_last_active_ms: u64,
     /// Cumulative token/context telemetry across dispatches in this binding.
     #[serde(default, skip_serializing_if = "PairTokenUsage::is_empty")]
     pub total_usage: PairTokenUsage,
@@ -348,6 +486,10 @@ pub struct PairBindingView {
     pub sub_live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_state: Option<String>,
+    #[serde(default)]
+    pub reviewer_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permission: Option<PublicPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +574,27 @@ pub struct PairBindParams {
     /// Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).
     #[serde(default)]
     pub lazy: bool,
+    /// Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_kind: Option<PairSubKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_argv: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_fast: Option<bool>,
+    /// Review rounds per subtask (`1..=5`, default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_max_rounds: Option<u32>,
+    /// Full reviewer spec override (takes precedence over the individual `reviewer_*` fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<PairReviewerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -538,6 +701,9 @@ pub struct PairDispatchParams {
     /// Optional timeout override in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).
+    #[serde(default)]
+    pub new_task: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -548,7 +714,7 @@ pub struct PairDispatchResult {
     pub dispatch_id: String,
     pub main_addr: String,
     pub sub_addr: String,
-    /// `"done" | "verify_failed" | "dispatching" | "blocked" | "error" | "timeout"`.
+    /// `"done" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
     pub status: String,
     pub summary: String,
     #[serde(default)]
@@ -567,6 +733,9 @@ pub struct PairDispatchResult {
     pub diff_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
+    /// Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<PairReviewResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<PairTokenUsage>,
     /// Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.
@@ -688,6 +857,8 @@ pub struct PairResetResult {
     pub main_addr: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub killed_sub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed_reviewer: Option<String>,
     pub status: String,
 }
 
@@ -702,6 +873,39 @@ mod tests {
         assert_eq!(spec.dispatch_timeout_sec, DEFAULT_DISPATCH_TIMEOUT_SEC);
         assert!(spec.auto_checkpoint);
         assert!(spec.sandbox);
+        assert!(spec.reviewer.is_none(), "reviewer must be off by default");
+        assert!(spec.active_reviewer().is_none());
+    }
+
+    #[test]
+    fn reviewer_spec_defaults_clamps_and_child_roles() {
+        let spec: PairSubSpec =
+            serde_json::from_str(r#"{"agent":"codex","reviewer":{"agent":"claude","maxRounds":9}}"#).unwrap();
+        let mut rev = spec.reviewer.unwrap();
+        assert!(rev.enabled);
+        assert_eq!(rev.max_rounds, 9);
+        rev.clamp_rounds();
+        assert_eq!(rev.max_rounds, MAX_REVIEWER_MAX_ROUNDS);
+        let mut rev1 = rev.clone();
+        rev1.max_rounds = 0;
+        rev1.clamp_rounds();
+        assert_eq!(rev1.max_rounds, MIN_REVIEWER_MAX_ROUNDS);
+
+        let roundtrip: PairSubSpec =
+            serde_json::from_str(r#"{"agent":"codex","reviewer":{"agent":"claude"}}"#).unwrap();
+        assert_eq!(roundtrip.active_reviewer().unwrap().max_rounds, DEFAULT_REVIEWER_MAX_ROUNDS);
+        let disabled: PairSubSpec =
+            serde_json::from_str(r#"{"agent":"codex","reviewer":{"agent":"claude","enabled":false}}"#).unwrap();
+        assert!(disabled.active_reviewer().is_none());
+
+        assert!(is_pair_child_role(Some("sub")));
+        assert!(is_pair_child_role(Some("reviewer")));
+        assert!(!is_pair_child_role(Some("main")));
+        assert!(!is_pair_child_role(None));
+        let mut labels = BTreeMap::new();
+        assert!(!is_pair_child_label(&labels));
+        labels.insert("pair.role".to_string(), "reviewer".to_string());
+        assert!(is_pair_child_label(&labels));
     }
 
     #[test]

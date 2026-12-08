@@ -356,6 +356,15 @@ impl AppWindow {
     }
 
     pub(super) fn purge_trashed_agent(&mut self, addr: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if addr.starts_with("pair-reviewer-pending:")
+            || self
+                .live
+                .get(addr)
+                .or_else(|| self.ended_acp.get(addr))
+                .is_some_and(is_pair_reviewer_record)
+        {
+            return self.close_pair_reviewer_agent(addr, None, cx);
+        }
         if addr.starts_with("pair-pending:")
             || self
                 .live

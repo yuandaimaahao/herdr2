@@ -4149,7 +4149,7 @@ impl AppWindow {
         let ephemeral_ended: Vec<String> = self
             .ended_acp
             .iter()
-            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_sub_record(rec))
+            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_child_record(rec))
             .map(|(a, _)| a.clone())
             .collect();
         let mut evicted_ephemeral_ended = false;
@@ -4168,7 +4168,7 @@ impl AppWindow {
             !self.live.contains_key(a)
                 && self.model.acp_pane_of(a).is_some()
                 && !is_side_chat_record(rec)
-                && !is_pair_sub_record(rec)
+                && !is_pair_child_record(rec)
         });
         // Side-chat agents belong strictly in their parent's right-side panel, never in tabs.
         let mounted_side_chats: Vec<String> = self
@@ -4189,7 +4189,7 @@ impl AppWindow {
             self.check_closed(missing, window, cx);
         }
         let mut orphans = self.live.iter()
-            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_sub_record(r))
+            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_child_record(r))
             .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a))
             .filter_map(|(a, r)| {
                 let machine = a.split_once('/').map(|(m, _)| m);
@@ -4894,7 +4894,7 @@ impl AppWindow {
                     let user_closing = self.closing_terminals.contains_key(&addr);
                     let is_spawn_failed = result.as_ref().is_ok_and(|v| v["reason"].as_str() == Some("spawn_failed"));
                     let is_ephemeral_finished = result.as_ref().is_ok_and(|v| {
-                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_sub_record(v))
+                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_child_record(v))
                     });
                     let close = match &result {
                         Ok(_) => user_closing || is_ephemeral_finished,
@@ -6212,7 +6212,16 @@ impl AppWindow {
             }
             "terminal.kill" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
-                if t.starts_with("pair-pending:")
+                if t.starts_with("pair-reviewer-pending:")
+                    || self
+                        .live
+                        .get(&t)
+                        .or_else(|| self.ended_acp.get(&t))
+                        .is_some_and(is_pair_reviewer_record)
+                {
+                    let r = self.close_pair_reviewer_agent(&t, Some(window), cx).map(|()| json!({ "closed": t }));
+                    self.answer(r);
+                } else if t.starts_with("pair-pending:")
                     || self
                         .live
                         .get(&t)
@@ -9353,6 +9362,21 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.status",
     "pair.last_dispatch",
     "pair.last_files",
+    "pair.reviewer.agent",
+    "pair.reviewer.kind",
+    "pair.reviewer.model",
+    "pair.reviewer.max_rounds",
+    "pair.reviewer",
+];
+
+/// Reviewer-scoped label keys on a main session; cleared when the reviewer is disabled
+/// without touching the sub-agent binding (`pair.agent`, `pair.sub`, …).
+const PAIR_REVIEWER_LABEL_KEYS: &[&str] = &[
+    "pair.reviewer.agent",
+    "pair.reviewer.kind",
+    "pair.reviewer.model",
+    "pair.reviewer.max_rounds",
+    "pair.reviewer",
 ];
 
 fn clear_pair_labels_on_record(rec: Option<&mut Value>) {
@@ -9363,11 +9387,32 @@ fn clear_pair_labels_on_record(rec: Option<&mut Value>) {
     }
 }
 
+/// Clears only `pair.reviewer.*` keys on a main record, keeping the sub-agent binding intact.
+fn clear_pair_reviewer_labels_on_record(rec: Option<&mut Value>) {
+    if let Some(labels) = rec.and_then(|v| v.get_mut("labels")).and_then(Value::as_object_mut) {
+        for k in PAIR_REVIEWER_LABEL_KEYS {
+            labels.remove(*k);
+        }
+    }
+}
+
 /// Returns `true` for paired ACP or background CLI sub-agents (`labels["pair.role"] == "sub"`).
 fn is_pair_sub_record(rec: &Value) -> bool {
     rec.pointer("/labels/pair.role")
         .and_then(Value::as_str)
         .is_some_and(|v| v == "sub")
+}
+
+/// Returns `true` for independent reviewer agents (`labels["pair.role"] == "reviewer"`).
+fn is_pair_reviewer_record(rec: &Value) -> bool {
+    rec.pointer("/labels/pair.role")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == "reviewer")
+}
+
+/// Returns `true` for any paired child of a pair binding: the sub-agent or the reviewer.
+fn is_pair_child_record(rec: &Value) -> bool {
+    is_pair_sub_record(rec) || is_pair_reviewer_record(rec)
 }
 
 /// Qualifies a local address with the machine prefix of `sibling_addr` when needed.
@@ -9384,7 +9429,7 @@ fn qualify_peer_addr(raw: &str, sibling_addr: &str) -> String {
 }
 
 /// Returns whether `rec` (at `addr`) is a sub-agent that should automatically close when `parent` closes.
-/// Paired sub-agents (`pair.role == "sub"`) always close with their main agent even if opened in a tab.
+/// Paired children (`pair.role == "sub"` or `"reviewer"`) always close with their main agent even if opened in a tab.
 /// Standalone `handoff` / `fork` sessions never close with their origin session.
 fn is_sub_agent_of(addr: &str, rec: &Value, parent: &str) -> bool {
     let lineage_kind = rec
@@ -9394,7 +9439,7 @@ fn is_sub_agent_of(addr: &str, rec: &Value, parent: &str) -> bool {
     if matches!(lineage_kind.as_deref(), Some("handoff" | "fork")) {
         return false;
     }
-    if is_pair_sub_record(rec)
+    if is_pair_child_record(rec)
         && rec
             .pointer("/labels/pair.main")
             .and_then(Value::as_str)
@@ -9410,12 +9455,12 @@ fn is_sub_agent_of(addr: &str, rec: &Value, parent: &str) -> bool {
         .pointer("/labels/herdr.space")
         .and_then(Value::as_str)
         .is_some_and(|w| !w.is_empty());
-    child && (!kept || is_pair_sub_record(rec))
+    child && (!kept || is_pair_child_record(rec))
 }
 
 /// Returns `true` for sub-agents spawned by a parent session or Drove worker pool.
 fn is_acp_subagent(rec: &Value) -> bool {
-    is_pair_sub_record(rec)
+    is_pair_child_record(rec)
         || rec
             .get("parent")
             .and_then(Value::as_str)
@@ -9513,7 +9558,7 @@ fn effective_running_argv(rec: &serde_json::Map<String, Value>, child_seen: bool
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
-    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_sub_record(record) {
+    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_child_record(record) {
         return false;
     }
     let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);

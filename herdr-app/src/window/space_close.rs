@@ -5,7 +5,7 @@ impl AppWindow {
     /// or paired sub-agents) own the space they resolve to, and a space whose agents are
     /// all gone may close with them.
     pub(super) fn is_active_workspace_agent(&self, addr: &str, rec: &Value) -> bool {
-        self.is_live_active_agent(addr, rec) && !is_side_chat_record(rec) && !is_pair_sub_record(rec)
+        self.is_live_active_agent(addr, rec) && !is_side_chat_record(rec) && !is_pair_child_record(rec)
     }
 
     /// Whether `addr` names a workspace agent at the moment of its closing (process exit,
@@ -13,7 +13,7 @@ impl AppWindow {
     /// their workspace; plain shells never do either.
     pub(super) fn is_closing_workspace_agent(&self, addr: &str, record: Option<&Value>) -> bool {
         let rec = record.or_else(|| self.live.get(addr)).or_else(|| self.ended_acp.get(addr));
-        if rec.is_some_and(|r| is_side_chat_record(r) || is_pair_sub_record(r)) {
+        if rec.is_some_and(|r| is_side_chat_record(r) || is_pair_child_record(r)) {
             return false;
         }
         if is_acp_addr(addr) || rec.is_some_and(|r| r.get("acp").and_then(Value::as_bool) == Some(true)) {
@@ -108,7 +108,7 @@ impl AppWindow {
                 }
                 if is_acp_addr(&addr) || self.is_agent_pty(&addr) {
                     let Some(rec) = self.live.get(&addr).cloned() else { continue };
-                    if is_side_chat_record(&rec) || is_pair_sub_record(&rec) {
+                    if is_side_chat_record(&rec) || is_pair_child_record(&rec) {
                         shell_ptys.push(addr);
                     } else {
                         let snap = self.trash_snapshot(&addr, &rec);

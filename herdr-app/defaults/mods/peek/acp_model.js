@@ -3253,7 +3253,7 @@ export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
@@ -3275,6 +3275,7 @@ export function supportsPairMain(term, paneInfo = null) {
  * - `/pair rollback [id] [--force]`  -> `{ action: "rollback", dispatchId?, force? }`
  * - `/pair diff [id] [--path <p>]`   -> `{ action: "diff", dispatchId?, path? }`
  * - `/pair [bind] <preset> [--cli|--acp|--kind <acp|cli>] [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
+ *   `[--reviewer <preset>] [--reviewer-kind <acp|cli>] [--review-rounds <1..5>] [--no-reviewer]`
  */
 export function parsePairSlashCommand(raw) {
   const s = String(raw ?? "").trim();
@@ -3391,6 +3392,9 @@ export function parsePairSlashCommand(raw) {
   let lazy = null;
   let permissions = "";
   let sandbox = null;
+  let reviewer = "";
+  let reviewRounds = null;
+  let noReviewer = false;
   let i = explicitBind ? 1 : 0;
   for (; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -3475,6 +3479,26 @@ export function parsePairSlashCommand(raw) {
       sandbox = false;
       continue;
     }
+    if (lower === "--reviewer" && i + 1 < tokens.length) {
+      reviewer = tokens[++i];
+      continue;
+    }
+    if (lower.startsWith("--reviewer=")) {
+      reviewer = tok.slice("--reviewer=".length);
+      continue;
+    }
+    if (lower === "--no-reviewer") {
+      noReviewer = true;
+      continue;
+    }
+    if (lower === "--review-rounds" && i + 1 < tokens.length) {
+      const rn = Number(tokens[++i]);
+      if (!Number.isInteger(rn) || rn < 1 || rn > 5) {
+        return { action: "invalid", reason: "--review-rounds must be an integer 1..5" };
+      }
+      reviewRounds = rn;
+      continue;
+    }
     if (tok.startsWith("-")) {
       return { action: "invalid", reason: `unknown option ${tok}` };
     }
@@ -3494,6 +3518,9 @@ export function parsePairSlashCommand(raw) {
     ...(lazy !== null ? { lazy } : {}),
     ...(permissions ? { permissions } : {}),
     ...(sandbox !== null ? { sandbox } : {}),
+    ...(reviewer ? { reviewer } : {}),
+    ...(reviewRounds !== null ? { reviewRounds } : {}),
+    ...(noReviewer ? { noReviewer: true } : {}),
   };
 }
 

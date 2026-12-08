@@ -911,6 +911,8 @@ pub(crate) struct PairSpawnSpec {
     pub permissions: crate::permissions::PermissionMode,
     pub sandbox: bool,
     pub system_prompt: Option<String>,
+    /// Workspace access mode for the OS sandbox (`Writable` for sub-agents, `Readonly` for reviewers).
+    pub access: crate::drove::types::RoleAccessMode,
 }
 
 pub(crate) struct PairSpawnResult {
@@ -938,13 +940,7 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
     }
 
     let (mut wrapped_argv, _sandbox_mode) = if req.sandbox {
-        crate::drove::sandbox::wrap_worker_argv(
-            &resolved.argv,
-            &core.drove.paths,
-            &req.cwd,
-            crate::drove::types::RoleAccessMode::Writable,
-            true,
-        )
+        crate::drove::sandbox::wrap_worker_argv(&resolved.argv, &core.drove.paths, &req.cwd, req.access, true)
     } else {
         (resolved.argv.clone(), "none")
     };
@@ -1103,6 +1099,8 @@ pub(crate) struct PairCliSpawnSpec {
     pub effort: Option<String>,
     pub permissions: crate::permissions::PermissionMode,
     pub sandbox: bool,
+    /// Workspace access mode (`Writable` for sub-agents, `Readonly` for reviewers).
+    pub access: crate::drove::types::RoleAccessMode,
 }
 
 /// Spawns a background PTY CLI session (`t*`) bound 1-to-1 to a Pair Mode main session.
@@ -1156,7 +1154,7 @@ pub(crate) async fn spawn_pair_cli_terminal(
         req.title,
         req.labels,
         req.env,
-        req.sandbox,
+        (req.sandbox).then_some(req.access),
     )
     .await?;
     Ok(PairSpawnResult { agent_id: id, address, use_quiet })

@@ -481,8 +481,8 @@ methods! { Ctx<'_>;
         "List all active 1-to-1 pair bindings and current Pair Mode configuration.",
         errors ["machine_unknown", "unavailable"];
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
-        "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, and diff summary.",
-        errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "machine_unknown", "unavailable"];
+        "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, independent reviewer audit, and diff summary.",
+        errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "machine_unknown", "unavailable"];
     "pair.steer" => pair_steer, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
         "Send mid-turn steering guidance to a live paired ACP sub-agent.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];

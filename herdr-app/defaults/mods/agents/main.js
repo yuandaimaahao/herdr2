@@ -4,6 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
+import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub } from "./pair_helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -39,14 +40,6 @@ function shortAgentId(addr) {
   return idx >= 0 ? s.slice(idx + 1) : s;
 }
 
-function qualifyPeerAddr(rawAddr, curAddr) {
-  const raw = String(rawAddr || "").trim();
-  if (!raw || raw.includes("/")) return raw;
-  const cur = String(curAddr || "").trim();
-  const slash = cur.lastIndexOf("/");
-  return slash > 0 ? `${cur.slice(0, slash + 1)}${raw}` : raw;
-}
-
 // Same space avatar palette as mods/spaces so workspace dots match across both sidebar lists.
 const SPACE_MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -74,23 +67,6 @@ function machineOf(a, spaceById) {
 const deviceKeyOf = (m) => (m ? `remote:${m}` : "local");
 const deviceLabelOf = (m) => m ?? tr("This computer", "本机");
 const STATUS_BY_RANK = { 4: "blocked", 3: "done", 2: "working", 1: "idle" };
-
-function lineageBadgeInfo(rec) {
-  if (rec?.labels?.["pair.role"] === "sub") {
-    return { label: tr("Pair", "副手"), color: "#f59e0b", bg: "#f59e0b22", border: "#f59e0b55" };
-  }
-  const kind = String(rec?.lineage?.kind || "").toLowerCase();
-  if (kind === "side-chat" || kind === "side_chat") {
-    return { label: tr("Side", "旁路"), color: "#14b8a6", bg: "#14b8a622", border: "#14b8a655" };
-  }
-  if (kind === "fork") {
-    return { label: tr("Fork", "分叉"), color: "#a855f7", bg: "#a855f722", border: "#a855f755" };
-  }
-  if (kind === "handoff") {
-    return { label: tr("Handoff", "接力"), color: "#3b82f6", bg: "#3b82f622", border: "#3b82f655" };
-  }
-  return null;
-}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -1821,14 +1797,14 @@ export default class Agents extends View {
     const kids = all
       .filter((k) => {
         if (k.state !== "live" || k.labels?.["herdr.trashed"]) return false;
-        const isPairSub = k.labels?.["pair.role"] === "sub";
+        const pairChild = isPairChild(k);
         const isChildOfAddr =
           k.parent === addr
-          || (isPairSub && qualifyPeerAddr(k.labels?.["pair.main"], k.address) === addr);
+          || (pairChild && qualifyPeerAddr(k.labels?.["pair.main"], k.address) === addr);
         if (!isChildOfAddr) return false;
         const kidSpace = this.agentByAddr?.get(k.address)?.space ?? null;
         const kidIsHeadless = typeof kidSpace === "string" && kidSpace.startsWith("headless:");
-        if (!isPairSub && !kidIsHeadless && parentSpace && kidSpace && kidSpace !== parentSpace) return false;
+        if (!pairChild && !kidIsHeadless && parentSpace && kidSpace && kidSpace !== parentSpace) return false;
         const lk = String(k.lineage?.kind || "").toLowerCase().replace("_", "-");
         return lk !== "handoff" && lk !== "fork";
       })
@@ -1838,41 +1814,8 @@ export default class Agents extends View {
         if (tx > 0 && ty > 0 && tx !== ty) return tx - ty;
         return 0;
       });
-    const hasLivePairSub = kids.some((k) => k.labels?.["pair.role"] === "sub");
-    if (!hasLivePairSub) {
-      const parentRec = all.find((x) => x.address === addr);
-      const pairAgent = String(parentRec?.labels?.["pair.agent"] || "").trim();
-      if (pairAgent) {
-        const pairKind = String(parentRec?.labels?.["pair.kind"] || "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
-        const rawModel = String(parentRec?.labels?.["pair.model"] || "").trim();
-        const shortModel = rawModel ? rawModel.split("/").pop() : "";
-        const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
-        const parentPairStatus = String(parentRec?.labels?.["pair.status"] || "").trim().toLowerCase();
-        const progKey = pairAgent.toLowerCase() === "agy" ? "antigravity" : pairAgent.toLowerCase();
-        const matchedProg = all.find((x) => x.program?.key === progKey)?.program ?? {
-          key: progKey,
-          name: pairAgent,
-          icon: `icons/${progKey}.svg`,
-          tint: !["claude", "codex", "antigravity", "kimi"].includes(progKey),
-        };
-        kids.push({
-          address: `pair-pending:${addr}`,
-          parent: addr,
-          acp: pairKind !== "cli",
-          state: "live",
-          status: parentPairStatus === "error" ? "error" : "idle",
-          status_reason: parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null,
-          program: matchedProg,
-          labels: {
-            "pair.role": "sub",
-            "pair.kind": pairKind,
-            "pair.pending": "1",
-            "pair.main": addr,
-            "pair.display": display,
-          },
-        });
-      }
-    }
+    // Not-yet-live configured pair children (sub-agent and reviewer) show as pending rows.
+    for (const pending of synthesizePairPendingKids(all, addr, kids)) kids.push(pending);
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
@@ -1886,12 +1829,13 @@ export default class Agents extends View {
     const k = s.t;
     const isAcp = Boolean(k.acp);
     const isPairSub = k.labels?.["pair.role"] === "sub";
+    const isPairReviewer = k.labels?.["pair.role"] === "reviewer";
     const isPairPending = k.labels?.["pair.pending"] === "1";
     const isSideChat = String(k.lineage?.kind || "").toLowerCase().replace("_", "-") === "side-chat";
     const pane = isPairPending ? null : (this.paneByAddr?.get(k.address) ?? null);
     const paneObj = isPairPending ? null : (this.paneObjByAddr?.get(k.address) ?? null);
     const agObj = isPairPending ? null : (this.agentByAddr?.get(k.address) ?? null);
-    const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && !isPairSub && this.listed.has(k.address)));
+    const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && !isPairSub && !isPairReviewer && this.listed.has(k.address)));
     const st = isPairPending ? (k.status === "error" ? "error" : "idle") : kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = !isPairPending && (focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet);
@@ -1899,7 +1843,7 @@ export default class Agents extends View {
     const hasWt = Boolean(k.lineage?.worktree_path);
     const subLabel = resolveSubAgentLabel(k, paneObj);
     const subShortId = isPairPending ? "" : shortAgentId(k.address);
-    const showSubId = Boolean(subShortId) && (isPairSub || (subLabel !== subShortId && subLabel !== k.address));
+    const showSubId = Boolean(subShortId) && ((isPairSub || isPairReviewer) || (subLabel !== subShortId && subLabel !== k.address));
     const mono = (typeof settings === "function" ? settings()?.font_family : null) ?? "JetBrains Mono";
     const subElapsed = this.agentElapsed(
       k.address,
@@ -1910,9 +1854,11 @@ export default class Agents extends View {
       now,
     );
     const subHoverTip = isPairPending
-      ? (k.labels?.["pair.kind"] === "cli"
-        ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
-        : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）"))
+      ? (isPairReviewer
+        ? tr("Independent reviewer agent (click to open Pair settings)", "独立审查员 Agent（点击打开配对设置）")
+        : (k.labels?.["pair.kind"] === "cli"
+          ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
+          : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）")))
       : buildHoverTooltip({ ...k, status: st }, k, {
         isZh: isZh(),
         now,
@@ -1952,7 +1898,7 @@ export default class Agents extends View {
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         if (isPairPending) {
-          openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: k.labels?.["pair.main"] || "" } });
+          openPairDialogFor(k);
           return;
         }
         this.selectAgent(k.address);
@@ -1960,56 +1906,17 @@ export default class Agents extends View {
       })
       .on_click((_e, cx) => {
         if (isPairPending) {
-          const mainFull = String(k.labels?.["pair.main"] || "");
-          if (!mainFull || this._spawningPairMain === mainFull) return;
-          this._spawningPairMain = mainFull;
-          const slashIdx = mainFull.lastIndexOf("/");
-          const machine = slashIdx > 0 ? mainFull.slice(0, slashIdx) : null;
-          const localMain = slashIdx > 0 ? mainFull.slice(slashIdx + 1) : mainFull;
-          cx.spawn(async () => {
-            try {
-              const args = ["pair", "bind", "--main", localMain];
-              if (machine) args.push("--on", machine);
-              args.push("--json");
-              const res = await h2(args, { timeout: 60000 });
-              if (res?.code === 0 && res.stdout) {
-                const parsed = JSON.parse(res.stdout);
-                const subAddr = parsed?.subAddr ? qualifyPeerAddr(parsed.subAddr, mainFull) : "";
-                if (subAddr) {
-                  run("terminal.keep", { terminal: subAddr, place: "tab" });
-                }
-              } else {
-                let errMsg = String(res?.stderr || res?.stdout || "").trim();
-                try {
-                  const pErr = JSON.parse(errMsg);
-                  if (pErr?.error?.message) errMsg = pErr.error.message;
-                } catch {}
-                if (typeof notify === "function") {
-                  notify({
-                    title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
-                    body: errMsg || tr("Could not launch paired sub-agent.", "无法启动绑定的副手。"),
-                    level: "error",
-                  });
-                }
-              }
-            } catch (e) {
-              if (typeof notify === "function") {
-                notify({
-                  title: tr("Pair Sub-Agent Launch Failed", "启动副手失败"),
-                  body: String(e?.message || e),
-                  level: "error",
-                });
-              }
-            } finally {
-              this._spawningPairMain = null;
-            }
-          });
+          if (isPairReviewer) {
+            openPairDialogFor(k);
+            return;
+          }
+          launchPendingPairSub(k, this, cx);
           return;
         }
         this.selectAgent(k.address);
         if (isSideChat) this.peek(k.address);
         else if (canFocusPane) run("pane.focus", pane ? { pane } : { terminal: k.address });
-        else if (isAcp || isPairSub) run("terminal.keep", { terminal: k.address, place: "tab" });
+        else if (isAcp || isPairSub || isPairReviewer) run("terminal.keep", { terminal: k.address, place: "tab" });
         else this.peek(k.address);
       })
       .children(s.lines.map((l, idx) => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
@@ -2103,7 +2010,7 @@ export default class Agents extends View {
             .text_color(t.dim)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(isPairSub ? tr("Close & unbind sub-agent", "关闭并解绑副手") : tr("Move to recycle bin", "移入回收站"))
+            .tooltip(isPairReviewer ? tr("Close & disable reviewer", "关闭并停用审查员") : (isPairSub ? tr("Close & unbind sub-agent", "关闭并解绑副手") : tr("Move to recycle bin", "移入回收站")))
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.hoveredSub = null;

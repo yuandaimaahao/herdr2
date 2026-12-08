@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 22
-- **Test Cases**: 111
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 72, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 84
-- **By Priority**: `P0`: 65, `P1`: 38, `P2`: 8
+- **Test Cases**: 112
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 73, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 85
+- **By Priority**: `P0`: 65, `P1`: 39, `P2`: 8
 
 ## Feature Coverage
 
@@ -33,7 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 21 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 6 | 12 / 0 / 2 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 12 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 
@@ -323,6 +323,7 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |
 | `TC-PAIR-005` | 桌面端 `/pair` 斜杠校验与补全、侧边栏 `pair-pending` 渲染与 `PairDialog` 交互 | `L2-app-sandbox` | `scripted` | `P1` | linux, macos, windows | mods:1 |
 | `TC-PAIR-006` | 后台 CLI 副手（`kind=cli`、`t*` 静默终端）、活性无上限守护与 P1–P6 稳健性保证 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4, mods:2 |
+| `TC-PAIR-007` | 独立审查员 Agent 桌面端全链路（Reviewer 配置卡片、审查状态/徽标、关闭审查员不解绑副手） | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2, app:1, mods:5 |
 
 ### F21: 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板
 

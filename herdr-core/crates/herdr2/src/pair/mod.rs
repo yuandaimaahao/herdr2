@@ -4,12 +4,18 @@
 //! Provides lazy-spawned, warm-reused sub-agents with automatic Git Ref checkpoints,
 //! optional first-turn distilled context sync, independent verify execution, incremental diff
 //! extraction, one-click rollback, and reactive label mirroring onto the parent session.
+//! An optional independent read-only Reviewer agent (`spec.reviewer`) audits completed
+//! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
+pub(crate) mod mcp_tool;
 pub(crate) mod prompts;
+pub(crate) mod reviewer;
 pub mod store;
 pub(crate) mod telemetry;
 pub mod types;
 pub(crate) mod verify;
+
+pub use types::{is_pair_child_label, is_pair_child_role};
 
 use crate::api::run::{PairCliSpawnSpec, PairSpawnSpec, spawn_pair_agent, spawn_pair_cli_terminal};
 use crate::checkpoint::{self, CheckpointFileStat};
@@ -47,6 +53,11 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.status",
     "pair.last_dispatch",
     "pair.last_files",
+    "pair.reviewer.agent",
+    "pair.reviewer.kind",
+    "pair.reviewer.model",
+    "pair.reviewer.max_rounds",
+    "pair.reviewer",
 ];
 
 struct PairInner {
@@ -189,37 +200,49 @@ impl PairRuntime {
     pub async fn sweep_idle_sub_agents(&self, core: &Arc<Core>) -> Vec<String> {
         let now = now_ms();
         let mem_abundant = crate::platform::is_memory_abundant(core.settings().idle_park_below_available_mb);
-        let candidates: Vec<(String, TargetKey, bool)> = {
+        // `(main, target, custom_argv, is_reviewer)`: idle paired sub-agents AND reviewers hibernate.
+        let candidates: Vec<(String, TargetKey, bool, bool)> = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner
                 .state
                 .bindings
                 .iter()
-                .filter_map(|(main_addr, b)| {
+                .flat_map(|(main_addr, b)| {
+                    let mut out: Vec<(String, TargetKey, bool, bool)> = Vec::new();
                     if b.spec.idle_ttl_sec == 0 || b.status != PairStatus::Ready || b.active_dispatch_id.is_some() {
-                        return None;
+                        return out;
                     }
                     if mem_abundant && b.spec.idle_ttl_sec == types::DEFAULT_IDLE_TTL_SEC {
-                        return None;
+                        return out;
                     }
                     let last = b.last_active_ms.max(b.updated_ms).max(b.bound_ms);
                     if now.saturating_sub(last) < b.spec.idle_ttl_sec.saturating_mul(1000) {
-                        return None;
+                        return out;
                     }
-                    let target = parse_sub_target(b.sub_addr.as_deref()?)?;
-                    Some((main_addr.clone(), target, !b.spec.argv.is_empty()))
+                    if let Some(tk) = b.sub_addr.as_deref().and_then(parse_sub_target) {
+                        out.push((main_addr.clone(), tk, !b.spec.argv.is_empty(), false));
+                    }
+                    if let Some(tk) = b.reviewer_addr.as_deref().and_then(parse_sub_target) {
+                        out.push((
+                            main_addr.clone(),
+                            tk,
+                            b.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty()),
+                            true,
+                        ));
+                    }
+                    out
                 })
-                .collect()
+                .collect::<Vec<_>>()
         };
         if candidates.is_empty() {
             return Vec::new();
         }
 
-        let eligible: Vec<(String, TargetKey)> = {
+        let eligible: Vec<(String, TargetKey, bool)> = {
             let st = core.lock();
             candidates
                 .into_iter()
-                .filter_map(|(main_addr, target, custom_argv)| {
+                .filter_map(|(main_addr, target, custom_argv, _is_reviewer)| {
                     let idle_ok = match target {
                         TargetKey::Agent(sid) => st.reg.agents.get(&sid).is_some_and(|a| {
                             is_acp_sub_healthy(a)
@@ -233,7 +256,7 @@ impl PairRuntime {
                                 && t.status.as_ref().is_none_or(|s| matches!(s.state.as_str(), "idle" | "done"))
                         }),
                     };
-                    idle_ok.then_some((main_addr, target))
+                    idle_ok.then_some((main_addr, target, _is_reviewer))
                 })
                 .collect()
         };
@@ -243,7 +266,7 @@ impl PairRuntime {
 
         let mut hibernated = Vec::new();
         let mut kill_targets = Vec::new();
-        for (main_addr, target) in eligible {
+        for (main_addr, target, is_reviewer) in eligible {
             let lock = self.dispatch_lock_for(&main_addr);
             let Ok(_guard) = lock.try_lock() else {
                 continue;
@@ -253,21 +276,34 @@ impl PairRuntime {
                 let Some(b) = inner.state.bindings.get_mut(&main_addr) else {
                     continue;
                 };
-                if b.sub_addr.as_deref().and_then(parse_sub_target) != Some(target)
-                    || b.status != PairStatus::Ready
-                    || b.active_dispatch_id.is_some()
-                {
+                if b.status != PairStatus::Ready || b.active_dispatch_id.is_some() {
                     continue;
                 }
-                let sub_addr = b.sub_addr.take().unwrap_or_default();
-                b.context_synced = false;
-                b.last_synced_main_turn = 0;
-                b.pending_rollback_notices.clear();
-                b.updated_ms = now_ms();
-                let snap = b.clone();
-                self.persist_state_locked(&inner.state);
-                hibernated.push(sub_addr);
-                Some(snap)
+                if is_reviewer {
+                    if b.reviewer_addr.as_deref().and_then(parse_sub_target) != Some(target) {
+                        continue;
+                    }
+                    let rev_addr = b.reviewer_addr.take().unwrap_or_default();
+                    b.reviewer_last_active_ms = 0;
+                    b.updated_ms = now_ms();
+                    let snap = b.clone();
+                    self.persist_state_locked(&inner.state);
+                    hibernated.push(rev_addr);
+                    Some(snap)
+                } else {
+                    if b.sub_addr.as_deref().and_then(parse_sub_target) != Some(target) {
+                        continue;
+                    }
+                    let sub_addr = b.sub_addr.take().unwrap_or_default();
+                    b.context_synced = false;
+                    b.last_synced_main_turn = 0;
+                    b.pending_rollback_notices.clear();
+                    b.updated_ms = now_ms();
+                    let snap = b.clone();
+                    self.persist_state_locked(&inner.state);
+                    hibernated.push(sub_addr);
+                    Some(snap)
+                }
             };
             if let Some(snap) = updated {
                 kill_targets.push(target);
@@ -405,6 +441,22 @@ impl PairRuntime {
                         b.last_synced_main_turn = 0;
                         changed = true;
                     }
+                    // Stale reviewer after a core restart: respawn transparently on next review.
+                    let reviewer_custom_argv = b.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty());
+                    let reviewer_alive = b
+                        .reviewer_addr
+                        .as_deref()
+                        .and_then(parse_sub_target)
+                        .is_some_and(|tk| is_sub_target_live(&st, tk, reviewer_custom_argv));
+                    if !reviewer_alive && b.reviewer_addr.is_some() {
+                        if let Some(stale_tk) = b.reviewer_addr.as_deref().and_then(parse_sub_target)
+                            && !orphan_targets.contains(&stale_tk)
+                        {
+                            orphan_targets.push(stale_tk);
+                        }
+                        b.reviewer_addr = None;
+                        changed = true;
+                    }
                     if b.status == PairStatus::Dispatching {
                         if let Some(interrupted_id) = b.active_dispatch_id.take() {
                             let orphan_pre =
@@ -421,7 +473,7 @@ impl PairRuntime {
             // Sweep any live paired sub-agents (`a*` or `t*`) whose main session is already gone/trashed,
             // or that were left orphaned (`pid.is_none()` / `program_lost`) and detached after a core restart.
             for a in st.reg.agents.values() {
-                if !a.is_live() || a.labels.get("pair.role").is_none_or(|v| v != "sub") {
+                if !a.is_live() || !is_pair_child_label(&a.labels) {
                     continue;
                 }
                 let Some(main_raw) = a.labels.get("pair.main") else {
@@ -449,7 +501,7 @@ impl PairRuntime {
                 }
             }
             for t in st.pty_reg.terminals.values() {
-                if !t.is_live() || t.labels.get("pair.role").is_none_or(|v| v != "sub") {
+                if !t.is_live() || !is_pair_child_label(&t.labels) {
                     continue;
                 }
                 let Some(main_raw) = t.labels.get("pair.main") else {
@@ -523,13 +575,15 @@ impl PairRuntime {
         }
     }
 
-    /// Keeps pair bindings consistent when a main session or paired sub-agent closes/trashes,
+    /// Keeps pair bindings consistent when a main session, paired sub-agent, or reviewer closes/trashes,
     /// returning `(acp_sub_ids, pty_sub_ids)` that should be terminated.
     ///
     /// When `explicit_user_close == false` (called from `notes.rs` on process exit/crash), an unexpected
     /// sub-agent exit preserves the `PairBinding` (clearing `sub_addr` so the next dispatch respawns cleanly)
     /// unless the sub-agent carries `herdr.trashed`. When `explicit_user_close == true` (called from
     /// `agent.kill/rm/trash` or `terminal.kill/rm/trash`), closing the bound sub-agent unbinds it cleanly.
+    /// Closing the reviewer keeps the sub-agent binding alive: explicit/trashed closes disable the reviewer
+    /// permanently, unexpected crashes just clear `reviewer_addr` so the next review respawns it.
     pub fn on_session_closed_collect(
         &self,
         core: &Core,
@@ -540,31 +594,32 @@ impl PairRuntime {
         let mut bound_sub_addr: Option<String> = None;
         let mut sync_main_update: Option<(String, Option<PairBinding>)> = None;
         let mut unbound_from_sub = false;
+        let mut unbind_scan_main: Option<String> = None;
 
         // Inspect agent/terminal metadata before taking `inner` lock (never lock `inner` while holding `core.lock()`).
-        let (closed_target, sub_is_pair_role, sub_labeled_main, sub_is_trashed) = {
+        let (closed_target, is_pair_child, labeled_main, closed_is_trashed) = {
             let st = core.lock();
             match TargetKey::parse(local) {
                 Some(TargetKey::Agent(sub_id)) => {
                     if let Some(a) = st.reg.agents.get(&sub_id) {
-                        let is_role = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+                        let is_child = is_pair_child_label(&a.labels);
                         let labeled_main = a
                             .labels
                             .get("pair.main")
                             .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail).to_string());
-                        (Some(TargetKey::Agent(sub_id)), is_role, labeled_main, is_trashed(&a.labels))
+                        (Some(TargetKey::Agent(sub_id)), is_child, labeled_main, is_trashed(&a.labels))
                     } else {
                         (None, false, None, false)
                     }
                 }
                 Some(TargetKey::Terminal(sub_tid)) => {
                     if let Some(t) = st.pty_reg.terminals.get(&sub_tid) {
-                        let is_role = t.labels.get("pair.role").is_some_and(|v| v == "sub");
+                        let is_child = is_pair_child_label(&t.labels);
                         let labeled_main = t
                             .labels
                             .get("pair.main")
                             .map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail).to_string());
-                        (Some(TargetKey::Terminal(sub_tid)), is_role, labeled_main, is_trashed(&t.labels))
+                        (Some(TargetKey::Terminal(sub_tid)), is_child, labeled_main, is_trashed(&t.labels))
                     } else {
                         (None, false, None, false)
                     }
@@ -579,19 +634,26 @@ impl PairRuntime {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let removed_notice = inner.state.pending_unbind_notices.remove(local);
             if let Some(removed) = inner.state.bindings.remove(local) {
+                // The closed session was a Pair main: tear down its whole binding and children.
                 bound_sub_addr = removed.sub_addr;
                 sync_main_update = Some((local.to_string(), None));
                 gc_target = Some((removed.cwd, local.to_string()));
                 self.persist_state_locked(&inner.state);
             } else {
-                let matched_main = inner
+                let matched_by_sub = inner
                     .state
                     .bindings
                     .iter()
                     .find(|(_, b)| b.sub_addr.as_deref() == Some(local))
                     .map(|(main_addr, _)| main_addr.clone());
-                if let Some(main_addr) = matched_main {
-                    if explicit_user_close || sub_is_trashed {
+                let matched_by_reviewer = inner
+                    .state
+                    .bindings
+                    .iter()
+                    .find(|(_, b)| b.reviewer_addr.as_deref() == Some(local))
+                    .map(|(main_addr, _)| main_addr.clone());
+                if let Some(main_addr) = matched_by_sub {
+                    if explicit_user_close || closed_is_trashed {
                         if let Some(removed) = inner.state.bindings.remove(&main_addr) {
                             if removed.full_spec_injected_epoch > 0 {
                                 inner.state.pending_unbind_notices.insert(main_addr.clone());
@@ -599,8 +661,9 @@ impl PairRuntime {
                             gc_target = Some((removed.cwd, main_addr.clone()));
                         }
                         self.persist_state_locked(&inner.state);
-                        sync_main_update = Some((main_addr, None));
+                        sync_main_update = Some((main_addr.clone(), None));
                         unbound_from_sub = true;
+                        unbind_scan_main = Some(main_addr);
                     } else if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
                         // Unexpected sub-agent exit/crash: keep the PairBinding intact so the next dispatch
                         // transparently spawns a fresh sub-agent without losing history or checkpoints.
@@ -612,12 +675,31 @@ impl PairRuntime {
                         self.persist_state_locked(&inner.state);
                         sync_main_update = Some((main_addr, Some(snap)));
                     }
+                } else if let Some(main_addr) = matched_by_reviewer {
+                    // Closing the reviewer never unbinds the paired sub-agent.
+                    if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
+                        if explicit_user_close || closed_is_trashed {
+                            b.spec.reviewer = None;
+                            b.reviewer_addr = None;
+                            b.review_round = 0;
+                            b.review_base_ref = None;
+                            b.review_handoff_turn = None;
+                            b.binding_epoch = b.binding_epoch.saturating_add(1).max(1);
+                        } else {
+                            // Unexpected reviewer crash: keep the spec, respawn on next review.
+                            b.reviewer_addr = None;
+                        }
+                        b.updated_ms = now_ms();
+                        let snap = b.clone();
+                        self.persist_state_locked(&inner.state);
+                        sync_main_update = Some((main_addr, Some(snap)));
+                    }
                 } else {
                     if removed_notice {
                         self.persist_state_locked(&inner.state);
                     }
-                    if sub_is_pair_role
-                        && let Some(ref main_local) = sub_labeled_main
+                    if is_pair_child
+                        && let Some(ref main_local) = labeled_main
                         && !inner.state.bindings.contains_key(main_local)
                     {
                         sync_main_update = Some((main_local.clone(), None));
@@ -628,9 +710,13 @@ impl PairRuntime {
 
         let (kill_acp_ids, kill_pty_ids) = {
             let mut st = core.lock();
-            let mut targets = collect_live_pair_sub_targets(&st, local, bound_sub_addr.as_deref());
+            let mut targets =
+                match unbind_scan_main.as_deref().or(if bound_sub_addr.is_some() { Some(local) } else { None }) {
+                    Some(scan_main) => collect_live_pair_sub_targets(&st, scan_main, bound_sub_addr.as_deref()),
+                    None => Vec::new(),
+                };
             if let Some(tk) = closed_target
-                && (unbound_from_sub || (sub_is_pair_role && sub_is_trashed))
+                && (unbound_from_sub || (is_pair_child && closed_is_trashed))
                 && !targets.contains(&tk)
             {
                 let still_live = match tk {
@@ -697,15 +783,17 @@ impl PairRuntime {
             if p.clear_default {
                 inner.config.default_sub = None;
             }
-            if let Some(sub) = p.default_sub {
+            if let Some(mut sub) = p.default_sub {
+                normalize_sub_spec(&mut sub);
                 validate_sub_spec(&sub)?;
                 inner.config.default_sub = Some(sub);
             }
             if let Some(auto) = p.auto_bind_new_sessions {
                 inner.config.auto_bind_new_sessions = auto;
             }
-            if let Some(workspaces) = p.workspaces {
-                for spec in workspaces.values() {
+            if let Some(mut workspaces) = p.workspaces {
+                for spec in workspaces.values_mut() {
+                    normalize_sub_spec(spec);
                     validate_sub_spec(spec)?;
                 }
                 inner.config.workspaces = workspaces;
@@ -715,9 +803,10 @@ impl PairRuntime {
             {
                 inner.config.workspaces.retain(|k, _| store::normalize_workspace_key(k) != clear_ws);
             }
-            if let (Some(ws_raw), Some(ws_sub)) = (p.workspace.as_deref(), p.workspace_sub) {
+            if let (Some(ws_raw), Some(mut ws_sub)) = (p.workspace.as_deref(), p.workspace_sub) {
                 let norm = store::normalize_workspace_key(ws_raw);
                 if !norm.is_empty() {
+                    normalize_sub_spec(&mut ws_sub);
                     validate_sub_spec(&ws_sub)?;
                     inner.config.workspaces.retain(|k, _| store::normalize_workspace_key(k) != norm);
                     inner.config.workspaces.insert(norm, ws_sub);
@@ -763,7 +852,7 @@ impl PairRuntime {
         let _lifecycle_guard = self.interrupt_and_lock_main(core, &main_addr).await;
         let explicit_cwd = p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
-        let (binding, kill_old_sub, old_cwd_refs) = {
+        let (binding, kill_old_sub, kill_old_reviewer, old_cwd_refs) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner.state.pending_unbind_notices.remove(&main_addr);
             let existing = inner.state.bindings.get(&main_addr).cloned();
@@ -803,11 +892,22 @@ impl PairRuntime {
             };
 
             let mut spec = base;
-            if let Some(m) = p.model {
+            // Reviewer policy follows the configured default on binds that never had one:
+            // a bare rebind adopts `pair.json`'s reviewer unless this call passes reviewer fields.
+            if existing.as_ref().is_none_or(|b| b.spec.reviewer.is_none())
+                && p.reviewer.is_none()
+                && p.reviewer_enabled.is_none()
+                && p.reviewer_agent.is_none()
+                && let Some(def) = resolve_default_sub(&inner.config, &effective_cwd)
+                && let Some(def_rev) = def.reviewer
+            {
+                spec.reviewer = Some(def_rev);
+            }
+            if let Some(m) = p.model.as_deref() {
                 let t = m.trim().to_string();
                 spec.model = (!t.is_empty()).then_some(t);
             }
-            if let Some(e) = p.effort {
+            if let Some(e) = p.effort.as_deref() {
                 let t = e.trim().to_string();
                 spec.effort = (!t.is_empty()).then_some(t);
             }
@@ -832,10 +932,11 @@ impl PairRuntime {
             if let Some(ttl) = p.idle_ttl_sec {
                 spec.idle_ttl_sec = ttl;
             }
-            if let Some(sp) = p.system_prompt {
+            if let Some(sp) = p.system_prompt.as_deref() {
                 let t = sp.trim().to_string();
                 spec.system_prompt = (!t.is_empty()).then_some(t);
             }
+            apply_bind_reviewer_params(&p, &mut spec);
             if let Some(k) = p.kind {
                 // Switching back to `acp` without an explicit `argv` clears a stale CLI command line.
                 if spec.kind != k && p.argv.is_none() && k == PairSubKind::Acp {
@@ -843,13 +944,14 @@ impl PairRuntime {
                 }
                 spec.kind = k;
             }
-            if let Some(argv) = p.argv {
+            if let Some(argv) = p.argv.clone() {
                 spec.argv = argv.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             }
             validate_sub_spec(&spec)?;
 
             // If core launch parameters changed and an old sub-agent exists, recycle it cleanly.
             let mut kill_old = None;
+            let mut kill_old_reviewer = None;
             let mut old_cwd_refs: Option<(String, Vec<String>)> = None;
             let now = now_ms();
             let updated = if let Some(mut prev) = existing {
@@ -882,6 +984,15 @@ impl PairRuntime {
                     prev.total_usage.context_used = 0;
                     prev.pending_rollback_notices.clear();
                 }
+                // Reviewer launch params (or cwd/sandbox) changed, or reviewer disabled: recycle it.
+                let reviewer_changed =
+                    prev.spec.reviewer != spec.reviewer || cwd_changed || prev.spec.sandbox != spec.sandbox;
+                if reviewer_changed {
+                    kill_old_reviewer = prev.reviewer_addr.take().and_then(|s| parse_sub_target(&s));
+                    prev.review_round = 0;
+                    prev.review_base_ref = None;
+                    prev.review_handoff_turn = None;
+                }
                 if spec_changed {
                     prev.binding_epoch = prev.binding_epoch.saturating_add(1).max(1);
                     prev.consecutive_failures = 0;
@@ -909,6 +1020,13 @@ impl PairRuntime {
                     last_error: None,
                     consecutive_failures: 0,
                     total_dispatches: 0,
+                    reviewer_addr: None,
+                    review_round: 0,
+                    review_base_ref: None,
+                    last_review_main_turn: None,
+                    review_handoff_turn: None,
+                    reviewer_total_usage: PairTokenUsage::default(),
+                    reviewer_last_active_ms: 0,
                     total_usage: PairTokenUsage::default(),
                     last_active_ms: now,
                     pending_rollback_notices: Vec::new(),
@@ -919,7 +1037,7 @@ impl PairRuntime {
             };
             inner.state.bindings.insert(main_addr.clone(), updated.clone());
             self.persist_state_locked(&inner.state);
-            (updated, kill_old, old_cwd_refs)
+            (updated, kill_old, kill_old_reviewer, old_cwd_refs)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
@@ -929,6 +1047,10 @@ impl PairRuntime {
 
         if let Some(old_tk) = kill_old_sub {
             terminate_sub_targets(core, &[old_tk], true).await;
+        }
+
+        if let Some(old_rev_tk) = kill_old_reviewer {
+            terminate_sub_targets(core, &[old_rev_tk], true).await;
         }
 
         // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true`)
@@ -1058,24 +1180,28 @@ impl PairRuntime {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
         let _lifecycle_guard = self.interrupt_and_lock_main(core, &main_addr).await;
-        let (old_sub, updated) = {
+        let (old_sub, old_reviewer, updated) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get_mut(&main_addr).ok_or_else(|| {
                 RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
             })?;
             let old = b.sub_addr.take();
+            let old_rev = b.reviewer_addr.take();
             b.context_synced = false;
             b.last_synced_main_turn = 0;
             b.consecutive_failures = 0;
             b.total_usage.context_used = 0;
             b.pending_rollback_notices.clear();
+            b.review_round = 0;
+            b.review_base_ref = None;
+            b.review_handoff_turn = None;
             b.status = PairStatus::Ready;
             b.active_dispatch_id = None;
             b.last_error = None;
             b.updated_ms = now_ms();
             let snapshot = b.clone();
             self.persist_state_locked(&inner.state);
-            (old, snapshot)
+            (old, old_rev, snapshot)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
 
@@ -1095,9 +1221,25 @@ impl PairRuntime {
                 killed_sub = Some(sub_addr);
             }
         }
+        let mut killed_reviewer = None;
+        if let Some(rev_addr) = old_reviewer
+            && let Some(tk) = parse_sub_target(&rev_addr)
+        {
+            let was_alive = {
+                let st = core.lock();
+                match tk {
+                    TargetKey::Agent(id) => st.reg.agents.get(&id).is_some_and(|a| a.is_live()),
+                    TargetKey::Terminal(id) => st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()),
+                }
+            };
+            terminate_sub_targets(core, &[tk], true).await;
+            if was_alive {
+                killed_reviewer = Some(rev_addr);
+            }
+        }
         sync_main_labels(core, &main_addr, Some(&updated));
         self.notify_change(core);
-        Ok(PairResetResult { main_addr, killed_sub, status: "ready".into() })
+        Ok(PairResetResult { main_addr, killed_sub, killed_reviewer, status: "ready".into() })
     }
 
     pub async fn steer(&self, core: &Arc<Core>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
@@ -1261,6 +1403,13 @@ impl PairRuntime {
                     rec.status = "rolled_back".into();
                 }
                 b.consecutive_failures = 0;
+                // A rollback voids the active review cycle: handoff blocks lift, and a rollback
+                // all the way to the review base ref discards the whole cycle's rework.
+                b.review_handoff_turn = None;
+                if b.review_base_ref.as_deref() == Some(pre_ref.as_str()) {
+                    b.review_round = 0;
+                    b.review_base_ref = None;
+                }
                 if b.sub_addr.is_some() {
                     let files_desc = if touched_paths.is_empty() {
                         "workspace files".to_string()
@@ -1324,6 +1473,40 @@ impl PairRuntime {
             })?
         };
 
+        // Review cycle lifecycle (only when a reviewer is bound):
+        // - `--new-task` or a new main-session user turn starts a fresh review cycle;
+        // - a `review_handoff` reached in THIS exact main turn blocks re-dispatching the same
+        //   subtask (main must fix directly), unless `files_hint` is a completely new slice.
+        let current_main_turn = current_target_turn(core, &main_addr);
+        if binding.spec.active_reviewer().is_some() {
+            let rev = binding.spec.active_reviewer().expect("checked");
+            let fresh_cycle = p.new_task || binding.last_review_main_turn.is_some_and(|t| current_main_turn > t);
+            let handoff_this_turn = binding.review_handoff_turn == Some(current_main_turn);
+            if !fresh_cycle
+                && handoff_this_turn
+                && !reviewer::hints_disjoint_from_files(
+                    &p.files_hint,
+                    binding.history.last().map_or(&[][..], |r| r.files.as_slice()),
+                )
+            {
+                return Err(RpcError::new(
+                    "review_handoff",
+                    format!(
+                        "independent review reached max rounds ({}/{}) for this subtask; fix remaining valid issues directly in the main session (1 pass, no further review), or pass --new-task for an unrelated subtask",
+                        rev.max_rounds, rev.max_rounds
+                    ),
+                    "apply final fixes directly in main without delegating again",
+                ));
+            }
+            if fresh_cycle || handoff_this_turn {
+                self.update_binding_state(core, &main_addr, |b| {
+                    b.review_round = 0;
+                    b.review_base_ref = None;
+                    b.review_handoff_turn = None;
+                });
+            }
+        }
+
         let dispatch_id = crate::drove::crypto::rand_id("dp");
         let started_at = Instant::now();
         let created_ms = now_ms();
@@ -1372,7 +1555,6 @@ impl PairRuntime {
         //      unless `--sync-context true` is explicitly requested; unscoped dispatches use 6 KiB / 3 KiB.
         //    - Immediate rework dispatches within the same main turn: 0 bytes (preserve sub KV cache).
         let want_sync = p.sync_context.unwrap_or(binding.spec.auto_sync_context);
-        let current_main_turn = current_target_turn(core, &main_addr);
         let needs_bootstrap = !binding.context_synced || freshly_spawned;
         let main_turn_advanced = current_main_turn > binding.last_synced_main_turn;
         let mut context_sections = Vec::new();
@@ -1557,6 +1739,7 @@ impl PairRuntime {
                                 diff_excerpt: String::new(),
                                 diff_truncated: false,
                                 verify: None,
+                                review: None,
                                 usage: None,
                                 consecutive_failures: binding.consecutive_failures,
                                 circuit_breaker_tripped: binding.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
@@ -1628,6 +1811,16 @@ impl PairRuntime {
         // a positive `--timeout` acts as an inactivity/stall threshold (never killing an actively progressing agent).
         let stall_timeout_secs =
             p.timeout.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(binding.spec.dispatch_timeout_sec as f64);
+        let (reviewer_spec, prior_review, prev_review_round, prev_review_base_ref) = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let b = inner.state.bindings.get(&main_addr);
+            (
+                b.and_then(|b| b.spec.active_reviewer().cloned()),
+                b.and_then(|b| b.history.iter().rev().find(|r| r.review.is_some()).and_then(|r| r.review.clone())),
+                b.map_or(0, |b| b.review_round),
+                b.and_then(|b| b.review_base_ref.clone()),
+            )
+        };
         let fin_ctx = DispatchFinalizeCtx {
             core: core.clone(),
             main_addr: main_addr.clone(),
@@ -1653,6 +1846,11 @@ impl PairRuntime {
             stall_timeout_secs,
             created_ms,
             started_at,
+            reviewer: reviewer_spec,
+            prior_review,
+            prev_review_round,
+            prev_review_base_ref,
+            main_turn: current_main_turn,
         };
 
         if !p.wait {
@@ -1668,6 +1866,7 @@ impl PairRuntime {
                 unhinted_files: Vec::new(),
                 reverted_unhinted_files: Vec::new(),
                 verify: None,
+                review: None,
                 usage: None,
                 status: "dispatching".into(),
                 summary: "dispatched asynchronously".into(),
@@ -1691,6 +1890,7 @@ impl PairRuntime {
                 diff_excerpt: String::new(),
                 diff_truncated: false,
                 verify: None,
+                review: None,
                 usage: None,
                 consecutive_failures: binding.consecutive_failures,
                 circuit_breaker_tripped: binding.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
@@ -1785,6 +1985,7 @@ impl PairRuntime {
                         permissions: binding.spec.permissions,
                         sandbox: binding.spec.sandbox,
                         system_prompt: binding.spec.system_prompt.clone(),
+                        access: crate::drove::types::RoleAccessMode::Writable,
                     },
                 )
                 .await?;
@@ -1805,6 +2006,7 @@ impl PairRuntime {
                         effort: binding.spec.effort.clone(),
                         permissions: binding.spec.permissions,
                         sandbox: binding.spec.sandbox,
+                        access: crate::drove::types::RoleAccessMode::Writable,
                     },
                 )
                 .await?;
@@ -1843,6 +2045,9 @@ impl PairRuntime {
                     collect_record_refs(&old, &mut evicted_refs);
                 }
             }
+            if let Some(base) = b.review_base_ref.clone() {
+                evicted_refs.retain(|r| r != &base);
+            }
         });
         if !evicted_refs.is_empty()
             && let Some(cwd) = cwd_opt
@@ -1859,25 +2064,26 @@ impl PairRuntime {
         let local = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         {
             let st = core.lock();
-            let is_sub_label = match TargetKey::parse(local) {
-                Some(TargetKey::Agent(aid)) => {
-                    st.reg.agents.get(&aid).is_some_and(|a| a.labels.get("pair.role").is_some_and(|v| v == "sub"))
+            let is_child_label = match TargetKey::parse(local) {
+                Some(TargetKey::Agent(aid)) => st.reg.agents.get(&aid).is_some_and(|a| is_pair_child_label(&a.labels)),
+                Some(TargetKey::Terminal(tid)) => {
+                    st.pty_reg.terminals.get(&tid).is_some_and(|t| is_pair_child_label(&t.labels))
                 }
-                Some(TargetKey::Terminal(tid)) => st
-                    .pty_reg
-                    .terminals
-                    .get(&tid)
-                    .is_some_and(|t| t.labels.get("pair.role").is_some_and(|v| v == "sub")),
                 None => false,
             };
-            if is_sub_label {
+            if is_child_label {
                 return Err(RpcError::invalid_params(
                     "pair sub-agent cannot invoke pair orchestration (recursive delegation is disabled)",
                 ));
             }
         }
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if inner.state.bindings.values().any(|b| b.sub_addr.as_deref() == Some(local)) {
+        if inner
+            .state
+            .bindings
+            .values()
+            .any(|b| b.sub_addr.as_deref() == Some(local) || b.reviewer_addr.as_deref() == Some(local))
+        {
             return Err(RpcError::invalid_params(
                 "pair sub-agent cannot invoke pair orchestration (recursive delegation is disabled)",
             ));
@@ -1907,7 +2113,7 @@ impl PairRuntime {
                     let Some(a) = st.reg.agents.get(&id) else { return };
                     if !a.is_live()
                         || a.parent.is_some()
-                        || a.labels.get("pair.role").is_some_and(|v| v == "sub")
+                        || is_pair_child_label(&a.labels)
                         || a.labels.contains_key("drove.worker")
                         || a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
                     {
@@ -1918,7 +2124,7 @@ impl PairRuntime {
                     let Some(t) = st.pty_reg.terminals.get(&id) else { return };
                     if !t.is_live()
                         || t.parent.is_some()
-                        || t.labels.get("pair.role").is_some_and(|v| v == "sub")
+                        || is_pair_child_label(&t.labels)
                         || t.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
                         || !crate::pty_adapters::detect_terminal_pair_cli_kind(&st, id).supports_pair()
                     {
@@ -1945,6 +2151,13 @@ impl PairRuntime {
             last_error: None,
             consecutive_failures: 0,
             total_dispatches: 0,
+            reviewer_addr: None,
+            review_round: 0,
+            review_base_ref: None,
+            last_review_main_turn: None,
+            review_handoff_turn: None,
+            reviewer_total_usage: PairTokenUsage::default(),
+            reviewer_last_active_ms: 0,
             total_usage: PairTokenUsage::default(),
             last_active_ms: now,
             pending_rollback_notices: Vec::new(),
@@ -1997,6 +2210,9 @@ impl PairRuntime {
                         b.consecutive_failures = 0;
                         b.total_usage.context_used = 0;
                         b.pending_rollback_notices.clear();
+                        b.review_round = 0;
+                        b.review_base_ref = None;
+                        b.review_handoff_turn = None;
                         kill_sub_target = b.sub_addr.take().and_then(|s| parse_sub_target(&s));
                         b.status = PairStatus::Ready;
                         b.active_dispatch_id = None;
@@ -2042,6 +2258,9 @@ impl PairRuntime {
                 b.last_synced_main_turn = 0;
                 b.consecutive_failures = 0;
                 b.pending_rollback_notices.clear();
+                b.review_round = 0;
+                b.review_base_ref = None;
+                b.review_handoff_turn = None;
                 kill_stale_sub = b.sub_addr.take().and_then(|s| parse_sub_target(&s));
                 if kill_stale_sub.is_some() {
                     b.status = PairStatus::Ready;
@@ -2171,13 +2390,91 @@ fn current_target_turn(core: &Core, main_addr: &str) -> u64 {
     }
 }
 
+/// Normalizes a persisted sub-agent spec: clamps reviewer `max_rounds` into `1..=5`.
+fn normalize_sub_spec(spec: &mut PairSubSpec) {
+    if let Some(rev) = spec.reviewer.as_mut() {
+        rev.clamp_rounds();
+    }
+}
+
 fn validate_sub_spec(spec: &PairSubSpec) -> Result<(), RpcError> {
     if spec.agent.trim().is_empty() && (spec.kind != PairSubKind::Cli || spec.argv.is_empty()) {
         return Err(RpcError::invalid_params(
             "pair sub-agent requires `agent` (ACP preset), or `argv` when kind is `cli`",
         ));
     }
+    if let Some(rev) = spec.active_reviewer()
+        && rev.agent.trim().is_empty()
+        && (rev.kind != PairSubKind::Cli || rev.argv.is_empty())
+    {
+        return Err(RpcError::invalid_params(
+            "pair reviewer requires `agent` (ACP preset), or `argv` when reviewer kind is `cli`",
+        ));
+    }
     Ok(())
+}
+
+/// Merges `PairBindParams`' reviewer fields into `spec.reviewer` (full `reviewer` object wins,
+/// then `--reviewer <AGENT>` shorthand enables with that agent, then individual `reviewer_*`
+/// fields mutate the existing reviewer; `reviewer_enabled == Some(false)` removes it entirely).
+pub(crate) fn apply_bind_reviewer_params(p: &PairBindParams, spec: &mut PairSubSpec) {
+    if let Some(mut rev) = p.reviewer.clone() {
+        rev.clamp_rounds();
+        spec.reviewer = rev.enabled.then_some(rev);
+        return;
+    }
+    if p.reviewer_enabled == Some(false) {
+        spec.reviewer = None;
+        return;
+    }
+    let has_fields = p.reviewer_agent.is_some()
+        || p.reviewer_kind.is_some()
+        || p.reviewer_argv.is_some()
+        || p.reviewer_model.is_some()
+        || p.reviewer_effort.is_some()
+        || p.reviewer_fast.is_some()
+        || p.reviewer_max_rounds.is_some();
+    if !has_fields {
+        return; // `--reviewer-enabled true` alone mutates nothing.
+    }
+    let mut rev = spec.reviewer.clone().unwrap_or_else(|| PairReviewerSpec::with_agent(String::new()));
+    rev.enabled = true;
+    if let Some(a) = p.reviewer_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && rev.agent != a
+    {
+        rev.agent = a.to_string();
+        if p.reviewer_model.is_none() {
+            rev.model = None;
+        }
+        if p.reviewer_effort.is_none() {
+            rev.effort = None;
+        }
+        if p.reviewer_fast.is_none() {
+            rev.fast = None;
+        }
+    }
+    if let Some(k) = p.reviewer_kind {
+        rev.kind = k;
+    }
+    if let Some(argv) = p.reviewer_argv.clone() {
+        rev.argv = argv.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    }
+    if let Some(m) = p.reviewer_model.as_deref() {
+        let t = m.trim().to_string();
+        rev.model = (!t.is_empty()).then_some(t);
+    }
+    if let Some(e) = p.reviewer_effort.as_deref() {
+        let t = e.trim().to_string();
+        rev.effort = (!t.is_empty()).then_some(t);
+    }
+    if let Some(f) = p.reviewer_fast {
+        rev.fast = Some(f);
+    }
+    if let Some(r) = p.reviewer_max_rounds {
+        rev.max_rounds = r;
+    }
+    rev.clamp_rounds();
+    spec.reviewer = Some(rev);
 }
 
 fn resolve_main_target(
@@ -2207,7 +2504,7 @@ fn resolve_main_target_checked(
     let st = core.lock();
     if let Ok(id) = st.reg.resolve(local) {
         let a = &st.reg.agents[&id];
-        if a.labels.get("pair.role").is_some_and(|v| v == "sub") {
+        if is_pair_child_label(&a.labels) {
             return Err(RpcError::invalid_params(format!(
                 "{} is already a paired sub-agent and cannot act as a main agent",
                 a.address
@@ -2238,7 +2535,7 @@ fn resolve_main_target_checked(
     }
     if let Ok(id) = st.pty_reg.resolve(local) {
         let t = &st.pty_reg.terminals[&id];
-        if t.labels.get("pair.role").is_some_and(|v| v == "sub") {
+        if is_pair_child_label(&t.labels) {
             return Err(RpcError::invalid_params(format!(
                 "{} is already a paired sub-agent and cannot act as a main agent",
                 t.address
@@ -2313,7 +2610,31 @@ fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
             }
             None => (false, None, None, None),
         };
-    PairBindingView { binding, main_live, sub_live, sub_state, pending_permission, pending_question }
+    let reviewer_custom_argv = binding.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty());
+    let (reviewer_live, reviewer_state) = match binding.reviewer_addr.as_deref().and_then(parse_sub_target) {
+        Some(TargetKey::Agent(id)) => {
+            let a = st.reg.agents.get(&id);
+            (a.is_some_and(is_acp_sub_healthy), a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())))
+        }
+        Some(TargetKey::Terminal(id)) => {
+            let t = st.pty_reg.terminals.get(&id);
+            (
+                t.is_some_and(|t| is_pty_sub_healthy(t, reviewer_custom_argv)),
+                t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
+            )
+        }
+        None => (false, None),
+    };
+    PairBindingView {
+        binding,
+        main_live,
+        sub_live,
+        sub_state,
+        reviewer_live,
+        reviewer_state,
+        pending_permission,
+        pending_question,
+    }
 }
 
 /// Mirrors concise pair metadata onto the main agent/terminal's `labels` so `herdr-app`
@@ -2332,6 +2653,21 @@ fn sync_main_labels(core: &Core, main_addr: &str, binding: Option<&PairBinding>)
             updates.push(("pair.fast".into(), b.spec.fast.filter(|&f| f).map(|_| "true".into())));
             updates.push(("pair.sub".into(), b.sub_addr.clone()));
             updates.push(("pair.status".into(), Some(b.status.as_str().to_string())));
+            match b.spec.active_reviewer() {
+                Some(rev) => {
+                    updates.push(("pair.reviewer.agent".into(), Some(rev.agent.clone())));
+                    updates.push(("pair.reviewer.kind".into(), Some(rev.kind.as_str().to_string())));
+                    updates.push(("pair.reviewer.model".into(), rev.model.clone()));
+                    updates.push(("pair.reviewer.max_rounds".into(), Some(rev.max_rounds.to_string())));
+                }
+                None => {
+                    updates.push(("pair.reviewer.agent".into(), None));
+                    updates.push(("pair.reviewer.kind".into(), None));
+                    updates.push(("pair.reviewer.model".into(), None));
+                    updates.push(("pair.reviewer.max_rounds".into(), None));
+                }
+            }
+            updates.push(("pair.reviewer".into(), b.reviewer_addr.clone()));
             if let Some(last) = b.history.last() {
                 updates.push(("pair.last_dispatch".into(), Some(last.id.clone())));
                 updates.push(("pair.last_files".into(), Some(last.files.len().to_string())));
@@ -2575,6 +2911,15 @@ pub(crate) struct DispatchFinalizeCtx {
     stall_timeout_secs: f64,
     created_ms: u64,
     started_at: Instant,
+    /// Active reviewer spec snapshot (None = no review for this dispatch).
+    reviewer: Option<PairReviewerSpec>,
+    /// Latest prior review result on the binding (used for rework-round prompt context).
+    prior_review: Option<PairReviewResult>,
+    /// Review round state captured at dispatch start (0 = clean subtask).
+    prev_review_round: u32,
+    prev_review_base_ref: Option<String>,
+    /// Main-session turn this dispatch belongs to (drives the review cycle reset/handoff logic).
+    main_turn: u64,
 }
 
 async fn finalize_dispatch(
@@ -2850,6 +3195,40 @@ async fn finalize_dispatch(
     };
 
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
+    let review_eligible = ctx.reviewer.is_some()
+        && !is_blocked
+        && !is_timeout
+        && !is_cancelled
+        && !is_error
+        && !verify_failed
+        && !files.is_empty();
+    // Independent reviewer audit: runs only after a clean sub-agent turn + verify pass with
+    // modified files. Transitions the binding through `Reviewing` so UI/labels stay truthful.
+    let mut review: Option<PairReviewResult> = None;
+    let mut review_base_ref: Option<String> = None;
+    if review_eligible && let Some(rev) = ctx.reviewer.clone() {
+        ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
+            b.status = PairStatus::Reviewing;
+            b.updated_ms = now_ms();
+        });
+        let round = ctx.prev_review_round.saturating_add(1).clamp(1, rev.max_rounds);
+        let base_ref = ctx.prev_review_base_ref.clone().or_else(|| ctx.pre_ref.clone());
+        review_base_ref = base_ref.clone();
+        review = Some(
+            reviewer::run_dispatch_review(
+                &ctx,
+                &rev,
+                round,
+                base_ref,
+                post_ref.as_deref(),
+                &files,
+                &diff_excerpt,
+                verify.as_ref(),
+                &sub_reply,
+            )
+            .await,
+        );
+    }
     let status_str = if is_blocked {
         "blocked"
     } else if is_timeout {
@@ -2860,6 +3239,8 @@ async fn finalize_dispatch(
         "error"
     } else if verify_failed {
         "verify_failed"
+    } else if review.as_ref().is_some_and(|r| r.verdict == "changes_requested") {
+        "changes_requested"
     } else {
         "done"
     };
@@ -2918,6 +3299,34 @@ async fn finalize_dispatch(
             summary_line.as_deref(),
             &reverted_unhinted_files,
         );
+        if let Some(r) = review.as_ref() {
+            b.last_review_main_turn = Some(ctx.main_turn);
+            if let Some(u) = &r.usage {
+                b.reviewer_total_usage.accumulate(u);
+            }
+            b.reviewer_last_active_ms = finished_ms;
+            match r.verdict.as_str() {
+                "approved" => {
+                    b.review_round = 0;
+                    b.review_base_ref = None;
+                    b.review_handoff_turn = None;
+                }
+                "changes_requested" if r.round >= r.max_rounds => {
+                    b.review_round = 0;
+                    b.review_base_ref = None;
+                    b.review_handoff_turn = Some(ctx.main_turn);
+                }
+                "changes_requested" => {
+                    b.review_round = r.round;
+                    b.review_base_ref = review_base_ref.clone();
+                }
+                _ => {
+                    // Reviewer process failed: keep the sub-agent's valid work, respawn next review.
+                    b.reviewer_addr = None;
+                }
+            }
+            final_summary = format!("{}\n{}", final_summary, r.summary);
+        }
 
         if !sub_live {
             b.sub_addr = None;
@@ -2941,6 +3350,7 @@ async fn finalize_dispatch(
             unhinted_files: unhinted_files.clone(),
             reverted_unhinted_files: reverted_unhinted_files.clone(),
             verify: verify.clone(),
+            review: review.clone(),
             usage: usage_opt.clone(),
             status: status_str.into(),
             summary: final_summary.clone(),
@@ -2957,6 +3367,10 @@ async fn finalize_dispatch(
                     collect_record_refs(&old, &mut evicted_refs);
                 }
             }
+        }
+        // The active review cycle's base ref must outlive history eviction.
+        if let Some(base) = b.review_base_ref.clone() {
+            evicted_refs.retain(|r| r != &base);
         }
         b.last_active_ms = finished_ms;
         b.updated_ms = finished_ms;
@@ -2979,6 +3393,7 @@ async fn finalize_dispatch(
         diff_excerpt,
         diff_truncated,
         verify,
+        review,
         usage: usage_opt,
         consecutive_failures,
         circuit_breaker_tripped: consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
@@ -3139,7 +3554,7 @@ fn collect_live_pair_sub_targets(
         if !a.is_live() {
             continue;
         }
-        let is_pair_sub = a.labels.get("pair.role").is_some_and(|v| v == "sub");
+        let is_pair_sub = is_pair_child_label(&a.labels);
         let main_matches = a.labels.get("pair.main").map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail))
             == Some(main_local);
         let tk = TargetKey::Agent(a.id());
@@ -3151,7 +3566,7 @@ fn collect_live_pair_sub_targets(
         if !t.is_live() {
             continue;
         }
-        let is_pair_sub = t.labels.get("pair.role").is_some_and(|v| v == "sub");
+        let is_pair_sub = is_pair_child_label(&t.labels);
         let main_matches = t.labels.get("pair.main").map(|m| m.rsplit_once('/').map_or(m.as_str(), |(_, tail)| tail))
             == Some(main_local);
         let tk = TargetKey::Terminal(t.id());

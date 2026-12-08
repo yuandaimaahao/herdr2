@@ -770,9 +770,7 @@ impl Core {
                 let prof = st.reg.agents.get(&id).and_then(|a| {
                     if a.labels.contains_key("drove.worker") {
                         Some("drove-worker".to_string())
-                    } else if !inherit_user_mcp
-                        && (a.parent.is_some() || a.labels.get("pair.role").map(String::as_str) == Some("sub"))
-                    {
+                    } else if !inherit_user_mcp && (a.parent.is_some() || crate::pair::is_pair_child_label(&a.labels)) {
                         Some("subagent".to_string())
                     } else {
                         None
@@ -1206,7 +1204,7 @@ impl Core {
                             if a.labels.contains_key("drove.worker") {
                                 Some("drove-worker".to_string())
                             } else if !inherit_user_mcp
-                                && (a.parent.is_some() || a.labels.get("pair.role").map(String::as_str) == Some("sub"))
+                                && (a.parent.is_some() || crate::pair::is_pair_child_label(&a.labels))
                             {
                                 Some("subagent".to_string())
                             } else {

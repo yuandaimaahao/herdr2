@@ -17,7 +17,7 @@ export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["drove.worker"]) return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
@@ -911,23 +911,34 @@ export default class Pane extends View {
           const pairSubFull = pairSubRaw
             ? (!pairSubRaw.includes("/") && slashIdx > 0 ? `${addrStr.slice(0, slashIdx + 1)}${pairSubRaw}` : pairSubRaw)
             : "";
+          const pairRevAgent = String(term?.labels?.["pair.reviewer.agent"] || "").trim();
+          const pairRevRaw = String(term?.labels?.["pair.reviewer"] || "").trim();
+          const pairRevFull = pairRevRaw
+            ? (!pairRevRaw.includes("/") && slashIdx > 0 ? `${addrStr.slice(0, slashIdx + 1)}${pairRevRaw}` : pairRevRaw)
+            : "";
           const bound = Boolean(pairAgent);
           const dotColor = pairStatus === "dispatching"
             ? "#3b82f6"
-            : pairStatus === "blocked"
-              ? "#f59e0b"
-              : pairStatus === "error"
-                ? "#ef4444"
-                : "#22c55e";
+            : pairStatus === "reviewing"
+              ? "#06b6d4"
+              : pairStatus === "blocked" || pairStatus === "changes_requested"
+                ? "#f59e0b"
+                : pairStatus === "error"
+                  ? "#ef4444"
+                  : "#22c55e";
           const statusSuffix = pairStatus === "dispatching"
             ? tr(" · coding…", " · 编码中…")
-            : pairStatus === "blocked"
-              ? tr(" · blocked", " · 待确认")
-              : pairStatus === "error"
-                ? tr(" · error", " · 异常")
-                : "";
+            : pairStatus === "reviewing"
+              ? tr(" · reviewing…", " · 审查中…")
+              : pairStatus === "blocked"
+                ? tr(" · blocked", " · 待确认")
+                : pairStatus === "changes_requested"
+                  ? tr(" · rework", " · 返修中")
+                  : pairStatus === "error"
+                    ? tr(" · error", " · 异常")
+                    : "";
           const label = bound
-            ? `${tr("Pair", "副手")} · ${pairAgent}${statusSuffix}`
+            ? `${tr("Pair", "副手")} · ${pairAgent}${pairRevAgent ? ` + ${tr("审", "审")}:${pairRevAgent}` : ""}${statusSuffix}`
             : tr("+ Pair", "+ 副手");
           const tip = bound
             ? (pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")
@@ -961,6 +972,8 @@ export default class Pane extends View {
                 cx.stop_propagation();
                 if (bound && pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")) {
                   run("terminal.peek", { terminal: pairSubFull });
+                } else if (bound && pairRevFull && pairStatus === "reviewing") {
+                  run("terminal.peek", { terminal: pairRevFull });
                 } else {
                   openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: p.terminal } });
                 }

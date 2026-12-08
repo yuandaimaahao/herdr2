@@ -28,6 +28,17 @@ import {
   sanitizeCronPreviewText,
 } from "../defaults/mods/cron/model.js";
 import { renderGroupedJobsList, statusColor, withAlpha } from "../defaults/mods/cron/groups.js";
+import {
+  splitMachineAddress,
+  runTargetOf,
+  resolveExistingRunTarget,
+  focusResolvedTarget,
+  renderRunTargetBadge,
+  jumpToAgentTooltip,
+  runRowTooltip,
+  outputFocusBtn,
+  pickFocusedAgent,
+} from "../defaults/mods/cron/run_target.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -163,6 +174,8 @@ async function loadCronPanel(opts: {
     "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode", "stripMachineAgentPreset",
     "sanitizeCronOutputText", "sanitizeCronPreviewText",
     "renderGroupedJobsList", "statusColor", "withAlpha",
+    "splitMachineAddress", "runTargetOf", "resolveExistingRunTarget", "focusResolvedTarget",
+    "renderRunTargetBadge", "jumpToAgentTooltip", "runRowTooltip", "outputFocusBtn", "pickFocusedAgent",
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
@@ -175,6 +188,8 @@ async function loadCronPanel(opts: {
     extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode, stripMachineAgentPreset,
     sanitizeCronOutputText, sanitizeCronPreviewText,
     renderGroupedJobsList, statusColor, withAlpha,
+    splitMachineAddress, runTargetOf, resolveExistingRunTarget, focusResolvedTarget,
+    renderRunTargetBadge, jumpToAgentTooltip, runRowTooltip, outputFocusBtn, pickFocusedAgent,
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
