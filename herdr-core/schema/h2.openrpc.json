@@ -6283,6 +6283,13 @@
             ],
             "description": "Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible."
           },
+          "reviewSkippedReason": {
+            "description": "Why the independent reviewer did not run (skipped by `review_mode` / no local file changes).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
@@ -6432,6 +6439,13 @@
               }
             ],
             "description": "Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible)."
+          },
+          "reviewSkippedReason": {
+            "description": "Why the independent reviewer did not run (set when review was eligible but skipped by `review_mode`).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "description": "`\"done\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
@@ -6595,6 +6609,26 @@
           "message"
         ],
         "type": "object"
+      },
+      "PairReviewMode": {
+        "description": "Per-dispatch independent-review policy.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Review runs after a clean verify when local files changed (default).",
+            "type": "string"
+          },
+          {
+            "const": "force",
+            "description": "Always run review, even with no local file changes (e.g. remote/external workspace edits).",
+            "type": "string"
+          },
+          {
+            "const": "skip",
+            "description": "Skip review for this dispatch (low-risk mechanical slices).",
+            "type": "string"
+          }
+        ]
       },
       "PairReviewResult": {
         "description": "Result of one independent reviewer turn auditing a completed dispatch.",
@@ -22121,6 +22155,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`.",
+          "name": "reviewMode",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/PairReviewMode",
+            "default": "auto",
+            "description": "Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`."
           }
         },
         {

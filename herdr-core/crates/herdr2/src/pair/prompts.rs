@@ -91,7 +91,7 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
          1. EXPLORE LOCALLY FIRST: Use your own read/search tools first to locate target files, types, and interfaces. Never blind-dispatch vague research.\n\
          2. DELEGATION GATE (before editing files):\n\
             - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
-            - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages).\n\
+            - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} Do NOT edit workspace files concurrently while a dispatch is running.\n\
          4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
@@ -115,7 +115,7 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
     };
     format!(
         "\n\
-         5. INDEPENDENT REVIEWER: Core automatically runs a strictly read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes; read its `review` verdict and findings before reporting completion.{handoff_note}",
+         5. INDEPENDENT REVIEWER: Core automatically runs a strictly read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` when edits land in a remote/external workspace.{handoff_note}",
         agent = reviewer_brief(rev),
         max = rev.max_rounds,
     )
@@ -156,7 +156,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
+         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together; spec interfaces/invariants/files + the exact verify command, never full implementation code) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
@@ -179,7 +179,7 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
         )
     } else {
         format!(
-            " A read-only reviewer (`{}`, max {} rounds) audits every completed dispatch before you report completion.",
+            " A read-only reviewer (`{}`, max {} rounds) audits every completed dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for remote/external workspace edits).",
             reviewer_brief(rev),
             rev.max_rounds
         )
@@ -307,6 +307,9 @@ pub(crate) fn build_dispatch_prompt(
             "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
         );
     }
+    body.push_str(
+        "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
+    );
     sections.push(body);
     sections.join("\n\n")
 }
@@ -444,6 +447,21 @@ mod tests {
         assert!(!prompt.contains("Batch-edit"));
         assert!(!prompt.contains("Preserve full diagnostics"));
 
+        // Scope guardrail: only the provided check/verify commands, no narration.
+        assert!(prompt.contains("Run ONLY the provided check/verify commands"), "{prompt}");
+        assert!(prompt.contains("never repo-wide formatters, linters, or full test suites"), "{prompt}");
+        assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
+        // Present verbatim even without a verify command.
+        let no_verify = build_dispatch_prompt(
+            "dp_2",
+            "",
+            &PairDispatchParams { task: "t".into(), ..Default::default() },
+            None,
+            &[],
+            None,
+        );
+        assert!(no_verify.contains("Run ONLY the provided check/verify commands"), "{no_verify}");
+
         let binding: PairBinding = serde_json::from_value(json!({
             "mainAddr": "t1",
             "cwd": "/tmp",
@@ -456,5 +474,27 @@ mod tests {
         let micro_ctx = build_micro_pair_anchor(&binding, false, None);
         assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
         assert!(micro_ctx.contains("1 complete verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
+        // Anti-overspec guidance: spec the contract, never paste implementation code.
+        assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
+        assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");
+        // Review-mode hints appear only when a reviewer is bound.
+        assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
+        assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
+    }
+
+    #[test]
+    fn reviewer_bound_contexts_mention_review_modes() {
+        let binding: PairBinding = serde_json::from_value(json!({
+            "mainAddr": "t1",
+            "cwd": "/tmp",
+            "spec": { "agent": "claude", "reviewer": { "agent": "rev", "maxRounds": 2 } },
+            "boundMs": 0,
+            "updatedMs": 0
+        }))
+        .unwrap();
+        let full_ctx = build_full_pair_context(&binding, true, None);
+        let micro_ctx = build_micro_pair_anchor(&binding, true, None);
+        assert!(full_ctx.contains("--review skip") && full_ctx.contains("--review force"), "{full_ctx}");
+        assert!(micro_ctx.contains("--review skip") && micro_ctx.contains("--review force"), "{micro_ctx}");
     }
 }

@@ -259,6 +259,29 @@ impl PairSubSpec {
     }
 }
 
+/// Per-dispatch independent-review policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PairReviewMode {
+    /// Review runs after a clean verify when local files changed (default).
+    #[default]
+    Auto,
+    /// Always run review, even with no local file changes (e.g. remote/external workspace edits).
+    Force,
+    /// Skip review for this dispatch (low-risk mechanical slices).
+    Skip,
+}
+
+impl PairReviewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Force => "force",
+            Self::Skip => "skip",
+        }
+    }
+}
+
 /// Persistent user configuration stored in `~/.config/herdr2/pair.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -383,6 +406,9 @@ pub struct PairDispatchRecord {
     /// Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,
+    /// Why the independent reviewer did not run (skipped by `review_mode` / no local file changes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_skipped_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<PairTokenUsage>,
     /// `"dispatching" | "done" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
@@ -707,6 +733,9 @@ pub struct PairDispatchParams {
     /// Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).
     #[serde(default)]
     pub new_task: bool,
+    /// Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`.
+    #[serde(default)]
+    pub review_mode: PairReviewMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -739,6 +768,9 @@ pub struct PairDispatchResult {
     /// Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,
+    /// Why the independent reviewer did not run (set when review was eligible but skipped by `review_mode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_skipped_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<PairTokenUsage>,
     /// Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.

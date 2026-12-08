@@ -36,6 +36,14 @@ fn configure_fake_presets(s: &Session, plan_path: Option<&std::path::Path>) {
     std::fs::write(conf_dir.join("config.toml"), toml).unwrap();
 }
 
+/// Reads the prompt log the fake reviewer appends to per turn (`<plan>.log`).
+fn review_prompt_log(plan_path: &std::path::Path) -> String {
+    std::fs::read_to_string(
+        plan_path.with_file_name(format!("{}.log", plan_path.file_name().unwrap().to_str().unwrap())),
+    )
+    .unwrap_or_default()
+}
+
 fn cmd_json_parts(spec: &str) -> String {
     spec.split_whitespace().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(", ")
 }
@@ -527,4 +535,152 @@ fn reviewer_spawn_failure_keeps_valid_sub_work() {
     assert_eq!(st["binding"]["subAddr"], d["subAddr"], "{st}");
     let content = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
     assert!(content.contains("works"), "sub-agent work must survive reviewer failure: {content:?}");
+}
+
+#[test]
+fn review_mode_skip_skips_reviewer_and_reports_reason() {
+    let s = Session::new();
+    // If the reviewer were (wrongly) consulted, this verdict would flip the status.
+    let plan = write_review_plan(&s.root, &[json!({ "verdict": "changes_requested", "summary": "must not run" })]);
+    configure_fake_presets(&s, Some(&plan));
+    let repo_dir = s.root.join("repo-rmskip");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--review",
+        "skip",
+        "--files",
+        "hello.txt",
+        "--verify",
+        "grep -q rmskip hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo rmskip >> hello.txt",
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+    assert!(d["review"].is_null(), "reviewer must not run with --review skip: {d}");
+    assert_eq!(d["reviewSkippedReason"], "skipped by --review skip", "{d}");
+    let st = s.json(&["pair", "status", "--main", &main_t]);
+    assert!(st["binding"]["reviewerAddr"].is_null(), "reviewer never spawned: {st}");
+    assert!(review_prompt_log(&plan).is_empty(), "reviewer must not receive an audit prompt");
+}
+
+#[test]
+fn review_mode_force_audits_zero_file_change_dispatch() {
+    let s = Session::new();
+    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "clean remote slice" })]);
+    configure_fake_presets(&s, Some(&plan));
+    let repo_dir = s.root.join("repo-rmforce");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    // `SH:true` changes no local file: `auto` would skip review, `force` must audit anyway.
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--review",
+        "force",
+        "--verify",
+        "echo check-ok",
+        "--sync-context",
+        "false",
+        "SH:true",
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+    assert!(d["files"].as_array().map_or(true, Vec::is_empty), "no local file changes expected: {d}");
+    assert_eq!(d["review"]["verdict"], "approved", "{d}");
+    assert_eq!(d["review"]["round"], 1, "{d}");
+    assert!(d["reviewSkippedReason"].is_null(), "force must not report a skip reason: {d}");
+
+    // The reviewer prompt must explain the missing diff and carry the verify output tail.
+    let prompt_log = review_prompt_log(&plan);
+    assert!(prompt_log.contains("no local git diff was captured"), "prompt log: {prompt_log}");
+    assert!(prompt_log.contains("Verify output tail: check-ok"), "prompt log: {prompt_log}");
+    assert!(
+        prompt_log.contains("targeted read-only inspection of the affected implementation files"),
+        "no-diff guidance must allow targeted inspection: {prompt_log}"
+    );
+
+    // Default `auto` mode on the same zero-change shape skips with an explicit reason.
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--verify",
+        "echo check-ok",
+        "--sync-context",
+        "false",
+        "SH:true",
+    ]);
+    assert_eq!(d2["status"], "done", "{d2}");
+    assert!(d2["review"].is_null(), "auto must skip review without local file changes: {d2}");
+    assert_eq!(d2["reviewSkippedReason"], "no local file changes (pass --review force for remote edits)", "{d2}");
+}
+
+#[test]
+fn unsandboxed_custom_cli_reviewer_refused_outside_git_repo() {
+    let s = Session::new();
+    configure_fake_presets(&s, None);
+    // A non-git workspace: no checkpoint can back read-only isolation for a custom CLI reviewer.
+    let plain_dir = s.root.join("plain-dir");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    let plain_str = plain_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, plain_str);
+
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--reviewer-kind",
+        "cli",
+        "--reviewer-arg",
+        "sleep",
+        "--reviewer-arg",
+        "60",
+    ]);
+
+    // Zero local file changes + non-git cwd: only `--review force` reaches the reviewer gate,
+    // which must refuse to launch the unsandboxed custom CLI reviewer.
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--review",
+        "force",
+        "--verify",
+        "echo ok",
+        "--sync-context",
+        "false",
+        "SH:true",
+    ]);
+    assert_eq!(d["status"], "done", "refusal must keep the verified sub-agent work: {d}");
+    assert_eq!(d["review"]["verdict"], "error", "{d}");
+    assert!(
+        d["review"]["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("unsandboxed custom CLI reviewer requires sandbox=true or a git checkpoint")),
+        "{d}"
+    );
+    let st = s.json(&["pair", "status", "--main", &main_t]);
+    assert!(st["binding"]["reviewerAddr"].is_null(), "refused reviewer must never spawn: {st}");
 }

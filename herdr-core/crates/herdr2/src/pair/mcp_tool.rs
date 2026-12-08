@@ -48,6 +48,7 @@ pub(crate) fn route_with_role(
         ("idle_ttl_sec", "idleTtlSec"),
         ("system_prompt", "systemPrompt"),
         ("new_task", "newTask"),
+        ("review_mode", "reviewMode"),
         ("reviewer_enabled", "reviewerEnabled"),
         ("reviewer_agent", "reviewerAgent"),
         ("reviewer_kind", "reviewerKind"),
@@ -120,6 +121,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "wait": { "type": "boolean" },
         "timeout": { "type": "number" },
         "new_task": { "type": "boolean", "description": "Start a fresh review cycle for an unrelated subtask" },
+        "review_mode": { "type": "string", "enum": ["auto", "force", "skip"], "description": "Review policy for this dispatch: auto (default; skip when no local files changed), force (review even without local file changes, e.g. remote/external edits), skip (low-risk mechanical slices)" },
         "text": { "type": "string", "description": "Steering guidance text" },
         "interrupt": { "type": "boolean" },
         "dispatch_id": { "type": "string" },
@@ -164,7 +166,7 @@ mod tests {
         // Main agents (no role) dispatch freely, with snake_case aliases + caller injected.
         let (method, params) = route_with_role(
             Some("a7"),
-            &json!({ "action": "dispatch", "new_task": true, "reviewer_agent": "claude" }),
+            &json!({ "action": "dispatch", "new_task": true, "reviewer_agent": "claude", "review_mode": "force" }),
             None,
         )
         .unwrap();
@@ -172,5 +174,12 @@ mod tests {
         assert_eq!(params["caller"], "a7");
         assert_eq!(params["newTask"], true);
         assert_eq!(params["reviewerAgent"], "claude");
+        assert_eq!(params["reviewMode"], "force");
+
+        // The advertised tool schema exposes the review_mode enum.
+        let def = pair_tool_definition();
+        let rm = &def["inputSchema"]["properties"]["review_mode"];
+        assert_eq!(rm["type"], "string");
+        assert_eq!(rm["enum"], json!(["auto", "force", "skip"]), "{def}");
     }
 }

@@ -174,8 +174,8 @@ pub(crate) fn build_review_prompt(
     if let Some(v) = input.verify {
         let outcome = if v.ok { "PASS".to_string() } else { format!("FAIL (exit {:?})", v.exit_code) };
         body.push_str(&format!("\n\nIndependent verify [{outcome}]: `{}`", v.cmd));
-        if let Some(out) = v.output.lines().map(str::trim).find(|l| !l.is_empty()) {
-            body.push_str(&format!("\nVerify output head: {}", clip(out, 400)));
+        if !v.output.trim().is_empty() {
+            body.push_str(&format!("\nVerify output tail: {}", tail_clip(v.output.trim(), 600)));
         }
     } else {
         body.push_str("\n\nIndependent verify: none configured for this dispatch.");
@@ -190,6 +190,12 @@ pub(crate) fn build_review_prompt(
         let stat: Vec<String> =
             input.files.iter().take(24).map(|f| format!("{} (+{} / -{})", f.path, f.added, f.deleted)).collect();
         body.push_str(&format!("\n\nChanged files: {}", stat.join(", ")));
+    } else if input.round == 1 {
+        body.push_str(
+            "\n\nNote: no local git diff was captured for this dispatch (e.g. `--review force`, or the edits \
+             live in an external/remote workspace this checkpoint system cannot see). Audit using the task spec, \
+             the verify output, the sub-agent reply, and read-only tools as needed to inspect the affected code.",
+        );
     }
 
     if input.round == 1 {
@@ -231,19 +237,48 @@ pub(crate) fn build_review_prompt(
         ));
     }
 
-    body.push_str(
+    body.push_str(&format!(
         "\n\nAudit focus: requirement completeness vs the task spec and acceptance criteria; logic, concurrency, and edge-case bugs; caller/API contract regressions. Skip subjective style nitpicks.\n\
-         End your response with EXACTLY ONE fenced JSON block (or a <pair-review>{...}</pair-review> tag):\n\
-         ```json\n{\"verdict\":\"approved\"|\"changes_requested\",\"summary\":\"1-3 sentence audit conclusion\",\"findings\":[{\"severity\":\"blocker\"|\"major\"|\"minor\",\"file\":\"path\",\"line\":1,\"message\":\"concrete defect + why it matters\"}]}\n\
+         {}\n\
+         End your response with EXACTLY ONE fenced JSON block (or a <pair-review>{{...}}</pair-review> tag):\n\
+         ```json\n{{\"verdict\":\"approved\"|\"changes_requested\",\"summary\":\"1-3 sentence audit conclusion\",\"findings\":[{{\"severity\":\"blocker\"|\"major\"|\"minor\",\"file\":\"path\",\"line\":1,\"message\":\"concrete defect + why it matters\"}}]}}\n\
          ```\n\
          Return an empty findings array with verdict \"approved\" when the work is correct and complete.",
-    );
+        audit_guidance_line(input.files, input.diff_excerpt),
+    ));
     body
+}
+
+/// Final audit-guidance sentence. With a local diff, stay patch-focused. With none captured
+/// (forced review of remote/external edits), allow targeted read-only inspection of the affected
+/// implementation files — never broad repo scans or build artifacts in either case.
+fn audit_guidance_line(files: &[CheckpointFileStat], diff_excerpt: &str) -> &'static str {
+    if files.is_empty() && diff_excerpt.trim().is_empty() {
+        "No local patch was captured for this dispatch: audit from the task spec, verify output, and \
+         sub-agent reply, using targeted read-only inspection of the affected implementation files \
+         as needed to confirm the reported behaviour — still no broad repo scans or build artifacts."
+    } else {
+        "Rely primarily on the supplied patch and verify output; inspect additional source files \
+         only when needed to verify caller/type contracts (no broad repo scans or build artifacts)."
+    }
 }
 
 fn clip(s: &str, max_bytes: usize) -> String {
     let (out, _) = super::prompts::truncate_utf8(s.trim(), max_bytes);
     out
+}
+
+/// Last `max_bytes` of `s` (UTF-8 boundary safe, prefixed with `…` when clipped) so the
+/// `test result:` / failure summary lines at the end of verify output stay visible.
+fn tail_clip(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut start = s.len() - max_bytes;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &s[start..])
 }
 
 /// Resilient verdict parser: `<pair-review>` tag, last fenced JSON block, any JSON object with a
@@ -504,6 +539,7 @@ pub(crate) async fn run_reviewer_turn(
         prev_review_round: 0,
         prev_review_base_ref: None,
         main_turn: 0,
+        review_mode: PairReviewMode::Auto,
     };
     let send_res = match reviewer_target {
         TargetKey::Agent(id) => core.send(id, prompt, false, None, Some(&ctx.main_addr)).await.map(|s| s.after_turn),
@@ -618,10 +654,43 @@ pub(crate) async fn guard_reviewer_mutations(cwd: &str, post_ref: &str) -> bool 
     restored.unwrap_or(false)
 }
 
+/// True when an unsandboxed CUSTOM CLI reviewer (custom `argv`, so no built-in preset read-only
+/// flags) must be refused because it has neither a post-dispatch checkpoint nor a capturable git
+/// baseline to restore from — nothing would enforce its read-only isolation.
+fn refuse_unsandboxed_custom_cli(
+    kind: PairSubKind,
+    sandbox: bool,
+    has_post_ref: bool,
+    custom_argv: bool,
+    has_baseline: bool,
+) -> bool {
+    kind == PairSubKind::Cli && !sandbox && !has_post_ref && custom_argv && !has_baseline
+}
+
+/// Best-effort pre-review baseline snapshot (hidden git ref) for unsandboxed CLI reviews that
+/// have no post-dispatch checkpoint (e.g. `--review force` with `auto_checkpoint=false`).
+/// Returns the ref name, or `None` when `cwd` is not a git repo / capture failed.
+async fn capture_pre_review_baseline(ctx: &DispatchFinalizeCtx) -> Option<String> {
+    let cwd = ctx.cwd.clone();
+    let ref_name = super::pair_checkpoint_ref(&ctx.session_slug, &ctx.main_addr, &ctx.dispatch_id, "rvbase");
+    tokio::task::spawn_blocking(move || -> Option<String> {
+        let repo = checkpoint::probe_repo(Path::new(&cwd))?;
+        checkpoint::capture_checkpoint(&repo, &ref_name).ok()?;
+        Some(ref_name)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// True when `hints` are completely disjoint from the previous dispatch's changed `files`
-/// (a brand-new slice that may start a fresh review cycle after a handoff).
+/// (a brand-new slice that may start a fresh review cycle after a handoff). Requires non-empty
+/// `files` so a forced review with 0 local file changes never vacuously clears a `review_handoff`
+/// (callers must use `--new-task` or a new user turn instead).
 pub(crate) fn hints_disjoint_from_files(hints: &[String], files: &[CheckpointFileStat]) -> bool {
-    !hints.is_empty() && files.iter().all(|f| compute_unhinted_files(std::slice::from_ref(f), hints).len() == 1)
+    !hints.is_empty()
+        && !files.is_empty()
+        && files.iter().all(|f| compute_unhinted_files(std::slice::from_ref(f), hints).len() == 1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -667,10 +736,36 @@ pub(crate) async fn run_dispatch_review(
     let Some(binding) = binding else {
         return review_error_result("?", round, rev, "pair binding vanished before review");
     };
+    // Unsandboxed CLI reviewers need a restore point. With no post-dispatch checkpoint
+    // (`--review force` + `auto_checkpoint=false` / non-git cwd), capture a temporary baseline
+    // git ref pre-turn; if that is impossible AND the reviewer runs a custom argv (no built-in
+    // preset read-only flags), refuse to launch at all rather than run unisolated.
+    let has_post_ref = post_ref.is_some_and(|p| !p.is_empty());
+    let mut temp_guard_base: Option<String> = None;
+    if rev.kind == PairSubKind::Cli && !binding.spec.sandbox && !has_post_ref {
+        temp_guard_base = capture_pre_review_baseline(ctx).await;
+    }
+    if refuse_unsandboxed_custom_cli(
+        rev.kind,
+        binding.spec.sandbox,
+        has_post_ref,
+        !rev.argv.is_empty(),
+        temp_guard_base.is_some(),
+    ) {
+        return review_error_result(
+            "?",
+            round,
+            rev,
+            "unsandboxed custom CLI reviewer requires sandbox=true or a git checkpoint for read-only isolation",
+        );
+    }
     let (reviewer_target, reviewer_addr, freshly_spawned, use_quiet) =
         match ctx.core.pair.ensure_reviewer_agent(&ctx.core, &binding).await {
             Ok(quadruple) => quadruple,
             Err(err) => {
+                if let Some(base) = temp_guard_base {
+                    super::spawn_delete_pair_refs(ctx.cwd.clone(), vec![base]);
+                }
                 return review_error_result("?", round, rev, &format!("failed to spawn reviewer: {}", err.message));
             }
         };
@@ -728,12 +823,15 @@ pub(crate) async fn run_dispatch_review(
     .await;
 
     // An unsandboxed CLI reviewer could theoretically edit tracked files: restore the verified
-    // post-dispatch snapshot so the reviewer can never corrupt the sub-agent's work.
-    if rev.kind == PairSubKind::Cli
-        && !binding.spec.sandbox
-        && let Some(post) = post_ref.filter(|p| !p.is_empty())
-    {
-        guard_reviewer_mutations(&ctx.cwd, post).await;
+    // post-dispatch snapshot so the reviewer can never corrupt the sub-agent's work. Without a
+    // post ref, fall back to the temporary pre-review baseline and delete it afterwards.
+    if rev.kind == PairSubKind::Cli && !binding.spec.sandbox {
+        if let Some(post) = post_ref.filter(|p| !p.is_empty()) {
+            guard_reviewer_mutations(&ctx.cwd, post).await;
+        } else if let Some(base) = temp_guard_base {
+            guard_reviewer_mutations(&ctx.cwd, &base).await;
+            super::spawn_delete_pair_refs(ctx.cwd.clone(), vec![base]);
+        }
     }
 
     let mut result = parse_review_reply(&raw_reply);
@@ -797,5 +895,56 @@ mod tests {
         assert!(hints_disjoint_from_files(&["src/c.rs".into()], &files));
         assert!(!hints_disjoint_from_files(&["src/a.rs".into()], &files));
         assert!(!hints_disjoint_from_files(&[], &files));
+        // Zero changed files must never count as disjoint (would vacuously clear a review handoff).
+        assert!(!hints_disjoint_from_files(&["src/a.rs".into()], &[]));
+    }
+
+    #[test]
+    fn audit_guidance_branches_with_and_without_local_diff() {
+        let with_diff = audit_guidance_line(
+            &[CheckpointFileStat { path: "a.rs".into(), added: 1, deleted: 0, status: None, binary: false }],
+            "diff --git a/a.rs b/a.rs",
+        );
+        assert!(with_diff.contains("Rely primarily on the supplied patch"), "{with_diff}");
+        assert!(!with_diff.contains("targeted read-only inspection"), "{with_diff}");
+
+        // Forced review with no local diff: targeted read-only inspection of implementation
+        // files is allowed, broad scans / build artifacts still discouraged.
+        let no_diff = audit_guidance_line(&[], "");
+        assert!(no_diff.contains("targeted read-only inspection of the affected implementation files"), "{no_diff}");
+        assert!(no_diff.contains("no broad repo scans or build artifacts"), "{no_diff}");
+        assert!(!no_diff.contains("Rely primarily on the supplied patch"), "{no_diff}");
+    }
+
+    #[test]
+    fn unsandboxed_custom_cli_reviewer_refused_without_checkpoint() {
+        // Refused: CLI + !sandbox + no post ref + custom argv + no capturable baseline.
+        assert!(refuse_unsandboxed_custom_cli(PairSubKind::Cli, false, false, true, false));
+        // Allowed: a baseline was captured, the reviewer is sandboxed, or a post ref exists.
+        assert!(!refuse_unsandboxed_custom_cli(PairSubKind::Cli, false, false, true, true));
+        assert!(!refuse_unsandboxed_custom_cli(PairSubKind::Cli, true, false, true, false));
+        assert!(!refuse_unsandboxed_custom_cli(PairSubKind::Cli, false, true, true, false));
+        // Preset CLI argv (empty) may proceed best-effort without a baseline.
+        assert!(!refuse_unsandboxed_custom_cli(PairSubKind::Cli, false, false, false, false));
+        // ACP reviewers are permission-gated headless sessions, never refused by this guard.
+        assert!(!refuse_unsandboxed_custom_cli(PairSubKind::Acp, false, false, true, false));
+    }
+
+    #[test]
+    fn tail_clip_keeps_tail_visible_and_is_utf8_safe() {
+        let short = "running 2 tests\ntest result: ok. 2 passed; 0 filtered out";
+        assert_eq!(tail_clip(short, 600), short.to_string());
+
+        let long = format!("{}test result: ok. 2 passed", "x".repeat(900));
+        let clipped = tail_clip(&long, 100);
+        assert!(clipped.starts_with('…'), "truncated tail must be marked: {clipped}");
+        assert!(clipped.ends_with("test result: ok. 2 passed"), "summary line must survive: {clipped}");
+        assert!(clipped.len() <= 103, "clipped length must stay within budget: {}", clipped.len());
+
+        // Cutting inside a multi-byte character must land on a char boundary, never panic.
+        let multibyte = format!("{}END", "汉".repeat(300));
+        let clipped_mb = tail_clip(&multibyte, 97);
+        assert!(clipped_mb.ends_with("END"), "{clipped_mb}");
+        assert!(multibyte.is_char_boundary(multibyte.len() - (clipped_mb.len() - 3)));
     }
 }

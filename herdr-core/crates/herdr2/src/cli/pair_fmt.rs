@@ -93,12 +93,19 @@ pub(super) fn format_status(r: &Value) -> String {
     if let Some(err) = b["lastError"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(format!("Last error: {err}"));
     }
-    if let Some(u) = b.get("totalUsage").filter(|v| v.is_object()) {
+    if let Some(t) = b.get("reviewHandoffTurn").filter(|v| !v.is_null()).and_then(Value::as_u64) {
+        lines.push(format!("Review handoff to main: active (turn {t})"));
+    } else if b["reviewRound"].as_u64().unwrap_or(0) > 0 {
+        lines.push(format!(
+            "Review round: {}/{}",
+            b["reviewRound"].as_u64().unwrap_or(0),
+            b["spec"]["reviewer"]["maxRounds"].as_u64().unwrap_or(0),
+        ));
+    }
+    if let Some(u) = b.get("totalUsage").filter(|v| v.is_object() && usage_has_nonzero(v)) {
         lines.push(usage_line(u, "Sub-agent"));
     }
-    if let Some(u) = b.get("reviewerTotalUsage").filter(|v| v.is_object())
-        && u.as_object().is_some_and(|o| !o.is_empty())
-    {
+    if let Some(u) = b.get("reviewerTotalUsage").filter(|v| v.is_object() && usage_has_nonzero(v)) {
         lines.push(usage_line(u, "Reviewer"));
     }
     if let Some(hist) = b["history"].as_array()
@@ -112,6 +119,13 @@ pub(super) fn format_status(r: &Value) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// True when at least one token/context counter in a usage JSON object is non-zero.
+fn usage_has_nonzero(u: &Value) -> bool {
+    ["inputTokens", "outputTokens", "cachedReadTokens", "contextUsed", "deltaContextTokens"]
+        .iter()
+        .any(|k| u[*k].as_u64().unwrap_or(0) > 0)
 }
 
 fn usage_line(u: &Value, label: &str) -> String {
@@ -166,7 +180,18 @@ pub(super) fn format_dispatch(r: &Value) -> String {
         r["elapsedMs"].as_u64().unwrap_or(0),
     ));
     if let Some(summary) = r["summary"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("Summary: {summary}"));
+        // Core appends `review.summary` verbatim after a newline; the Review block below already
+        // renders it, so print only the pre-review dispatch summary line (no verbatim duplicate).
+        let shown = match r.get("review").and_then(|rv| rv["summary"].as_str().filter(|s| !s.is_empty())) {
+            Some(review_summary) => match summary.strip_suffix(review_summary) {
+                Some(head) if head.ends_with('\n') => head.trim_end_matches('\n'),
+                _ => summary,
+            },
+            None => summary,
+        };
+        if !shown.trim().is_empty() {
+            lines.push(format!("Summary: {}", shown.trim()));
+        }
     }
     if r["circuitBreakerTripped"].as_bool() == Some(true) {
         lines.push(format!(
@@ -175,12 +200,21 @@ pub(super) fn format_dispatch(r: &Value) -> String {
         ));
     }
     if let Some(rv) = r.get("review").filter(|v| !v.is_null()) {
+        let mut trailer = String::new();
+        if let Some(addr) = rv["reviewerAddr"].as_str().filter(|s| !s.is_empty()) {
+            trailer.push_str(&format!(" via {addr}"));
+        }
+        if let Some(ms) = rv["durationMs"].as_u64().filter(|ms| *ms > 0) {
+            trailer.push_str(&format!(" ({ms} ms)"));
+        }
+        if rv["handoffToMain"].as_bool() == Some(true) {
+            trailer.push_str(" (HANDOFF to main)");
+        }
         lines.push(format!(
-            "Review: {} [round {}/{}]{}",
+            "Review: {} [round {}/{}]{trailer}",
             rv["verdict"].as_str().unwrap_or("?"),
             rv["round"].as_u64().unwrap_or(0),
             rv["maxRounds"].as_u64().unwrap_or(0),
-            if rv["handoffToMain"].as_bool() == Some(true) { " (HANDOFF to main)" } else { "" },
         ));
         if let Some(s) = rv["summary"].as_str().filter(|s| !s.is_empty()) {
             lines.push(format!("  {s}"));
@@ -205,8 +239,13 @@ pub(super) fn format_dispatch(r: &Value) -> String {
                 ));
             }
         }
+        if let Some(u) = rv.get("usage").filter(|v| usage_has_nonzero(v)) {
+            lines.push(format!("  {}", usage_line(u, "Reviewer")));
+        }
+    } else if let Some(reason) = r["reviewSkippedReason"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Review: skipped ({reason})"));
     }
-    if let Some(u) = r.get("usage").filter(|v| v.is_object()) {
+    if let Some(u) = r.get("usage").filter(|v| usage_has_nonzero(v)) {
         let inp = u["inputTokens"].as_u64().unwrap_or(0);
         let out = u["outputTokens"].as_u64().unwrap_or(0);
         let cached = u["cachedReadTokens"].as_u64().unwrap_or(0);
@@ -412,5 +451,199 @@ mod tests {
             "review": { "verdict": "changes_requested", "round": 2, "maxRounds": 2, "handoffToMain": true, "summary": "x" }
         });
         assert!(format_dispatch(&handoff).contains("(HANDOFF to main)"));
+    }
+
+    #[test]
+    fn format_dispatch_review_shows_reviewer_addr_duration_and_usage() {
+        let d = json!({
+            "dispatchId": "dp_5",
+            "status": "changes_requested",
+            "subAddr": "a1",
+            "elapsedMs": 5000,
+            "review": {
+                "verdict": "changes_requested",
+                "round": 1,
+                "maxRounds": 3,
+                "reviewerAddr": "a9",
+                "durationMs": 4321,
+                "handoffToMain": false,
+                "usage": { "inputTokens": 150, "outputTokens": 40, "cachedReadTokens": 50, "contextUsed": 500 }
+            }
+        });
+        let out = format_dispatch(&d);
+        assert!(out.contains("Review: changes_requested [round 1/3] via a9 (4321 ms)"), "out: {out}");
+        assert!(out.contains("  Reviewer usage: in=150 (+50 cached, 25% hit), out=40, context_used=500"), "out: {out}");
+    }
+
+    #[test]
+    fn format_dispatch_review_keeps_handoff_suffix_after_addr_and_duration() {
+        let d = json!({
+            "dispatchId": "dp_6",
+            "status": "changes_requested",
+            "subAddr": "a1",
+            "elapsedMs": 900,
+            "review": {
+                "verdict": "changes_requested",
+                "round": 3,
+                "maxRounds": 3,
+                "reviewerAddr": "a9",
+                "durationMs": 100,
+                "handoffToMain": true
+            }
+        });
+        let out = format_dispatch(&d);
+        assert!(out.contains("Review: changes_requested [round 3/3] via a9 (100 ms) (HANDOFF to main)"), "out: {out}");
+    }
+
+    #[test]
+    fn format_dispatch_review_omits_empty_addr_zero_duration_and_all_zero_usage() {
+        let d = json!({
+            "dispatchId": "dp_7",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "review": {
+                "verdict": "approved",
+                "round": 1,
+                "maxRounds": 2,
+                "reviewerAddr": "",
+                "durationMs": 0,
+                "usage": { "inputTokens": 0, "outputTokens": 0, "cachedReadTokens": 0, "contextUsed": 0, "deltaContextTokens": 0 }
+            }
+        });
+        let out = format_dispatch(&d);
+        assert_eq!(out.lines().nth(1), Some("Review: approved [round 1/2]"), "out: {out}");
+        assert!(!out.contains("Reviewer usage"), "out: {out}");
+        assert!(!out.contains("Reviewer context"), "out: {out}");
+    }
+
+    #[test]
+    fn format_status_omits_all_zero_usage_and_shows_review_round() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex", "reviewer": { "agent": "claude", "maxRounds": 3 } },
+                "subAddr": "a1",
+                "status": "reviewing",
+                "reviewRound": 1,
+                "totalUsage": { "inputTokens": 0, "outputTokens": 0, "contextUsed": 0, "deltaContextTokens": 0 },
+                "reviewerTotalUsage": { "inputTokens": 0, "outputTokens": 0 }
+            }
+        });
+        let out = format_status(&v);
+        assert!(!out.contains("Sub-agent usage"), "out: {out}");
+        assert!(!out.contains("Sub-agent context"), "out: {out}");
+        assert!(!out.contains("Reviewer usage"), "out: {out}");
+        assert!(!out.contains("Reviewer context"), "out: {out}");
+        assert!(out.contains("Review round: 1/3"), "out: {out}");
+    }
+
+    #[test]
+    fn format_status_prefers_active_review_handoff_over_round() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex", "reviewer": { "agent": "claude", "maxRounds": 2 } },
+                "subAddr": "a1",
+                "status": "ready",
+                "reviewRound": 2,
+                "reviewHandoffTurn": 7
+            }
+        });
+        let out = format_status(&v);
+        assert!(out.contains("Review handoff to main: active (turn 7)"), "out: {out}");
+        assert!(!out.contains("Review round:"), "out: {out}");
+    }
+
+    #[test]
+    fn format_status_shows_no_review_state_line_when_round_zero_and_no_handoff() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex", "reviewer": { "agent": "claude", "maxRounds": 2 } },
+                "subAddr": "a1",
+                "status": "ready",
+                "reviewRound": 0
+            }
+        });
+        let out = format_status(&v);
+        assert!(!out.contains("Review round:"), "out: {out}");
+        assert!(!out.contains("Review handoff"), "out: {out}");
+    }
+
+    #[test]
+    fn format_dispatch_renders_review_skipped_reason_without_review_block() {
+        let d = json!({
+            "dispatchId": "dp_8",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "reviewSkippedReason": "skipped by --review skip"
+        });
+        let out = format_dispatch(&d);
+        assert!(out.contains("Review: skipped (skipped by --review skip)"), "out: {out}");
+        assert!(!out.contains("Review: done"), "out: {out}");
+
+        let auto = json!({
+            "dispatchId": "dp_9",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "reviewSkippedReason": "no local file changes (pass --review force for remote edits)"
+        });
+        let auto_out = format_dispatch(&auto);
+        assert!(
+            auto_out.contains("Review: skipped (no local file changes (pass --review force for remote edits))"),
+            "out: {auto_out}"
+        );
+    }
+
+    #[test]
+    fn format_dispatch_summary_dedups_verbatim_review_summary_suffix() {
+        let d = json!({
+            "dispatchId": "dp_10",
+            "status": "changes_requested",
+            "subAddr": "a1",
+            "elapsedMs": 900,
+            "summary": "1 file(s) changed · verify passed\n[REVIEW 1/2: changes_requested] missing null guard — audit these findings first",
+            "review": {
+                "verdict": "changes_requested",
+                "round": 1,
+                "maxRounds": 2,
+                "summary": "[REVIEW 1/2: changes_requested] missing null guard — audit these findings first"
+            }
+        });
+        let out = format_dispatch(&d);
+        assert!(out.contains("Summary: 1 file(s) changed · verify passed"), "out: {out}");
+        assert_eq!(out.matches("[REVIEW 1/2: changes_requested] missing null guard").count(), 1, "out: {out}");
+
+        // A summary that does NOT end with the review summary passes through unchanged.
+        let plain = json!({
+            "dispatchId": "dp_11",
+            "status": "changes_requested",
+            "subAddr": "a1",
+            "elapsedMs": 900,
+            "summary": "2 file(s) changed",
+            "review": { "verdict": "changes_requested", "round": 1, "maxRounds": 2, "summary": "unrelated" }
+        });
+        let plain_out = format_dispatch(&plain);
+        assert!(plain_out.contains("Summary: 2 file(s) changed"), "out: {plain_out}");
+    }
+
+    #[test]
+    fn format_dispatch_omits_all_zero_sub_agent_usage() {
+        let d = json!({
+            "dispatchId": "dp_12",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "usage": { "inputTokens": 0, "outputTokens": 0, "contextUsed": 0, "deltaContextTokens": 0 }
+        });
+        let out = format_dispatch(&d);
+        assert!(!out.contains("Tokens:"), "out: {out}");
+        assert!(!out.contains("Context:"), "out: {out}");
     }
 }

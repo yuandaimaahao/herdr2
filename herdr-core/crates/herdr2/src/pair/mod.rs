@@ -1833,6 +1833,7 @@ impl PairRuntime {
                                 diff_truncated: false,
                                 verify: None,
                                 review: None,
+                                review_skipped_reason: None,
                                 usage: None,
                                 consecutive_failures: binding.consecutive_failures,
                                 circuit_breaker_tripped: binding.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
@@ -1944,6 +1945,7 @@ impl PairRuntime {
             prev_review_round,
             prev_review_base_ref,
             main_turn: current_main_turn,
+            review_mode: p.review_mode,
         };
 
         if !p.wait {
@@ -1960,6 +1962,7 @@ impl PairRuntime {
                 reverted_unhinted_files: Vec::new(),
                 verify: None,
                 review: None,
+                review_skipped_reason: None,
                 usage: None,
                 status: "dispatching".into(),
                 summary: "dispatched asynchronously".into(),
@@ -1984,6 +1987,7 @@ impl PairRuntime {
                 diff_truncated: false,
                 verify: None,
                 review: None,
+                review_skipped_reason: None,
                 usage: None,
                 consecutive_failures: binding.consecutive_failures,
                 circuit_breaker_tripped: binding.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT,
@@ -3013,6 +3017,8 @@ pub(crate) struct DispatchFinalizeCtx {
     prev_review_base_ref: Option<String>,
     /// Main-session turn this dispatch belongs to (drives the review cycle reset/handoff logic).
     main_turn: u64,
+    /// Per-dispatch review policy (`--review auto|force|skip`).
+    review_mode: PairReviewMode,
 }
 
 async fn finalize_dispatch(
@@ -3290,13 +3296,24 @@ async fn finalize_dispatch(
     };
 
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
-    let review_eligible = ctx.reviewer.is_some()
-        && !is_blocked
-        && !is_timeout
-        && !is_cancelled
-        && !is_error
-        && !verify_failed
-        && !files.is_empty();
+    // Independent reviewer audit policy: runs only after a clean sub-agent turn + verify pass.
+    // `skip` always skips; `auto` additionally skips no-op (zero local file change) dispatches;
+    // `force` reviews even those (e.g. edits applied in a remote/external workspace). Skips are
+    // reported explicitly so callers can tell an intentional skip from an error.
+    let review_applicable =
+        ctx.reviewer.is_some() && !is_blocked && !is_timeout && !is_cancelled && !is_error && !verify_failed;
+    let review_skipped_reason: Option<String> = if !review_applicable {
+        None
+    } else {
+        match ctx.review_mode {
+            PairReviewMode::Skip => Some("skipped by --review skip".into()),
+            PairReviewMode::Auto if files.is_empty() => {
+                Some("no local file changes (pass --review force for remote edits)".into())
+            }
+            PairReviewMode::Auto | PairReviewMode::Force => None,
+        }
+    };
+    let review_eligible = review_applicable && review_skipped_reason.is_none();
     // Independent reviewer audit: runs only after a clean sub-agent turn + verify pass with
     // modified files. Transitions the binding through `Reviewing` so UI/labels stay truthful.
     let mut review: Option<PairReviewResult> = None;
@@ -3446,6 +3463,7 @@ async fn finalize_dispatch(
             reverted_unhinted_files: reverted_unhinted_files.clone(),
             verify: verify.clone(),
             review: review.clone(),
+            review_skipped_reason: review_skipped_reason.clone(),
             usage: usage_opt.clone(),
             status: status_str.into(),
             summary: final_summary.clone(),
@@ -3498,6 +3516,7 @@ async fn finalize_dispatch(
         pending_permission,
         pending_question,
         elapsed_ms,
+        review_skipped_reason,
     }
 }
 

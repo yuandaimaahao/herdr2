@@ -18,6 +18,7 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   - Multi-file mechanical refactors and boilerplate generation.
   - Unit/integration test authoring and compile/test fix loops.
   - **Slice by Verifiable Closure (Not Rigid File Counts)**: Scope each dispatch to **one complete, independently verifiable slice**—bundle coupled types/interfaces, implementations, affected call sites, and unit tests into a single dispatch so the workspace compiles and passes `--verify` cleanly (never split coupled edits into uncompilable half-steps; split only across independent stages).
+- **Spec the Contract, Not the Code**: in each dispatch specify interfaces, invariants, target files, and the **exact** verify command (e.g. the precise `cargo test <module>::` filter) — never paste full implementation code for the sub-agent to transcribe. An over-broad verify filter wastes a dispatch; a wrong filter that matches zero tests fails verification (`[zero-tests]`).
 - **No Hard Execution Time Limit**: Paired sub-agents have **no hard wall-clock execution timeout**—as long as the sub-agent is actively working (streaming tokens/thoughts, calling tools, printing output, or running child build/test processes), Herdr2 waits until completion.
 
 ## 2. How to Call Pair Tools
@@ -50,6 +51,8 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 ## 4. Independent Reviewer Agent (optional, off by default)
 
 When the user enables a reviewer (`h2 pair bind --reviewer <AGENT>`, rounds via `--review-rounds 1..=5`, default 2; remove with `--no-reviewer`), Core automatically runs a **strictly read-only reviewer** after every dispatch whose `--verify` passes:
+
+0. **Per-dispatch review policy** — `--review auto|force|skip` (MCP: `review_mode`) on `h2 pair dispatch`: `auto` (default) reviews clean dispatches that changed local files; `force` also reviews zero-local-diff dispatches (edits applied in a remote/external workspace); `skip` skips review for low-risk mechanical slices. Skips are reported back as `reviewSkippedReason` so they are never silent.
 
 1. The reviewer audits requirement completeness, logic/concurrency/edge-case bugs, and caller contract regressions (never style nitpicks) against the task spec and checkpoint diff, returning `review.verdict` + `findings` on the dispatch result.
 2. `status == "changes_requested"` with `review.handoffToMain == false`: **audit the findings first** — drop false positives — then dispatch ONLY the valid issues as rework to the same sub-agent (the reviewer verifies resolution next round, so don't delegate brand-new unrelated work in the same round).

@@ -4,7 +4,7 @@
 use super::Out;
 use super::pair_fmt::{format_config, format_dispatch, format_list, format_status, spec_display};
 use crate::client;
-use crate::pair::types::{PairSubKind, PairSubSpec};
+use crate::pair::types::{PairReviewMode, PairSubKind, PairSubSpec};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
@@ -288,6 +288,9 @@ pub enum PairSub {
         /// Start a fresh review cycle for an unrelated subtask (resets reviewer rounds).
         #[arg(long)]
         new_task: bool,
+        /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
+        #[arg(long, value_enum, value_name = "auto|force|skip")]
+        review: Option<PairReviewMode>,
         /// Timeout in seconds for waiting on this dispatch.
         #[arg(long)]
         timeout: Option<f64>,
@@ -794,6 +797,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_fix,
             no_wait,
             new_task,
+            review,
             timeout,
             on,
         } => {
@@ -860,6 +864,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if new_task {
                 params["newTask"] = json!(true);
+            }
+            if let Some(rm) = review {
+                params["reviewMode"] = json!(rm);
             }
             if let Some(t) = timeout {
                 params["timeout"] = json!(t);

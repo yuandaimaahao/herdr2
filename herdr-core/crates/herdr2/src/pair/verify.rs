@@ -129,6 +129,57 @@ fn head_and_tail_truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
     (format!("{}{}{}", &s[..head], MARKER, &s[tail_start..]), true)
 }
 
+/// Parses the `N <label>` counter on a libtest `test result:` summary line (e.g. `"0 passed;"`,
+/// `"43 filtered out;"`) — the number immediately preceding the label, anywhere in the line.
+/// `None` when the label has no numeric counter.
+fn libtest_count(line: &str, label: &str) -> Option<u64> {
+    let needle = format!(" {label}");
+    let mut best: Option<u64> = None;
+    let mut from = 0usize;
+    while let Some(rel) = line[from..].find(&needle) {
+        let at = from + rel;
+        let num_start = line[..at].rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+        if num_start < at
+            && let Ok(n) = line[num_start..at].parse()
+        {
+            best = Some(n);
+        }
+        from = at + needle.len();
+    }
+    best
+}
+
+/// True when a passing test-command output actually ran zero tests because the filter matched
+/// nothing: contains `running 0 tests`, EVERY `test result:` summary reports `0 passed`, and at
+/// least one summary has `N filtered out` with `N > 0`. Never fires when any target ran `>= 1`
+/// passing test or when no libtest summary lines are present.
+pub(crate) fn detect_zero_tests_filtered(output: &str) -> bool {
+    if !output.contains("running 0 tests") {
+        return false;
+    }
+    let summaries: Vec<&str> = output.lines().filter(|l| l.contains("test result:")).collect();
+    if summaries.is_empty() {
+        return false;
+    }
+    summaries.iter().all(|l| libtest_count(l, "passed") == Some(0))
+        && summaries.iter().any(|l| libtest_count(l, "filtered out").unwrap_or(0) > 0)
+}
+
+/// Flips an exit-0 verify to a failure when the test filter matched nothing, appending an
+/// explicit `[zero-tests]` note so the failure reason (and the no-auto-retry policy) stays visible.
+fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
+    if ok && detect_zero_tests_filtered(combined) {
+        (
+            format!(
+                "{combined}\n[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax"
+            ),
+            false,
+        )
+    } else {
+        (combined.to_string(), ok)
+    }
+}
+
 pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult {
     let started = Instant::now();
     let started_ms = crate::runtime::now_ms();
@@ -183,11 +234,12 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
                     .and_then(Result::ok)
                     .unwrap_or_default();
                 let combined = String::from_utf8_lossy(&raw_bytes);
+                let (combined, ok) = zero_tests_guard(&combined, status.success());
                 let (output, truncated) = head_and_tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
                 return PairVerifyResult {
                     cmd: cmd.to_string(),
                     exit_code: status.code(),
-                    ok: status.success(),
+                    ok,
                     output,
                     truncated,
                     duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
@@ -236,11 +288,12 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
                 }
                 combined.push_str(&out_str);
             }
+            let (combined, ok) = zero_tests_guard(&combined, out.status.success());
             let (output, truncated) = head_and_tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
             PairVerifyResult {
                 cmd: cmd.to_string(),
                 exit_code: out.status.code(),
-                ok: out.status.success(),
+                ok,
                 output,
                 truncated,
                 duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
@@ -452,6 +505,9 @@ pub(crate) fn find_clean_sub_verify_output(
         }
     }
     match last_terminal_run {
+        // A cached sub-agent run that matched 0 tests must never bypass the zero-test guard
+        // via deduplication: reject it on the full untruncated output so Core re-verifies.
+        Some((true, out)) if detect_zero_tests_filtered(&out) => None,
         Some((true, out)) => Some(head_and_tail_truncate_utf8(&out, MAX_VERIFY_OUTPUT_BYTES)),
         _ => None,
     }
@@ -469,9 +525,10 @@ pub(crate) fn sub_already_verified_cleanly(
 }
 
 /// Whether a self-fix retry can plausibly help: never for passing/empty output, exit 127,
-/// verify timeouts, or verify-command misuse errors no code edit can fix.
+/// verify timeouts, zero-tests filter mismatches (a code edit cannot fix a bad test filter),
+/// or verify-command misuse errors no code edit can fix.
 pub(crate) fn should_auto_retry_verify(v: &PairVerifyResult) -> bool {
-    if v.ok || v.output.trim().is_empty() || v.exit_code == Some(127) {
+    if v.ok || v.output.trim().is_empty() || v.exit_code == Some(127) || v.output.contains("[zero-tests]") {
         return false;
     }
     !(v.output.contains("timed out after ")
@@ -808,5 +865,161 @@ mod tests {
         let summary = build_dispatch_summary("changes_requested", &files, &[], None, false, None, &[]);
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(!summary.contains("encountered an error"), "{summary}");
+    }
+
+    #[test]
+    fn build_dispatch_summary_reports_deduped_verify_on_done() {
+        let files = vec![CheckpointFileStat {
+            path: "src/b.rs".into(),
+            status: Some("M".into()),
+            added: 2,
+            deleted: 0,
+            binary: false,
+        }];
+        let verify = PairVerifyResult {
+            cmd: "cargo test -p herdr2".into(),
+            exit_code: Some(0),
+            ok: true,
+            output: String::new(),
+            truncated: false,
+            duration_ms: 5,
+            auto_retried: false,
+            skipped_duplicate: true,
+            digest: None,
+        };
+        let summary = build_dispatch_summary("done", &files, &[], Some(&verify), false, None, &[]);
+        assert!(summary.contains("1 file(s) changed"), "{summary}");
+        assert!(summary.contains("verify passed (deduped)"), "{summary}");
+        assert!(!summary.contains("verify passed (after 1 auto-fix)"), "{summary}");
+        assert!(!summary.contains("CIRCUIT BREAKER"), "{summary}");
+    }
+
+    #[test]
+    fn build_dispatch_summary_reports_breaker_and_exit_code_on_verify_failed() {
+        let files = vec![CheckpointFileStat {
+            path: "src/c.rs".into(),
+            status: Some("M".into()),
+            added: 7,
+            deleted: 3,
+            binary: false,
+        }];
+        let verify = PairVerifyResult {
+            cmd: "cargo test -p herdr2".into(),
+            exit_code: Some(101),
+            ok: false,
+            output: "error: test failed".into(),
+            truncated: false,
+            duration_ms: 9,
+            auto_retried: false,
+            skipped_duplicate: false,
+            digest: Some("off-by-one in loop bound".into()),
+        };
+        let summary = build_dispatch_summary(
+            "verify_failed",
+            &files,
+            &[],
+            Some(&verify),
+            true,
+            Some("  loop bound off by one\nignored second line  "),
+            &[],
+        );
+        assert!(summary.contains("1 file(s) changed"), "{summary}");
+        assert!(summary.contains("verify failed (exit 101)"), "{summary}");
+        assert!(
+            summary.contains("CIRCUIT BREAKER: >=2 consecutive failures — rollback and finish in main session"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("loop bound off by one"), "{summary}");
+    }
+
+    #[test]
+    fn zero_tests_detected_only_when_every_target_ran_zero_and_filter_matched() {
+        // Single target: 0 passed + filtered out -> detected.
+        let single = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s";
+        assert!(detect_zero_tests_filtered(single), "{single}");
+
+        // Multi-target where one target actually ran 3 tests -> never detected.
+        let multi = "running 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 filtered out; finished in 0.01s\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s";
+        assert!(!detect_zero_tests_filtered(multi), "{multi}");
+
+        // Normal non-test command output -> never detected.
+        assert!(!detect_zero_tests_filtered("Build finished: 42 targets compiled\nwarning: unused variable"));
+        assert!(!detect_zero_tests_filtered(""));
+
+        // `running 0 tests` but nothing filtered out (genuinely empty suite) -> not a filter mismatch.
+        let no_filter = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        assert!(!detect_zero_tests_filtered(no_filter), "{no_filter}");
+
+        // Summary lines without a parseable passed count must not be treated as zero.
+        let odd = "running 0 tests\ntest result: ok. NO-COUNT passed; 5 filtered out";
+        assert!(!detect_zero_tests_filtered(odd), "{odd}");
+    }
+
+    #[test]
+    fn zero_tests_guard_flips_ok_and_appends_note() {
+        let passing = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 measured; 9 filtered out".to_string();
+        let (out, ok) = zero_tests_guard(&passing, true);
+        assert!(!ok, "exit-0 zero-test run must flip to failed: {out}");
+        assert!(out.contains("[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax"), "{out}");
+        assert!(out.starts_with("running 0 tests"), "original output preserved: {out}");
+
+        // Real passing output and failing runs pass through untouched.
+        let real = "running 4 tests\ntest result: ok. 4 passed; 0 filtered out".to_string();
+        assert_eq!(zero_tests_guard(&real, true), (real.clone(), true));
+        let failed = "running 0 tests\ntest result: ok. 0 passed; 3 filtered out".to_string();
+        assert_eq!(zero_tests_guard(&failed, false), (failed, false));
+    }
+
+    #[test]
+    fn zero_tests_failure_never_triggers_auto_retry() {
+        let v = PairVerifyResult {
+            cmd: "cargo test no_such_filter".into(),
+            exit_code: Some(0),
+            ok: false,
+            output: "running 0 tests\ntest result: ok. 0 passed; 7 filtered out\n[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax".into(),
+            truncated: false,
+            duration_ms: 1,
+            auto_retried: false,
+            skipped_duplicate: false,
+            digest: None,
+        };
+        assert!(!should_auto_retry_verify(&v), "bad test filter must not waste an auto-fix round");
+    }
+
+    #[test]
+    fn sub_verify_dedup_rejects_zero_tests_cached_output() {
+        // The sub-agent's clean run of the exact verify command matched 0 tests: deduplication
+        // must NOT trust it (otherwise the cached run would bypass the zero-test guard).
+        let entries = vec![crate::transcript::Entry::ToolCall {
+            turn: 1,
+            id: "t".into(),
+            title: "cargo test nothing_matches".into(),
+            tool_kind: Some("execute".into()),
+            status: "completed".into(),
+            detail: Some(
+                "cargo test nothing_matches\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s".into(),
+            ),
+            attachments: Vec::new(),
+            ts_ms: 10,
+        }];
+        assert!(find_clean_sub_verify_output(&entries, "cargo test nothing_matches", 0).is_none());
+
+        // A genuinely passing cached run is still deduplicated.
+        let ok_entries = vec![crate::transcript::Entry::ToolCall {
+            turn: 1,
+            id: "t".into(),
+            title: "cargo test real_filter".into(),
+            tool_kind: Some("execute".into()),
+            status: "completed".into(),
+            detail: Some(
+                "cargo test real_filter\n\nrunning 2 tests\n\ntest result: ok. 2 passed; 0 failed; 0 filtered out"
+                    .into(),
+            ),
+            attachments: Vec::new(),
+            ts_ms: 10,
+        }];
+        let (out, trunc) = find_clean_sub_verify_output(&ok_entries, "cargo test real_filter", 0).unwrap();
+        assert!(out.contains("2 passed"), "{out}");
+        assert!(!trunc);
     }
 }
