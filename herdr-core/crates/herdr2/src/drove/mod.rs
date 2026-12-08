@@ -14,6 +14,7 @@ pub mod probe;
 pub(crate) mod probe_models;
 pub mod protocol;
 pub mod review;
+pub mod review_patch;
 pub mod roles;
 pub mod router;
 pub mod routes;
@@ -1130,7 +1131,13 @@ mod tests {
                     installed: true,
                     path: Some("/usr/local/bin/cursor-agent".into()),
                     agent_info: None,
-                    models: vec!["ergou-grok-4.6".into(), "Model".into(), "Default".into(), "*".into(), "grok-4.7".into()],
+                    models: vec![
+                        "ergou-grok-4.6".into(),
+                        "Model".into(),
+                        "Default".into(),
+                        "*".into(),
+                        "grok-4.7".into(),
+                    ],
                     default_model: Some("Default".into()),
                     efforts: vec!["medium".into()],
                     default_effort: Some("medium".into()),

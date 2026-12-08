@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct AttemptTracking {
     pub baseline: Option<roles::DirtyBaseline>,
+    pub external_patches: Vec<String>,
     pub active_ask: bool,
     pub active_done: bool,
     pub reminded: bool,
@@ -26,6 +27,7 @@ pub(crate) struct AttemptTracking {
 impl AttemptTracking {
     pub fn is_empty(&self) -> bool {
         self.baseline.is_none()
+            && self.external_patches.is_empty()
             && !self.active_ask
             && !self.active_done
             && !self.reminded
@@ -100,9 +102,25 @@ impl DroveRuntime {
         self.tracking.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Records one round's external/remote patch on `attempt_id` and returns the cumulative external patch.
+    pub fn record_attempt_external_patch(&self, attempt_id: &str, patch: Option<String>) -> Option<String> {
+        let mut t = self.lock_tracking();
+        let entry = t.attempts.entry(attempt_id.to_string()).or_default();
+        if let Some(p) = patch
+            && !p.trim().is_empty()
+        {
+            let trimmed = p.trim_end().to_string();
+            if entry.external_patches.last().map(String::as_str) != Some(trimmed.as_str()) {
+                entry.external_patches.push(trimmed);
+            }
+        }
+        (!entry.external_patches.is_empty()).then(|| entry.external_patches.join("\n"))
+    }
+
     /// Purges all transient in-memory tracking entries associated with a finished or cancelled `attempt_id`.
     pub fn cleanup_attempt(&self, attempt_id: &str) {
         self.lock_tracking().attempts.remove(attempt_id);
+        super::review_patch::delete_attempt_patch_files(&[attempt_id.to_string()]);
     }
 
     /// Purges all transient tracking state and persisted auth token for a closed/dead `worker_id`,
@@ -115,18 +133,21 @@ impl DroveRuntime {
             .filter(|a| a.outcome.is_some() || a.ended_at.is_some())
             .map(|a| a.id)
             .collect();
+        let mut to_gc = settled_attempts.clone();
         let maybe_tokens = {
             let mut t = self.lock_tracking();
             if let Some(wt) = t.workers.remove(worker_id)
                 && let Some(prev) = wt.prev_attempt
             {
                 t.attempts.remove(&prev);
+                to_gc.push(prev);
             }
             for aid in settled_attempts {
                 t.attempts.remove(&aid);
             }
             t.worker_tokens.remove(worker_id).map(|_| t.worker_tokens.clone())
         };
+        super::review_patch::delete_attempt_patch_files(&to_gc);
         if let Some(snap) = maybe_tokens {
             config::save_worker_tokens(&self.paths, &snap);
         }
@@ -138,6 +159,7 @@ impl DroveRuntime {
         let worker_ids: Vec<String> = self.store.list_workers(Some(run_id)).into_iter().map(|w| w.id).collect();
         let attempt_ids: Vec<String> =
             self.store.list_attempts(Some(run_id), None, None).into_iter().map(|a| a.id).collect();
+        let gc_ids = attempt_ids.clone();
         let maybe_tokens = {
             let mut t = self.lock_tracking();
             t.runs.remove(run_id);
@@ -165,6 +187,7 @@ impl DroveRuntime {
             }
             token_removed.then(|| t.worker_tokens.clone())
         };
+        super::review_patch::delete_attempt_patch_files(&gc_ids);
         if let Some(snap) = maybe_tokens {
             config::save_worker_tokens(&self.paths, &snap);
         }

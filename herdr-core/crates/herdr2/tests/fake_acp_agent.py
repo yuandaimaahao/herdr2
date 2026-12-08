@@ -242,6 +242,12 @@ def handle_review_plan(rpc_id, params: dict) -> bool:
         elif step.startswith("ENV:"):
             key = step.split(":", 1)[1]
             outputs.append(f"ENV:{key}={os.environ.get(key, '<unset>')}")
+        elif step.startswith("PERM:"):
+            parts = step.split(":", 2)
+            p_kind = parts[1] if len(parts) > 1 and parts[1] != "none" else None
+            p_title = parts[2] if len(parts) > 2 else "mcp__buildlink__server_read"
+            out = request_permission(f"tc-perm-{idx}-{len(outputs)}", p_title, p_kind)
+            outputs.append(f"perm:{p_title}={out.get('outcome')}:{out.get('optionId', '')}")
         elif step.startswith("SH:"):
             cmd = step.split(":", 1)[1]
             sh_env = os.environ.copy()
@@ -250,12 +256,15 @@ def handle_review_plan(rpc_id, params: dict) -> bool:
             outputs.append(f"rev_sh:{res.returncode}")
         else:
             outputs.append(f"step:{step}")
-    verdict = entry.get("verdict", "error")
-    summary = entry.get("summary", "")
-    findings = entry.get("findings", [])
-    payload = {"verdict": verdict, "summary": summary, "findings": findings}
     text = "\n".join(outputs)
-    reply = (text + "\n" if text else "") + f"<pair-review>{json.dumps(payload)}</pair-review>\n"
+    if "raw_reply" in entry:
+        reply = (text + "\n" if text else "") + str(entry["raw_reply"])
+    else:
+        verdict = entry.get("verdict", "error")
+        summary = entry.get("summary", "")
+        findings = entry.get("findings", [])
+        payload = {"verdict": verdict, "summary": summary, "findings": findings}
+        reply = (text + "\n" if text else "") + f"<pair-review>{json.dumps(payload)}</pair-review>\n"
     emit_text(reply)
     reply_ok(rpc_id, {"stopReason": "end_turn"})
     return True

@@ -63,6 +63,33 @@ pub fn build_task_prompt_with_context(
     hint: Option<&str>,
     prior_handover: Option<&PriorAttemptHandover>,
 ) -> String {
+    build_task_prompt_with_drove(
+        run,
+        task,
+        attempt,
+        role_name,
+        role_cfg,
+        dep_tasks,
+        contracts,
+        hint,
+        prior_handover,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_task_prompt_with_drove(
+    run: &Run,
+    task: &Task,
+    attempt: &Attempt,
+    role_name: &str,
+    role_cfg: &RoleConfig,
+    dep_tasks: &[Task],
+    contracts: &[ContractPost],
+    hint: Option<&str>,
+    prior_handover: Option<&PriorAttemptHandover>,
+    drove: Option<&super::DroveRuntime>,
+) -> String {
     let mut sections = Vec::new();
     sections.push(format!(
         "You are a Drove worker (`{}` / role `{role_name}`) executing attempt `{}` for task `{}` (`{}`).",
@@ -75,7 +102,13 @@ pub fn build_task_prompt_with_context(
         sections.push(format!("Role guidance:\n{prompt}"));
     }
 
-    let access_note = match role_cfg.access.unwrap_or(RoleAccessMode::Writable) {
+    let is_reviewer = role_name.trim().eq_ignore_ascii_case("reviewer");
+    let access_mode = role_cfg.access.unwrap_or(RoleAccessMode::Writable);
+    let access_note = match access_mode {
+        RoleAccessMode::Readonly if is_reviewer => {
+            "Access mode: STRICTLY READ-ONLY BY CONTRACT. Full tool access is enabled so you can freely read local and remote source files across all repositories and run read-only diagnostics (`git diff`, `git show`, `git log`, `git blame`, `rg`); NEVER create, modify, delete, stage, or commit any local or remote file, and NEVER run builds, flashes, or state-mutating commands."
+                .to_string()
+        }
         RoleAccessMode::Readonly => {
             "Access mode: READONLY. Write/edit tools are blocked at runtime; do NOT create, modify, or delete any workspace files."
                 .to_string()
@@ -126,6 +159,15 @@ pub fn build_task_prompt_with_context(
                     && !files.is_empty()
                 {
                     dep_lines.push(format!("  filesModified: {}", files.join(", ")));
+                }
+                if let Some(dr) = drove
+                    && let Some(patch_p) = super::review_patch::resolve_upstream_patch_path(dr, &run.id, d)
+                {
+                    dep_lines.push(format!(
+                        "  patchFile: `{}` (authoritative incremental diff for `{}`)",
+                        patch_p.display(),
+                        d.key
+                    ));
                 }
                 if let Some(data) = &res.data {
                     let serialized = serde_json::to_string(data).unwrap_or_default();
@@ -249,6 +291,23 @@ pub fn build_task_prompt_with_context(
          NEVER call `drove_finish` / `drove worker done` until all changes and local checks for this attempt are complete.",
         attempt.id
     );
+    if access_mode != RoleAccessMode::Readonly {
+        let patch_path = super::review_patch::attempt_patch_path(&attempt.id);
+        let ledger_path = super::review_patch::attempt_ledger_path(&attempt.id);
+        sections.push(format!(
+            "Incremental patch export (for remote / multi-repo edits outside local workspace):\n\
+             - Local workspace (`{}`) edits are snapshotted automatically via index-free `git write-tree` (do NOT write `{patch}` for local workspace edits).\n\
+             - If you edit 1 or more remote/external Git repositories outside the local workspace (e.g. `buildlink`, SSH, or external sub-repos):\n\
+               1) Before your FIRST edit in each remote repo `$r` during this round, record its pre-round tree idempotently (supports multiple repos and mid-task additions without touching `HEAD`, `.git/index`, or Gerrit hooks):\n\
+                  `LEDGER={ledger}; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
+               2) right BEFORE calling `drove_finish` / `drove worker done`, export the combined multi-repo diff across all recorded repos into local `{patch}` (write the remote command's stdout to local `{patch}`) and remove `$LEDGER`:\n\
+                  `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"; rm -f \"$LEDGER\"`",
+            run.cwd,
+            patch = patch_path.display(),
+            ledger = ledger_path.display(),
+        ));
+    }
+
     sections.push(protocol_instr);
     sections.join("\n\n")
 }

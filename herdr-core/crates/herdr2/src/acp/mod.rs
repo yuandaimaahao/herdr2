@@ -2307,8 +2307,7 @@ fn decide_drove_worker_permission(
     parsed: &proto::ParsedPermission,
     raw_params: &Value,
 ) -> Option<(Decision, Option<String>)> {
-    // Hard readonly tool gating applies to Drove readonly workers (`drove.access=readonly`);
-    // Pair reviewers run with prompt-level read-only discipline so remote/MCP reads & diagnostics are never blocked.
+    // Hard readonly tool gating applies only to `drove.access=readonly`; reviewers use `prompt-readonly`.
     let access_raw = agent.labels.get("drove.access")?.as_str();
     let title_low = parsed.title.to_ascii_lowercase();
     let is_drove_mcp = title_low.contains("drove_finish")
@@ -2320,9 +2319,10 @@ fn decide_drove_worker_permission(
         return Some((dec, None));
     }
 
+    let is_ro_tool = permissions::is_read_only_tool(parsed.kind.as_deref(), &parsed.title);
     match access_raw {
         "readonly" => {
-            if permissions::is_read_only_kind(parsed.kind.as_deref()) {
+            if is_ro_tool {
                 let dec =
                     permissions::pick_approve(&parsed.options, None).map_or(Decision::AutoCancel, Decision::AutoSelect);
                 Some((dec, None))
@@ -2340,7 +2340,7 @@ fn decide_drove_worker_permission(
                 matches!(k.trim().to_ascii_lowercase().as_str(), "edit" | "write" | "modify" | "delete")
             });
             let target_paths = crate::drove::roles::extract_tool_target_paths(raw_params);
-            if is_write_kind || !target_paths.is_empty() {
+            if !is_ro_tool && (is_write_kind || !target_paths.is_empty()) {
                 let allowed: Vec<String> = agent
                     .labels
                     .get("drove.allowed_paths")

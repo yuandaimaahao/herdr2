@@ -296,6 +296,61 @@ fn collect_input_paths(inp: &serde_json::Value, push: &mut impl FnMut(&str)) {
     }
 }
 
+/// Resolved launch access parameters for a Drove worker: converts `reviewer` + `Readonly` into
+/// `prompt-readonly` (`ApproveAll`, writable OS sandbox so remote MCPs & diagnostics run freely)
+/// while keeping `researcher` (`readonly`) and `ScopedWrite` roles sandboxed.
+pub struct DroveLaunchAccess {
+    pub sandbox_access: RoleAccessMode,
+    pub skip_permissions: bool,
+    pub perm_mode: crate::permissions::PermissionMode,
+}
+
+pub fn prepare_drove_spawn_access(
+    cwd: &str,
+    access: RoleAccessMode,
+    allowed_paths: &[String],
+    labels: &mut BTreeMap<String, String>,
+    env: &mut BTreeMap<String, String>,
+    restart_env: &mut BTreeMap<String, String>,
+) -> DroveLaunchAccess {
+    let is_reviewer = labels.get("drove.role").is_some_and(|r| r.trim().eq_ignore_ascii_case("reviewer"));
+    let prompt_ro_rev = is_reviewer && access == RoleAccessMode::Readonly;
+    let sandbox_access = if prompt_ro_rev { RoleAccessMode::Writable } else { access };
+    let skip_permissions = prompt_ro_rev || access == RoleAccessMode::Writable;
+    let access_str = if prompt_ro_rev {
+        "prompt-readonly"
+    } else {
+        match access {
+            RoleAccessMode::Readonly => "readonly",
+            RoleAccessMode::ScopedWrite => "scoped_write",
+            RoleAccessMode::Writable => "writable",
+        }
+    };
+    if is_reviewer {
+        env.insert("H2_DROVE_ROLE".into(), "reviewer".into());
+        env.insert("H2_PAIR_ROLE".into(), "reviewer".into());
+        restart_env.insert("H2_DROVE_ROLE".into(), "reviewer".into());
+        restart_env.insert("H2_PAIR_ROLE".into(), "reviewer".into());
+    }
+    env.insert("H2_DROVE_ACCESS".into(), access_str.into());
+    env.insert("H2_DROVE_WORK_CWD".into(), cwd.to_string());
+    restart_env.insert("H2_DROVE_ACCESS".into(), access_str.into());
+    restart_env.insert("H2_DROVE_WORK_CWD".into(), cwd.to_string());
+    labels.insert("drove.access".into(), access_str.into());
+    if !allowed_paths.is_empty()
+        && let Ok(aj) = serde_json::to_string(allowed_paths)
+    {
+        env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
+        restart_env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
+        labels.insert("drove.allowed_paths".into(), aj);
+    }
+    let perm_mode = match (prompt_ro_rev, access) {
+        (false, RoleAccessMode::Readonly) => crate::permissions::PermissionMode::ApproveReads,
+        _ => crate::permissions::PermissionMode::ApproveAll,
+    };
+    DroveLaunchAccess { sandbox_access, skip_permissions, perm_mode }
+}
+
 /// Matches a relative path (`a/b/c.rs`) against a gitignore-like glob (`src/**`, `tests/*.rs`, `*.md`).
 pub fn matches_glob(pattern: &str, path: &str) -> bool {
     let pat = pattern.trim().trim_start_matches("./").replace('\\', "/");

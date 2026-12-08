@@ -7,6 +7,8 @@
 use super::http::ApiErr;
 use super::notify::notify_coordinator;
 use super::pool::{mark_task_failed_and_propagate, mark_worker_idle};
+use super::review_patch::{capture_candidate_patch, capture_review_patch, git_diff_trees, git_tree_sha};
+pub use super::review_patch::{parse_review_verdict, try_parse_review_verdict};
 use super::roles::diff_touched_paths;
 use super::store::{NewDaemonEvent, PostMessageInput, Store};
 use super::types::*;
@@ -421,29 +423,35 @@ pub(super) async fn run_adversarial_review_gate(
     let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Review));
     let _rev_permit = core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
 
-    // 1. Capture candidate patch (`<artifact>.patch`) and tree SHA.
-    // On isolated worktrees or post-handoff retries (where Coordinator edits were synced into the
-    // worktree before `author_baseline` was captured), fall back to diffing against `HEAD` if the
-    // incremental attempt baseline shows no delta so reviewers never receive `"No workspace changes"`.
+    // 1. Capture candidate patch (`<artifact>.patch`, merging local + any worker-exported remote multi-repo `.patch`) and tree SHA.
     let author_baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
     let tree_sha = git_tree_sha(work_cwd);
-    let patch_text = capture_review_patch(work_cwd, &run.cwd, &author_baseline, is_post_handoff);
+    let local_patch = capture_review_patch(work_cwd, &run.cwd, &author_baseline, is_post_handoff);
+    let ext_round_patch = super::review_patch::take_attempt_external_patch(&attempt.id);
+    let ext_cumulative = core.drove.record_attempt_external_patch(&attempt.id, ext_round_patch.clone());
+    let patch_text = super::review_patch::combine_drove_patches(&local_patch, ext_cumulative.as_deref());
     let artifact_id = format!("review-{}-r{round}", attempt.id);
-    let _ = core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes());
+    let full_patch_path =
+        core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes()).ok();
 
     let prev_round = attempt.review_round.clone();
-    let delta_artifact_id = if round > 1 {
+    let (delta_artifact_id, delta_text_opt, delta_patch_path) = if round > 1 {
         let delta_id = format!("review-{}-delta-r{round}", attempt.id);
-        let delta_text = match (prev_round.as_ref().and_then(|r| r.tree_sha.as_deref()), tree_sha.as_deref()) {
-            (Some(old_t), Some(new_t)) if old_t != new_t => {
-                git_diff_trees(work_cwd, old_t, new_t).unwrap_or_else(|| patch_text.clone())
-            }
-            _ => patch_text.clone(),
+        let local_delta = match (prev_round.as_ref().and_then(|r| r.tree_sha.as_deref()), tree_sha.as_deref()) {
+            (Some(old_t), Some(new_t)) if old_t != new_t => git_diff_trees(work_cwd, old_t, new_t).unwrap_or_default(),
+            (Some(_), Some(_)) => String::new(),
+            _ => local_patch.clone(),
         };
-        let _ = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), delta_text.as_bytes());
-        Some(delta_id)
+        let combined_delta = super::review_patch::combine_drove_patches(&local_delta, ext_round_patch.as_deref());
+        let delta_text = if super::review_patch::is_no_workspace_changes(&combined_delta) {
+            patch_text.clone()
+        } else {
+            combined_delta
+        };
+        let dp = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), delta_text.as_bytes()).ok();
+        (Some(delta_id), Some(delta_text), dp)
     } else {
-        None
+        (None, None, None)
     };
 
     let mode = spec.mode.unwrap_or(ReviewMode::Static);
@@ -731,46 +739,43 @@ pub(super) async fn run_adversarial_review_gate(
         };
         let _ = reused_worker;
 
-        const MAX_INLINE_REVIEW_PATCH_CHARS: usize = 48_000;
-        let mut patch_preview: String = patch_text.chars().take(MAX_INLINE_REVIEW_PATCH_CHARS).collect();
-        if patch_text.chars().count() > MAX_INLINE_REVIEW_PATCH_CHARS {
-            patch_preview.push_str(&format!(
-                "\n... [diff truncated at {MAX_INLINE_REVIEW_PATCH_CHARS} chars; inspect full files under `{work_cwd}` or run `h2 drove worker read review`]"
-            ));
-        }
-        let mode_title = if round == 1 { "Full Diff (Round 1)" } else { "Delta Diff" };
-        let criteria_block = spec
-            .criteria
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|c| format!("\nReview criteria:\n{c}\n"))
-            .unwrap_or_default();
-        let post_handoff_block = if is_post_handoff {
-            "\nPOST-HANDOFF FINAL REVIEW (1/1): The Coordinator directly took over and fixed prior blocking issues. Focus strictly on whether prior blocking issues are resolved; do NOT expand scope with speculative second-order issues.\n"
-        } else {
-            ""
+        let pending_round = AttemptReview {
+            round,
+            max_rounds: Some(max_rounds),
+            base_tree_sha: None,
+            tree_sha: tree_sha.clone(),
+            patch_artifact_id: Some(artifact_id.clone()),
+            delta_patch_artifact_id: delta_artifact_id.clone(),
+            verdict: None,
+            summary: None,
+            findings: None,
         };
-        let cwd_disambiguation = if work_cwd != run.cwd {
-            format!(
-                "IMPORTANT PATH RULE: Candidate changes live in isolated worktree `{work_cwd}` (your process cwd is base repo `{}`). When reading files or searching symbols, ALWAYS pass absolute paths under `{work_cwd}/...` — NEVER relative paths (which would read unmerged stale files in `{}`).\n",
-                run.cwd, run.cwd
-            )
-        } else {
-            String::new()
-        };
-        let review_prompt = format!(
-            "You are the read-only Drove Reviewer for task `{}` (`{}`).\n\
-             Candidate workspace: `{work_cwd}` (READONLY — do NOT modify, create, or delete any files).\n\
-             {cwd_disambiguation}Target: {}\nAcceptance: {}\n{criteria_block}{post_handoff_block}\n\
-             {mode_title}:\n```diff\n{patch_preview}\n```\n\n\
-             Reply ONLY with a single JSON object (no other prose if possible):\n\
-             {{\"verdict\":\"approve\"|\"changes_requested\",\"summary\":\"...\",\"findings\":[{{\"severity\":\"high\"|\"medium\",\"file\":\"...\",\"message\":\"...\"}}]}}",
-            task.key, task.title, task.spec.target, task.spec.acceptance
-        );
+        let _ = core.drove.store.update_attempt(&rev_att_id, |a| a.review_round = Some(pending_round));
 
+        let review_prompt =
+            super::review_patch::build_inline_review_prompt(&super::review_patch::InlineReviewPromptInput {
+                task,
+                spec,
+                run_cwd: &run.cwd,
+                work_cwd,
+                round,
+                max_rounds,
+                is_post_handoff,
+                full_patch_text: &patch_text,
+                delta_patch_text: delta_text_opt.as_deref(),
+                full_patch_path: full_patch_path.as_deref(),
+                delta_patch_path: delta_patch_path.as_deref(),
+                prev_round: prev_round.as_ref(),
+            });
+
+        let rev_start_iso = now_iso();
         let rev_work_baseline = super::roles::capture_dirty_baseline(work_cwd);
-        let rev_main_baseline = (work_cwd != run.cwd).then(|| super::roles::capture_dirty_baseline(&run.cwd));
+        let rev_work_backup = super::review_patch::ReviewerDirtyBackup::capture(work_cwd, &rev_work_baseline);
+        let rev_main_baseline = (work_cwd != run.cwd).then(|| {
+            let b = super::roles::capture_dirty_baseline(&run.cwd);
+            let bk = super::review_patch::ReviewerDirtyBackup::capture(&run.cwd, &b);
+            (b, bk)
+        });
 
         let prev_turn = core.lock().reg.agents.get(&spawn_agent_id).map(|a| a.turn).unwrap_or(0);
         let prev_entry_len = core.read_transcript_entries(spawn_agent_id).map(|v| v.len()).unwrap_or(0);
@@ -808,15 +813,16 @@ pub(super) async fn run_adversarial_review_gate(
             let _ = tokio::time::timeout(Duration::from_millis(400), notified).await;
         }
 
-        // Guard against rogue file writes in unsandboxed environments (e.g. Windows job-object or container without bwrap),
-        // while filtering out concurrent legitimate writes/merges into `run.cwd` by sibling tasks.
+        // Guard against accidental local file mutations under prompt-governed read-only execution:
+        // surgically restore any touched paths without disturbing concurrent sibling tasks in `run.cwd`.
         let raw_work_diff = diff_touched_paths(work_cwd, &rev_work_baseline);
-        let mut rogue_touched = if work_cwd == run.cwd {
+        let rogue_work = if work_cwd == run.cwd {
             filter_concurrent_shared_cwd_changes(
                 core,
                 &run.id,
                 &task.id,
                 &run.cwd,
+                &rev_start_iso,
                 spawn_agent_id,
                 prev_entry_len,
                 raw_work_diff,
@@ -824,41 +830,74 @@ pub(super) async fn run_adversarial_review_gate(
         } else {
             raw_work_diff
         };
-        if let Some(ref main_base) = rev_main_baseline {
+        let work_restored =
+            super::review_patch::restore_rogue_mutations(work_cwd, &rev_work_baseline, &rev_work_backup, &rogue_work);
+        let mut rogue_touched = rogue_work;
+        let mut base_restored = true;
+        if let Some((ref main_base, ref main_bk)) = rev_main_baseline {
             let filtered_base = filter_concurrent_shared_cwd_changes(
                 core,
                 &run.id,
                 &task.id,
                 &run.cwd,
+                &rev_start_iso,
                 spawn_agent_id,
                 prev_entry_len,
                 diff_touched_paths(&run.cwd, main_base),
             );
+            base_restored = super::review_patch::restore_rogue_mutations(&run.cwd, main_base, main_bk, &filtered_base);
             for rel in filtered_base {
                 rogue_touched.push(format!("(base) {rel}"));
             }
         }
         if !rogue_touched.is_empty() {
-            let err_msg = format!(
-                "Reviewer `{rev_agent}` violated read-only guardrail by modifying: {}",
-                rogue_touched.join(", ")
-            );
-            mark_reviewer_attempt_failed(core, run, task, &rev_worker_id, &rev_att_id, &rev_agent, &err_msg);
-            core.kill(&[spawn_agent_id]).await;
-            last_agent_err = err_msg;
-            continue;
+            if work_restored && base_restored {
+                core.drove.store.append_daemon_event(NewDaemonEvent {
+                    run_id: Some(run.id.clone()),
+                    task_id: Some(task.id.clone()),
+                    attempt_id: Some(rev_att_id.clone()),
+                    worker_id: Some(rev_worker_id.clone()),
+                    message_id: None,
+                    category: "review".into(),
+                    kind: "reviewer_mutation_reverted".into(),
+                    status: "warn".into(),
+                    title: format!("Reverted accidental local mutation(s) by reviewer `{rev_agent}` on `{}`", task.key),
+                    detail: Some(rogue_touched.join(", ")),
+                    duration_ms: None,
+                    tokens: None,
+                    cost: None,
+                });
+            } else {
+                let err_msg = format!(
+                    "Reviewer `{rev_agent}` violated read-only guardrail by modifying: {}",
+                    rogue_touched.join(", ")
+                );
+                mark_reviewer_attempt_failed(core, run, task, &rev_worker_id, &rev_att_id, &rev_agent, &err_msg);
+                core.kill(&[spawn_agent_id]).await;
+                last_agent_err = err_msg;
+                continue;
+            }
         }
 
         // Collect output before closing or idling reviewer session.
         let (assistant_text, transcript_err) = collect_reviewer_turn_output(core, spawn_agent_id, prev_entry_len);
-        let structured = try_parse_review_verdict(&assistant_text);
+        let mut structured = try_parse_review_verdict(&assistant_text);
+        let provider_err = looks_like_provider_error(&assistant_text);
+        if structured.is_none()
+            && !timed_out
+            && transcript_err.is_none()
+            && provider_err.is_none()
+            && !assistant_text.trim().is_empty()
+        {
+            structured = super::review_patch::salvage_review_verdict_ai(core, &run.id, &task.id, &assistant_text).await;
+        }
         let agent_err = if structured.is_some() {
             None
         } else if timed_out {
             Some("Reviewer timed out after 180s".into())
         } else if let Some(err) = transcript_err {
             Some(err)
-        } else if let Some(err) = looks_like_provider_error(&assistant_text) {
+        } else if let Some(err) = provider_err {
             Some(err)
         } else if assistant_text.trim().is_empty() {
             Some("Reviewer produced empty output".into())
@@ -1275,6 +1314,7 @@ async fn run_adversarial_breaker_pass(
         if cand_idx > 0 {
             super::integrate::reset_worktree_clean(&brk_cwd);
         }
+        let brk_start_iso = now_iso();
         let brk_baseline = super::roles::capture_dirty_baseline(&brk_cwd);
         let author_wt_baseline = (work_cwd != run.cwd).then(|| super::roles::capture_dirty_baseline(work_cwd));
         let main_baseline = super::roles::capture_dirty_baseline(&run.cwd);
@@ -1495,6 +1535,7 @@ async fn run_adversarial_breaker_pass(
             &run.id,
             &task.id,
             &run.cwd,
+            &brk_start_iso,
             spawn.agent_id,
             prev_entry_len,
             diff_touched_paths(&run.cwd, &main_baseline),
@@ -1881,6 +1922,7 @@ fn filter_concurrent_shared_cwd_changes(
     run_id: &str,
     current_task_id: &str,
     run_cwd: &str,
+    since_iso: &str,
     agent_id: u32,
     start_idx: usize,
     raw_diffs: Vec<String>,
@@ -1890,10 +1932,17 @@ fn filter_concurrent_shared_cwd_changes(
     }
     let sibling_tasks = core.drove.store.list_tasks(run_id);
     let mut sibling_owned: Vec<String> = Vec::new();
+    let mut has_concurrent_siblings = false;
     for t in &sibling_tasks {
         if t.id == current_task_id || t.template == Some(true) {
             continue;
         }
+        let active_during_turn = t.status == TaskStatus::Running
+            || (t.status == TaskStatus::Succeeded && t.updated_at.as_str() >= since_iso);
+        if !active_during_turn {
+            continue;
+        }
+        has_concurrent_siblings = true;
         if let Some(res) = &t.result
             && let Some(modified) = &res.files_modified
         {
@@ -1904,19 +1953,19 @@ fn filter_concurrent_shared_cwd_changes(
                 }
             }
         }
-        if matches!(t.status, TaskStatus::Running | TaskStatus::Succeeded) {
-            for f in &t.files {
-                let norm = f.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
-                if !norm.is_empty() {
-                    sibling_owned.push(norm);
-                }
-            }
-            let tgt =
-                t.spec.target.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
-            if !tgt.is_empty() && (tgt.contains('/') || tgt.contains('.')) && !tgt.contains(' ') {
-                sibling_owned.push(tgt);
+        for f in &t.files {
+            let norm = f.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
+            if !norm.is_empty() {
+                sibling_owned.push(norm);
             }
         }
+        let tgt = t.spec.target.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
+        if !tgt.is_empty() && (tgt.contains('/') || tgt.contains('.')) && !tgt.contains(' ') {
+            sibling_owned.push(tgt);
+        }
+    }
+    if !has_concurrent_siblings {
+        return raw_diffs.into_iter().filter(|p| !super::roles::is_ephemeral_cache_path(p)).collect();
     }
 
     let mutating_haystack: String = core
@@ -2006,120 +2055,6 @@ pub fn looks_like_provider_error(raw: &str) -> Option<String> {
         return Some(trimmed.chars().take(240).collect());
     }
     None
-}
-
-/// Parses a structured `ReviewVerdict` JSON object when present, ignoring non-verdict prose or placeholders.
-pub fn try_parse_review_verdict(raw: &str) -> Option<ReviewVerdict> {
-    if let Ok(v) = serde_json::from_str::<ReviewVerdict>(raw.trim())
-        && matches!(v.verdict.as_str(), "approve" | "approved" | "changes_requested" | "reject" | "rejected")
-        && v.summary != "..."
-    {
-        return Some(v);
-    }
-    for (idx, _) in raw.match_indices('{') {
-        let mut de = serde_json::Deserializer::from_str(&raw[idx..]).into_iter::<ReviewVerdict>();
-        if let Some(Ok(v)) = de.next()
-            && matches!(v.verdict.as_str(), "approve" | "approved" | "changes_requested" | "reject" | "rejected")
-            && v.summary != "..."
-        {
-            return Some(v);
-        }
-    }
-    None
-}
-
-/// Parses a `ReviewVerdict` JSON object even when surrounded by markdown fences or prose.
-pub fn parse_review_verdict(raw: &str) -> ReviewVerdict {
-    if let Some(v) = try_parse_review_verdict(raw) {
-        return v;
-    }
-    ReviewVerdict {
-        verdict: "changes_requested".into(),
-        summary: if raw.trim().is_empty() {
-            "Reviewer produced no structured verdict JSON".into()
-        } else {
-            raw.trim().chars().take(300).collect()
-        },
-        findings: None,
-    }
-}
-
-fn capture_review_patch(
-    work_cwd: &str,
-    run_cwd: &str,
-    baseline: &super::roles::DirtyBaseline,
-    is_post_handoff: bool,
-) -> String {
-    if super::integrate::is_aosp_harness(run_cwd)
-        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(run_cwd, work_cwd, false)
-    {
-        if !aosp_diff.patch.trim().is_empty() {
-            return aosp_diff.patch;
-        }
-        if !aosp_diff.changed_files.is_empty() {
-            return format!("Modified files:\n{}\n", aosp_diff.changed_files.join("\n"));
-        }
-        return "No workspace changes\n".into();
-    }
-    let mut patch_text = capture_candidate_patch(work_cwd, baseline);
-    if patch_text.trim() == "No workspace changes" && (work_cwd != run_cwd || is_post_handoff) {
-        let head_patch = capture_candidate_patch(work_cwd, &super::roles::DirtyBaseline::default());
-        if head_patch.trim() != "No workspace changes" {
-            patch_text = head_patch;
-        }
-    }
-    patch_text
-}
-
-fn capture_candidate_patch(work_cwd: &str, baseline: &super::roles::DirtyBaseline) -> String {
-    if let Some(cur_tree) = git_tree_sha(work_cwd) {
-        let base_tree = baseline.tree_sha.clone().or_else(|| {
-            super::bg_std_command("git")
-                .args(["-C", work_cwd, "rev-parse", "--verify", "HEAD^{tree}"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-        if let Some(base_t) = base_tree {
-            if base_t == cur_tree {
-                return "No workspace changes\n".into();
-            }
-            if let Some(diff) = git_diff_trees(work_cwd, &base_t, &cur_tree) {
-                if diff.trim().is_empty() {
-                    return "No workspace changes\n".into();
-                }
-                return diff;
-            }
-        }
-    }
-    let touched: Vec<String> = diff_touched_paths(work_cwd, baseline)
-        .into_iter()
-        .filter(|p| !super::roles::is_ephemeral_cache_path(p))
-        .collect();
-    if touched.is_empty() {
-        "No workspace changes\n".into()
-    } else {
-        format!("Modified files:\n{}\n", touched.join("\n"))
-    }
-}
-
-fn git_tree_sha(work_cwd: &str) -> Option<String> {
-    if super::integrate::is_aosp_harness(work_cwd)
-        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(work_cwd, work_cwd, true)
-    {
-        return aosp_diff.tree_sha;
-    }
-    super::roles::compute_git_working_tree_sha(work_cwd)
-}
-
-fn git_diff_trees(work_cwd: &str, a: &str, b: &str) -> Option<String> {
-    let mut diff_cmd = super::bg_std_command("git");
-    diff_cmd.args(["-C", work_cwd, "diff", a, b, "--", "."]);
-    diff_cmd.args(super::roles::DIFF_CACHE_EXCLUDES);
-    let out = diff_cmd.output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 fn resolve_local_parent_addr(core: &Core, host_session: &str) -> Option<String> {

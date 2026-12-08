@@ -2136,8 +2136,10 @@ fn execute_worker_guard_hook() -> Result<(Value, String), RpcError> {
             | "delete_file"
             | "replace_in_file"
     );
+    let is_ro_tool = crate::permissions::is_read_only_tool(None, &tool_name);
     let targets = super::roles::extract_tool_target_paths(&payload);
-    if (is_write_tool || !targets.is_empty())
+    if !is_ro_tool
+        && (is_write_tool || !targets.is_empty())
         && let Err(reason) = super::roles::check_pre_tool_paths(&cwd, access, &allowed, &targets)
     {
         eprintln!("{reason}");

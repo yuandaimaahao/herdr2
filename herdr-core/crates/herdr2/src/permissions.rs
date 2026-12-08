@@ -152,6 +152,158 @@ pub fn is_read_only_kind(kind: Option<&str>) -> bool {
     matches!(raw.trim().to_ascii_lowercase().as_str(), "read" | "search" | "think" | "fetch" | "list" | "glob" | "grep")
 }
 
+/// Returns true when an ACP permission request or CLI `PreToolUse` hook represents a pure
+/// read-only tool call (including external MCP tools such as `buildlink.server_read`,
+/// `mcp__gerrit__get_file_diff`, `context7.query-docs`, or native `Read`/`Grep`/`Glob` whose
+/// ACP `kind` may be `None` or `"other"`).
+///
+/// A strict mutating/executing verb blacklist runs first so mixed names like `create_or_update_file`,
+/// `server_exec`, `transfer_to_server`, `git_commit`, or `read_and_write` are never auto-approved.
+pub fn is_read_only_tool(kind: Option<&str>, title_or_name: &str) -> bool {
+    if is_read_only_kind(kind) {
+        return true;
+    }
+    if let Some(k) = kind.map(str::trim)
+        && matches!(k.to_ascii_lowercase().as_str(), "edit" | "write" | "modify" | "delete" | "execute")
+    {
+        return false;
+    }
+    let trimmed = title_or_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let last_token = trimmed
+        .split_whitespace()
+        .last()
+        .unwrap_or(trimmed)
+        .trim_matches(|c: char| matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ':' | ','));
+    let leaf = last_token
+        .rsplit_once("__")
+        .map(|(_, r)| r)
+        .or_else(|| last_token.rsplit_once('.').map(|(_, r)| r))
+        .or_else(|| last_token.rsplit_once('/').map(|(_, r)| r))
+        .or_else(|| last_token.rsplit_once(':').map(|(_, r)| r))
+        .unwrap_or(last_token);
+    if leaf.is_empty() {
+        return false;
+    }
+
+    let words = split_identifier_words(leaf);
+    if words.is_empty() {
+        return false;
+    }
+
+    const ALWAYS_DENY_WORDS: &[&str] = &[
+        "edit",
+        "multiedit",
+        "notebookedit",
+        "write",
+        "patch",
+        "delete",
+        "remove",
+        "rm",
+        "rename",
+        "mv",
+        "mkdir",
+        "create",
+        "update",
+        "push",
+        "exec",
+        "execute",
+        "run",
+        "bash",
+        "sh",
+        "shell",
+        "cmd",
+        "powershell",
+        "terminal",
+        "transfer",
+        "upload",
+        "revert",
+        "abandon",
+        "publish",
+        "post",
+        "add",
+        "set",
+        "assign",
+        "transition",
+        "adb",
+        "fastboot",
+        "tmux",
+        "replace",
+        "kill",
+        "stop",
+        "start",
+        "send",
+        "reply",
+    ];
+    if words.iter().any(|w| ALWAYS_DENY_WORDS.contains(&w.as_str())) {
+        return false;
+    }
+
+    const LEADING_READ_VERBS: &[&str] = &[
+        "read",
+        "grep",
+        "glob",
+        "rg",
+        "search",
+        "find",
+        "ls",
+        "list",
+        "stat",
+        "context",
+        "get",
+        "query",
+        "diff",
+        "diffs",
+        "blame",
+        "show",
+        "whoami",
+        "fetch",
+        "web",
+        "webreader",
+        "resolve",
+        "inspect",
+        "view",
+        "cat",
+    ];
+    let primary_verb = if words.len() >= 2 && matches!(words[0].as_str(), "server" | "jira" | "ui") {
+        words[1].as_str()
+    } else {
+        words[0].as_str()
+    };
+    if matches!(primary_verb, "merge" | "commit") {
+        return false;
+    }
+    LEADING_READ_VERBS.contains(&primary_verb)
+        || (!words.iter().any(|w| matches!(w.as_str(), "merge" | "commit"))
+            && words.iter().any(|w| LEADING_READ_VERBS.contains(&w.as_str())))
+}
+
+fn split_identifier_words(ident: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in ident.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        prev_lower = ch.is_ascii_lowercase();
+        cur.push(ch.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
 pub fn decide(mode: PermissionMode, kind: Option<&str>, options: &[PublicPermissionOption]) -> Decision {
     match mode {
         PermissionMode::ApproveAll => pick_approve(options, None).map_or(Decision::AskUser, Decision::AutoSelect),
@@ -258,5 +410,62 @@ mod tests {
         assert!(is_bypass_mode_id("dangerously-skip-permissions"));
         assert!(!is_bypass_mode_id("default"));
         assert!("bogus".parse::<PermissionMode>().is_err());
+    }
+
+    #[test]
+    fn is_read_only_tool_recognizes_external_mcp_reads_and_blocks_mutations() {
+        for title in [
+            "Read",
+            "Grep",
+            "Glob",
+            "mcp__buildlink__server_read",
+            "mcp__buildlink__server_read_many",
+            "mcp__buildlink__server_search",
+            "mcp__buildlink__server_find",
+            "mcp__buildlink__server_ls",
+            "mcp__buildlink__server_stat",
+            "mcp__buildlink__server_context",
+            "buildlink.server_read",
+            "gerrit.get_file_diff",
+            "gerrit.get_commit_message",
+            "github.get_commit",
+            "github.search_commits",
+            "gitlab.list_merge_request_diffs",
+            "gitlab.get_merge_request",
+            "context7.query-docs",
+            "context7.resolve-library-id",
+            "web-reader.webReader",
+            "Call tool `mcp__buildlink__server_read`",
+        ] {
+            assert!(is_read_only_tool(None, title), "expected read-only for {title}");
+            assert!(is_read_only_tool(Some("other"), title), "expected read-only with kind=other for {title}");
+        }
+
+        for title in [
+            "Edit",
+            "MultiEdit",
+            "Write",
+            "NotebookEdit",
+            "Bash",
+            "mcp__buildlink__server_edit",
+            "mcp__buildlink__server_write",
+            "mcp__buildlink__server_patch",
+            "mcp__buildlink__server_exec",
+            "mcp__buildlink__server_remove",
+            "mcp__buildlink__server_rename",
+            "mcp__buildlink__server_mkdir",
+            "mcp__buildlink__transfer_to_server",
+            "mcp__buildlink__server_adb",
+            "mcp__buildlink__server_tmux",
+            "github.create_or_update_file",
+            "github.merge_pull_request",
+            "git.commit",
+            "gerrit.publish_drafts",
+            "gitlab.update_merge_request",
+        ] {
+            assert!(!is_read_only_tool(None, title), "expected non-readonly for {title}");
+        }
+        assert!(!is_read_only_tool(Some("execute"), "mcp__buildlink__server_read"));
+        assert!(!is_read_only_tool(Some("edit"), "Read"));
     }
 }

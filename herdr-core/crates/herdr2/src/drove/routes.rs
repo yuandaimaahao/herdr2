@@ -662,8 +662,14 @@ pub(super) async fn worker_done_http(
             return Err(err);
         }
     };
-    let merged_or_touched =
+    let mut merged_or_touched =
         if !merge_out.changed_files.is_empty() { Some(merge_out.changed_files) } else { files_modified };
+    let _ = super::review_patch::persist_unconsumed_external_patch(
+        &core.drove,
+        &run.id,
+        &refreshed_att.id,
+        &mut merged_or_touched,
+    );
 
     let result = TaskResult {
         summary: summary.clone(),

@@ -1,7 +1,7 @@
 //! Native `herdr2` headless ACP worker pool lifecycle (`a*` sessions, warm reuse, transcripts, kill sync).
 
 use super::notify::notify_coordinator;
-use super::protocol::{PriorAttemptHandover, build_task_prompt_with_context};
+use super::protocol::{PriorAttemptHandover, build_task_prompt_with_drove};
 use super::router::RouteDecision;
 use super::store::NewDaemonEvent;
 use super::types::*;
@@ -679,6 +679,7 @@ pub async fn dispatch_agent_task(
         update_fingerprint(&mut warm.fingerprint, task);
         core.drove.store.update_worker(&warm.id, |w| *w = warm.clone());
 
+        let _ = super::review_patch::prepare_attempt_patch_slot(&attempt_id);
         let attempt = build_attempt_record(&attempt_id, run, task, &warm.id, &decision, true, retry_of, hint.clone());
         core.drove.store.insert_attempt(attempt.clone());
         core.drove.record_attempt_baseline(&attempt_id, baseline);
@@ -700,7 +701,7 @@ pub async fn dispatch_agent_task(
         });
 
         let contracts = load_task_contracts(core, &run.id, task);
-        let prompt = build_task_prompt_with_context(
+        let prompt = build_task_prompt_with_drove(
             run,
             task,
             &attempt,
@@ -710,6 +711,7 @@ pub async fn dispatch_agent_task(
             &contracts,
             hint.as_deref(),
             prior_handover.as_ref(),
+            Some(&core.drove),
         );
         if let Err(e) = core.send(aid, &prompt, false, None, Some("drove")).await {
             let err_msg = e.message;
@@ -768,6 +770,8 @@ pub async fn dispatch_agent_task(
     extra_env.insert("H2_DROVE_WORKER_ID".into(), worker_id.clone());
     extra_env.insert("H2_DROVE_RUN_ID".into(), run.id.clone());
     extra_env.insert("H2_DROVE_ATTEMPT_ID".into(), attempt_id.clone());
+    let patch_slot = super::review_patch::prepare_attempt_patch_slot(&attempt_id);
+    extra_env.insert("H2_DROVE_PATCH_FILE".into(), patch_slot.display().to_string());
     extra_env.insert("H2_DROVE_BIN_DIR".into(), core.drove.paths.state_dir.join("bin").display().to_string());
 
     let fork_ctx = if prior_handover.is_none() {
@@ -921,7 +925,7 @@ pub async fn dispatch_agent_task(
     }
 
     let contracts = load_task_contracts(core, &run.id, task);
-    let prompt = build_task_prompt_with_context(
+    let prompt = build_task_prompt_with_drove(
         run,
         task,
         &attempt,
@@ -931,6 +935,7 @@ pub async fn dispatch_agent_task(
         &contracts,
         hint.as_deref(),
         prior_handover.as_ref(),
+        Some(&core.drove),
     );
     if let Err(e) = core.send(spawned.agent_id, &prompt, false, None, Some("drove")).await {
         let err_msg = e.message;

@@ -707,40 +707,27 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         resolved.argv = effective_argv;
     }
 
+    let mut labels = req.labels;
+    let launch_acc = crate::drove::roles::prepare_drove_spawn_access(
+        &req.cwd,
+        req.access,
+        &req.allowed_paths,
+        &mut labels,
+        &mut env,
+        &mut restart_env,
+    );
     let (mut wrapped_argv, sandbox_mode) = crate::drove::sandbox::wrap_worker_argv(
         &resolved.argv,
         &core.drove.paths,
         &req.cwd,
-        req.access,
+        launch_acc.sandbox_access,
         req.isolate_secrets,
     );
-    let skip_permissions = req.access == crate::drove::types::RoleAccessMode::Writable;
+    let skip_permissions = launch_acc.skip_permissions;
     if skip_permissions {
         presets::ensure_agy_skip_permissions(&mut wrapped_argv);
     }
-    let access_str = match req.access {
-        crate::drove::types::RoleAccessMode::Readonly => "readonly",
-        crate::drove::types::RoleAccessMode::ScopedWrite => "scoped_write",
-        crate::drove::types::RoleAccessMode::Writable => "writable",
-    };
-    env.insert("H2_DROVE_ACCESS".into(), access_str.into());
-    env.insert("H2_DROVE_WORK_CWD".into(), req.cwd.clone());
-    restart_env.insert("H2_DROVE_ACCESS".into(), access_str.into());
-    restart_env.insert("H2_DROVE_WORK_CWD".into(), req.cwd.clone());
-    let allowed_json = if req.allowed_paths.is_empty() { None } else { serde_json::to_string(&req.allowed_paths).ok() };
-    if let Some(ref aj) = allowed_json {
-        env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
-        restart_env.insert("H2_DROVE_ALLOWED_PATHS".into(), aj.clone());
-    }
-    let mut labels = req.labels;
-    labels.insert("drove.access".into(), access_str.into());
-    if let Some(aj) = allowed_json {
-        labels.insert("drove.allowed_paths".into(), aj);
-    }
-    let perm_mode = match req.access {
-        crate::drove::types::RoleAccessMode::Readonly => crate::permissions::PermissionMode::ApproveReads,
-        _ => crate::permissions::PermissionMode::ApproveAll,
-    };
+    let perm_mode = launch_acc.perm_mode;
 
     let mut overrides = BTreeMap::new();
     let is_agy = matches!(req.agent.as_str(), "agy" | "antigravity");
