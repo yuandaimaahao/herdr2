@@ -7,7 +7,7 @@
 use super::http::ApiErr;
 use super::notify::notify_coordinator;
 use super::pool::{mark_task_failed_and_propagate, mark_worker_idle};
-use super::review_patch::{capture_candidate_patch, capture_review_patch, git_diff_trees, git_tree_sha};
+use super::review_patch::{capture_candidate_patch, git_tree_sha};
 pub use super::review_patch::{parse_review_verdict, try_parse_review_verdict};
 use super::roles::diff_touched_paths;
 use super::store::{NewDaemonEvent, PostMessageInput, Store};
@@ -423,13 +423,17 @@ pub(super) async fn run_adversarial_review_gate(
     let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Review));
     let _rev_permit = core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
 
-    // 1. Capture candidate patch (`<artifact>.patch`, merging local + any worker-exported remote multi-repo `.patch`) and tree SHA.
-    let author_baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
+    // 1. Consume programmer-generated round `.patch` exclusively (Core never guesses workspace diffs).
     let tree_sha = git_tree_sha(work_cwd);
-    let local_patch = capture_review_patch(work_cwd, &run.cwd, &author_baseline, is_post_handoff);
-    let ext_round_patch = super::review_patch::take_attempt_external_patch(&attempt.id);
-    let ext_cumulative = core.drove.record_attempt_external_patch(&attempt.id, ext_round_patch.clone());
-    let patch_text = super::review_patch::combine_drove_patches(&local_patch, ext_cumulative.as_deref());
+    let round_patch = super::review_patch::take_attempt_external_patch(&attempt.id)
+        .unwrap_or_else(|| "No workspace changes\n".into());
+    let patch_text = if super::review_patch::is_no_workspace_changes(&round_patch) {
+        core.drove.record_attempt_external_patch(&attempt.id, None).unwrap_or_else(|| "No workspace changes\n".into())
+    } else {
+        core.drove
+            .record_attempt_external_patch(&attempt.id, Some(round_patch.clone()))
+            .unwrap_or_else(|| round_patch.clone())
+    };
     let artifact_id = format!("review-{}-r{round}", attempt.id);
     let full_patch_path =
         core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes()).ok();
@@ -437,19 +441,8 @@ pub(super) async fn run_adversarial_review_gate(
     let prev_round = attempt.review_round.clone();
     let (delta_artifact_id, delta_text_opt, delta_patch_path) = if round > 1 {
         let delta_id = format!("review-{}-delta-r{round}", attempt.id);
-        let local_delta = match (prev_round.as_ref().and_then(|r| r.tree_sha.as_deref()), tree_sha.as_deref()) {
-            (Some(old_t), Some(new_t)) if old_t != new_t => git_diff_trees(work_cwd, old_t, new_t).unwrap_or_default(),
-            (Some(_), Some(_)) => String::new(),
-            _ => local_patch.clone(),
-        };
-        let combined_delta = super::review_patch::combine_drove_patches(&local_delta, ext_round_patch.as_deref());
-        let delta_text = if super::review_patch::is_no_workspace_changes(&combined_delta) {
-            patch_text.clone()
-        } else {
-            combined_delta
-        };
-        let dp = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), delta_text.as_bytes()).ok();
-        (Some(delta_id), Some(delta_text), dp)
+        let dp = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), round_patch.as_bytes()).ok();
+        (Some(delta_id), Some(round_patch), dp)
     } else {
         (None, None, None)
     };
@@ -1106,7 +1099,14 @@ pub(super) async fn run_adversarial_review_gate(
             );
             Err(ApiErr::new(422, err_code, worker_stop_msg))
         }
-        ReviewCircuitOutcome::ContinueNormal => Err(ApiErr::new(422, "review_changes_requested", reject_msg)),
+        ReviewCircuitOutcome::ContinueNormal => {
+            let patch_p = super::review_patch::attempt_patch_path(&attempt.id);
+            let rework_msg = format!(
+                "{reject_msg}\n\n[REWORK PATCH REQUIRED] Before making rework edits, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
+                patch_p.display()
+            );
+            Err(ApiErr::new(422, "review_changes_requested", rework_msg))
+        }
     }
 }
 
@@ -1701,7 +1701,14 @@ async fn run_adversarial_breaker_pass(
                     );
                     Err(ApiErr::new(422, err_code, worker_stop_msg))
                 }
-                ReviewCircuitOutcome::ContinueNormal => Err(ApiErr::new(422, "review_changes_requested", reject_msg)),
+                ReviewCircuitOutcome::ContinueNormal => {
+                    let patch_p = super::review_patch::attempt_patch_path(&attempt.id);
+                    let rework_msg = format!(
+                        "{reject_msg}\n\n[REWORK PATCH REQUIRED] Before making rework edits, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
+                        patch_p.display()
+                    );
+                    Err(ApiErr::new(422, "review_changes_requested", rework_msg))
+                }
             };
         }
 
@@ -2183,39 +2190,6 @@ mod tests {
             &[],
         );
         assert_eq!(cands_same_ok[0].agent, "codex");
-    }
-
-    #[test]
-    fn capture_review_patch_falls_back_to_head_on_post_handoff_or_isolated_worktree() {
-        let dir = std::env::temp_dir().join(format!("herdr2-review-patch-{}", super::super::crypto::rand_id("t")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let run_git = |args: &[&str]| {
-            let out = super::super::bg_std_command("git").args(args).current_dir(&dir).output().unwrap();
-            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-        };
-        run_git(&["init", "-b", "main"]);
-        run_git(&["config", "user.email", "test@example.com"]);
-        run_git(&["config", "user.name", "Test"]);
-        std::fs::write(dir.join("cache.py"), "x = 1\n").unwrap();
-        run_git(&["add", "cache.py"]);
-        run_git(&["commit", "-m", "init"]);
-
-        // Coordinator edits file before retry baseline is captured (simulating post-handoff worktree sync).
-        std::fs::write(dir.join("cache.py"), "x = 2\n").unwrap();
-        let cwd_str = dir.to_string_lossy().to_string();
-        let baseline = super::super::roles::DirtyBaseline { tree_sha: git_tree_sha(&cwd_str), ..Default::default() };
-
-        // Direct baseline diff reports no changes since baseline already contains the synced edit.
-        assert_eq!(capture_candidate_patch(&cwd_str, &baseline).trim(), "No workspace changes");
-
-        // On post-handoff or isolated worktree, `capture_review_patch` falls back to `HEAD` and captures the real diff.
-        let patch_post = capture_review_patch(&cwd_str, &cwd_str, &baseline, true);
-        assert!(patch_post.contains("-x = 1") && patch_post.contains("+x = 2"), "got: {patch_post}");
-
-        let patch_wt = capture_review_patch(&cwd_str, "/different/run/root", &baseline, false);
-        assert!(patch_wt.contains("+x = 2"), "got: {patch_wt}");
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

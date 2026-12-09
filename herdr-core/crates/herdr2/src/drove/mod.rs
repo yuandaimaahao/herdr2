@@ -24,6 +24,7 @@ pub mod store;
 pub(crate) mod tracking;
 pub mod types;
 pub mod verify;
+pub mod worker_patch;
 pub mod yaml;
 
 use self::config::{

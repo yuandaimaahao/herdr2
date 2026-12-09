@@ -111,6 +111,7 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
 
     let repo = s.root.join("local_repo");
     init_git_repo_with_file(&repo, "service.rs", "pub fn handle() -> i32 { 1 }\n");
+    std::fs::write(repo.join("unrelated_dirty.txt"), "pre-dirty\n").unwrap();
 
     let rev_probe_out = s.root.join("rev_r1_probe.txt");
     let rev_plan = s.root.join("rev_r1_plan.json");
@@ -159,7 +160,7 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
             "    spec:\n",
             "      target: service.rs\n",
             "      change: |\n",
-            "        SH:printf 'pub fn handle() -> i32 { 42 }\\n' > service.rs && herdr2 drove worker done --outcome done --summary \"updated handle\"\n",
+            "        SH:herdr2 drove worker patch-init && printf 'pub fn handle() -> i32 { 42 }\\n' > service.rs && ! herdr2 drove worker done --outcome done --summary \"forgot export\" && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"updated handle\"\n",
             "      acceptance: returns 42\n",
         ),
     )
@@ -184,6 +185,11 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("STRICTLY READ-ONLY BY CONTRACT"), "prompt: {}", prompts[0]);
     assert!(prompts[0].contains(".patch`"), "prompt must expose on-disk patch path: {}", prompts[0]);
+    assert!(
+        !prompts[0].contains("unrelated_dirty.txt"),
+        "programmer patch-init/export must exclude pre-existing dirty files: {}",
+        prompts[0]
+    );
 
     // 3. Reviewer ACP permission probes (`mcp__buildlink__server_read` & `git log`) were approved (`allow-1`).
     let snap = s.json(&["drove", "show", &run_id]);
@@ -200,6 +206,7 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
 
     // 4. Reviewer's accidental local clobber & rogue scratch file were surgically reverted!
     assert_eq!(std::fs::read_to_string(repo.join("service.rs")).unwrap(), "pub fn handle() -> i32 { 42 }\n");
+    assert_eq!(std::fs::read_to_string(repo.join("unrelated_dirty.txt")).unwrap(), "pre-dirty\n");
     assert!(!repo.join("rogue_scratch.tmp").exists(), "rogue untracked file must be removed");
     let evs = http_get_json(port, &format!("/api/daemon/events?runId={run_id}"));
     let has_revert_event =
@@ -296,7 +303,16 @@ export_diff([("frameworks/base", fw, pre_fw), ("vendor/TranSystemServer", vendor
 rc1 = subprocess.call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "r1 multi-repo"])
 assert rc1 != 0, "expected R1 review rejection"
 
-# Round 2: touch ONLY vendor repo (still zero git commits anywhere!)
+# Round 2: R1 consumed patch_file; forgetting to export R2 patch must be rejected with 422 missing_patch!
+assert not os.path.exists(patch_file), "R1 review gate must consume patch_file"
+missing_r2 = subprocess.run(
+    ["herdr2", "--json", "drove", "worker", "done", "--outcome", "done", "--summary", "forgot r2 patch"],
+    capture_output=True,
+    text=True,
+)
+assert missing_r2.returncode != 0 and "missing_patch" in (missing_r2.stdout + missing_r2.stderr), f"expected missing_patch: {{missing_r2}}"
+
+# Touch ONLY vendor repo (still zero git commits anywhere!)
 pre_fw_r2 = snap_tree(fw)
 pre_vendor_r2 = snap_tree(vendor)
 open(os.path.join(vendor, "TranHelper.java"), "w").write("class TranHelper {{ void bind(Object ctx) {{ if (ctx == null) return; }} // R2_ONLY_NULL_GUARD }}\n")
@@ -373,11 +389,34 @@ fn drove_core_ai_salvages_free_form_prose_review_and_guard_hook_allows_out_of_sc
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0u8; 16384];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let content = if req.contains("pair_review_parse") {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let cl = String::from_utf8_lossy(&raw[..pos])
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= pos + 4 + cl {
+                                break;
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&raw);
+                    let content = if req.contains(r#"\"op\":\"pair_review_parse\""#)
+                        || req.contains(r#""op":"pair_review_parse""#)
+                    {
                         r#"{"verdict":"approved","summary":"All remote callers and locks verified cleanly.","findings":[]}"#
                     } else {
                         "drove-test-title"
@@ -485,7 +524,7 @@ fn drove_core_ai_salvages_free_form_prose_review_and_guard_hook_allows_out_of_sc
             "    spec:\n",
             "      target: lib.rs\n",
             "      change: |\n",
-            "        SH:printf 'pub fn x() -> u32 { 7 }\\n' > lib.rs && herdr2 drove worker done --outcome done --summary \"updated x\"\n",
+            "        SH:herdr2 drove worker patch-init && printf 'pub fn x() -> u32 { 7 }\\n' > lib.rs && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"updated x\"\n",
             "      acceptance: returns 7\n",
         ),
     )
@@ -576,6 +615,15 @@ fn drove_standalone_reviewer_receives_upstream_remote_patch_and_researcher_reado
             "      target: frameworks/base/Foo.java\n",
             "      change: Inspect remote via MCP\n",
             "      acceptance: read allowed and edit blocked\n",
+            "  - key: noop-verify\n",
+            "    title: Zero-edit coder verification\n",
+            "    role: coder\n",
+            "    deps: [research]\n",
+            "    spec:\n",
+            "      target: main.rs\n",
+            "      change: |\n",
+            "        SH:! herdr2 drove worker done --outcome done --summary \"missing patch\" && herdr2 drove worker done --outcome done --no-changes --summary \"zero edits verified\"\n",
+            "      acceptance: no-changes flag accepted\n",
         ),
     )
     .unwrap();

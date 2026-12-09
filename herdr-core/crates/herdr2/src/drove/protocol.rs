@@ -279,30 +279,34 @@ pub fn build_task_prompt_with_drove(
     let protocol_instr = format!(
         "Completion protocol (REQUIRED):\n\
          Prefer the injected `drove` MCP tools (strong JSON schema, no shell escaping needed):\n\
-         - Finish task: call `drove_finish` with `outcome: \"done\"`, `summary: \"...\"`{mcp_data_note} (or `outcome: \"failed\"`, `reason: \"...\"`)\n\
+         - Finish task: call `drove_finish` with `outcome: \"done\"`, `summary: \"...\"`{mcp_data_note} (pass `no_changes: true` ONLY if zero files were modified; or `outcome: \"failed\"`, `reason: \"...\"`)\n\
          - Ask coordinator (blocks until reply): call `drove_ask` with `question` (and optional `options`)\n\
          - Read `#ref` pointers / publish shared contracts / post notes: call `drove_context` (`action: \"read\" | \"publish\" | \"list\" | \"note\" | \"inbox\"`)\n\
          CLI fallback (if MCP tools are unavailable in your adapter):\n\
-         - Report completion: `h2 drove worker done --outcome done --summary \"...\" {data_flag}`\n\
+         - Report completion: `h2 drove worker done --outcome done --summary \"...\" [--no-changes] {data_flag}`\n\
          - Report failure: `h2 drove worker done --outcome failed --reason \"...\"`\n\
          - Ask coordinator: `h2 drove worker ask \"Question?\" [--options \"A,B\"]`\n\
          - Read pointer/contract: `h2 drove worker read <target> [--path <json.path>]`\n\
          Current `attemptId`: `{}` (`h2 drove worker` and `drove_*` MCP tools resolve your active attempt automatically).\n\
-         NEVER call `drove_finish` / `drove worker done` until all changes and local checks for this attempt are complete.",
+         NEVER call `drove_finish` / `drove worker done` until your diff patch is exported and all checks for this attempt are complete.",
         attempt.id
     );
     if access_mode != RoleAccessMode::Readonly {
         let patch_path = super::review_patch::attempt_patch_path(&attempt.id);
         let ledger_path = super::review_patch::attempt_ledger_path(&attempt.id);
         sections.push(format!(
-            "Incremental patch export (for remote / multi-repo edits outside local workspace):\n\
-             - Local workspace (`{}`) edits are snapshotted automatically via index-free `git write-tree` (do NOT write `{patch}` for local workspace edits).\n\
-             - If you edit 1 or more remote/external Git repositories outside the local workspace (e.g. `buildlink`, SSH, or external sub-repos):\n\
-               1) Before your FIRST edit in each remote repo `$r` during this round, record its pre-round tree idempotently (supports multiple repos and mid-task additions without touching `HEAD`, `.git/index`, or Gerrit hooks):\n\
-                  `LEDGER={ledger}; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
-               2) right BEFORE calling `drove_finish` / `drove worker done`, export the combined multi-repo diff across all recorded repos into local `{patch}` (write the remote command's stdout to local `{patch}`) and remove `$LEDGER`:\n\
-                  `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"; rm -f \"$LEDGER\"`",
+            "Programmer-owned incremental patch protocol (REQUIRED — `422 missing_patch` if omitted):\n\
+             Core NEVER guesses your diff; you MUST generate your own unified diff into `{patch}` before calling `drove_finish` / `h2 drove worker done` (or pass `no_changes: true` / `--no-changes` if zero files were modified):\n\
+             - Local workspace or 1..N local Git sub-repos / plain directories:\n\
+               1) BEFORE your first edit in each repo/dir during this round, run: `h2 drove worker patch-init [<repo_dir>...]` (omit args for current workspace `{}`)\n\
+               2) Right BEFORE calling `drove_finish` / `drove worker done`, run: `h2 drove worker patch-export`\n\
+             - Remote Git repositories outside local disk (e.g. `buildlink` / SSH, 1..N repos):\n\
+               1) BEFORE your first edit in each remote repo `$r` during this round, record its pre-round tree idempotently (no `HEAD`/`.git/index` mutation, no Gerrit hooks):\n\
+                  `LEDGER=/tmp/h2-drove-pre-{att}.tsv; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
+               2) Right BEFORE calling `drove_finish` / `drove worker done`, export the combined multi-repo `git diff` across recorded remote repos into local `{patch}` (and clear `$LEDGER` after review rejection before next rework round):\n\
+                  `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"` (write stdout to local `{patch}`; local ledger slot `{ledger}` is managed automatically by `patch-init`/`patch-export`).",
             run.cwd,
+            att = attempt.id,
             patch = patch_path.display(),
             ledger = ledger_path.display(),
         ));

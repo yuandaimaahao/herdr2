@@ -524,6 +524,23 @@ pub enum WorkerAction {
     },
     /// Fast zero-RPC PreToolUse hook reading tool JSON from stdin and exiting 2 on out-of-scope edits.
     GuardHook,
+    /// Record idempotent pre-edit `git write-tree` / directory baseline(s) before modifying 1..N repos.
+    PatchInit {
+        /// Target Git repository or directory roots (defaults to worker workspace cwd).
+        paths: Vec<String>,
+        #[arg(long)]
+        attempt: Option<String>,
+    },
+    /// Export the programmer's unified diff across initialized (or specified) repos into this attempt's `.patch` slot.
+    PatchExport {
+        /// Optional repository or directory roots when `patch-init` was not called beforehand.
+        paths: Vec<String>,
+        /// Optional comma-separated file filter restricting exported diff paths.
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+        #[arg(long)]
+        attempt: Option<String>,
+    },
     /// Submit task attempt completion or explicit failure to the Drove daemon gates.
     Done {
         #[arg(long, default_value = "done")]
@@ -538,6 +555,9 @@ pub enum WorkerAction {
         files: Vec<String>,
         #[arg(long)]
         no_retry: bool,
+        /// Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement).
+        #[arg(long)]
+        no_changes: bool,
         /// Optional explicit attempt ID (defaults to worker's live active attempt).
         #[arg(long)]
         attempt: Option<String>,
@@ -1921,9 +1941,15 @@ fn wait_loop(
 }
 
 fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcError> {
-    match action {
-        WorkerAction::CheckPath { paths } => return execute_worker_check_path(&paths),
-        WorkerAction::GuardHook => return execute_worker_guard_hook(),
+    match &action {
+        WorkerAction::CheckPath { paths } => return super::worker_patch::execute_worker_check_path(paths),
+        WorkerAction::GuardHook => return super::worker_patch::execute_worker_guard_hook(),
+        WorkerAction::PatchInit { paths, attempt: Some(att) } if !att.trim().is_empty() => {
+            return super::worker_patch::execute_patch_init(att, paths);
+        }
+        WorkerAction::PatchExport { paths, files, attempt: Some(att) } if !att.trim().is_empty() => {
+            return super::worker_patch::execute_patch_export(att, paths, files);
+        }
         _ => {}
     }
     let url = std::env::var("H2_DROVE_URL")
@@ -2052,7 +2078,15 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             Ok((val.clone(), serde_json::to_string_pretty(&val).unwrap_or_default()))
         }
         WorkerAction::CheckPath { .. } | WorkerAction::GuardHook => unreachable!(),
-        WorkerAction::Done { outcome, summary, reason, data, files, no_retry, attempt } => {
+        WorkerAction::PatchInit { paths, attempt } => {
+            let (att_id, _) = resolve_attempt(attempt)?;
+            super::worker_patch::execute_patch_init(&att_id, &paths)
+        }
+        WorkerAction::PatchExport { paths, files, attempt } => {
+            let (att_id, _) = resolve_attempt(attempt)?;
+            super::worker_patch::execute_patch_export(&att_id, &paths, &files)
+        }
+        WorkerAction::Done { outcome, summary, reason, data, files, no_retry, no_changes, attempt } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;
             let parsed_data = match data {
                 Some(raw) if !raw.trim().is_empty() => Some(
@@ -2064,6 +2098,7 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             let mut body = json!({
                 "outcome": outcome,
                 "noRetry": no_retry,
+                "noChanges": no_changes,
             });
             attach_worker_meta(&mut body, att_id, explicit);
             if let Some(s) = summary {
@@ -2082,70 +2117,6 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             Ok((val, "reported worker result".into()))
         }
     }
-}
-
-fn worker_env_guard_spec() -> (String, super::types::RoleAccessMode, Vec<String>) {
-    let cwd = std::env::var("H2_DROVE_WORK_CWD")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::current_dir().ok().map(|p| p.display().to_string()))
-        .unwrap_or_else(|| ".".into());
-    let access = match std::env::var("H2_DROVE_ACCESS").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "readonly" => super::types::RoleAccessMode::Readonly,
-        "scoped_write" => super::types::RoleAccessMode::ScopedWrite,
-        _ => super::types::RoleAccessMode::Writable,
-    };
-    let allowed: Vec<String> = std::env::var("H2_DROVE_ALLOWED_PATHS")
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-        .unwrap_or_default();
-    (cwd, access, allowed)
-}
-
-fn execute_worker_check_path(paths: &[String]) -> Result<(Value, String), RpcError> {
-    let (cwd, access, allowed) = worker_env_guard_spec();
-    match super::roles::check_pre_tool_paths(&cwd, access, &allowed, paths) {
-        Ok(()) => Ok((json!({ "ok": true, "access": access }), "allowed".into())),
-        Err(reason) => Err(RpcError::new("role_scope_violation", reason, "")),
-    }
-}
-
-fn execute_worker_guard_hook() -> Result<(Value, String), RpcError> {
-    let (cwd, access, allowed) = worker_env_guard_spec();
-    if access == super::types::RoleAccessMode::Writable {
-        return Ok((json!({}), "{}".into()));
-    }
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
-    let payload: Value = serde_json::from_str(raw.trim()).unwrap_or_else(|_| json!({}));
-    let tool_name = payload["tool_name"]
-        .as_str()
-        .or_else(|| payload["toolName"].as_str())
-        .or_else(|| payload["name"].as_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let is_write_tool = matches!(
-        tool_name.as_str(),
-        "edit"
-            | "write"
-            | "multiedit"
-            | "notebookedit"
-            | "edit_file"
-            | "write_file"
-            | "create_file"
-            | "delete_file"
-            | "replace_in_file"
-    );
-    let is_ro_tool = crate::permissions::is_read_only_tool(None, &tool_name);
-    let targets = super::roles::extract_tool_target_paths(&payload);
-    if !is_ro_tool
-        && (is_write_tool || !targets.is_empty())
-        && let Err(reason) = super::roles::check_pre_tool_paths(&cwd, access, &allowed, &targets)
-    {
-        eprintln!("{reason}");
-        std::process::exit(2);
-    }
-    Ok((json!({}), "{}".into()))
 }
 
 fn worker_http_post(base_url: &str, token: &str, path: &str, body: &Value) -> Result<Value, RpcError> {

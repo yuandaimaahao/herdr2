@@ -145,6 +145,8 @@ pub(super) fn worker_context_http(
         "role": role_name,
         "roleAccess": role_cfg.as_ref().and_then(|r| r.access).unwrap_or(RoleAccessMode::Writable),
         "allowedPaths": role_cfg.as_ref().map(|r| r.allowed_paths.clone()).unwrap_or_default(),
+        "patchFile": super::review_patch::attempt_patch_path(&att.id).display().to_string(),
+        "ledgerFile": super::review_patch::attempt_ledger_path(&att.id).display().to_string(),
         "outputSchema": task.as_ref().and_then(|t| t.output_schema.clone()),
         "channels": task.as_ref().map(|t| t.channels.clone()).unwrap_or_default(),
     }))
@@ -624,6 +626,24 @@ pub(super) async fn worker_done_http(
         ));
     }
 
+    let patch_paths = super::review_patch::validate_worker_done_patch(
+        &role_cfg,
+        &task,
+        &att.id,
+        body["noChanges"].as_bool() == Some(true),
+    )?;
+    let patch_violations = find_scope_violations(&role_cfg, &patch_paths);
+    if !patch_violations.is_empty() {
+        return Err(ApiErr::new(
+            422,
+            "role_scope_violation",
+            format!(
+                "Role `{role_name}` cannot modify these file(s): {}. Revert or move edits before calling done.",
+                patch_violations.join(", ")
+            ),
+        ));
+    }
+
     let data = body.get("data").filter(|v| !v.is_null()).cloned();
     if let Some(schema) = &task.output_schema {
         let data_val = data.as_ref().unwrap_or(&Value::Null);
@@ -633,8 +653,8 @@ pub(super) async fn worker_done_http(
         }
     }
 
-    let files_modified = if !touched.is_empty() {
-        Some(touched)
+    let files_modified = if !patch_paths.is_empty() {
+        Some(patch_paths)
     } else {
         body["filesModified"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
     };
@@ -658,6 +678,7 @@ pub(super) async fn worker_done_http(
     let merge_out = match merge_res {
         Ok(m) => m,
         Err(err) => {
+            let _ = std::fs::remove_file(super::review_patch::attempt_ledger_path(&refreshed_att.id));
             let _ = core.drove.store.update_task(&refreshed_task.id, |t| t.exec_phase = Some(TaskPhase::Rework));
             return Err(err);
         }
@@ -1223,69 +1244,7 @@ fn create_one_task(core: &Arc<Core>, run_id: &str, raw: &Value) -> Result<Task, 
     Ok(task)
 }
 
-fn extract_review_verdicts(tasks: &[Task]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for t in tasks {
-        if t.template == Some(true) {
-            continue;
-        }
-        let Some(data) = t.result.as_ref().and_then(|r| r.data.as_ref()) else {
-            continue;
-        };
-        let raw_verdict = data
-            .get("review_status")
-            .or_else(|| data.get("reviewStatus"))
-            .or_else(|| data.get("verdict"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase());
-        if let Some(v) = raw_verdict
-            && matches!(v.as_str(), "changes_requested" | "request_changes" | "rejected")
-        {
-            out.push(json!({
-                "taskId": t.id,
-                "key": t.key,
-                "verdict": v,
-                "summary": t.result.as_ref().map(|r| r.summary.as_str()).unwrap_or(""),
-            }));
-        }
-    }
-    out
-}
-
-fn extract_review_circuits(tasks: &[Task]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for t in tasks {
-        if t.template == Some(true) || t.status == TaskStatus::Cancelled {
-            continue;
-        }
-        let Some(rc) = &t.review_circuit else {
-            continue;
-        };
-        if rc.stage == ReviewCircuitStage::PostHandoffReview && t.status == TaskStatus::Succeeded {
-            continue;
-        }
-        if matches!(
-            rc.stage,
-            ReviewCircuitStage::HandoffToCoordinator
-                | ReviewCircuitStage::PostHandoffReview
-                | ReviewCircuitStage::AwaitingUserDecision
-        ) {
-            out.push(json!({
-                "taskId": t.id,
-                "taskKey": t.key,
-                "stage": rc.stage,
-                "reviewRounds": rc.review_rounds,
-                "maxNormalRounds": rc.max_normal_rounds,
-                "handoffToCoordinator": rc.handoff_to_coordinator,
-                "postHandoffReviewUsed": rc.post_handoff_review_used,
-                "awaitingUserDecision": rc.awaiting_user_decision,
-                "userOverrides": rc.user_overrides,
-            }));
-        }
-    }
-    out
-}
-
+use super::review_patch::{extract_review_circuits, extract_review_verdicts};
 pub(crate) fn compact_task_summary(t: &Task) -> Value {
     let mut obj = json!({
         "id": t.id,
@@ -1348,6 +1307,9 @@ pub(super) async fn wait_run_http(
 
     let deadline = Instant::now() + Duration::from_secs(timeout_sec);
     loop {
+        let notified = core.drove.store.changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let cur_run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
         let tasks = core.drove.store.list_tasks(run_id);
         let pending: Vec<Message> = core
@@ -1386,11 +1348,19 @@ pub(super) async fn wait_run_http(
             Vec::new()
         };
 
-        let should_return = !pending.is_empty()
-            || cur_run.status != RunStatus::Active
-            || all_terminal
-            || has_unreported_failure
-            || !newly_completed.is_empty();
+        let settling_attempt = core.drove.store.list_workers(Some(run_id)).into_iter().any(|w| {
+            w.state == WorkerState::Busy
+                && w.current_attempt_id
+                    .as_deref()
+                    .and_then(|aid| core.drove.store.get_attempt(aid))
+                    .is_some_and(|a| a.ended_at.is_some())
+        });
+        let should_return = !settling_attempt
+            && (!pending.is_empty()
+                || cur_run.status != RunStatus::Active
+                || all_terminal
+                || has_unreported_failure
+                || !newly_completed.is_empty());
         let timed_out = !should_return && Instant::now() >= deadline;
 
         if should_return || timed_out {
@@ -1432,9 +1402,6 @@ pub(super) async fn wait_run_http(
             }
             return Ok(out);
         }
-        let notified = core.drove.store.changed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
         let _ = tokio::time::timeout(Duration::from_millis(500), notified).await;
     }
 }

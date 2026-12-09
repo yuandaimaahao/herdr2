@@ -416,6 +416,9 @@ fn dispatch_drove_worker_tool(params: &Value, worker_http: &impl Fn(&str, Value)
             if let Some(nr) = args.get("no_retry").and_then(Value::as_bool) {
                 req["noRetry"] = Value::Bool(nr);
             }
+            if let Some(nc) = args.get("no_changes").and_then(Value::as_bool) {
+                req["noChanges"] = Value::Bool(nc);
+            }
             ("/api/worker/done", req)
         }
         "drove_ask" => {
@@ -531,7 +534,8 @@ pub fn drove_worker_tool_definitions(output_schema: Option<&Value>) -> Value {
                     "summary": { "type": "string", "description": "Concise summary of changes and verification (required when outcome is done)" },
                     "data": data_prop,
                     "reason": { "type": "string", "description": "Failure reason when outcome is failed" },
-                    "files": { "type": "array", "items": { "type": "string" } }
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "no_changes": { "type": "boolean", "description": "Set true ONLY when zero files were modified; otherwise export your diff patch first via `h2 drove worker patch-export`" }
                 }
             }
         },

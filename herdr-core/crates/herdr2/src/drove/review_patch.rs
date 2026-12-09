@@ -33,24 +33,86 @@ pub fn attempt_ledger_path(attempt_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("h2-drove-pre-{attempt_id}.tsv"))
 }
 
+pub fn attempt_plain_snap_dir(attempt_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("h2-drove-snap-{attempt_id}"))
+}
+
 /// Ensures `<sys_temp>/herdr2-drove-diffs` exists (0700 via `platform::private_dir`) and clears
-/// any stale `<attempt_id>.patch` or ledger file before an attempt runs.
+/// any stale `<attempt_id>.patch`, ledger, or plain-dir snapshot before an attempt runs.
 pub fn prepare_attempt_patch_slot(attempt_id: &str) -> PathBuf {
     let dir = attempt_patch_dir();
     let _ = crate::platform::private_dir(&dir);
     let patch_path = dir.join(format!("{attempt_id}.patch"));
     let _ = fs::remove_file(&patch_path);
     let _ = fs::remove_file(attempt_ledger_path(attempt_id));
+    let _ = fs::remove_dir_all(attempt_plain_snap_dir(attempt_id));
     patch_path
 }
 
-/// Reads and consumes an author worker's exported external/remote `.patch` for the current round,
-/// resetting the slot and ledger so any subsequent rework round captures a pure per-round delta.
+/// Atomically writes non-whitespace `patch` text to `path`, returning the saved path string.
+pub fn write_patch_file(path: &Path, patch: &str) -> Option<String> {
+    let trimmed = patch.trim_end();
+    if trimmed.trim().is_empty() {
+        return None;
+    }
+    if let Some(parent) = path.parent() {
+        crate::platform::private_dir(parent).ok()?;
+    }
+    let tmp = path.with_extension(format!("patch.tmp.{}", std::process::id()));
+    let mut body = trimmed.to_string();
+    body.push('\n');
+    fs::write(&tmp, body.as_bytes()).ok()?;
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        fs::write(path, body.as_bytes()).ok()?;
+    }
+    Some(path.display().to_string())
+}
+
+pub fn has_attempt_patch(attempt_id: &str) -> bool {
+    read_patch_file_bounded(&attempt_patch_path(attempt_id)).is_some()
+}
+
+pub fn peek_attempt_patch_paths(attempt_id: &str) -> Vec<String> {
+    read_patch_file_bounded(&attempt_patch_path(attempt_id))
+        .map(|p| extract_patch_touched_paths(&p))
+        .unwrap_or_default()
+}
+
+/// Enforces the single-track programmer-generated `.patch` contract on `worker done` / `drove_finish`:
+/// writable/scoped-write tasks MUST export `<attempt_id>.patch` (or explicitly pass `no_changes: true`).
+pub(super) fn validate_worker_done_patch(
+    role_cfg: &RoleConfig,
+    task: &Task,
+    attempt_id: &str,
+    no_changes: bool,
+) -> Result<Vec<String>, super::http::ApiErr> {
+    let access = role_cfg.access.unwrap_or(RoleAccessMode::Writable);
+    let requires_patch = access != RoleAccessMode::Readonly && task.kind.as_deref() != Some("exec");
+    let patch_opt = read_patch_file_bounded(&attempt_patch_path(attempt_id));
+    if requires_patch && !no_changes && patch_opt.is_none() {
+        let p = attempt_patch_path(attempt_id);
+        return Err(super::http::ApiErr::new(
+            422,
+            "missing_patch",
+            format!(
+                "Missing programmer-generated diff patch at `{}`: export your changes first via `h2 drove worker patch-export` (or write unified `git diff` to `{}`), then retry `drove_finish` / `h2 drove worker done` (or pass `no_changes: true` / `--no-changes` if zero files were modified).",
+                p.display(),
+                p.display(),
+            ),
+        ));
+    }
+    Ok(patch_opt.map(|p| extract_patch_touched_paths(&p)).unwrap_or_default())
+}
+
+/// Reads and consumes the programmer's exported `.patch` for the current review round, resetting
+/// the slot, ledger, and plain snapshot so any subsequent rework round captures a pure per-round delta.
 pub fn take_attempt_external_patch(attempt_id: &str) -> Option<String> {
     let patch_path = attempt_patch_path(attempt_id);
     let content = read_patch_file_bounded(&patch_path);
     let _ = fs::remove_file(&patch_path);
     let _ = fs::remove_file(attempt_ledger_path(attempt_id));
+    let _ = fs::remove_dir_all(attempt_plain_snap_dir(attempt_id));
     content
 }
 
@@ -77,6 +139,7 @@ pub fn delete_attempt_patch_files(attempt_ids: &[String]) {
         }
         let _ = fs::remove_file(dir.join(format!("{clean}.patch")));
         let _ = fs::remove_file(attempt_ledger_path(clean));
+        let _ = fs::remove_dir_all(attempt_plain_snap_dir(clean));
     }
 }
 
@@ -409,33 +472,6 @@ pub fn parse_review_verdict(raw: &str) -> ReviewVerdict {
     }
 }
 
-pub(crate) fn capture_review_patch(
-    work_cwd: &str,
-    run_cwd: &str,
-    baseline: &DirtyBaseline,
-    is_post_handoff: bool,
-) -> String {
-    if super::integrate::is_aosp_harness(run_cwd)
-        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(run_cwd, work_cwd, false)
-    {
-        if !aosp_diff.patch.trim().is_empty() {
-            return aosp_diff.patch;
-        }
-        if !aosp_diff.changed_files.is_empty() {
-            return format!("Modified files:\n{}\n", aosp_diff.changed_files.join("\n"));
-        }
-        return "No workspace changes\n".into();
-    }
-    let mut patch_text = capture_candidate_patch(work_cwd, baseline);
-    if patch_text.trim() == "No workspace changes" && (work_cwd != run_cwd || is_post_handoff) {
-        let head_patch = capture_candidate_patch(work_cwd, &DirtyBaseline::default());
-        if head_patch.trim() != "No workspace changes" {
-            patch_text = head_patch;
-        }
-    }
-    patch_text
-}
-
 pub(crate) fn capture_candidate_patch(work_cwd: &str, baseline: &DirtyBaseline) -> String {
     if let Some(cur_tree) = git_tree_sha(work_cwd) {
         let base_tree = baseline.tree_sha.clone().or_else(|| {
@@ -577,6 +613,69 @@ pub fn parse_salvaged_verdict_json(ai_content: &str, raw_reply: &str) -> Option<
         }
     }
     Some(ReviewVerdict { verdict, summary, findings: (!findings.is_empty()).then_some(findings) })
+}
+
+pub(super) fn extract_review_verdicts(tasks: &[Task]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for t in tasks {
+        if t.template == Some(true) {
+            continue;
+        }
+        let Some(data) = t.result.as_ref().and_then(|r| r.data.as_ref()) else {
+            continue;
+        };
+        let raw_verdict = data
+            .get("review_status")
+            .or_else(|| data.get("reviewStatus"))
+            .or_else(|| data.get("verdict"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        if let Some(v) = raw_verdict
+            && matches!(v.as_str(), "changes_requested" | "request_changes" | "rejected")
+        {
+            out.push(json!({
+                "taskId": t.id,
+                "key": t.key,
+                "verdict": v,
+                "summary": t.result.as_ref().map(|r| r.summary.as_str()).unwrap_or(""),
+            }));
+        }
+    }
+    out
+}
+
+pub(super) fn extract_review_circuits(tasks: &[Task]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for t in tasks {
+        if t.template == Some(true) || t.status == TaskStatus::Cancelled {
+            continue;
+        }
+        let Some(rc) = &t.review_circuit else {
+            continue;
+        };
+        if rc.stage == ReviewCircuitStage::PostHandoffReview && t.status == TaskStatus::Succeeded {
+            continue;
+        }
+        if matches!(
+            rc.stage,
+            ReviewCircuitStage::HandoffToCoordinator
+                | ReviewCircuitStage::PostHandoffReview
+                | ReviewCircuitStage::AwaitingUserDecision
+        ) {
+            out.push(json!({
+                "taskId": t.id,
+                "taskKey": t.key,
+                "stage": rc.stage,
+                "reviewRounds": rc.review_rounds,
+                "maxNormalRounds": rc.max_normal_rounds,
+                "handoffToCoordinator": rc.handoff_to_coordinator,
+                "postHandoffReviewUsed": rc.post_handoff_review_used,
+                "awaitingUserDecision": rc.awaiting_user_decision,
+                "userOverrides": rc.user_overrides,
+            }));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

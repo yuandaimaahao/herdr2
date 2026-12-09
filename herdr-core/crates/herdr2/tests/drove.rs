@@ -94,6 +94,31 @@ fn http_req(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body:
     HttpResp { status, body: rest.to_string(), json }
 }
 
+fn read_mock_http_req(conn: &mut TcpStream) -> String {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = conn.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let cl = String::from_utf8_lossy(&raw[..pos])
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                })
+                .unwrap_or(0);
+            if raw.len() >= pos + 4 + cl {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
 fn open_sse(port: u16, path: &str) -> BufReader<TcpStream> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -420,7 +445,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
             "    spec:\n",
             "      target: workspace\n",
             "      change: |\n",
-            "        SH:herdr2 drove worker done --outcome done --summary \"step1 built\"\n",
+            "        SH:herdr2 drove worker done --outcome done --no-changes --summary \"step1 built\"\n",
             "      acceptance: step1 done\n",
             "  - key: step2\n",
             "    title: Step Two\n",
@@ -429,7 +454,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
             "    spec:\n",
             "      target: workspace\n",
             "      change: |\n",
-            "        SH:herdr2 drove worker done --outcome done --summary \"step2 verified\"\n",
+            "        SH:herdr2 drove worker done --outcome done --no-changes --summary \"step2 verified\"\n",
             "      acceptance: step2 done\n",
             "  - key: shell_check\n",
             "    title: Shell Check\n",
@@ -512,7 +537,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
             "--role",
             "coder",
             "--change",
-            "SH:herdr2 drove worker done --outcome done --summary \"step3 warm reused\"",
+            "SH:herdr2 drove worker done --outcome done --no-changes --summary \"step3 warm reused\"",
         ])
         .output()
         .unwrap();
@@ -549,7 +574,7 @@ fn drove_worker_ask_wakes_coordinator_and_unblocks_on_reply() {
     std::fs::create_dir_all(&work_dir).unwrap();
     let coord = run_fake(&s, &[]);
 
-    let prompt = "SH:ans=$(herdr2 drove worker ask \"Which port?\" --options \"8080,9090\" | python3 -c \"import sys,json; print(json.load(sys.stdin)['reply']['body'])\") && test \"$ans\" = \"8080\" && herdr2 drove worker done --outcome done --summary \"port $ans\"";
+    let prompt = "SH:ans=$(herdr2 drove worker ask \"Which port?\" --options \"8080,9090\" | python3 -c \"import sys,json; print(json.load(sys.stdin)['reply']['body'])\") && test \"$ans\" = \"8080\" && herdr2 drove worker done --outcome done --no-changes --summary \"port $ans\"";
     let out = s
         .cmd()
         .env("H2_AGENT_ID", &coord)
@@ -593,7 +618,7 @@ fn drove_external_agent_kill_syncs_worker_and_recovers() {
     let work_dir = s.root.join("kill_work");
     std::fs::create_dir_all(&work_dir).unwrap();
     let marker = work_dir.join("attempt1_started");
-    let prompt = "SH:if [ ! -f attempt1_started ]; then touch attempt1_started; sleep 10; else herdr2 drove worker done --outcome done --summary \"recovered\"; fi";
+    let prompt = "SH:if [ ! -f attempt1_started ]; then touch attempt1_started; sleep 10; else herdr2 drove worker done --outcome done --no-changes --summary \"recovered\"; fi";
     let started = s.json(&["drove", "quick", "--cwd", work_dir.to_str().unwrap(), prompt]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
@@ -678,7 +703,7 @@ fn drove_role_scope_violation_rejects_and_recovers() {
 
     // ScopedWrite `tester` (allowedPaths: ["tests/**"]) writes `illegal.txt` -> `worker done` rejects with 422;
     // deleting `illegal.txt` and writing inside `tests/ok.txt` succeeds.
-    let prompt = "SH:echo dirty > illegal.txt && ! herdr2 drove worker done --outcome done --summary \"should fail\" && rm -f illegal.txt && mkdir -p tests && echo ok > tests/ok.txt && herdr2 drove worker done --outcome done --summary \"scoped write ok\"";
+    let prompt = "SH:herdr2 drove worker patch-init && echo dirty > illegal.txt && ! herdr2 drove worker done --outcome done --summary \"should fail\" && rm -f illegal.txt && mkdir -p tests && echo ok > tests/ok.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"scoped write ok\"";
     let started = s.json(&["drove", "quick", "--role", "tester", "--cwd", work_dir.to_str().unwrap(), prompt]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
@@ -711,7 +736,7 @@ fn drove_verify_gate_rejects_failure_then_passes_with_artifact_log() {
             "    spec:\n",
             "      target: ready.flag\n",
             "      change: |\n",
-            "        SH:! herdr2 drove worker done --outcome done --summary \"premature\" && touch ready.flag && herdr2 drove worker done --outcome done --summary \"verified ok\"\n",
+            "        SH:! herdr2 drove worker done --outcome done --no-changes --summary \"premature\" && touch ready.flag && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"verified ok\"\n",
             "      acceptance: ready.flag exists\n",
             "      verify: \"test -f ready.flag\"\n",
         ),
@@ -776,7 +801,7 @@ fn drove_worktree_isolation_merges_git_changes_cleanly() {
             "    spec:\n",
             "      target: feature.txt\n",
             "      change: |\n",
-            "        SH:test \"$(pwd)\" != \"{repo_str}\" && echo \"worktree-ok\" > feature.txt && herdr2 drove worker done --outcome done --summary \"wt merged\"\n",
+            "        SH:test \"$(pwd)\" != \"{repo_str}\" && echo \"worktree-ok\" > feature.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"wt merged\"\n",
             "      acceptance: feature.txt merged\n",
         ),
         repo_str = repo_str,
@@ -807,7 +832,7 @@ fn drove_worktree_isolation_merges_git_changes_cleanly() {
         "--key",
         "wt2",
         "--change",
-        "SH:echo wt2-ok > feature2.txt && herdr2 drove worker done --outcome done --summary \"wt2 merged\"",
+        "SH:echo wt2-ok > feature2.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"wt2 merged\"",
     ]);
     let waited2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true, "wt2 wait: {waited2}");
@@ -881,7 +906,7 @@ fn drove_adversarial_review_requests_changes_then_approves() {
                  spec:\n      \
                    target: out.txt\n      \
                    change: |\n        \
-                     SH:echo \"body\" >> out.txt && ! herdr2 drove worker done --outcome done --summary \"v1\" && echo \"header\" >> out.txt && herdr2 drove worker done --outcome done --summary \"v2\"\n      \
+                     SH:herdr2 drove worker patch-init && echo \"body\" >> out.txt && herdr2 drove worker patch-export && ! herdr2 drove worker done --outcome done --summary \"v1\" && herdr2 drove worker patch-init && echo \"header\" >> out.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"v2\"\n      \
                    acceptance: approved output\n"
         ),
     )
@@ -1208,7 +1233,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
             "    spec:\n",
             "      target: src/lib.txt\n",
             "      change: |\n",
-            "        SH:printf 'implemented\\n' > src/lib.txt && printf 'impl-doc\\n' > docs/readme.txt && herdr2 drove worker done --outcome done --summary \"impl ready\"\n",
+            "        SH:printf 'implemented\\n' > src/lib.txt && printf 'impl-doc\\n' > docs/readme.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"impl ready\"\n",
             "      acceptance: impl done\n",
             "  - key: impl2\n",
             "    title: Implement v2\n",
@@ -1218,7 +1243,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
             "    spec:\n",
             "      target: src/lib.txt\n",
             "      change: |\n",
-            "        SH:grep -q implemented src/lib.txt && printf 'implemented-v2\\n' > src/lib.txt && herdr2 drove worker done --outcome done --summary \"impl2 ready\"\n",
+            "        SH:grep -q implemented src/lib.txt && printf 'implemented-v2\\n' > src/lib.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"impl2 ready\"\n",
             "      acceptance: impl2 done\n",
             "  - key: tests\n",
             "    title: Tests\n",
@@ -1228,7 +1253,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
             "    spec:\n",
             "      target: tests/unit.test.txt\n",
             "      change: |\n",
-            "        SH:grep -q implemented-v2 src/lib.txt && mkdir -p src/__pycache__ tests && printf 'bytecode\\n' > src/__pycache__/lib.cpython-312.pyc && printf 'ok\\n' > tests/unit.test.txt && herdr2 drove worker done --outcome done --summary \"tests ok\"\n",
+            "        SH:grep -q implemented-v2 src/lib.txt && mkdir -p src/__pycache__ tests && printf 'bytecode\\n' > src/__pycache__/lib.cpython-312.pyc && printf 'ok\\n' > tests/unit.test.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"tests ok\"\n",
             "      acceptance: tests done\n",
             "  - key: docs\n",
             "    title: Docs\n",
@@ -1238,7 +1263,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
             "    spec:\n",
             "      target: docs/readme.txt\n",
             "      change: |\n",
-            "        SH:grep -q impl-doc docs/readme.txt && printf 'writer-doc\\n' >> docs/readme.txt && herdr2 drove worker done --outcome done --summary \"docs ok\"\n",
+            "        SH:grep -q impl-doc docs/readme.txt && printf 'writer-doc\\n' >> docs/readme.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"docs ok\"\n",
             "      acceptance: docs done\n",
         ),
     )
@@ -1323,7 +1348,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
                 "    spec:\n",
                 "      target: step1.txt\n",
                 "      change: |\n",
-                "        SH:if [ -f \"{allow}\" ]; then herdr2 drove worker done --outcome done --summary \"step1 ok\"; else herdr2 drove worker done --outcome failed --no-retry --reason \"not ready\"; fi\n",
+                "        SH:if [ -f \"{allow}\" ]; then herdr2 drove worker done --outcome done --no-changes --summary \"step1 ok\"; else herdr2 drove worker done --outcome failed --no-retry --reason \"not ready\"; fi\n",
                 "      acceptance: step1 done\n",
                 "  - key: step2\n",
                 "    title: Step Two\n",
@@ -1332,7 +1357,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
                 "    spec:\n",
                 "      target: step2.txt\n",
                 "      change: |\n",
-                "        SH:herdr2 drove worker done --outcome done --summary \"step2 ok\"\n",
+                "        SH:herdr2 drove worker done --outcome done --no-changes --summary \"step2 ok\"\n",
                 "      acceptance: step2 done\n",
             ),
             allow = allow_str,
@@ -1523,7 +1548,7 @@ for line in sys.stdin:
             "    spec:\n",
             "      target: a.txt\n",
             "      change: |\n",
-            "        SH:printf 'v1\\n' > a.txt && herdr2 drove worker done --outcome done --summary \"t1 ready\"\n",
+            "        SH:printf 'v1\\n' > a.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"t1 ready\"\n",
             "      acceptance: t1 done\n",
             "  - key: rev_t2\n",
             "    title: Reviewed Task 2\n",
@@ -1536,7 +1561,7 @@ for line in sys.stdin:
             "    spec:\n",
             "      target: a.txt\n",
             "      change: |\n",
-            "        SH:printf 'v2\\n' > a.txt && herdr2 drove worker done --outcome done --summary \"t2 ready\"\n",
+            "        SH:printf 'v2\\n' > a.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"t2 ready\"\n",
             "      acceptance: t2 done\n",
             "  - key: fail_leaf\n",
             "    title: Intentional Failure\n",
@@ -1554,7 +1579,7 @@ for line in sys.stdin:
             "    spec:\n",
             "      target: c.txt\n",
             "      change: |\n",
-            "        SH:sleep 1.2 && printf 'sib\\n' > c.txt && herdr2 drove worker done --outcome done --summary \"sib ok\"\n",
+            "        SH:sleep 1.2 && printf 'sib\\n' > c.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"sib ok\"\n",
             "      acceptance: sib ok\n",
         ),
     )
@@ -1739,7 +1764,7 @@ fn drove_auto_worktree_isolates_parallel_scoped_writers_and_foreach_template_edg
             "    spec:\n",
             "      target: \"src/{{item}}.txt\"\n",
             "      change: |\n",
-            "        SH:printf '%s\\n' \"{{item}}\" > \"src/{{item}}.txt\" && herdr2 drove worker done --outcome done --summary \"wrote {{item}}\"\n",
+            "        SH:printf '%s\\n' \"{{item}}\" > \"src/{{item}}.txt\" && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"wrote {{item}}\"\n",
             "      acceptance: item file written\n",
             "  - key: tests\n",
             "    title: Run tests\n",
@@ -1748,7 +1773,7 @@ fn drove_auto_worktree_isolates_parallel_scoped_writers_and_foreach_template_edg
             "    spec:\n",
             "      target: tests/t.txt\n",
             "      change: |\n",
-            "        SH:grep -q a src/a.txt && grep -q b src/b.txt && sleep 0.6 && printf 't1\\n' > tests/t.txt && herdr2 drove worker done --outcome done --summary \"tests ok\"\n",
+            "        SH:grep -q a src/a.txt && grep -q b src/b.txt && sleep 0.6 && printf 't1\\n' > tests/t.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"tests ok\"\n",
             "      acceptance: tests ok\n",
             "  - key: docs\n",
             "    title: Write docs\n",
@@ -1757,7 +1782,7 @@ fn drove_auto_worktree_isolates_parallel_scoped_writers_and_foreach_template_edg
             "    spec:\n",
             "      target: docs/d.txt\n",
             "      change: |\n",
-            "        SH:grep -q a src/a.txt && grep -q b src/b.txt && sleep 0.6 && printf 'd1\\n' > docs/d.txt && herdr2 drove worker done --outcome done --summary \"docs ok\"\n",
+            "        SH:grep -q a src/a.txt && grep -q b src/b.txt && sleep 0.6 && printf 'd1\\n' > docs/d.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"docs ok\"\n",
             "      acceptance: docs ok\n",
         ),
     )
@@ -1960,7 +1985,7 @@ fn drove_subagents_close_on_coordinator_trash_or_exit_and_web_delete() {
             "quick",
             "--cwd",
             work_dir.to_str().unwrap(),
-            "SH:herdr2 drove worker done --outcome done --summary \"run1 ok\"",
+            "SH:herdr2 drove worker done --outcome done --no-changes --summary \"run1 ok\"",
         ])
         .output()
         .unwrap();
@@ -1992,7 +2017,7 @@ fn drove_subagents_close_on_coordinator_trash_or_exit_and_web_delete() {
             "quick",
             "--cwd",
             work_dir.to_str().unwrap(),
-            "SH:herdr2 drove worker done --outcome done --summary \"run2 ok\"",
+            "SH:herdr2 drove worker done --outcome done --no-changes --summary \"run2 ok\"",
         ])
         .output()
         .unwrap();
@@ -2276,34 +2301,7 @@ fn drove_internal_ai_respects_user_configured_language() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut conn, _)) => {
-                    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut raw = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.read(&mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                raw.extend_from_slice(&buf[..n]);
-                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                                    let head = String::from_utf8_lossy(&raw[..pos]);
-                                    let cl = head
-                                        .lines()
-                                        .find_map(|l| {
-                                            let (k, v) = l.split_once(':')?;
-                                            k.eq_ignore_ascii_case("content-length")
-                                                .then(|| v.trim().parse::<usize>().ok())
-                                                .flatten()
-                                        })
-                                        .unwrap_or(0);
-                                    if raw.len() >= pos + 4 + cl {
-                                        break;
-                                    }
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&raw).into_owned();
+                    let req = read_mock_http_req(&mut conn);
                     let first_line = req.lines().next().unwrap_or("");
                     let body = if first_line.starts_with("GET /v1/models") {
                         json!({"data":[{"id":"mock-lang-model"}]}).to_string()
@@ -2422,7 +2420,7 @@ fn drove_internal_ai_respects_user_configured_language() {
 
 #[test]
 fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     use std::sync::{
         Arc, Mutex,
@@ -2441,34 +2439,7 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut conn, _)) => {
-                    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut raw = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.read(&mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                raw.extend_from_slice(&buf[..n]);
-                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                                    let head = String::from_utf8_lossy(&raw[..pos]);
-                                    let cl = head
-                                        .lines()
-                                        .find_map(|l| {
-                                            let (k, v) = l.split_once(':')?;
-                                            k.eq_ignore_ascii_case("content-length")
-                                                .then(|| v.trim().parse::<usize>().ok())
-                                                .flatten()
-                                        })
-                                        .unwrap_or(0);
-                                    if raw.len() >= pos + 4 + cl {
-                                        break;
-                                    }
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&raw).into_owned();
+                    let req = read_mock_http_req(&mut conn);
                     let first_line = req.lines().next().unwrap_or("");
                     let body = if first_line.starts_with("GET /v1/models") {
                         json!({"data":[{"id":"mock-router-model"}]}).to_string()
@@ -2573,7 +2544,7 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
     let plan_file = s.root.join("note-plan.yaml");
     std::fs::write(
         &plan_file,
-        "objective: Test routing note\ntasks:\n  - key: api\n    title: Implement backend API\n    role: coder\n    tags: [后端]\n    spec:\n      target: api.rs\n      change: \"SH:herdr2 drove worker done --outcome done --summary \\\"api ok\\\"\"\n      acceptance: done\n",
+        "objective: Test routing note\ntasks:\n  - key: api\n    title: Implement backend API\n    role: coder\n    tags: [后端]\n    spec:\n      target: api.rs\n      change: \"SH:herdr2 drove worker done --outcome done --no-changes --summary \\\"api ok\\\"\"\n      acceptance: done\n",
     )
     .unwrap();
     let planned =
@@ -2607,7 +2578,7 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
 
 #[test]
 fn drove_ai_note_buttons_and_one_click_configure_generate_notes_end_to_end() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     use std::sync::{
         Arc,
@@ -2624,34 +2595,7 @@ fn drove_ai_note_buttons_and_one_click_configure_generate_notes_end_to_end() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut conn, _)) => {
-                    let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut raw = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match conn.read(&mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                raw.extend_from_slice(&buf[..n]);
-                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                                    let head = String::from_utf8_lossy(&raw[..pos]);
-                                    let cl = head
-                                        .lines()
-                                        .find_map(|l| {
-                                            let (k, v) = l.split_once(':')?;
-                                            k.eq_ignore_ascii_case("content-length")
-                                                .then(|| v.trim().parse::<usize>().ok())
-                                                .flatten()
-                                        })
-                                        .unwrap_or(0);
-                                    if raw.len() >= pos + 4 + cl {
-                                        break;
-                                    }
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    let req = String::from_utf8_lossy(&raw).into_owned();
+                    let req = read_mock_http_req(&mut conn);
                     let first_line = req.lines().next().unwrap_or("");
                     let body = if first_line.starts_with("GET /v1/models") {
                         json!({"data":[{"id":"mock-notes-model"}]}).to_string()
@@ -2927,7 +2871,7 @@ fn drove_worker_reported_failure_does_not_auto_retry_and_wakes_wait() {
                 "title": "First task",
                 "spec": {
                     "target": "repo",
-                    "change": "SH:herdr2 drove worker context >/dev/null && herdr2 drove worker done --outcome done --summary \"t1 ok\"",
+                    "change": "SH:herdr2 drove worker context >/dev/null && herdr2 drove worker done --outcome done --no-changes --summary \"t1 ok\"",
                     "acceptance": "t1 done"
                 },
                 "assign": { "role": "coder" }
@@ -2938,7 +2882,7 @@ fn drove_worker_reported_failure_does_not_auto_retry_and_wakes_wait() {
                 "deps": ["t1"],
                 "spec": {
                     "target": "repo",
-                    "change": "SH:herdr2 drove worker context >/dev/null && herdr2 drove worker done --outcome done --summary \"t2 ok\"",
+                    "change": "SH:herdr2 drove worker context >/dev/null && herdr2 drove worker done --outcome done --no-changes --summary \"t2 ok\"",
                     "acceptance": "t2 done"
                 },
                 "assign": { "role": "coder" }
@@ -3175,10 +3119,14 @@ fn drove_adversarial_review_gate_trips_handoff_then_hard_circuit_breaker() {
     std::fs::write(
         &author_script,
         r#"import subprocess, sys
+subprocess.check_call(["herdr2", "drove", "worker", "patch-init"])
 open('out.txt', 'a').write('edit\n')
+subprocess.check_call(["herdr2", "drove", "worker", "patch-export"])
 rc = subprocess.call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "attempt1"])
 if rc != 0:
+    subprocess.check_call(["herdr2", "drove", "worker", "patch-init"])
     open('out.txt', 'a').write('rework\n')
+    subprocess.check_call(["herdr2", "drove", "worker", "patch-export"])
     subprocess.call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "attempt2"])
 sys.exit(0)
 "#,
@@ -3306,7 +3254,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         "--key",
         "step_a",
         "--change",
-        "SH:echo 'emitting assistant stream tokens before done'\nSH:sleep 0.1 && printf 'a\\n' > a.txt && herdr2 drove worker done --outcome done --summary \"a ok\"",
+        "SH:echo 'emitting assistant stream tokens before done'\nSH:sleep 0.1 && printf 'a\\n' > a.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"a ok\"",
     ]);
     s.json(&["drove", "add", "--run", &run_id, "--key", "obsolete_mid", "--deps", "step_a", "--change", "SH:exit 1"]);
     s.json(&[
@@ -3343,7 +3291,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         "--title",
         "Final Step C",
         "--change",
-        "SH:grep -q a a.txt && printf 'c\\n' > c.txt && herdr2 drove worker done --outcome done --summary \"c ok\"",
+        "SH:grep -q a a.txt && printf 'c\\n' > c.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"c ok\"",
     ]);
     assert_eq!(edited_c["title"], "Final Step C");
 
@@ -3383,7 +3331,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         "--key",
         "after_budget",
         "--change",
-        "SH:printf 'resumed\\n' > after.txt && herdr2 drove worker done --outcome done --summary \"after ok\"",
+        "SH:printf 'resumed\\n' > after.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"after ok\"",
     ]);
 
     wait_until("run auto-pauses on budget_exceeded", || {
@@ -3437,7 +3385,7 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
             "    spec:\n",
             "      target: api.txt\n",
             "      change: |\n",
-            "        SH:sleep 0.4 && printf 'v2\\n' > api.txt && herdr2 drove worker done --outcome done --summary \"api v2\" && touch \"{flag_a}\"\n",
+            "        SH:sleep 0.4 && printf 'v2\\n' > api.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"api v2\" && touch \"{flag_a}\"\n",
             "      acceptance: api is v2\n",
             "  - key: t_caller\n",
             "    title: Caller matching API\n",
@@ -3446,9 +3394,9 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
             "      target: caller.txt\n",
             "      verify: \"cmp -s api.txt caller.txt\"\n",
             "      change: |\n",
-            "        SH:cp api.txt caller.txt; while [ ! -f \"{flag_a}\" ]; do sleep 0.1; done; ",
+            "        SH:cp api.txt caller.txt && herdr2 drove worker patch-export; while [ ! -f \"{flag_a}\" ]; do sleep 0.1; done; ",
             "if ! herdr2 drove worker done --outcome done --summary \"caller try1\"; then ",
-            "cp api.txt caller.txt && herdr2 drove worker done --outcome done --summary \"caller synced v2\"; fi\n",
+            "cp api.txt caller.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"caller synced v2\"; fi\n",
             "      acceptance: caller matches api\n",
             "  - key: t_slow\n",
             "    title: Wall-clock timeout check\n",
@@ -3530,6 +3478,7 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
     let big_modules: Vec<String> = (0..25).map(|i| format!("packages/service_{i:02}/src/handler.rs")).collect();
     let pub_finish = serde_json::to_string(&json!({
         "outcome": "done",
+        "no_changes": true,
         "summary": "published auth contract and module list",
         "data": { "ok": true, "modules": big_modules }
     }))
@@ -3607,7 +3556,7 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
     let ro_worker =
         shown["workers"].as_array().unwrap().iter().find(|w| w["role"] == "researcher").expect("researcher worker");
     let ro_addr = ro_worker["h2Agent"].as_str().unwrap();
-    let ro_hist = s.json(&["read", "--lines", "200", ro_addr])["text"].as_str().unwrap().to_string();
+    let ro_hist = s.json(&["read", "--wait", "--lines", "200", ro_addr])["text"].as_str().unwrap().to_string();
     assert!(ro_hist.contains("read_tool=selected:allow-once"), "readonly read should auto-approve: {ro_hist}");
     assert!(ro_hist.contains("write_tool=selected:reject-once"), "readonly write should auto-deny pre-tool: {ro_hist}");
     assert!(ro_hist.contains("\"value\": 3600"), "contract json_path slice should return 3600: {ro_hist}");
@@ -3761,7 +3710,7 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
                 "deps": ["final_join"],
                 "spec": {
                     "target": "ask.txt",
-                    "change": "MCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_finish:{\"outcome\":\"done\",\"summary\":\"polled twice without duplicate\"}",
+                    "change": "MCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_finish:{\"outcome\":\"done\",\"no_changes\":true,\"summary\":\"polled twice without duplicate\"}",
                     "acceptance": "Single question posted"
                 }
             }
