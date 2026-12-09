@@ -181,8 +181,6 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     {
         config_overrides.insert("reasoning_effort".into(), serde_json::Value::String(eff.to_string()));
     }
-    let mcp_profile = (!core.settings().subagent_inherit_user_mcp() && created_async.parent.is_some())
-        .then(|| "subagent".to_string());
     let spec = SpawnSpec {
         address,
         argv: resolved.argv,
@@ -197,7 +195,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         dangerously_skip_permissions: spec_skip,
         config_overrides,
         inject_mcp,
-        mcp_profile,
+        mcp_profile: None,
         mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
@@ -992,7 +990,6 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         (id, addr, env)
     };
 
-    let mcp_profile = (!core.settings().subagent_inherit_user_mcp()).then(|| "subagent".to_string());
     let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let spec = SpawnSpec {
         address: address.clone(),
@@ -1008,7 +1005,7 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         dangerously_skip_permissions: skip_permissions,
         config_overrides: overrides,
         inject_mcp: false,
-        mcp_profile,
+        mcp_profile: None,
         mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,

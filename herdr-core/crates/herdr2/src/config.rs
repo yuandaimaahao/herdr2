@@ -70,9 +70,6 @@ pub struct Config {
     /// When available RAM meets or exceeds this reserve (default: adaptive 20% of total RAM clamped
     /// to 3 GiB..=6 GiB), idle agents stay warm and are NOT reclaimed.
     pub idle_park_below_available_mb: Option<u64>,
-    /// Whether headless sub-agents (`h2 run` children, Pair workers, WarmPool) inherit user-global
-    /// MCP servers instead of restricting to injected `herdr2` MCP (default false).
-    pub subagent_inherit_user_mcp: Option<bool>,
     /// Program Resume Protocol (`OSC 7577`) and declarative `[resume.rules.<name>]` settings.
     #[serde(default)]
     pub resume: crate::resume::ResumeConfig,
@@ -143,10 +140,6 @@ impl Config {
     pub fn acp_idle_park_duration(&self) -> Option<Duration> {
         let secs = self.acp_idle_park_secs.unwrap_or(600);
         (secs > 0).then(|| Duration::from_secs(secs))
-    }
-
-    pub fn subagent_inherit_user_mcp(&self) -> bool {
-        self.subagent_inherit_user_mcp.unwrap_or(false)
     }
 
     pub fn validate(&self) -> Result<(), RpcError> {

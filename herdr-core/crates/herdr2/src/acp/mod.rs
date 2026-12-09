@@ -1187,12 +1187,6 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
                 }),
             );
         }
-        if matches!(spec.mcp_profile.as_deref(), Some("drove-worker" | "subagent")) {
-            // Prevent headless workers and sub-agents from loading the user's unrelated
-            // global MCP servers (which bloat context by ~80k tokens and spawn dozens of procs).
-            // Only the injected `drove` or `herdr2` MCP server passed in `mcpServers` is mounted.
-            cc_opts.insert("strictMcpConfig".into(), json!(true));
-        }
         if !cc_opts.is_empty() {
             obj.insert("claudeCode".into(), json!({ "options": Value::Object(cc_opts) }));
         }
@@ -3127,7 +3121,7 @@ mod tests {
     }
 
     #[test]
-    fn build_session_meta_sets_strict_mcp_config_only_for_claude_drove_workers() {
+    fn build_session_meta_never_blocks_claude_user_mcp_and_sets_codex_startup_timeout() {
         let mk_spec = |argv: Vec<&str>, profile: Option<&str>| SpawnSpec {
             address: "a1".into(),
             argv: argv.into_iter().map(String::from).collect(),
@@ -3150,7 +3144,8 @@ mod tests {
 
         let claude_worker = mk_spec(vec!["claude-agent-acp"], Some("drove-worker"));
         let meta_worker = build_session_meta(&claude_worker, true).expect("claude meta");
-        assert_eq!(meta_worker["claudeCode"]["options"]["strictMcpConfig"], json!(true));
+        assert!(meta_worker["claudeCode"]["options"].get("strictMcpConfig").is_none());
+        assert_eq!(meta_worker["claudeCode"]["options"]["settings"]["env"]["ENABLE_TOOL_SEARCH"], json!("false"));
 
         let claude_normal = mk_spec(vec!["claude-agent-acp"], None);
         let meta_normal = build_session_meta(&claude_normal, true).expect("claude normal meta");

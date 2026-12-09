@@ -764,18 +764,13 @@ impl Core {
                 env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
             };
             let (env, scope) = crate::api::agent_env(&self, id, &cwd, env);
-            let inherit_user_mcp = self.settings().subagent_inherit_user_mcp();
             let mcp_profile = {
                 let mut st = self.lock();
-                let prof = st.reg.agents.get(&id).and_then(|a| {
-                    if a.labels.contains_key("drove.worker") {
-                        Some("drove-worker".to_string())
-                    } else if !inherit_user_mcp && (a.parent.is_some() || crate::pair::is_pair_child_label(&a.labels)) {
-                        Some("subagent".to_string())
-                    } else {
-                        None
-                    }
-                });
+                let prof = st
+                    .reg
+                    .agents
+                    .get(&id)
+                    .and_then(|a| a.labels.contains_key("drove.worker").then(|| "drove-worker".to_string()));
                 if let Some(a) = st.reg.agents.get_mut(&id) {
                     a.scope = Some(scope);
                     a.cwd = cwd.clone();
@@ -1197,20 +1192,12 @@ impl Core {
                         env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                     };
                     let (env, scope) = crate::api::agent_env(&core, id, &cwd, env);
-                    let inherit_user_mcp = core.settings().subagent_inherit_user_mcp();
                     let mcp_profile = {
                         let mut st = core.lock();
-                        let prof = st.reg.agents.get(&id).and_then(|a| {
-                            if a.labels.contains_key("drove.worker") {
-                                Some("drove-worker".to_string())
-                            } else if !inherit_user_mcp
-                                && (a.parent.is_some() || crate::pair::is_pair_child_label(&a.labels))
-                            {
-                                Some("subagent".to_string())
-                            } else {
-                                None
-                            }
-                        });
+                        let prof =
+                            st.reg.agents.get(&id).and_then(|a| {
+                                a.labels.contains_key("drove.worker").then(|| "drove-worker".to_string())
+                            });
                         if let Some(a) = st.reg.agents.get_mut(&id) {
                             a.scope = Some(scope);
                             a.cwd = cwd.clone();
