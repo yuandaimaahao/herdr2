@@ -550,6 +550,8 @@ fn maybe_inject_codex_drove_shell_env(env: &mut BTreeMap<String, String>) {
         "H2_DROVE_ALLOWED_PATHS",
         "H2_DROVE_BIN_DIR",
         "H2_PAIR_ROLE",
+        "H2_PAIR_MAIN",
+        "H2_BIN",
         "H2_AGENT_ID",
         "H2_AGENT_SOCKET",
         "H2_SESSION",

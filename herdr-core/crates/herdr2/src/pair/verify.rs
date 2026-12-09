@@ -697,6 +697,23 @@ pub(crate) async fn capture_post_checkpoint(
     Some((post, diff.files, diff.patch, excerpt, trunc || diff.truncated))
 }
 
+/// Sends a follow-up prompt to the live paired sub-agent (ACP or CLI) and returns its `after_turn` marker.
+pub(crate) async fn send_sub_followup_prompt(
+    ctx: &super::DispatchFinalizeCtx,
+    prompt: &str,
+) -> Option<u64> {
+    match ctx.sub_target {
+        crate::runtime::TargetKey::Agent(sub_id) => {
+            ctx.core.send(sub_id, prompt, false, None, Some(&ctx.main_addr)).await.ok().map(|s| s.after_turn)
+        }
+        crate::runtime::TargetKey::Terminal(sub_tid) => {
+            let bracketed = ctx.core.lock().screens.get(&sub_tid).is_some_and(|s| s.dec_mode(2004));
+            let text = if bracketed { prompt.to_string() } else { super::prompts::flatten_prompt_for_line_cli(prompt) };
+            ctx.core.pty_send(sub_tid, &text, false, None).await.ok().map(|s| s.turn)
+        }
+    }
+}
+
 /// Send the ONE self-fix prompt (digest + verify output); returns the sub's new turn number.
 pub(crate) async fn send_self_fix_prompt(
     ctx: &super::DispatchFinalizeCtx,
@@ -704,27 +721,20 @@ pub(crate) async fn send_self_fix_prompt(
     v: &PairVerifyResult,
 ) -> Option<u64> {
     let digest = v.digest.clone().unwrap_or_else(|| "unknown (AI digest unavailable)".into());
+    let patch_path = super::patch_file::dispatch_patch_path(&ctx.dispatch_id);
     let prompt = format!(
         "[Pair Dispatch {id} · verify auto-fix]\n\
          The independent verification command `{cmd}` failed after your turn.\n\n\
          Detected root cause: {digest}\n\n\
          Verification output:\n{out}\n\n\
-         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, and reply concisely with what you fixed.",
+         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, refresh `{patch}` (`h2 pair patch export --id {id} --files ...`) with your fix, and reply concisely with what you fixed.",
         id = ctx.dispatch_id,
         cmd = cmd,
         digest = digest,
         out = v.output.trim(),
+        patch = patch_path.display(),
     );
-    match ctx.sub_target {
-        crate::runtime::TargetKey::Agent(sub_id) => {
-            ctx.core.send(sub_id, &prompt, false, None, Some(&ctx.main_addr)).await.ok().map(|s| s.after_turn)
-        }
-        crate::runtime::TargetKey::Terminal(sub_tid) => {
-            let bracketed = ctx.core.lock().screens.get(&sub_tid).is_some_and(|s| s.dec_mode(2004));
-            let text = if bracketed { prompt } else { super::prompts::flatten_prompt_for_line_cli(&prompt) };
-            ctx.core.pty_send(sub_tid, &text, false, None).await.ok().map(|s| s.turn)
-        }
-    }
+    send_sub_followup_prompt(ctx, &prompt).await
 }
 
 /// After a self-fix round: merge fix reply + token usage, refresh `sub_live`, append entries.

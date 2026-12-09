@@ -1404,8 +1404,7 @@ impl PairRuntime {
             (b.cwd.clone(), rec)
         };
         let path_filter = p.path.clone();
-        if (rec.pre_ref.is_none() || rec.post_ref.is_none() || rec.files.is_empty() || !rec.external_files.is_empty())
-            && let Some(ref pf) = rec.patch_file
+        if let Some(ref pf) = rec.patch_file
             && let Some(saved_patch) = patch_file::read_patch_file_bounded(Path::new(pf))
         {
             let all_files = patch_file::parse_unified_diff_stats(&saved_patch);
@@ -2107,6 +2106,9 @@ impl PairRuntime {
         let mut env = BTreeMap::new();
         env.insert("H2_PAIR_ROLE".into(), "sub".into());
         env.insert("H2_PAIR_MAIN".into(), binding.main_addr.clone());
+        if let Some(exe) = crate::client::exe_path().or_else(|| std::env::current_exe().ok()) {
+            env.insert("H2_BIN".into(), exe.display().to_string());
+        }
 
         match binding.spec.kind {
             PairSubKind::Acp => {
@@ -3368,31 +3370,11 @@ async fn finalize_dispatch(
     }
 
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
-    let external_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
+    let mut sub_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
     let mut external_repos: Vec<String> = sub_receipt.as_ref().map(|r| r.repos.clone()).unwrap_or_default();
-    let mut external_files: Vec<String> = Vec::new();
-    if let Some(ref ext_patch) = external_patch_raw {
-        for stat in patch_file::parse_unified_diff_stats(ext_patch) {
-            if !external_files.contains(&stat.path) {
-                external_files.push(stat.path);
-            }
-        }
-        if diff_excerpt.trim().is_empty() {
-            let (exc, tr) = build_review_diff_excerpt(ext_patch, MAX_DIFF_EXCERPT_BYTES);
-            diff_excerpt = exc;
-            diff_truncated = tr;
-        }
-    }
-    if let Some(ref rec) = sub_receipt {
-        for t in &rec.targets {
-            if !files.iter().any(|f| &f.path == t) && !external_files.contains(t) {
-                external_files.push(t.clone());
-            }
-        }
-    }
-    let combined_patch =
-        patch_file::merge_local_and_external_patches(&raw_local_patch, external_patch_raw.as_deref());
-    let patch_file = patch_file::write_patch_file(&patch_slot, &combined_patch);
+    let mut ai_targets: Vec<String> = Vec::new();
+    let mut mutation_detected =
+        sub_patch_raw.is_some() || !files.is_empty() || sub_receipt.as_ref().is_some_and(|r| r.changed);
 
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
     let review_applicable =
@@ -3404,28 +3386,21 @@ async fn finalize_dispatch(
             PairReviewMode::Skip => Some("skipped by --review skip".into()),
             PairReviewMode::Force => None,
             PairReviewMode::Auto => {
-                if !files.is_empty() || external_patch_raw.is_some() {
+                if sub_patch_raw.is_some() || !files.is_empty() {
                     None
                 } else if let Some(ref rec) = sub_receipt {
-                    if rec.changed {
-                        None
-                    } else {
-                        Some("sub-agent reported no code changes".into())
-                    }
+                    if rec.changed { None } else { Some("sub-agent reported no code changes".into()) }
                 } else if let Some((ai_rec, conf)) =
                     patch_file::detect_unreported_mutation_ai(&ctx.core.ai, &ctx.task, &sub_reply).await
                 {
                     if ai_rec.changed && conf >= 0.70 {
+                        mutation_detected = true;
                         for rp in ai_rec.repos {
                             if !external_repos.contains(&rp) {
                                 external_repos.push(rp);
                             }
                         }
-                        for tg in ai_rec.targets {
-                            if !external_files.contains(&tg) {
-                                external_files.push(tg);
-                            }
-                        }
+                        ai_targets = ai_rec.targets;
                         None
                     } else {
                         Some("no local or remote code changes detected".into())
@@ -3436,6 +3411,67 @@ async fn finalize_dispatch(
             }
         }
     };
+
+    // Sub-agent owns `.patch` generation (Core never fabricates `.patch`). If mutations occurred
+    // and a review is active, nudge the sub-agent once in-session to export its `.patch`.
+    if review_applicable && review_skipped_reason.is_none() && mutation_detected && sub_patch_raw.is_none() && sub_live {
+        let nudge = patch_file::build_missing_patch_nudge_prompt(&ctx.dispatch_id, &patch_slot);
+        if let Some(new_turn) = verify::send_sub_followup_prompt(&ctx, &nudge).await {
+            ctx.after_turn = new_turn;
+            let _ = wait_while_sub_working(&ctx).await;
+            let orig_reply = sub_reply.clone();
+            merge_fix_reply_and_usage(&ctx, &mut sub_reply, &mut fix_usage, &mut sub_live, &mut turn_entries).await;
+            if let (_, Some(nr)) = patch_file::extract_and_strip_sub_receipt(&sub_reply) {
+                for rp in nr.repos {
+                    if !external_repos.contains(&rp) {
+                        external_repos.push(rp);
+                    }
+                }
+                for tg in nr.targets {
+                    if !ai_targets.contains(&tg) {
+                        ai_targets.push(tg);
+                    }
+                }
+            }
+            sub_reply = orig_reply;
+            sub_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
+        }
+    }
+
+    let supervisor_local_files = files.clone();
+    let mut external_files: Vec<String> = Vec::new();
+    let mut unreported_workspace_files: Vec<String> = Vec::new();
+    let patch_file: Option<String> = if let Some(ref sub_patch) = sub_patch_raw {
+        let stats = patch_file::parse_unified_diff_stats(sub_patch);
+        let (loc, ext, unrep) =
+            patch_file::reconcile_sub_patch_with_supervisor(&ctx.cwd, stats, &supervisor_local_files);
+        files = loc;
+        external_files = ext;
+        unreported_workspace_files = unrep;
+        unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+        let (exc, tr) = build_review_diff_excerpt(sub_patch, MAX_DIFF_EXCERPT_BYTES);
+        diff_excerpt = exc;
+        diff_truncated = tr;
+        Some(patch_slot.display().to_string())
+    } else {
+        if mutation_detected {
+            unreported_workspace_files = supervisor_local_files.iter().map(|f| f.path.clone()).collect();
+        }
+        None
+    };
+    if let Some(ref rec) = sub_receipt {
+        for t in &rec.targets {
+            if !files.iter().any(|f| &f.path == t) && !external_files.contains(t) {
+                external_files.push(t.clone());
+            }
+        }
+    }
+    for t in ai_targets {
+        if !files.iter().any(|f| &f.path == &t) && !external_files.contains(&t) {
+            external_files.push(t);
+        }
+    }
+
     let review_eligible = review_applicable && review_skipped_reason.is_none();
     let mut review: Option<PairReviewResult> = None;
     let mut review_base_ref: Option<String> = None;
@@ -3445,20 +3481,21 @@ async fn finalize_dispatch(
             b.updated_ms = now_ms();
         });
         let round = ctx.prev_review_round.saturating_add(1).clamp(1, rev.max_rounds);
-        let base_ref = ctx.prev_review_base_ref.clone().or_else(|| ctx.pre_ref.clone());
-        review_base_ref = base_ref.clone();
+        review_base_ref = ctx.prev_review_base_ref.clone().or_else(|| ctx.pre_ref.clone());
+        let review_diff_excerpt = if patch_file.is_some() { diff_excerpt.as_str() } else { "" };
         review = Some(
             reviewer::run_dispatch_review(
                 &ctx,
                 &rev,
                 round,
-                base_ref,
                 post_ref.as_deref(),
                 &files,
                 &external_repos,
                 &external_files,
+                &unreported_workspace_files,
                 patch_file.as_deref(),
-                &diff_excerpt,
+                mutation_detected,
+                review_diff_excerpt,
                 verify.as_ref(),
                 &sub_reply,
             )

@@ -351,6 +351,41 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper).
+    Patch {
+        #[command(subcommand)]
+        action: PairPatchSub,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PairPatchSub {
+    /// Idempotently snapshot pre-edit Git working tree(s) into `<dispatch_id>.ledger.tsv` without touching `HEAD` or `.git/index`.
+    Record {
+        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
+        #[arg(long)]
+        id: Option<String>,
+        /// Git repository directory/directories to record (defaults to `.`).
+        repos: Vec<String>,
+    },
+    /// Export the incremental unified diff (scoped to `--files` when given) into `<temp>/herdr2-pair-diffs/<id>.patch`.
+    Export {
+        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
+        #[arg(long)]
+        id: Option<String>,
+        /// Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default).
+        #[arg(long = "repo", value_name = "DIR")]
+        repos: Vec<String>,
+        /// Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits).
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+        /// Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches).
+        #[arg(long)]
+        append: bool,
+        /// Keep `<id>.ledger.tsv` on disk instead of removing it after export.
+        #[arg(long)]
+        keep_ledger: bool,
+    },
 }
 
 fn current_caller() -> Option<String> {
@@ -1011,6 +1046,41 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = match r["killedSub"].as_str() {
                 Some(sub) => format!("Reset paired sub-agent for {main_a} (stopped {sub}; next dispatch spawns fresh)"),
                 None => format!("Reset paired sub-agent state for {main_a}"),
+            };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Patch { action } => execute_patch_sub(action),
+    }
+}
+
+fn resolve_patch_dispatch_id(id: Option<String>) -> Result<String, RpcError> {
+    id.or_else(|| std::env::var("H2_PAIR_DISPATCH_ID").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcError::invalid_params("missing `--id <dispatch_id>` (or `$H2_PAIR_DISPATCH_ID`)"))
+}
+
+fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
+    match action {
+        PairPatchSub::Record { id, repos } => {
+            let did = resolve_patch_dispatch_id(id)?;
+            let r = crate::pair::patch_file::cli_patch_record(&did, &repos).map_err(RpcError::invalid_params)?;
+            let rec_n = r["recorded"].as_array().map_or(0, Vec::len);
+            let skip_n = r["skippedExisting"].as_array().map_or(0, Vec::len);
+            let human = format!("Recorded {rec_n} repo baseline(s) ({skip_n} already recorded) for {did}");
+            Ok(Out { json: r, human })
+        }
+        PairPatchSub::Export { id, repos, files, append, keep_ledger } => {
+            let did = resolve_patch_dispatch_id(id)?;
+            let r = crate::pair::patch_file::cli_patch_export(&did, &repos, &files, append, keep_ledger)
+                .map_err(RpcError::invalid_params)?;
+            let human = match r["patchFile"].as_str() {
+                Some(pf) => format!(
+                    "Exported {} byte(s) across {} file(s) -> {pf}",
+                    r["bytes"].as_u64().unwrap_or(0),
+                    r["files"].as_array().map_or(0, Vec::len),
+                ),
+                None => format!("No diff changes exported for {did}"),
             };
             Ok(Out { json: r, human })
         }

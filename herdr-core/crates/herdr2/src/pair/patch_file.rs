@@ -1,6 +1,10 @@
-//! Unified per-dispatch `.patch` artifact management, `<pair-result>` sub-agent completion
-//! receipt parsing, unified diff file-stat extraction, and Core AI fallbacks for remote/external
-//! mutation detection and non-JSON reviewer reply salvage.
+//! Sub-agent-authored per-dispatch `.patch` artifact management (`h2 pair patch record|export`),
+//! `<pair-result>` completion receipt parsing, unified diff file-stat extraction, and Core AI
+//! fallbacks for mutation detection and non-JSON reviewer reply salvage.
+//!
+//! Architectural invariant: Core NEVER fabricates or overwrites `<dispatch_id>.patch` from
+//! workspace-wide snapshots — `.patch` is authored exclusively by the sub-agent (scoped to the
+//! repositories and files it actually touched).
 
 use super::types::{PairReviewFinding, PairReviewResult};
 use crate::checkpoint::CheckpointFileStat;
@@ -9,10 +13,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const PATCH_DIR_NAME: &str = "herdr2-pair-diffs";
 const MAX_SAVED_PATCH_BYTES: usize = 2 * 1024 * 1024;
+const GIT_EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Structured completion receipt optionally emitted by a paired sub-agent at the end of its turn:
 /// `<pair-result>{"changed":true,"repos":["buildlink:/work/..."],"targets":["a/b.rs"]}</pair-result>`.
@@ -31,17 +38,27 @@ pub(crate) fn dispatch_patch_path(dispatch_id: &str) -> PathBuf {
     dispatch_patch_dir().join(format!("{dispatch_id}.patch"))
 }
 
-pub(crate) fn dispatch_cumulative_patch_path(dispatch_id: &str) -> PathBuf {
-    dispatch_patch_dir().join(format!("{dispatch_id}-cumulative.patch"))
+pub(crate) fn dispatch_ledger_path(dispatch_id: &str) -> PathBuf {
+    dispatch_patch_dir().join(format!("{dispatch_id}.ledger.tsv"))
 }
 
-/// Ensures `<sys_temp>/herdr2-pair-diffs` exists (0700 on Unix) before a dispatch starts so a
-/// sub-agent can redirect `> <patch_path>` directly without `mkdir -p`.
+fn validate_dispatch_id(raw: &str) -> Result<String, String> {
+    let clean = raw.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
+        return Err(format!("invalid dispatch id `{raw}`"));
+    }
+    Ok(clean.to_string())
+}
+
+/// Ensures `<sys_temp>/herdr2-pair-diffs` exists (0700 on Unix) before a dispatch starts and
+/// clears any stale `<id>.patch` or ledger files from a previous run.
 pub(crate) fn prepare_dispatch_patch_slot(dispatch_id: &str) -> PathBuf {
     let dir = dispatch_patch_dir();
     let _ = ensure_dir(&dir);
     let path = dir.join(format!("{dispatch_id}.patch"));
     let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(dispatch_ledger_path(dispatch_id));
+    let _ = fs::remove_file(std::env::temp_dir().join(format!("h2-pre-{dispatch_id}.tsv")));
     path
 }
 
@@ -69,41 +86,37 @@ pub(crate) fn read_patch_file_bounded(path: &Path) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Atomically writes `patch` to `path` when `patch` has non-whitespace content, returning the path string.
-pub(crate) fn write_patch_file(path: &Path, patch: &str) -> Option<String> {
+/// Writes or appends `patch` to `path` on behalf of the sub-agent's `h2 pair patch export` CLI.
+/// Private to this module so Core daemon code never writes `.patch` files on the sub-agent's behalf.
+fn write_sub_exported_patch(path: &Path, patch: &str, append: bool) -> Result<Option<String>, String> {
     let trimmed = patch.trim_end();
     if trimmed.trim().is_empty() {
-        return None;
+        if !append {
+            let _ = fs::remove_file(path);
+            return Ok(None);
+        }
+        return Ok(read_patch_file_bounded(path).map(|_| path.display().to_string()));
     }
     if let Some(parent) = path.parent() {
-        ensure_dir(parent).ok()?;
+        ensure_dir(parent).map_err(|e| format!("failed to prepare patch dir: {e}"))?;
     }
-    let tmp = path.with_extension(format!("patch.tmp.{}", std::process::id()));
-    let mut body = trimmed.to_string();
+    let mut body = String::new();
+    if append && let Some(existing) = read_patch_file_bounded(path) {
+        body.push_str(existing.trim_end());
+        body.push('\n');
+    }
+    body.push_str(trimmed);
     body.push('\n');
-    fs::write(&tmp, body.as_bytes()).ok()?;
+    let tmp = path.with_extension(format!("patch.tmp.{}", std::process::id()));
+    fs::write(&tmp, body.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
-        fs::write(path, body.as_bytes()).ok()?;
+        fs::write(path, body.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
     }
-    Some(path.display().to_string())
+    Ok(Some(path.display().to_string()))
 }
 
-/// Combines local checkpoint diff (`pre_ref..post_ref`) and any sub-agent-exported external/remote
-/// diff into one authoritative per-dispatch patch without duplicating identical content.
-pub(crate) fn merge_local_and_external_patches(local_patch: &str, external_patch: Option<&str>) -> String {
-    let loc = local_patch.trim_end();
-    let ext = external_patch.map(str::trim_end).unwrap_or("");
-    match (!loc.trim().is_empty(), !ext.trim().is_empty()) {
-        (true, true) if loc == ext => loc.to_string(),
-        (true, true) => format!("{loc}\n{ext}"),
-        (true, false) => loc.to_string(),
-        (false, true) => ext.to_string(),
-        (false, false) => String::new(),
-    }
-}
-
-/// Garbage-collects temporary `.patch`, `-cumulative.patch`, and `/tmp/h2-pre-<id>.tsv` files.
+/// Garbage-collects temporary `.patch` and ledger files on history eviction, unbind, or close.
 pub(crate) fn delete_dispatch_patch_files(dispatch_ids: &[String]) {
     if dispatch_ids.is_empty() {
         return;
@@ -111,14 +124,344 @@ pub(crate) fn delete_dispatch_patch_files(dispatch_ids: &[String]) {
     let dir = dispatch_patch_dir();
     let tmp = std::env::temp_dir();
     for id in dispatch_ids {
-        let clean = id.trim();
-        if clean.is_empty() || clean.contains('/') || clean.contains('\\') {
-            continue;
-        }
+        let Ok(clean) = validate_dispatch_id(id) else { continue };
         let _ = fs::remove_file(dir.join(format!("{clean}.patch")));
         let _ = fs::remove_file(dir.join(format!("{clean}-cumulative.patch")));
+        let _ = fs::remove_file(dir.join(format!("{clean}.ledger.tsv")));
         let _ = fs::remove_file(tmp.join(format!("h2-pre-{clean}.tsv")));
     }
+}
+
+fn git_toplevel(dir: &str) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(["-C", dir, "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("failed to run git in `{dir}`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("`{dir}` is not inside a Git repository: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(fs::canonicalize(&root).map(|p| p.display().to_string()).unwrap_or(root))
+}
+
+/// Captures a zero-side-effect Git tree SHA (including untracked files) via a temporary
+/// `GIT_INDEX_FILE`, leaving `HEAD`, `.git/index`, and hooks completely untouched.
+fn snapshot_git_worktree(repo_root: &str) -> Result<String, String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let idx_out = Command::new("git")
+        .args(["-C", repo_root, "rev-parse", "--git-path", "index"])
+        .output()
+        .map_err(|e| format!("git rev-parse --git-path failed in `{repo_root}`: {e}"))?;
+    if !idx_out.status.success() {
+        return Err(format!(
+            "git rev-parse --git-path failed in `{repo_root}`: {}",
+            String::from_utf8_lossy(&idx_out.stderr).trim()
+        ));
+    }
+    let raw_idx = String::from_utf8_lossy(&idx_out.stdout).trim().to_string();
+    let real_idx = {
+        let p = Path::new(&raw_idx);
+        if p.is_absolute() { p.to_path_buf() } else { Path::new(repo_root).join(p) }
+    };
+    let dir = dispatch_patch_dir();
+    let _ = ensure_dir(&dir);
+    let tmp_idx = dir.join(format!(".tmp-idx-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_file(&tmp_idx);
+    if real_idx.is_file() {
+        let _ = fs::copy(&real_idx, &tmp_idx);
+    }
+    let add_out = Command::new("git")
+        .args(["-C", repo_root, "add", "-A"])
+        .env("GIT_INDEX_FILE", &tmp_idx)
+        .output();
+    let tree_res = match add_out {
+        Ok(o) if o.status.success() => Command::new("git")
+            .args(["-C", repo_root, "write-tree"])
+            .env("GIT_INDEX_FILE", &tmp_idx)
+            .output()
+            .map_err(|e| format!("git write-tree failed in `{repo_root}`: {e}")),
+        Ok(o) => Err(format!("git add -A failed in `{repo_root}`: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Err(format!("git add -A failed in `{repo_root}`: {e}")),
+    };
+    let _ = fs::remove_file(&tmp_idx);
+    let tree_out = tree_res?;
+    if !tree_out.status.success() {
+        return Err(format!("git write-tree failed in `{repo_root}`: {}", String::from_utf8_lossy(&tree_out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&tree_out.stdout).trim().to_string())
+}
+
+fn git_head_tree_or_empty(repo_root: &str) -> String {
+    Command::new("git")
+        .args(["-C", repo_root, "rev-parse", "--verify", "HEAD^{tree}"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| GIT_EMPTY_TREE_SHA.to_string())
+}
+
+fn read_ledger_entries(ledger_path: &Path) -> Vec<(String, String)> {
+    let Ok(raw) = fs::read_to_string(ledger_path) else { return Vec::new() };
+    let mut entries = Vec::new();
+    for line in raw.lines() {
+        let Some((repo, sha)) = line.split_once('\t') else { continue };
+        let r = repo.trim();
+        let s = sha.trim();
+        if !r.is_empty() && !s.is_empty() && !entries.iter().any(|(er, _)| er == r) {
+            entries.push((r.to_string(), s.to_string()));
+        }
+    }
+    entries
+}
+
+/// `h2 pair patch record --id <dispatch_id> [REPO_DIRS...]`: idempotently snapshots each repo's
+/// pre-edit working tree into `<dispatch_id>.ledger.tsv` so prior uncommitted dirty edits are
+/// excluded and mid-task newly discovered repos can be added safely.
+pub(crate) fn cli_patch_record(dispatch_id: &str, repos: &[String]) -> Result<Value, String> {
+    let id = validate_dispatch_id(dispatch_id)?;
+    let ledger = dispatch_ledger_path(&id);
+    if let Some(parent) = ledger.parent() {
+        ensure_dir(parent).map_err(|e| format!("failed to prepare ledger dir: {e}"))?;
+    }
+    let mut entries = read_ledger_entries(&ledger);
+    let targets: Vec<String> =
+        if repos.is_empty() { vec![".".into()] } else { repos.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
+    let mut recorded = Vec::new();
+    let mut skipped = Vec::new();
+    for dir in targets {
+        let root = git_toplevel(&dir)?;
+        if entries.iter().any(|(r, _)| r == &root) {
+            skipped.push(root);
+            continue;
+        }
+        let tree = snapshot_git_worktree(&root)?;
+        entries.push((root.clone(), tree));
+        recorded.push(root);
+    }
+    let serialized: String = entries.iter().map(|(r, t)| format!("{r}\t{t}\n")).collect();
+    fs::write(&ledger, serialized.as_bytes()).map_err(|e| format!("failed to write ledger: {e}"))?;
+    Ok(json!({
+        "dispatchId": id,
+        "ledgerFile": ledger.display().to_string(),
+        "recorded": recorded,
+        "skippedExisting": skipped,
+    }))
+}
+
+/// `h2 pair patch export --id <dispatch_id> [--repo <DIR>...] [--files <PATHS...>] [--append]`:
+/// exports the sub-agent's incremental unified diff across 1..N Git repos (optionally scoped to the
+/// exact `--files` the sub-agent modified so concurrent human/build edits are excluded) into
+/// `<sys_temp>/herdr2-pair-diffs/<dispatch_id>.patch`.
+pub(crate) fn cli_patch_export(
+    dispatch_id: &str,
+    repos: &[String],
+    files: &[String],
+    append: bool,
+    keep_ledger: bool,
+) -> Result<Value, String> {
+    let id = validate_dispatch_id(dispatch_id)?;
+    let ledger = dispatch_ledger_path(&id);
+    let mut entries = read_ledger_entries(&ledger);
+    let mut used_head_fallback = false;
+    for dir in repos.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let root = git_toplevel(dir)?;
+        if !entries.iter().any(|(r, _)| r == &root) {
+            entries.push((root.clone(), git_head_tree_or_empty(&root)));
+            used_head_fallback = true;
+        }
+    }
+    if entries.is_empty() {
+        let root = git_toplevel(".")?;
+        entries.push((root.clone(), git_head_tree_or_empty(&root)));
+        used_head_fallback = true;
+    }
+
+    let requested_files: Vec<String> = files
+        .iter()
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd_canon = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
+    let cwd_toplevel = git_toplevel(".").ok();
+    let use_repo_prefix =
+        entries.len() > 1 || entries.iter().any(|(root, _)| Some(root.as_str()) != cwd_toplevel.as_deref());
+    let labels = compute_unique_repo_labels(&entries);
+
+    let mut combined = String::new();
+    let mut exported_repos = Vec::new();
+    for ((root, pre_tree), label) in entries.iter().zip(labels.iter()) {
+        let Some(scoped_paths) = map_files_for_repo(root, label, &cwd_canon, &requested_files, entries.len() == 1)
+        else {
+            continue;
+        };
+        let post_tree = snapshot_git_worktree(root)?;
+        if &post_tree == pre_tree {
+            continue;
+        }
+        let mut cmd = Command::new("git");
+        cmd.args(["-C", root, "diff"]);
+        if use_repo_prefix {
+            cmd.arg(format!("--src-prefix=a/{label}/"));
+            cmd.arg(format!("--dst-prefix=b/{label}/"));
+        }
+        cmd.arg(pre_tree).arg(&post_tree);
+        if !scoped_paths.is_empty() {
+            cmd.arg("--");
+            for sp in &scoped_paths {
+                cmd.arg(sp);
+            }
+        }
+        let out = cmd.output().map_err(|e| format!("git diff failed in `{root}`: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git diff failed in `{root}`: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let chunk = String::from_utf8_lossy(&out.stdout);
+        if !chunk.trim().is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&chunk);
+            exported_repos.push(root.clone());
+        }
+    }
+
+    let patch_path = dispatch_patch_path(&id);
+    let written = write_sub_exported_patch(&patch_path, &combined, append)?;
+    if !keep_ledger {
+        let _ = fs::remove_file(&ledger);
+    }
+    let final_body = read_patch_file_bounded(&patch_path).unwrap_or_default();
+    let stats = parse_unified_diff_stats(&final_body);
+    let touched: Vec<String> = stats.into_iter().map(|s| s.path).collect();
+    Ok(json!({
+        "dispatchId": id,
+        "patchFile": written,
+        "bytes": final_body.len(),
+        "repos": exported_repos,
+        "files": touched,
+        "usedHeadFallback": used_head_fallback,
+    }))
+}
+
+fn compute_unique_repo_labels(entries: &[(String, String)]) -> Vec<String> {
+    let bases: Vec<String> = entries
+        .iter()
+        .map(|(r, _)| {
+            Path::new(r)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("repo")
+                .to_string()
+        })
+        .collect();
+    entries
+        .iter()
+        .zip(bases.iter())
+        .map(|((r, _), b)| {
+            if bases.iter().filter(|x| *x == b).count() > 1
+                && let Some(parent) = Path::new(r).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+                && !parent.is_empty()
+            {
+                format!("{parent}/{b}")
+            } else {
+                b.clone()
+            }
+        })
+        .collect()
+}
+
+fn map_files_for_repo(
+    repo_root: &str,
+    repo_label: &str,
+    cwd_canon: &Path,
+    requested_files: &[String],
+    single_repo: bool,
+) -> Option<Vec<String>> {
+    if requested_files.is_empty() {
+        return Some(Vec::new());
+    }
+    let root_path = Path::new(repo_root);
+    let label_prefix = format!("{repo_label}/");
+    let mut matched = Vec::new();
+    for raw in requested_files {
+        let clean = raw.trim().trim_start_matches("./");
+        if clean.is_empty() {
+            continue;
+        }
+        let p = Path::new(clean);
+        let rel_opt = if p.is_absolute() {
+            p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+        } else if let Ok(stripped) = cwd_canon.join(p).strip_prefix(root_path) {
+            Some(stripped.to_string_lossy().replace('\\', "/"))
+        } else if let Some(after_label) = clean.strip_prefix(&label_prefix) {
+            Some(after_label.to_string())
+        } else if single_repo || root_path.join(p).exists() {
+            Some(clean.replace('\\', "/"))
+        } else {
+            None
+        };
+        if let Some(rel) = rel_opt {
+            let norm = rel.trim_matches('/').to_string();
+            if !norm.is_empty() && !matched.contains(&norm) {
+                matched.push(norm);
+            }
+        }
+    }
+    if matched.is_empty() { None } else { Some(matched) }
+}
+
+/// Partition sub-agent-authored patch file stats into `(local_cwd_files, external_files)` and
+/// identify any local checkpoint changes outside the sub-agent's `.patch` (for a low-priority
+/// supervisor note without polluting `.patch`).
+pub(crate) fn reconcile_sub_patch_with_supervisor(
+    cwd: &str,
+    patch_stats: Vec<CheckpointFileStat>,
+    supervisor_local_files: &[CheckpointFileStat],
+) -> (Vec<CheckpointFileStat>, Vec<String>, Vec<String>) {
+    let cwd_path = Path::new(cwd);
+    let mut local_files = Vec::new();
+    let mut external_files = Vec::new();
+    for stat in patch_stats {
+        let in_local_cwd = supervisor_local_files.iter().any(|lf| lf.path == stat.path)
+            || cwd_path.join(&stat.path).exists();
+        if in_local_cwd {
+            local_files.push(stat);
+        } else {
+            if !external_files.contains(&stat.path) {
+                external_files.push(stat.path);
+            }
+        }
+    }
+    let unreported: Vec<String> = supervisor_local_files
+        .iter()
+        .filter(|lf| {
+            !local_files.iter().any(|pf| pf.path == lf.path)
+                && !external_files.iter().any(|ef| ef == &lf.path || ef.ends_with(&format!("/{}", lf.path)))
+        })
+        .map(|lf| lf.path.clone())
+        .collect();
+    (local_files, external_files, unreported)
+}
+
+/// Short 1-shot follow-up prompt sent to the sub-agent when code modifications were detected or
+/// reported, a reviewer is active, and the sub-agent forgot to export `<dispatch_id>.patch`.
+pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &Path) -> String {
+    format!(
+        "[Pair Dispatch {id} · Patch Missing]\n\
+         You modified files for this task, but `{patch}` was not generated (Core never generates `.patch` on your behalf).\n\
+         Export ONLY the unified diff of the files YOU modified in this round into `{patch}` right now:\n\
+         - Local/mounted Git repo(s): `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`\n\
+         - Remote Git repo(s) without `h2`: export your `git diff <pre> <post> -- <files>` output into local `{patch}`.\n\
+         Do NOT re-run full test suites; reply in 1 line once `{patch}` is written.",
+        id = dispatch_id,
+        patch = patch_path.display(),
+    )
 }
 
 /// Parses file paths and `+added / -deleted` line counts from standard `git diff` or `diff -u` patches
@@ -519,15 +862,60 @@ index 0000000..e0e850d
     }
 
     #[test]
-    fn patch_slot_write_read_and_gc_lifecycle() {
+    fn patch_record_and_scoped_export_exclude_prior_dirty_and_concurrent_edits() {
+        let tmp = std::env::temp_dir().join(format!("h2-patch-cli-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&tmp)
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        run_git(&["init"]);
+        fs::write(tmp.join("target.rs"), "fn base() {}\n").unwrap();
+        fs::write(tmp.join("concurrent.rs"), "fn human() {}\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+        // Dirty edit from an earlier uncommitted round: must NOT leak into this round's patch.
+        fs::write(tmp.join("target.rs"), "fn base() {}\n// dirty-round-0\n").unwrap();
+
         let id = format!("dp_unit_{}", std::process::id());
         let p = prepare_dispatch_patch_slot(&id);
         assert!(!p.exists());
-        let written = write_patch_file(&p, "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n");
-        assert!(written.is_some());
+        let root_str = tmp.display().to_string();
+        let rec = cli_patch_record(&id, std::slice::from_ref(&root_str)).expect("record");
+        assert_eq!(rec["recorded"].as_array().map(Vec::len), Some(1));
+        // Second record call on same repo is idempotent even after editing.
+        fs::write(tmp.join("target.rs"), "fn base() {}\n// dirty-round-0\nfn sub_added() {}\n").unwrap();
+        fs::write(tmp.join("new_sub.rs"), "pub struct SubNew;\n").unwrap();
+        // Concurrent human edit in the same workspace: must NOT appear when sub exports `--files`.
+        fs::write(tmp.join("concurrent.rs"), "fn human() { /* concurrent */ }\n").unwrap();
+        let rec_again = cli_patch_record(&id, std::slice::from_ref(&root_str)).expect("idempotent record");
+        assert_eq!(rec_again["skippedExisting"].as_array().map(Vec::len), Some(1));
+
+        let exp = cli_patch_export(
+            &id,
+            std::slice::from_ref(&root_str),
+            &[format!("{root_str}/target.rs"), format!("{root_str}/new_sub.rs")],
+            false,
+            false,
+        )
+        .expect("export");
+        assert!(exp["patchFile"].is_string());
         let loaded = read_patch_file_bounded(&p).expect("loaded");
-        assert!(loaded.contains("+b"));
+        assert!(loaded.contains("+fn sub_added() {}") && loaded.contains("+pub struct SubNew;"), "{loaded}");
+        assert!(!loaded.contains("+dirty-round-0") && !loaded.contains("+// dirty-round-0"), "{loaded}");
+        assert!(!loaded.contains("concurrent"), "concurrent human edit must be excluded: {loaded}");
+
         delete_dispatch_patch_files(&[id]);
+        let _ = fs::remove_dir_all(&tmp);
         assert!(!p.exists());
     }
 }

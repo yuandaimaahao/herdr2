@@ -740,7 +740,10 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
     // Reviewer prompt received external repos, authoritative patch file path, and multi-repo diff.
     let prompt_log = review_prompt_log(&plan);
     assert!(prompt_log.contains("External/remote repositories: remote/frameworks_base, remote/vendor_trangame"), "{prompt_log}");
-    assert!(prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY):"), "{prompt_log}");
+    assert!(
+        prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
+        "{prompt_log}"
+    );
 
     // `h2 pair diff --path vendor_trangame` falls back to `patch_file` and supports repo/dir prefix filtering.
     let filtered = s.json(&["pair", "diff", "--main", &main_t, "--path", "vendor_trangame"]);
@@ -755,13 +758,14 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
 }
 
 #[test]
-fn multi_round_uncommitted_local_dispatches_write_isolated_incremental_patch_files() {
+fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_and_core_never_fabricates() {
     let s = Session::new();
     let plan = write_review_plan(
         &s.root,
         &[
             json!({ "verdict": "approved", "summary": "round 1 ok" }),
-            json!({ "verdict": "approved", "summary": "round 2 incremental ok" }),
+            json!({ "verdict": "approved", "summary": "round 2 scoped ok" }),
+            json!({ "verdict": "approved", "summary": "round 3 audited directly without patch" }),
         ],
     );
     configure_fake_presets(&s, Some(&plan));
@@ -770,7 +774,35 @@ fn multi_round_uncommitted_local_dispatches_write_isolated_incremental_patch_fil
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
-    // Round 1: leave hello.txt dirty (uncommitted).
+    let r1_script = s.root.join("r1_sub.sh");
+    std::fs::write(
+        &r1_script,
+        "#!/bin/sh\nset -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+         \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
+         echo uncommitted-round-1 >> hello.txt\n\
+         \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt\n",
+    )
+    .unwrap();
+    let r2_script = s.root.join("r2_sub.sh");
+    std::fs::write(
+        &r2_script,
+        "#!/bin/sh\nset -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+         \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
+         echo uncommitted-round-2 >> hello.txt\n\
+         echo human-concurrent-ide-edit > human_wip.txt\n\
+         \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&r1_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&r2_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Round 1: sub-agent records baseline, edits hello.txt (leaving it uncommitted), exports scoped patch.
     let d1 = s.json(&[
         "pair",
         "dispatch",
@@ -782,14 +814,15 @@ fn multi_round_uncommitted_local_dispatches_write_isolated_incremental_patch_fil
         "grep -q uncommitted-round-1 hello.txt",
         "--sync-context",
         "false",
-        "SH:echo uncommitted-round-1 >> hello.txt",
+        &format!("SH:{}", r1_script.display()),
     ]);
     assert_eq!(d1["status"], "done", "{d1}");
-    let pf1 = d1["patchFile"].as_str().expect("round 1 patchFile").to_string();
+    let pf1 = d1["patchFile"].as_str().expect("round 1 sub-authored patchFile").to_string();
     let p1_body = std::fs::read_to_string(&pf1).unwrap();
     assert!(p1_body.contains("+uncommitted-round-1"), "{p1_body}");
 
-    // Round 2 (still uncommitted!): `patchFile` must contain ONLY round 2's incremental addition.
+    // Round 2 (still uncommitted + concurrent human edit in human_wip.txt):
+    // Sub-agent exports `--files hello.txt`, so neither round 1's dirty edit nor `human_wip.txt` enters `.patch`!
     let d2 = s.json(&[
         "pair",
         "dispatch",
@@ -802,15 +835,108 @@ fn multi_round_uncommitted_local_dispatches_write_isolated_incremental_patch_fil
         "grep -q uncommitted-round-2 hello.txt",
         "--sync-context",
         "false",
-        "SH:echo uncommitted-round-2 >> hello.txt",
+        &format!("SH:{}", r2_script.display()),
     ]);
     assert_eq!(d2["status"], "done", "{d2}");
-    let pf2 = d2["patchFile"].as_str().expect("round 2 patchFile").to_string();
+    let pf2 = d2["patchFile"].as_str().expect("round 2 sub-authored patchFile").to_string();
     assert_ne!(pf1, pf2);
     let p2_body = std::fs::read_to_string(&pf2).unwrap();
     assert!(p2_body.contains("+uncommitted-round-2"), "{p2_body}");
     assert!(
         !p2_body.contains("+uncommitted-round-1"),
         "round 1 uncommitted edit must NOT be re-reported as round 2 addition: {p2_body}"
+    );
+    assert!(
+        !p2_body.contains("human_wip") && !p2_body.contains("human-concurrent-ide-edit"),
+        "concurrent human edit must NOT leak into sub-agent patch: {p2_body}"
+    );
+    assert_eq!(d2["files"].as_array().map(Vec::len), Some(1), "only sub-agent's file attributed: {d2}");
+    assert_eq!(d2["files"][0]["path"], "hello.txt", "{d2}");
+    let diff2 = s.json(&["pair", "diff", "--main", &main_t]);
+    assert!(!diff2["patch"].as_str().unwrap_or("").contains("human_wip"), "pair diff must serve sub patch: {diff2}");
+
+    // Round 3: sub-agent forgets to write `.patch` and ignores the 1-shot reminder too.
+    // Core must NEVER fabricate `.patch` (`patchFile == null`), yet still run the reviewer with a warning!
+    let d3 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--new-task",
+        "--files",
+        "hello.txt",
+        "--verify",
+        "grep -q forgotten-patch hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo forgotten-patch >> hello.txt",
+    ]);
+    assert_eq!(d3["status"], "done", "{d3}");
+    assert!(d3["patchFile"].is_null(), "Core must NEVER fabricate .patch on sub-agent's behalf: {d3}");
+    assert_eq!(d3["review"]["verdict"], "approved", "review must still run when sub-agent forgot patch: {d3}");
+
+    let prompt_log = review_prompt_log(&plan);
+    assert!(
+        prompt_log.contains("Supervisor note: local workspace also changed outside sub-agent's reported patch: human_wip.txt"),
+        "supervisor note must report concurrent workspace change without polluting patch: {prompt_log}"
+    );
+    assert!(
+        prompt_log.contains("sub-agent did NOT produce a `.patch` file even after a reminder"),
+        "missing patch warning must appear in round 3 review prompt: {prompt_log}"
+    );
+}
+
+#[test]
+fn missing_patch_one_shot_nudge_recovers_sub_agent_patch_before_review() {
+    let s = Session::new();
+    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "recovered patch clean" })]);
+    configure_fake_presets(&s, Some(&plan));
+    let repo_dir = s.root.join("repo-nudge-recover");
+    init_git_repo(&repo_dir);
+
+    // When Core sends `[Pair Dispatch <id> · Patch Missing]`, this hook runs `h2 pair patch export`
+    // (also exercising `export`'s automatic `HEAD^{tree}` fallback when `record` wasn't called upfront!).
+    let nudge_hook = repo_dir.join(".test_on_nudge.sh");
+    std::fs::write(
+        &nudge_hook,
+        "#!/bin/sh\nset -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^ ]*\\) · Patch Missing\\].*/\\1/p' | head -n1)\n\
+         \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt,new_on_turn1.txt\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&nudge_hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    // Turn 1 edits files without exporting `.patch`; Core's 1-shot nudge triggers `.test_on_nudge.sh`.
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt,new_on_turn1.txt",
+        "--verify",
+        "grep -q nudged-edit hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo nudged-edit >> hello.txt && echo brand-new > new_on_turn1.txt",
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+    let pf = d["patchFile"].as_str().expect("nudge turn recovered sub-authored patchFile");
+    let patch_body = std::fs::read_to_string(pf).unwrap();
+    assert!(patch_body.contains("+nudged-edit") && patch_body.contains("+brand-new"), "{patch_body}");
+    assert!(!patch_body.contains(".test_on_nudge.sh"), "scoped --files export excluded untracked hook: {patch_body}");
+    assert_eq!(d["review"]["verdict"], "approved", "{d}");
+    assert!(
+        !d["subReply"].as_str().unwrap_or("").contains("exported missing patch"),
+        "original task reply preserved without appending nudge ack: {d}"
+    );
+    let prompt_log = review_prompt_log(&plan);
+    assert!(
+        prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
+        "{prompt_log}"
     );
 }

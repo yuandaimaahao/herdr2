@@ -313,14 +313,15 @@ pub(crate) fn build_dispatch_prompt(
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
     let ledger_path = std::env::temp_dir().join(format!("h2-pre-{dispatch_id}.tsv"));
     body.push_str(&format!(
-        "\n\nPatch & completion receipt:\n\
-         - Local workspace (`cwd`) edits are snapshotted automatically into `{patch}` (do NOT write `{patch}` for local `cwd` edits).\n\
-         - If you edit 1 or more remote/external Git repositories outside local `cwd` (e.g. `buildlink`, SSH, or external sub-repos):\n\
-           1) Before your FIRST edit in each remote repo `$r`, record its pre-turn tree idempotently (works across multiple repos and mid-task repo additions without touching `HEAD`, `.git/index`, or hooks):\n\
-              `LEDGER={ledger}; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
-           2) Before finishing, export the combined multi-repo diff across all recorded repos into local `{patch}` (redirect `> \"{patch}\"` if repos are local, or write the remote command's stdout to local `{patch}`) and remove `$LEDGER`:\n\
-              `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"; rm -f \"$LEDGER\"`\n\
+        "\n\nSub-agent patch & completion receipt (YOU own `{patch}` — Core never generates `.patch` on your behalf):\n\
+         - Local or mounted Git repo(s) (single repo, submodules, nested `repo` trees, or sibling dirs):\n\
+           1) Before your FIRST edit in each repo, record its pre-turn tree (idempotent, safe to run again if you touch another repo mid-task): `h2 pair patch record --id {id} <repo_dirs...>` (defaults to `.`).\n\
+           2) Before finishing, export ONLY the files YOU modified into `{patch}` (excludes unrelated concurrent edits & prior rounds' dirty files): `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
+         - Remote Git repo(s) without `h2` (e.g. `buildlink` / SSH):\n\
+           1) Pre-edit per repo `$r`: `LEDGER={ledger}; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
+           2) Post-edit: save stdout of `while IFS=\"$(printf '\\t')\" read -r r pre; do [ -z \"$r\" ] && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$r/\" --dst-prefix=\"b/$r/\" \"$pre\" \"$post\"; done < \"$LEDGER\"; rm -f \"$LEDGER\"` (scope with `-- <your_files>` when sharing a dirty repo) into local `{patch}` (`h2 pair patch export --append` if combining local + remote).\n\
          - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+        id = dispatch_id,
         patch = patch_path.display(),
         ledger = ledger_path.display(),
     ));
@@ -466,6 +467,8 @@ mod tests {
         assert!(prompt.contains("never repo-wide formatters, linters, or full test suites"), "{prompt}");
         assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
         assert!(prompt.contains("dp_1.patch") && prompt.contains("h2-pre-dp_1.tsv"), "{prompt}");
+        assert!(prompt.contains("h2 pair patch record --id dp_1") && prompt.contains("h2 pair patch export --id dp_1"), "{prompt}");
+        assert!(prompt.contains("Core never generates `.patch` on your behalf"), "{prompt}");
         assert!(prompt.contains("<pair-result>"), "{prompt}");
         // Present verbatim even without a verify command.
         let no_verify = build_dispatch_prompt(

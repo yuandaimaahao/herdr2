@@ -31,8 +31,10 @@ pub(crate) struct ReviewTurnInput<'a> {
     pub files: &'a [CheckpointFileStat],
     pub external_repos: &'a [String],
     pub external_files: &'a [String],
+    pub unreported_workspace_files: &'a [String],
     pub patch_file: Option<&'a str>,
-    pub cumulative_patch_file: Option<&'a str>,
+    pub prior_patch_files: &'a [String],
+    pub mutation_expected: bool,
     pub diff_excerpt: &'a str,
     pub verify: Option<&'a PairVerifyResult>,
     pub sub_reply: &'a str,
@@ -205,9 +207,13 @@ pub(crate) fn build_review_prompt(
     }
     if let Some(pf) = input.patch_file.filter(|p| !p.is_empty()) {
         body.push_str(&format!(
-            "\n\nAuthoritative incremental patch file (THIS dispatch ONLY): `{pf}`\n\
-             (Local or remote working trees may contain uncommitted edits from earlier rounds — use `{pf}` as the sole boundary of what changed in THIS round rather than bare `git diff HEAD`, and read the full local/remote source files to audit surrounding locks, lifecycle, and caller contracts.)"
+            "\n\nAuthoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent): `{pf}`\n\
+             (Local or remote working trees may contain uncommitted edits from earlier rounds or concurrent user work — use `{pf}` as the sole boundary of what the sub-agent changed in THIS round rather than bare `git diff HEAD`, and read the full local/remote source files to audit surrounding locks, lifecycle, and caller contracts.)"
         ));
+    } else if input.mutation_expected {
+        body.push_str(
+            "\n\n⚠ Note: sub-agent did NOT produce a `.patch` file even after a reminder (Core never fabricates `.patch` files on the sub-agent's behalf). Audit directly by reading the touched local/remote target files against the task spec, verify output, and sub-agent reply.",
+        );
     } else if input.files.is_empty() && input.external_files.is_empty() && input.round == 1 {
         body.push_str(
             "\n\nNote: no local git diff was captured for this dispatch (e.g. `--review force`, or the edits \
@@ -215,8 +221,15 @@ pub(crate) fn build_review_prompt(
              the verify output, the sub-agent reply, and read-only tools as needed to inspect the affected code.",
         );
     }
-    if let Some(cpf) = input.cumulative_patch_file.filter(|p| !p.is_empty()) {
-        body.push_str(&format!("\nCumulative patch file since review round 1: `{cpf}`"));
+    if !input.unreported_workspace_files.is_empty() {
+        let extra: Vec<&str> = input.unreported_workspace_files.iter().take(16).map(String::as_str).collect();
+        body.push_str(&format!(
+            "\nSupervisor note: local workspace also changed outside sub-agent's reported patch: {} (may be concurrent user/IDE edit or build side-effect; ignore unless coupled to the task).",
+            extra.join(", ")
+        ));
+    }
+    if !input.prior_patch_files.is_empty() {
+        body.push_str(&format!("\nPrior round sub-agent patch files: {}", input.prior_patch_files.join(", ")));
     }
 
     if input.round == 1 {
@@ -498,24 +511,42 @@ fn parse_review_verdict_line(reply: &str) -> Option<PairReviewResult> {
     })
 }
 
-/// Extracts the full cumulative patch + excerpt (`base_ref..post_ref`) used by rework review rounds.
-pub(crate) async fn cumulative_patch_since_base(
-    cwd: &str,
-    base_ref: &str,
-    post_ref: &str,
-) -> Option<(String, String)> {
-    let cwd = cwd.to_string();
-    let base = base_ref.to_string();
-    let post = post_ref.to_string();
-    tokio::task::spawn_blocking(move || -> Option<(String, String)> {
-        let repo = checkpoint::probe_repo(Path::new(&cwd))?;
-        let diff = checkpoint::diff_checkpoints(&repo, 0, 1, &base, &post).ok()?;
-        let (excerpt, _) = build_review_diff_excerpt(&diff.patch, MAX_REVIEW_PATCH_BYTES);
-        (!excerpt.trim().is_empty()).then_some((diff.patch, excerpt))
-    })
-    .await
-    .ok()
-    .flatten()
+/// Assembles prior rework rounds' sub-agent-authored `.patch` files (`(paths, combined_excerpt)`)
+/// without ever synthesizing diffs from Core's workspace-wide checkpoints.
+fn collect_prior_sub_patches(binding: &PairBinding, round: u32, cur_patch: Option<&str>) -> (Vec<String>, Option<String>) {
+    if round <= 1 {
+        return (Vec::new(), None);
+    }
+    let prior_n = (round - 1) as usize;
+    let start = binding.history.len().saturating_sub(prior_n);
+    let mut paths = Vec::new();
+    let mut combined = String::new();
+    for rec in &binding.history[start..] {
+        if let Some(ref pf) = rec.patch_file
+            && let Some(body) = super::patch_file::read_patch_file_bounded(Path::new(pf))
+        {
+            paths.push(pf.clone());
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&body);
+        }
+    }
+    if let Some(cur) = cur_patch
+        && let Some(body) = super::patch_file::read_patch_file_bounded(Path::new(cur))
+    {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&body);
+    }
+    let excerpt = if combined.trim().is_empty() {
+        None
+    } else {
+        let (ex, _) = build_review_diff_excerpt(&combined, MAX_REVIEW_PATCH_BYTES);
+        (!ex.trim().is_empty()).then_some(ex)
+    };
+    (paths, excerpt)
 }
 
 /// Sends one audit prompt to the live reviewer and waits for its turn to settle.
@@ -748,12 +779,13 @@ pub(crate) async fn run_dispatch_review(
     ctx: &DispatchFinalizeCtx,
     rev: &PairReviewerSpec,
     round: u32,
-    base_ref: Option<String>,
     post_ref: Option<&str>,
     files: &'_ [CheckpointFileStat],
     external_repos: &'_ [String],
     external_files: &'_ [String],
+    unreported_workspace_files: &'_ [String],
     patch_file: Option<&str>,
+    mutation_expected: bool,
     diff_excerpt: &str,
     verify: Option<&'_ PairVerifyResult>,
     sub_reply: &str,
@@ -788,31 +820,17 @@ pub(crate) async fn run_dispatch_review(
         b.reviewer_last_active_ms = now_ms();
     });
 
-    let mut cumulative_patch_file: Option<String> = None;
-    let cumulative = if round > 1 {
-        match (base_ref.as_deref(), post_ref) {
-            (Some(base), Some(post)) if base != post => {
-                if let Some((full_cum, excerpt)) = cumulative_patch_since_base(&ctx.cwd, base, post).await {
-                    let cum_path = super::patch_file::dispatch_cumulative_patch_path(&ctx.dispatch_id);
-                    cumulative_patch_file = super::patch_file::write_patch_file(&cum_path, &full_cum);
-                    Some(excerpt)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let (prior_patch_files, cumulative) = collect_prior_sub_patches(&binding, round, patch_file);
     let input = ReviewTurnInput {
         reviewer: rev,
         round,
         files,
         external_repos,
         external_files,
+        unreported_workspace_files,
         patch_file,
-        cumulative_patch_file: cumulative_patch_file.as_deref(),
+        prior_patch_files: &prior_patch_files,
+        mutation_expected,
         diff_excerpt,
         verify,
         sub_reply,

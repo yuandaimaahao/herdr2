@@ -279,6 +279,15 @@ def handle_prompt(rpc_id, params: dict) -> None:
         reply_err(rpc_id, -32602, "image content blocks rejected by adapter")
         return
     raw = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+    if "· Patch Missing]" in raw and last_cwd:
+        hook = os.path.join(last_cwd, ".test_on_nudge.sh")
+        if os.path.isfile(hook):
+            sh_env = os.environ.copy()
+            sh_env["H2_TEST_PROMPT"] = raw[:12000]
+            subprocess.run([hook], cwd=last_cwd, env=sh_env, text=True, capture_output=True)
+            emit_text("exported missing patch\n")
+            reply_ok(rpc_id, {"stopReason": "end_turn"})
+            return
     inner = strip_wrapper(raw)
 
     outputs: list[str] = []
