@@ -1,8 +1,8 @@
 //! ACP agent binary/model discovery and generic AI endpoint connection testing.
 
 use super::probe_models::{
-    LocalModelDiscovery, discover_cursor_local_models, discover_grok_local_models, is_noise_model_id,
-    parse_cli_models, sanitize_agent_models, strip_ansi,
+    LocalModelDiscovery, discover_cursor_local_models, discover_grok_local_models, is_noise_model_id, parse_cli_models,
+    sanitize_agent_models, strip_ansi,
 };
 use super::types::{ProbeSnapshot, ProbedAgent, now_iso};
 use crate::acp::presets::{BUILTIN_PRESETS, resolve_acp_command_in_env, resolve_non_shim_binary_in_path};
@@ -620,8 +620,10 @@ async fn probe_one_acp_attempt(target: AcpProbeTarget, timeout: Duration) -> Pro
             let cli_probe = probe_cli_models(&id, &env, &cwd).await;
 
             let mut models = merge_model_lists(&[acp_models, cli_probe.models, local_models]);
-            let mut default_model =
-                acp_default.filter(|s| !is_noise_model_id(&id, s)).or(local_default).or_else(|| models.first().cloned());
+            let mut default_model = acp_default
+                .filter(|s| !is_noise_model_id(&id, s))
+                .or(local_default)
+                .or_else(|| models.first().cloned());
             sanitize_agent_models(&id, &mut models, &mut default_model);
             if default_model.is_none() {
                 default_model = models.first().cloned();

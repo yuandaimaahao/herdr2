@@ -242,13 +242,9 @@ pub(crate) fn discover_cursor_local_models(homes: &[PathBuf], exe_path: Option<&
         let Ok(val) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
-        for cand in [
-            val["model"]["modelId"].as_str(),
-            val["model"].as_str(),
-            val["selectedModel"]["modelId"].as_str(),
-        ]
-        .into_iter()
-        .flatten()
+        for cand in [val["model"]["modelId"].as_str(), val["model"].as_str(), val["selectedModel"]["modelId"].as_str()]
+            .into_iter()
+            .flatten()
         {
             let m = cand.trim();
             if !is_noise_model_id("cursor", m) {
@@ -521,17 +517,23 @@ mod tests {
         );
 
         // Plain cursor-agent binary: gets cli-config.json history + params + curated.
-        let cursor_plain = discover_cursor_local_models(std::slice::from_ref(&tmp), Some("/usr/local/bin/cursor-agent"));
+        let cursor_plain =
+            discover_cursor_local_models(std::slice::from_ref(&tmp), Some("/usr/local/bin/cursor-agent"));
         assert_eq!(cursor_plain.default_model.as_deref(), Some("grok-4.7"));
         for expected in ["grok-4.7", "gpt-5.6-sol", "claude-opus-5-5", "composer-2.5", "auto"] {
-            assert!(cursor_plain.models.contains(&expected.to_string()), "missing {expected} in {:?}", cursor_plain.models);
+            assert!(
+                cursor_plain.models.contains(&expected.to_string()),
+                "missing {expected} in {:?}",
+                cursor_plain.models
+            );
         }
         assert!(!cursor_plain.models.contains(&"default".to_string()));
 
         // Unified Grok-backed cursor-agent binary: also inherits ~/.grok/config.toml models & efforts.
         let fake_grok_bin = tmp.join(".grok/bin/agent-host");
         std::fs::write(&fake_grok_bin, "").unwrap();
-        let cursor_grok = discover_cursor_local_models(std::slice::from_ref(&tmp), Some(fake_grok_bin.to_str().unwrap()));
+        let cursor_grok =
+            discover_cursor_local_models(std::slice::from_ref(&tmp), Some(fake_grok_bin.to_str().unwrap()));
         assert_eq!(cursor_grok.default_model.as_deref(), Some("magpie/cursor/grok-4.7@500k"));
         assert!(cursor_grok.models.contains(&"magpie/ergou/claude-sonnet-5-5".to_string()));
         assert!(cursor_grok.models.contains(&"composer-2.5".to_string()));
