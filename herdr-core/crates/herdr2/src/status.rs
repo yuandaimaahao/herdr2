@@ -282,16 +282,54 @@ pub fn reset(a: &mut Agent) -> Change {
 }
 
 pub fn apply_terminal(t: &mut Terminal, r: &ghostty_vt::StatusReport) -> Change {
+    let app = normalize_terminal_reported_app(t, &r.app);
     let report = StatusReport {
         state: r.state,
         kind: r.kind,
         progress: r.progress,
         id: r.id.clone(),
-        app: r.app.clone(),
+        app,
         title: r.title.clone(),
         message: r.message.clone(),
     };
     apply_target(t, &report)
+}
+
+/// Preserves the terminal's true coding-agent identity when `cursor-agent` runs on top of the
+/// unified `agent-host` binary (which emits `OSC 7501 app=grok`) or when a Pair/Drove child
+/// terminal reports a model/runtime alias instead of its bound CLI agent.
+pub(crate) fn normalize_terminal_reported_app(t: &Terminal, reported_app: &str) -> String {
+    if reported_app.trim().is_empty() {
+        return String::new();
+    }
+    let has_cursor_argv = t
+        .argv
+        .iter()
+        .chain(t.foreground.iter().flat_map(|fg| fg.argv.iter()))
+        .filter(|tok| !tok.starts_with('-'))
+        .any(|tok| {
+            matches!(
+                tok.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase().as_str(),
+                "cursor-agent" | "cursor-agent.exe" | "cursor-agent.cmd" | "cursor-agent.bat" | "cursor-agent.ps1"
+            )
+        });
+    if has_cursor_argv {
+        return "cursor".into();
+    }
+    if t.labels.contains_key("pair.role")
+        && let Some(disp) = t.labels.get("pair.display")
+    {
+        let base = disp.split(" · ").next().unwrap_or(disp).trim();
+        if matches!(base, "cursor" | "cursor-agent") {
+            return "cursor".into();
+        }
+        if let Some(canon) = crate::providers::canonical_agent_key(base)
+            && crate::providers::canonical_agent_key(reported_app) != Some(canon)
+        {
+            return base.to_string();
+        }
+    }
+    reported_app.to_string()
 }
 
 pub fn reset_terminal(t: &mut Terminal) -> Change {
@@ -1051,5 +1089,19 @@ mod tests {
         assert_eq!(cli.status.as_ref().map(|s| s.state.as_str()), Some("idle"));
         assert_eq!(cli.status.as_ref().map(|s| s.app.as_str()), Some("claude-code"));
         assert_eq!(cli.status.as_ref().and_then(|s| s.kind.as_deref()), None);
+
+        // `cursor-agent` backed by unified `agent-host` emits `app=grok` in OSC 7501; terminal identity stays `cursor`.
+        let cur_id = reg
+            .create(
+                NewTerminal {
+                    argv: vec!["cursor-agent".into(), "--yolo".into(), "--trust".into()],
+                    cwd: "/tmp".into(),
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        let cur_t = reg.terminals.get_mut(&cur_id).unwrap();
+        assert_eq!(normalize_terminal_reported_app(cur_t, "grok"), "cursor");
     }
 }

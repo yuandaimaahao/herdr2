@@ -6086,12 +6086,31 @@
             "minimum": 0,
             "type": "integer"
           },
+          "reviewerActivity": {
+            "description": "Latest 1-line real-time activity summary extracted from the live reviewer's TUI screen or ACP transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reviewerAddr": {
             "description": "Live reviewer session address (`a*`/`t*`), spawned lazily on first review.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "reviewerContextSize": {
+            "description": "Live context window capacity (tokens) observed on the active reviewer session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reviewerContextUsed": {
+            "description": "Live context window occupancy (tokens) observed on the active reviewer session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "reviewerLastActiveMs": {
             "default": 0,
@@ -6121,11 +6140,30 @@
             "$ref": "#/components/schemas/PairStatus",
             "default": "ready"
           },
+          "subActivity": {
+            "description": "Latest 1-line real-time activity summary extracted from the live sub-agent's TUI screen or ACP transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "subAddr": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "subContextSize": {
+            "description": "Live context window capacity (tokens) observed on the active sub-agent session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subContextUsed": {
+            "description": "Live context window occupancy (tokens) observed on the active sub-agent session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "subLive": {
             "type": "boolean"

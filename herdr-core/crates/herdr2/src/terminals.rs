@@ -550,6 +550,14 @@ impl Serialize for Public {
             {
                 fields.insert("argv".into(), serde_json::json!(wrapped));
             }
+            if let Some(st_obj) = fields.get_mut("status").and_then(|v| v.as_object_mut())
+                && let Some(raw_app) = st_obj.get("app").and_then(|v| v.as_str())
+            {
+                let norm = crate::status::normalize_terminal_reported_app(&self.0, raw_app);
+                if norm != raw_app {
+                    st_obj.insert("app".into(), serde_json::Value::String(norm));
+                }
+            }
             PRIVATE.iter().for_each(|k| drop(fields.remove(*k)));
         }
         value.serialize(s)

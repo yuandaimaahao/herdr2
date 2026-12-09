@@ -6,10 +6,10 @@
 //! workspace-wide snapshots — `.patch` is authored exclusively by the sub-agent (scoped to the
 //! repositories and files it actually touched).
 
+pub(crate) use super::diff_parse::parse_unified_diff_stats;
 use super::types::{PairReviewFinding, PairReviewResult};
 use crate::checkpoint::CheckpointFileStat;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -464,163 +464,6 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
     )
 }
 
-/// Parses file paths and `+added / -deleted` line counts from standard `git diff` or `diff -u` patches
-/// (including multi-repo `--src-prefix=a/<repo>/ --dst-prefix=b/<repo>/` patches).
-pub(crate) fn parse_unified_diff_stats(patch: &str) -> Vec<CheckpointFileStat> {
-    let mut ordered_paths: Vec<String> = Vec::new();
-    let mut by_path: BTreeMap<String, CheckpointFileStat> = BTreeMap::new();
-    let mut cur_path: Option<String> = None;
-    let mut cur_status: Option<&'static str> = None;
-    let mut cur_binary = false;
-    let mut cur_added: u64 = 0;
-    let mut cur_deleted: u64 = 0;
-    let mut in_hunk = false;
-
-    let flush = |cur_path: &mut Option<String>,
-                 cur_status: &mut Option<&'static str>,
-                 cur_binary: &mut bool,
-                 cur_added: &mut u64,
-                 cur_deleted: &mut u64,
-                 ordered: &mut Vec<String>,
-                 map: &mut BTreeMap<String, CheckpointFileStat>| {
-        if let Some(p) = cur_path.take()
-            && !p.is_empty()
-        {
-            if let Some(existing) = map.get_mut(&p) {
-                existing.added = existing.added.saturating_add(*cur_added);
-                existing.deleted = existing.deleted.saturating_add(*cur_deleted);
-                existing.binary |= *cur_binary;
-            } else {
-                ordered.push(p.clone());
-                map.insert(
-                    p.clone(),
-                    CheckpointFileStat {
-                        path: p,
-                        status: Some(cur_status.unwrap_or("M").to_string()),
-                        added: *cur_added,
-                        deleted: *cur_deleted,
-                        binary: *cur_binary,
-                    },
-                );
-            }
-        }
-        *cur_status = None;
-        *cur_binary = false;
-        *cur_added = 0;
-        *cur_deleted = 0;
-    };
-
-    for line in patch.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            flush(
-                &mut cur_path,
-                &mut cur_status,
-                &mut cur_binary,
-                &mut cur_added,
-                &mut cur_deleted,
-                &mut ordered_paths,
-                &mut by_path,
-            );
-            in_hunk = false;
-            cur_path = parse_git_diff_header_path(rest);
-            continue;
-        }
-        if !in_hunk && line.starts_with("--- ") {
-            let old_p = clean_diff_header_side(line.trim_start_matches("--- "));
-            if old_p == "/dev/null" {
-                cur_status = Some("A");
-            } else if cur_path.is_none() {
-                cur_path = Some(strip_ab_prefix(&old_p));
-            }
-            continue;
-        }
-        if !in_hunk && line.starts_with("+++ ") {
-            let new_p = clean_diff_header_side(line.trim_start_matches("+++ "));
-            if new_p == "/dev/null" {
-                cur_status = Some("D");
-            } else {
-                cur_path = Some(strip_ab_prefix(&new_p));
-            }
-            continue;
-        }
-        if !in_hunk {
-            if line.starts_with("new file mode ") {
-                cur_status = Some("A");
-            } else if line.starts_with("deleted file mode ") {
-                cur_status = Some("D");
-            } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
-                cur_binary = true;
-            } else if line.starts_with("@@ ") {
-                if cur_path.is_some() {
-                    in_hunk = true;
-                }
-            }
-            continue;
-        }
-        if line.starts_with("@@ ") {
-            continue;
-        }
-        if line.starts_with("--- ") && !in_hunk {
-            continue;
-        }
-        // Plain `diff -u` without `diff --git` starts the next file with `--- <path>` outside or after a hunk.
-        if let Some(rest) = line.strip_prefix("diff -u ") {
-            flush(
-                &mut cur_path,
-                &mut cur_status,
-                &mut cur_binary,
-                &mut cur_added,
-                &mut cur_deleted,
-                &mut ordered_paths,
-                &mut by_path,
-            );
-            in_hunk = false;
-            cur_path = rest.split_whitespace().last().map(strip_ab_prefix);
-            continue;
-        }
-        if line.starts_with('+') && !line.starts_with("+++ ") {
-            cur_added += 1;
-        } else if line.starts_with('-') && !line.starts_with("--- ") {
-            cur_deleted += 1;
-        }
-    }
-    flush(
-        &mut cur_path,
-        &mut cur_status,
-        &mut cur_binary,
-        &mut cur_added,
-        &mut cur_deleted,
-        &mut ordered_paths,
-        &mut by_path,
-    );
-    ordered_paths.into_iter().filter_map(|p| by_path.remove(&p)).collect()
-}
-
-fn parse_git_diff_header_path(rest: &str) -> Option<String> {
-    if let Some((_, b_side)) = rest.rsplit_once(" b/") {
-        let p = b_side.trim().trim_matches('"');
-        if !p.is_empty() {
-            return Some(p.to_string());
-        }
-    }
-    let last = rest.split_whitespace().last()?.trim_matches('"');
-    let stripped = strip_ab_prefix(last);
-    (!stripped.is_empty()).then_some(stripped)
-}
-
-fn clean_diff_header_side(raw: &str) -> String {
-    let before_tab = raw.split('\t').next().unwrap_or(raw).trim().trim_matches('"');
-    before_tab.to_string()
-}
-
-fn strip_ab_prefix(p: &str) -> String {
-    p.strip_prefix("b/")
-        .or_else(|| p.strip_prefix("a/"))
-        .unwrap_or(p)
-        .trim_start_matches("./")
-        .to_string()
-}
-
 /// Extracts the trailing standalone `<pair-result>{...}</pair-result>` line (if present) and
 /// strips it from the human-facing reply text. Ignores inline/quoted mentions in prose or echoed
 /// prompt instructions.
@@ -797,47 +640,6 @@ pub(crate) async fn salvage_review_reply_ai(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_multi_repo_unified_diff_stats_without_colliding_same_filenames() {
-        let patch = "\
-diff --git a/system/frameworks/base/Common.java b/system/frameworks/base/Common.java
-index 2acb597..5798d6c 100644
---- a/system/frameworks/base/Common.java
-+++ b/system/frameworks/base/Common.java
-@@ -1,2 +1,3 @@
- // base
--old_line
-+new_line_1
-+new_line_2
-diff --git a/vendor/TranSystemServer/Common.java b/vendor/TranSystemServer/Common.java
-index 165d72b..494eee4 100644
---- a/vendor/TranSystemServer/Common.java
-+++ b/vendor/TranSystemServer/Common.java
-@@ -1 +1,2 @@
- // vendor
-+added
-diff --git a/vendor/TranSystemServer/NewHelper.java b/vendor/TranSystemServer/NewHelper.java
-new file mode 100644
-index 0000000..e0e850d
---- /dev/null
-+++ b/vendor/TranSystemServer/NewHelper.java
-@@ -0,0 +1 @@
-+class NewHelper {}
-";
-        let stats = parse_unified_diff_stats(patch);
-        assert_eq!(stats.len(), 3);
-        assert_eq!(stats[0].path, "system/frameworks/base/Common.java");
-        assert_eq!(stats[0].added, 2);
-        assert_eq!(stats[0].deleted, 1);
-        assert_eq!(stats[0].status.as_deref(), Some("M"));
-        assert_eq!(stats[1].path, "vendor/TranSystemServer/Common.java");
-        assert_eq!(stats[1].added, 1);
-        assert_eq!(stats[1].deleted, 0);
-        assert_eq!(stats[2].path, "vendor/TranSystemServer/NewHelper.java");
-        assert_eq!(stats[2].added, 1);
-        assert_eq!(stats[2].status.as_deref(), Some("A"));
-    }
 
     #[test]
     fn extracts_and_strips_multi_repo_pair_result_receipt() {

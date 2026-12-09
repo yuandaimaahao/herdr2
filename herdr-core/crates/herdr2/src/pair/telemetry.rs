@@ -639,6 +639,28 @@ pub(crate) async fn extract_cli_sub_post_turn(
             outcome.usage.accumulate(&cli_usage);
         }
     }
+    // 3c. Unified `agent-host` (`cursor-agent` / `grok` v2) `usage.json` + live TUI screen context fallback.
+    if outcome.usage.is_empty()
+        && let Some(ref snap) = tok_snap
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    {
+        let cwd_for_ah = snap.cwd.clone();
+        let term_started = snap.started_ms;
+        let floor = ctx.created_ms.saturating_sub(2_000);
+        if let Ok(Some((ah_usage, ah_ctx))) = tokio::task::spawn_blocking(move || {
+            super::live_status::collect_agent_host_turn_usage(&home, &cwd_for_ah, term_started, floor)
+        })
+        .await
+        {
+            outcome.usage.accumulate(&ah_usage);
+            if post_ctx_usage.is_none() {
+                post_ctx_usage = ah_ctx;
+            }
+        }
+    }
+    if post_ctx_usage.is_none() {
+        post_ctx_usage = super::live_status::parse_tui_screen_context_usage(&raw_screen);
+    }
     // Detect external interrupt cancellation (excluding internal `pair steer` interrupts).
     if !is_timeout
         && sub_live

@@ -111,11 +111,30 @@ pub(super) fn format_status(r: &Value) -> String {
     if let Some(hist) = b["history"].as_array()
         && let Some(last) = hist.last()
     {
+        // Core appends `review.summary` after `\n`. Keep a single headline: the first
+        // non-empty summary line, plus an optional `[review: <verdict>]` tag.
+        let summary_line = last["summary"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        let review_tag = last
+            .get("review")
+            .and_then(|rv| rv.get("verdict"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|v| format!(" [review: {v}]"))
+            .unwrap_or_default();
+        let summary_suffix = if summary_line.is_empty() { String::new() } else { format!(" {summary_line}") };
         lines.push(format!(
-            "Last dispatch: {} [{}] {}",
+            "Last dispatch: {} [{}]{}{}",
             last["id"].as_str().unwrap_or("?"),
             last["status"].as_str().unwrap_or("?"),
-            last["summary"].as_str().unwrap_or(""),
+            review_tag,
+            summary_suffix,
         ));
     }
     lines.join("\n")
@@ -589,6 +608,71 @@ mod tests {
         let out = format_status(&v);
         assert!(!out.contains("Review round:"), "out: {out}");
         assert!(!out.contains("Review handoff"), "out: {out}");
+    }
+
+    #[test]
+    fn format_status_last_dispatch_uses_first_summary_line_and_review_verdict() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex" },
+                "subAddr": "a1",
+                "status": "ready",
+                "history": [{
+                    "id": "dp_1",
+                    "status": "done",
+                    "summary": "2 file(s) changed · verify passed\n[REVIEW 1/1: approved] looks good",
+                    "review": { "verdict": "approved", "summary": "[REVIEW 1/1: approved] looks good" }
+                }]
+            }
+        });
+        let out = format_status(&v);
+        assert!(
+            out.contains("Last dispatch: dp_1 [done] [review: approved] 2 file(s) changed · verify passed"),
+            "out: {out}"
+        );
+        assert!(!out.contains("[REVIEW 1/1: approved]"), "review body must stay off the headline: {out}");
+        assert_eq!(out.lines().filter(|l| l.starts_with("Last dispatch:")).count(), 1);
+
+        let no_verdict = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex" },
+                "subAddr": "a1",
+                "status": "ready",
+                "history": [{
+                    "id": "dp_2",
+                    "status": "timeout",
+                    "summary": "\npartial work\nstill going"
+                }]
+            }
+        });
+        let out2 = format_status(&no_verdict);
+        assert!(out2.contains("Last dispatch: dp_2 [timeout] partial work"), "out: {out2}");
+        assert!(!out2.contains("still going"), "out: {out2}");
+        assert!(!out2.contains("[review:"), "out: {out2}");
+
+        let empty_verdict = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "codex" },
+                "subAddr": "a1",
+                "status": "ready",
+                "history": [{
+                    "id": "dp_3",
+                    "status": "done",
+                    "summary": "",
+                    "review": { "verdict": "  " }
+                }]
+            }
+        });
+        let out3 = format_status(&empty_verdict);
+        assert!(out3.contains("Last dispatch: dp_3 [done]"), "out: {out3}");
+        assert!(!out3.contains("[review:"), "out: {out3}");
+        assert!(!out3.lines().any(|l| l.starts_with("Last dispatch:") && l.ends_with(' ')), "out: {out3}");
     }
 
     #[test]

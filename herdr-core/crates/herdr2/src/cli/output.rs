@@ -31,6 +31,32 @@ pub(super) fn agent_label(a: &Value) -> String {
     if let Some(info) = a["agent_info"].as_str().filter(|s| !s.is_empty()) {
         return info.into();
     }
+    // Prevent `cursor-agent` (often backed by unified `agent-host` emitting `status.app = "grok"`)
+    // or a Pair-bound CLI terminal from having its agent label overwritten by a model/runtime name.
+    let argv_is_cursor = a["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(a["foreground"]["argv"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|tok| !tok.starts_with('-'))
+        .any(|tok| {
+            matches!(
+                tok.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase().as_str(),
+                "cursor-agent" | "cursor-agent.exe" | "cursor-agent.cmd" | "cursor-agent.bat" | "cursor-agent.ps1"
+            )
+        });
+    if argv_is_cursor {
+        return "cursor".into();
+    }
+    if a["labels"].get("pair.role").is_some()
+        && let Some(disp) = a["labels"]["pair.display"].as_str()
+    {
+        let base = disp.split(" · ").next().unwrap_or(disp).trim();
+        if !base.is_empty() && crate::providers::canonical_agent_key(base).is_some() {
+            return base.into();
+        }
+    }
     if let Some(app) = a["status"]["app"].as_str().filter(|s| !s.is_empty()) {
         return app.into();
     }

@@ -1087,25 +1087,64 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
     }
 }
 
-fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
-    if binding["status"].as_str() == Some("reviewing") {
-        let rev = binding["reviewerAddr"].as_str().unwrap_or("?");
-        let state = binding["reviewerState"].as_str().unwrap_or("working");
-        let ctx = binding["reviewerTotalUsage"]["contextUsed"].as_u64().unwrap_or(0);
-        if ctx > 0 {
-            format!("[h2 pair] reviewing on {rev} ({elapsed_secs}s, state={state}, ctx={ctx})...")
+fn format_compact_ctx(used: u64, size: u64) -> String {
+    fn compact(n: u64) -> String {
+        if n >= 1_000_000 && n.is_multiple_of(100_000) {
+            if n.is_multiple_of(1_000_000) { format!("{}m", n / 1_000_000) } else { format!("{:.1}m", n as f64 / 1_000_000.0) }
+        } else if n >= 1_000 {
+            if n.is_multiple_of(1_000) { format!("{}k", n / 1_000) } else { format!("{:.1}k", n as f64 / 1_000.0) }
         } else {
-            format!("[h2 pair] reviewing on {rev} ({elapsed_secs}s, state={state})...")
+            n.to_string()
         }
+    }
+    if size > 0 {
+        format!(", ctx={}/{}", compact(used), compact(size))
     } else {
-        let sub = binding["subAddr"].as_str().unwrap_or("?");
-        let state = binding["subState"].as_str().unwrap_or("working");
-        let ctx = binding["totalUsage"]["contextUsed"].as_u64().unwrap_or(0);
-        if ctx > 0 {
-            format!("[h2 pair] waiting on {sub} ({elapsed_secs}s, state={state}, ctx={ctx})...")
-        } else {
-            format!("[h2 pair] waiting on {sub} ({elapsed_secs}s, state={state})...")
-        }
+        format!(", ctx={used}")
+    }
+}
+
+fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
+    let is_rev = binding["status"].as_str() == Some("reviewing");
+    let (verb, addr, state, ctx_used, ctx_size, activity) = if is_rev {
+        let used = binding["reviewerContextUsed"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextUsed"].as_u64().unwrap_or(0));
+        let size = binding["reviewerContextSize"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextSize"].as_u64().unwrap_or(0));
+        (
+            "reviewing on",
+            binding["reviewerAddr"].as_str().unwrap_or("?"),
+            binding["reviewerState"].as_str().unwrap_or("working"),
+            used,
+            size,
+            binding["reviewerActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+        )
+    } else {
+        let used = binding["subContextUsed"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| binding["totalUsage"]["contextUsed"].as_u64().unwrap_or(0));
+        let size = binding["subContextSize"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| binding["totalUsage"]["contextSize"].as_u64().unwrap_or(0));
+        (
+            "waiting on",
+            binding["subAddr"].as_str().unwrap_or("?"),
+            binding["subState"].as_str().unwrap_or("working"),
+            used,
+            size,
+            binding["subActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+        )
+    };
+    let ctx_part = if ctx_used > 0 { format_compact_ctx(ctx_used, ctx_size) } else { String::new() };
+    match activity {
+        Some(act) => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})... — {act}"),
+        None => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})..."),
     }
 }
 
@@ -1122,6 +1161,20 @@ mod tests {
             "totalUsage": { "contextUsed": 0 }
         });
         assert_eq!(format_dispatch_progress_line(&dispatching, 30), "[h2 pair] waiting on t3t (30s, state=working)...");
+
+        let live_cursor = json!({
+            "status": "dispatching",
+            "subAddr": "t15z",
+            "subState": "working",
+            "subContextUsed": 100_000,
+            "subContextSize": 500_000,
+            "subActivity": "Thinking… 12s · Edited patch_file.rs +122 -102",
+            "totalUsage": { "contextUsed": 0 }
+        });
+        assert_eq!(
+            format_dispatch_progress_line(&live_cursor, 330),
+            "[h2 pair] waiting on t15z (330s, state=working, ctx=100k/500k)... — Thinking… 12s · Edited patch_file.rs +122 -102"
+        );
 
         let reviewing = json!({
             "status": "reviewing",

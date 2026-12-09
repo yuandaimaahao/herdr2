@@ -7,6 +7,8 @@
 //! An optional independent read-only Reviewer agent (`spec.reviewer`) audits completed
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
+pub(crate) mod diff_parse;
+pub(crate) mod live_status;
 pub(crate) mod mcp_tool;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
@@ -2723,60 +2725,7 @@ fn resolve_main_target_checked(
 }
 
 fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
-    let st = core.lock();
-    let main_live = match TargetKey::parse(&binding.main_addr) {
-        Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live()),
-        Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()),
-        None => false,
-    };
-    let custom_argv = !binding.spec.argv.is_empty();
-    let (sub_live, sub_state, pending_permission, pending_question) =
-        match binding.sub_addr.as_deref().and_then(parse_sub_target) {
-            Some(TargetKey::Agent(id)) => {
-                let a = st.reg.agents.get(&id);
-                (
-                    a.is_some_and(is_acp_sub_healthy),
-                    a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())),
-                    a.and_then(|a| a.pending_permission.clone()),
-                    a.and_then(|a| a.pending_question.clone()),
-                )
-            }
-            Some(TargetKey::Terminal(id)) => {
-                let t = st.pty_reg.terminals.get(&id);
-                (
-                    t.is_some_and(|t| is_pty_sub_healthy(t, custom_argv)),
-                    t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
-                    t.and_then(|t| t.pending_permission.clone()),
-                    t.and_then(|t| t.pending_question.clone()),
-                )
-            }
-            None => (false, None, None, None),
-        };
-    let reviewer_custom_argv = binding.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty());
-    let (reviewer_live, reviewer_state) = match binding.reviewer_addr.as_deref().and_then(parse_sub_target) {
-        Some(TargetKey::Agent(id)) => {
-            let a = st.reg.agents.get(&id);
-            (a.is_some_and(is_acp_sub_healthy), a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())))
-        }
-        Some(TargetKey::Terminal(id)) => {
-            let t = st.pty_reg.terminals.get(&id);
-            (
-                t.is_some_and(|t| is_pty_sub_healthy(t, reviewer_custom_argv)),
-                t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
-            )
-        }
-        None => (false, None),
-    };
-    PairBindingView {
-        binding,
-        main_live,
-        sub_live,
-        sub_state,
-        reviewer_live,
-        reviewer_state,
-        pending_permission,
-        pending_question,
-    }
+    live_status::enrich_binding(core, binding)
 }
 
 /// Mirrors concise pair metadata onto the main agent/terminal's `labels` so `herdr-app`

@@ -33,6 +33,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 fn default_reviewer_max_rounds() -> u32 {
     DEFAULT_REVIEWER_MAX_ROUNDS
 }
@@ -521,10 +525,28 @@ pub struct PairBindingView {
     pub sub_live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_state: Option<String>,
+    /// Latest 1-line real-time activity summary extracted from the live sub-agent's TUI screen or ACP transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_activity: Option<String>,
+    /// Live context window occupancy (tokens) observed on the active sub-agent session.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub sub_context_used: u64,
+    /// Live context window capacity (tokens) observed on the active sub-agent session.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub sub_context_size: u64,
     #[serde(default)]
     pub reviewer_live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_state: Option<String>,
+    /// Latest 1-line real-time activity summary extracted from the live reviewer's TUI screen or ACP transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_activity: Option<String>,
+    /// Live context window occupancy (tokens) observed on the active reviewer session.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reviewer_context_used: u64,
+    /// Live context window capacity (tokens) observed on the active reviewer session.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reviewer_context_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_permission: Option<PublicPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
