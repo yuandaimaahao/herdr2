@@ -3,9 +3,10 @@
 //! across single-repo, multi-repo, and non-Git workspaces without Core guessing workspace state.
 
 use super::review_patch::{
-    attempt_ledger_path, attempt_patch_path, attempt_plain_snap_dir, extract_patch_touched_paths, write_patch_file,
+    attempt_git_obj_dir, attempt_ledger_path, attempt_patch_path, attempt_plain_snap_dir, extract_patch_touched_paths,
+    write_patch_file,
 };
-use super::roles::{DIFF_CACHE_EXCLUDES, compute_git_working_tree_sha, is_ephemeral_cache_path};
+use super::roles::{DIFF_CACHE_EXCLUDES, is_ephemeral_cache_path};
 use crate::rpc::RpcError;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -111,7 +112,7 @@ pub fn execute_patch_init(attempt_id: &str, raw_paths: &[String]) -> Result<(Val
             if entries.iter().any(|e| e.kind == "git" && e.root == git_root) {
                 continue;
             }
-            let pre_tree = compute_git_working_tree_sha(&git_root).unwrap_or_else(|| EMPTY_GIT_TREE_SHA.to_string());
+            let pre_tree = compute_quarantined_git_tree_sha(&att, &git_root).map_err(RpcError::internal)?;
             let label = compute_repo_label(&work_cwd, &git_root);
             entries.push(LedgerEntry { kind: "git".into(), label, root: git_root.clone(), baseline: pre_tree });
             newly_recorded.push(git_root);
@@ -158,6 +159,15 @@ pub fn execute_patch_export(
     raw_paths: &[String],
     filter_files: &[String],
 ) -> Result<(Value, String), RpcError> {
+    execute_patch_export_with_excludes(attempt_id, raw_paths, filter_files, &[])
+}
+
+pub fn execute_patch_export_with_excludes(
+    attempt_id: &str,
+    raw_paths: &[String],
+    filter_files: &[String],
+    exclude_files: &[String],
+) -> Result<(Value, String), RpcError> {
     let att = require_attempt_id(attempt_id)?;
     let work_cwd = canon_dir_str(&default_worker_cwd());
     let ledger_path = attempt_ledger_path(&att);
@@ -187,6 +197,11 @@ pub fn execute_patch_export(
         .map(|f| f.trim().trim_start_matches("./").replace('\\', "/"))
         .filter(|f| !f.is_empty())
         .collect();
+    let clean_excludes: Vec<String> = exclude_files
+        .iter()
+        .map(|f| f.trim().trim_start_matches("./").replace('\\', "/"))
+        .filter(|f| !f.is_empty() && !clean_filters.contains(f))
+        .collect();
 
     let mut chunks = Vec::new();
     for entry in &entries {
@@ -196,13 +211,14 @@ pub fn execute_patch_export(
             String::new()
         };
         if entry.kind == "git" {
-            let Some(post_tree) = compute_git_working_tree_sha(&entry.root) else {
-                continue;
-            };
+            let (q_dir, alts) = repo_quarantine_git_env(&att, &entry.root).map_err(RpcError::internal)?;
+            let post_tree =
+                compute_quarantined_git_tree_sha_with_env(&entry.root, &q_dir, &alts).map_err(RpcError::internal)?;
             if post_tree == entry.baseline {
                 continue;
             }
             let mut cmd = super::bg_std_command("git");
+            cmd.env("GIT_OBJECT_DIRECTORY", &q_dir).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &alts);
             cmd.args([
                 "-C",
                 &entry.root,
@@ -216,20 +232,29 @@ pub fn execute_patch_export(
             if clean_filters.is_empty() {
                 cmd.arg(".");
                 cmd.args(DIFF_CACHE_EXCLUDES);
+                for ex in &clean_excludes {
+                    cmd.arg(format!(":(exclude){ex}"));
+                }
             } else {
                 cmd.args(&clean_filters);
             }
-            if let Ok(out) = cmd.output()
-                && out.status.success()
-            {
-                let diff = String::from_utf8_lossy(&out.stdout);
-                if !diff.trim().is_empty() {
-                    chunks.push(diff.trim_end().to_string());
-                }
+            let out = cmd
+                .output()
+                .map_err(|e| RpcError::internal(format!("failed spawning git diff in {}: {e}", entry.root)))?;
+            if !out.status.success() {
+                return Err(RpcError::internal(format!(
+                    "git diff in {} failed: {}",
+                    entry.root,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            let diff = String::from_utf8_lossy(&out.stdout);
+            if !diff.trim().is_empty() {
+                chunks.push(diff.trim_end().to_string());
             }
         } else {
             let snap_opt = (!entry.baseline.is_empty()).then(|| Path::new(&entry.baseline));
-            let diff = diff_plain_dirs(snap_opt, Path::new(&entry.root), &prefix, &clean_filters);
+            let diff = diff_plain_dirs(snap_opt, Path::new(&entry.root), &prefix, &clean_filters, &clean_excludes);
             if !diff.trim().is_empty() {
                 chunks.push(diff.trim_end().to_string());
             }
@@ -307,6 +332,126 @@ fn git_head_tree_sha(repo_root: &str) -> Option<String> {
     let out =
         super::bg_std_command("git").args(["-C", repo_root, "rev-parse", "--verify", "HEAD^{tree}"]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn resolve_real_git_objects_dir(repo_root: &str) -> Result<PathBuf, String> {
+    let out = super::bg_std_command("git")
+        .args(["-C", repo_root, "rev-parse", "--git-path", "objects"])
+        .output()
+        .map_err(|e| format!("failed spawning git rev-parse in {repo_root}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git rev-parse --git-path objects in {repo_root} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let candidate = if Path::new(&raw).is_absolute() { PathBuf::from(&raw) } else { Path::new(repo_root).join(&raw) };
+    Ok(fs::canonicalize(&candidate).unwrap_or(candidate))
+}
+
+fn repo_quarantine_git_env(attempt_id: &str, repo_root: &str) -> Result<(PathBuf, std::ffi::OsString), String> {
+    let real_objs = resolve_real_git_objects_dir(repo_root)?;
+    let repo_hash = &super::crypto::sha256_hex(repo_root.as_bytes())[..12];
+    let q_dir = attempt_git_obj_dir(attempt_id).join(repo_hash);
+    crate::platform::private_dir(&q_dir)
+        .map_err(|e| format!("failed creating temporary git object dir {}: {e}", q_dir.display()))?;
+
+    let mut alts = vec![real_objs.clone()];
+    let info_alts = real_objs.join("info/alternates");
+    if let Ok(raw) = fs::read_to_string(&info_alts) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let p = if Path::new(trimmed).is_absolute() { PathBuf::from(trimmed) } else { real_objs.join(trimmed) };
+            if !alts.contains(&p) {
+                alts.push(p);
+            }
+        }
+    }
+    if let Some(existing) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES") {
+        for p in std::env::split_paths(&existing) {
+            if !p.as_os_str().is_empty() && p != q_dir && !alts.contains(&p) {
+                alts.push(p);
+            }
+        }
+    }
+    let joined = std::env::join_paths(alts).map_err(|e| format!("join GIT_ALTERNATE_OBJECT_DIRECTORIES: {e}"))?;
+    Ok((q_dir, joined))
+}
+
+fn compute_quarantined_git_tree_sha(attempt_id: &str, repo_root: &str) -> Result<String, String> {
+    let (q_dir, alts) = repo_quarantine_git_env(attempt_id, repo_root)?;
+    compute_quarantined_git_tree_sha_with_env(repo_root, &q_dir, &alts)
+}
+
+/// Computes a working-tree SHA using BOTH a temporary `GIT_INDEX_FILE` and a temporary `/tmp`
+/// `GIT_OBJECT_DIRECTORY` (with the repository's real `.git/objects` mounted read-only via
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES`). This never writes loose objects into `<main_repo>/.git/objects`
+/// and succeeds inside sandboxed linked Git worktrees (e.g. `codex-acp` Landlock worktree sandboxes).
+fn compute_quarantined_git_tree_sha_with_env(
+    repo_root: &str,
+    q_dir: &Path,
+    alts: &std::ffi::OsStr,
+) -> Result<String, String> {
+    struct TempIdx(PathBuf);
+    impl Drop for TempIdx {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let idx_path = std::env::temp_dir().join(format!("drove-qidx-{}", super::crypto::rand_id("i")));
+    let _ = fs::remove_file(&idx_path);
+    let _guard = TempIdx(idx_path.clone());
+
+    if git_head_tree_sha(repo_root).is_some() {
+        let rt = super::bg_std_command("git")
+            .args(["-C", repo_root, "read-tree", "HEAD"])
+            .env("GIT_INDEX_FILE", &idx_path)
+            .env("GIT_OBJECT_DIRECTORY", q_dir)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alts)
+            .output()
+            .map_err(|e| format!("failed spawning git read-tree in {repo_root}: {e}"))?;
+        if !rt.status.success() {
+            return Err(format!(
+                "git read-tree HEAD in {repo_root} failed: {}",
+                String::from_utf8_lossy(&rt.stderr).trim()
+            ));
+        }
+    }
+
+    let mut add_cmd = super::bg_std_command("git");
+    add_cmd.args(["-C", repo_root, "add", "-A", "--", "."]);
+    add_cmd.args(DIFF_CACHE_EXCLUDES);
+    add_cmd
+        .env("GIT_INDEX_FILE", &idx_path)
+        .env("GIT_OBJECT_DIRECTORY", q_dir)
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alts);
+    let add_out = add_cmd.output().map_err(|e| format!("failed spawning git add -A in {repo_root}: {e}"))?;
+    if !add_out.status.success() {
+        return Err(format!("git add -A in {repo_root} failed: {}", String::from_utf8_lossy(&add_out.stderr).trim()));
+    }
+
+    let wt_out = super::bg_std_command("git")
+        .args(["-C", repo_root, "write-tree"])
+        .env("GIT_INDEX_FILE", &idx_path)
+        .env("GIT_OBJECT_DIRECTORY", q_dir)
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alts)
+        .output()
+        .map_err(|e| format!("failed spawning git write-tree in {repo_root}: {e}"))?;
+    if !wt_out.status.success() {
+        return Err(format!(
+            "git write-tree in {repo_root} failed: {}",
+            String::from_utf8_lossy(&wt_out.stderr).trim()
+        ));
+    }
+    let sha = String::from_utf8_lossy(&wt_out.stdout).trim().to_string();
+    if sha.is_empty() {
+        return Ok(EMPTY_GIT_TREE_SHA.to_string());
+    }
+    Ok(sha)
 }
 
 fn compute_repo_label(work_cwd: &str, repo_root: &str) -> String {
@@ -443,12 +588,20 @@ fn copy_plain_dir_snapshot(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn diff_plain_dirs(snap_dir: Option<&Path>, live_dir: &Path, prefix: &str, filters: &[String]) -> String {
+fn diff_plain_dirs(
+    snap_dir: Option<&Path>,
+    live_dir: &Path,
+    prefix: &str,
+    filters: &[String],
+    excludes: &[String],
+) -> String {
     let before = snap_dir.filter(|p| p.is_dir()).map(collect_plain_text_files).unwrap_or_default();
     let after = collect_plain_text_files(live_dir);
     let mut all_paths: BTreeSet<String> = before.keys().chain(after.keys()).cloned().collect();
     if !filters.is_empty() {
         all_paths.retain(|rel| filters.iter().any(|f| rel == f || rel.starts_with(&format!("{f}/"))));
+    } else if !excludes.is_empty() {
+        all_paths.retain(|rel| !excludes.iter().any(|ex| rel == ex || rel.starts_with(&format!("{ex}/"))));
     }
     let mut out = String::new();
     for rel in all_paths {
@@ -565,6 +718,106 @@ mod tests {
         assert!(patch_txt.contains("int x = 1") && patch_txt.contains("class NewSrv"), "{patch_txt}");
         assert!(!patch_txt.contains("OtherWorker"), "leaked pre-existing dirty file: {patch_txt}");
         assert_eq!(exp2["files"].as_array().unwrap().len(), 2);
+
+        super::super::review_patch::delete_attempt_patch_files(&[att]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn quarantined_patch_export_captures_new_untracked_files_in_worktree_with_readonly_main_git_objects() {
+        let root = std::env::temp_dir().join(format!("herdr2-wt-roobj-{}", super::super::crypto::rand_id("t")));
+        let main_repo = root.join("main_repo");
+        let wt_dir = root.join("external_wt");
+        fs::create_dir_all(&main_repo).unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "t@drove.local"][..],
+            &["config", "user.name", "Test"][..],
+        ] {
+            assert!(
+                super::super::bg_std_command("git")
+                    .arg("-C")
+                    .arg(&main_repo)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        fs::write(main_repo.join("README.md"), "# base\n").unwrap();
+        assert!(
+            super::super::bg_std_command("git")
+                .args(["-C", main_repo.to_str().unwrap(), "add", "."])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            super::super::bg_std_command("git")
+                .args(["-C", main_repo.to_str().unwrap(), "commit", "-m", "init"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            super::super::bg_std_command("git")
+                .args([
+                    "-C",
+                    main_repo.to_str().unwrap(),
+                    "worktree",
+                    "add",
+                    "--detach",
+                    wt_dir.to_str().unwrap(),
+                    "HEAD"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+
+        // Lock `<main_repo>/.git/objects` and all existing subdirs read-only (simulating Codex's
+        // Landlock sandbox denying writes outside the linked worktree `cwd`).
+        let objs_dir = main_repo.join(".git/objects");
+        let set_tree_ro = |ro: bool| {
+            if let Ok(rd) = fs::read_dir(&objs_dir) {
+                for entry in rd.flatten() {
+                    if entry.path().is_dir()
+                        && let Ok(meta) = entry.metadata()
+                    {
+                        let mut p = meta.permissions();
+                        p.set_readonly(ro);
+                        let _ = fs::set_permissions(entry.path(), p);
+                    }
+                }
+            }
+            if let Ok(meta) = fs::metadata(&objs_dir) {
+                let mut p = meta.permissions();
+                p.set_readonly(ro);
+                let _ = fs::set_permissions(&objs_dir, p);
+            }
+        };
+        set_tree_ro(true);
+
+        let att = format!("att_roobj_{}", super::super::crypto::rand_id("a"));
+        let wt_paths = vec![wt_dir.display().to_string()];
+        execute_patch_init(&att, &wt_paths).expect("patch-init must succeed with readonly .git/objects");
+
+        fs::create_dir_all(wt_dir.join("docs/diagrams")).unwrap();
+        fs::write(wt_dir.join("docs/diagrams/pipeline.svg"), "<svg viewBox=\"0 0 100 50\"></svg>\n").unwrap();
+        fs::write(wt_dir.join("sibling_file.py"), "x = 1\n").unwrap();
+
+        let (exp, _) =
+            execute_patch_export_with_excludes(&att, &wt_paths, &[], &["sibling_file.py".to_string()]).unwrap();
+        set_tree_ro(false);
+
+        assert_eq!(exp["changed"], true, "must detect new untracked file in worktree: {exp}");
+        let patch_txt = fs::read_to_string(attempt_patch_path(&att)).unwrap();
+        assert!(patch_txt.contains("docs/diagrams/pipeline.svg") && patch_txt.contains("+<svg"), "{patch_txt}");
+        assert!(!patch_txt.contains("sibling_file.py"), "excluded sibling file must be omitted: {patch_txt}");
 
         super::super::review_patch::delete_attempt_patch_files(&[att]);
         let _ = fs::remove_dir_all(root);

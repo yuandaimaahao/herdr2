@@ -236,6 +236,8 @@ pub enum DroveAction {
         /// Return full task specs instead of compact task summaries.
         #[arg(long)]
         full: bool,
+        #[arg(long, hide = true, conflicts_with = "full")]
+        compact: bool,
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
@@ -260,6 +262,8 @@ pub enum DroveAction {
         /// Include full task spec (`change`, `acceptance`, `constraints`) instead of compact summaries.
         #[arg(long)]
         full: bool,
+        #[arg(long, hide = true, conflicts_with = "full")]
+        compact: bool,
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
@@ -1357,7 +1361,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((out, human))
         }
-        DroveAction::Wait { run_pos, run, timeout, since_seq, on_task_done, full, on } => {
+        DroveAction::Wait { run_pos, run, timeout, since_seq, on_task_done, full, compact: _, on } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Read)?;
             let res = wait_loop(paths, on.as_deref(), &run_id, timeout, since_seq, !full, on_task_done)?;
             let human = format_wait_human(&run_id, &res);
@@ -1369,7 +1373,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             let human = format_inbox_human(&run_id, &res);
             Ok((res, human))
         }
-        DroveAction::Show { id, run, full, on } => {
+        DroveAction::Show { id, run, full, compact: _, on } => {
             let target = match run.or(id) {
                 Some(x) => x,
                 None => resolve_run_id(paths, on.as_deref(), None, ResolveMode::Read)?,
@@ -2083,8 +2087,20 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             super::worker_patch::execute_patch_init(&att_id, &paths)
         }
         WorkerAction::PatchExport { paths, files, attempt } => {
-            let (att_id, _) = resolve_attempt(attempt)?;
-            super::worker_patch::execute_patch_export(&att_id, &paths, &files)
+            let mut sibling_files: Vec<String> = Vec::new();
+            let att_id = if let Some(a) = attempt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                a
+            } else if !wid.is_empty()
+                && let Ok(ctx) = worker_http_post(&url, &tok, "/api/worker/context", &json!({ "workerId": wid }))
+            {
+                if let Some(arr) = ctx["siblingFiles"].as_array() {
+                    sibling_files = arr.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                }
+                ctx["currentAttempt"].as_str().filter(|s| !s.is_empty()).unwrap_or(&env_att).to_string()
+            } else {
+                env_att.clone()
+            };
+            super::worker_patch::execute_patch_export_with_excludes(&att_id, &paths, &files, &sibling_files)
         }
         WorkerAction::Done { outcome, summary, reason, data, files, no_retry, no_changes, attempt } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;

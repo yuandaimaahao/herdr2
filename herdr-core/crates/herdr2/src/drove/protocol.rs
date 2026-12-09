@@ -201,9 +201,28 @@ pub fn build_task_prompt_with_drove(
                 task.channels.join(", ")
             ));
         }
-        for c in contracts.iter().rev().take(16).rev() {
+        let mut latest_by_key: std::collections::BTreeMap<(&str, &str), (&ContractPost, Vec<u64>)> =
+            std::collections::BTreeMap::new();
+        for c in contracts {
+            latest_by_key
+                .entry((c.channel.as_str(), c.key.as_str()))
+                .and_modify(|(cur, prev_seqs)| {
+                    prev_seqs.push(cur.seq);
+                    *cur = c;
+                })
+                .or_insert_with(|| (c, Vec::new()));
+        }
+        let mut deduped: Vec<(&ContractPost, Vec<u64>)> = latest_by_key.into_values().collect();
+        deduped.sort_by_key(|(c, _)| c.seq);
+        for (c, prev_seqs) in deduped.iter().rev().take(16).rev() {
+            let sup_note = if prev_seqs.is_empty() {
+                String::new()
+            } else {
+                let tags: Vec<String> = prev_seqs.iter().map(|s| format!("#contract:{s}")).collect();
+                format!(", supersedes {}", tags.join(", "))
+            };
             c_lines.push(format!(
-                "- `#contract:{}` [{}] `{}` (by `{}`): {} -> read payload via `drove_context(action=\"read\", target=\"#contract:{}\")`",
+                "- `#contract:{}` [{}] `{}` (by `{}`{sup_note}): {} -> read payload via `drove_context(action=\"read\", target=\"#contract:{}\")`",
                 c.seq, c.channel, c.key, c.author_task, c.summary, c.seq
             ));
         }
@@ -314,6 +333,93 @@ pub fn build_task_prompt_with_drove(
 
     sections.push(protocol_instr);
     sections.join("\n\n")
+}
+
+/// Builds the compact JSON payload sent to Core AI `run_briefing`, omitting null summaries on
+/// in-flight tasks, exposing structured `review_verdict`s, and excluding internal `ai` events.
+pub(super) fn build_run_briefing_payload(
+    run: &Run,
+    tasks: &[Task],
+    attempts: &[Attempt],
+    messages: &[Message],
+    contracts: &[ContractPost],
+    events: &[DaemonEvent],
+) -> Value {
+    let compact_tasks: Vec<Value> =
+        tasks
+            .iter()
+            .filter(|t| t.template != Some(true))
+            .take(32)
+            .map(|t| {
+                let mut obj = serde_json::json!({
+                    "id": t.id,
+                    "key": t.key,
+                    "title": t.title,
+                    "phase": t.phase,
+                    "status": t.status,
+                    "exec_phase": t.exec_phase,
+                    "review_stage": t.review_circuit.as_ref().map(|rc| rc.stage),
+                });
+                if let Some(res) = &t.result {
+                    let s: String = res.compact_summary.as_deref().unwrap_or(&res.summary).chars().take(120).collect();
+                    obj["summary"] = Value::String(s);
+                    if let Some(v) = res.data.as_ref().and_then(|d| {
+                        d.get("review_status").or_else(|| d.get("reviewStatus")).or_else(|| d.get("verdict"))
+                    }) {
+                        obj["review_verdict"] = v.clone();
+                    }
+                }
+                obj
+            })
+            .collect();
+    let pending_msgs: Vec<Value> = messages
+        .iter()
+        .filter(|m| m.needs_action && m.handled_at.is_none())
+        .take(8)
+        .map(|m| {
+            serde_json::json!({
+                "id": m.id,
+                "seq": m.seq,
+                "type": m.kind,
+                "task_id": m.task_id,
+                "subject": m.subject,
+            })
+        })
+        .collect();
+    let failed_attempts: Vec<Value> = attempts
+        .iter()
+        .rev()
+        .filter(|a| a.outcome == Some(Outcome::Failed))
+        .take(6)
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id,
+                "task_id": a.task_id,
+                "failure": a.failure.as_ref().map(|f| format!("{:?}: {}", f.kind, f.message.chars().take(100).collect::<String>())),
+            })
+        })
+        .collect();
+    let recent_contracts: Vec<Value> = contracts
+        .iter()
+        .rev()
+        .take(8)
+        .map(|c| serde_json::json!({ "seq": c.seq, "channel": c.channel, "key": c.key, "summary": c.summary }))
+        .collect();
+    let recent_events: Vec<Value> = events
+        .iter()
+        .take(10)
+        .map(|e| serde_json::json!({ "id": e.id, "kind": e.kind, "status": e.status, "title": e.title }))
+        .collect();
+
+    serde_json::json!({
+        "run_status": run.status,
+        "previous_summary": run.briefing.as_ref().and_then(|b| b.running_summary.clone()),
+        "tasks": compact_tasks,
+        "pending_messages": pending_msgs,
+        "failed_attempts": failed_attempts,
+        "contracts": recent_contracts,
+        "events": recent_events,
+    })
 }
 
 /// Evaluates `task.when` against upstream tasks in the run.
@@ -583,17 +689,30 @@ mod tests {
         });
         let mut consumer = task;
         consumer.channels = vec!["api-v2".into()];
-        let contracts = vec![ContractPost {
-            seq: 3,
-            run_id: "run_1".into(),
-            channel: "api-v2".into(),
-            key: "jwt-claims".into(),
-            author_task: "auth-backend".into(),
-            worker_id: Some("wrk_1".into()),
-            summary: "JWT claims {sub, exp, role}".into(),
-            payload: Some(json!({ "very_large_secret_schema": "not_inlined_into_prompt" })),
-            created_at: "2026-01-01T00:00:00Z".into(),
-        }];
+        let contracts = vec![
+            ContractPost {
+                seq: 1,
+                run_id: "run_1".into(),
+                channel: "api-v2".into(),
+                key: "jwt-claims".into(),
+                author_task: "auth-backend".into(),
+                worker_id: Some("wrk_1".into()),
+                summary: "Stale draft v0".into(),
+                payload: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            },
+            ContractPost {
+                seq: 3,
+                run_id: "run_1".into(),
+                channel: "api-v2".into(),
+                key: "jwt-claims".into(),
+                author_task: "auth-backend".into(),
+                worker_id: Some("wrk_1".into()),
+                summary: "JWT claims {sub, exp, role}".into(),
+                payload: Some(json!({ "very_large_secret_schema": "not_inlined_into_prompt" })),
+                created_at: "2026-01-01T00:01:00Z".into(),
+            },
+        ];
         let ptr_prompt = build_task_prompt_with_context(
             &run,
             &consumer,
@@ -608,7 +727,14 @@ mod tests {
         assert!(ptr_prompt.contains("@task:scan#data"), "{ptr_prompt}");
         assert!(ptr_prompt.contains("modules[40]"), "{ptr_prompt}");
         assert!(!ptr_prompt.contains("packages/module_39/src/index.ts"), "{ptr_prompt}");
-        assert!(ptr_prompt.contains("`#contract:3` [api-v2] `jwt-claims`"), "{ptr_prompt}");
+        assert!(
+            ptr_prompt.contains("`#contract:3` [api-v2] `jwt-claims` (by `auth-backend`, supersedes #contract:1)"),
+            "{ptr_prompt}"
+        );
+        assert!(
+            !ptr_prompt.contains("Stale draft v0"),
+            "superseded contract summary must not pollute prompt: {ptr_prompt}"
+        );
         assert!(!ptr_prompt.contains("not_inlined_into_prompt"), "{ptr_prompt}");
     }
 }

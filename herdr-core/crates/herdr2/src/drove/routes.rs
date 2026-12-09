@@ -130,9 +130,11 @@ pub(super) fn worker_context_http(
     if !drove.verify_worker_token(&worker_id, tok) {
         return Err(ApiErr::new(401, "unauthorized", "invalid worker token"));
     }
-    let att_id =
-        worker.current_attempt_id.ok_or_else(|| ApiErr::new(409, "stale_attempt", "worker has no active attempt"))?;
-    let att = drove.store.get_attempt(&att_id).ok_or_else(|| ApiErr::new(409, "stale_attempt", "attempt missing"))?;
+    let att_id = worker
+        .current_attempt_id
+        .as_deref()
+        .ok_or_else(|| ApiErr::new(409, "stale_attempt", "worker has no active attempt"))?;
+    let att = drove.store.get_attempt(att_id).ok_or_else(|| ApiErr::new(409, "stale_attempt", "attempt missing"))?;
     let task = drove.store.get_task(&att.task_id);
     let role_name = worker.role.as_deref().unwrap_or("coder");
     let cfg = drove.config_snapshot();
@@ -147,6 +149,7 @@ pub(super) fn worker_context_http(
         "allowedPaths": role_cfg.as_ref().map(|r| r.allowed_paths.clone()).unwrap_or_default(),
         "patchFile": super::review_patch::attempt_patch_path(&att.id).display().to_string(),
         "ledgerFile": super::review_patch::attempt_ledger_path(&att.id).display().to_string(),
+        "siblingFiles": super::review_patch::concurrent_shared_cwd_sibling_files(drove, &worker, &att),
         "outputSchema": task.as_ref().and_then(|t| t.output_schema.clone()),
         "channels": task.as_ref().map(|t| t.channels.clone()).unwrap_or_default(),
     }))
@@ -613,7 +616,9 @@ pub(super) async fn worker_done_http(
         .unwrap_or_else(|| super::config::default_roles().remove("coder").unwrap());
     let work_cwd = worker.worktree.as_deref().unwrap_or(&worker.cwd);
     let baseline = core.drove.get_attempt_baseline(&att.id).unwrap_or_default();
-    let touched = diff_touched_paths(work_cwd, &baseline);
+    let sib = super::review_patch::concurrent_shared_cwd_sibling_files(&core.drove, &worker, &att);
+    let touched: Vec<String> =
+        diff_touched_paths(work_cwd, &baseline).into_iter().filter(|p| !sib.contains(p)).collect();
     let violations = find_scope_violations(&role_cfg, &touched);
     if !violations.is_empty() {
         return Err(ApiErr::new(
@@ -1429,17 +1434,8 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             "run has failed tasks (retry/cancel them or pass force=true / --force to complete anyway)",
         ));
     }
-    let awaiting_user_left = tasks.iter().any(|t| {
-        t.template != Some(true)
-            && !matches!(t.status, TaskStatus::Cancelled | TaskStatus::Skipped)
-            && t.review_circuit.as_ref().is_some_and(|rc| rc.awaiting_user_decision)
-    });
-    if awaiting_user_left && !force {
-        return Err(ApiErr::new(
-            409,
-            "review_circuit_open",
-            "run has task(s) in `awaiting_user_decision` after review circuit breaker tripped; report status, divergence, and your recommendation to the user first, then pass `--force` or cancel the task after user approval",
-        ));
+    if !force {
+        super::review_patch::validate_run_review_completion_guard(&tasks)?;
     }
 
     let verify_log_id = if !force {

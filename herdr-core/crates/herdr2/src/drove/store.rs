@@ -443,6 +443,11 @@ impl Store {
                 let _ = std::fs::remove_file(items_dir.join(format!("{wid}.jsonl")));
             }
         }
+        if let Some(legacy_art) =
+            artifacts_path.parent().and_then(|p| p.parent()).map(|s| s.join("secrets/artifacts").join(id))
+        {
+            let _ = std::fs::remove_dir_all(legacy_art);
+        }
         let _ = std::fs::remove_dir_all(artifacts_path);
         self.emit_change("runs", Value::String(id.to_string()), Some(id.to_string()));
         true
@@ -1172,11 +1177,19 @@ impl Store {
     ) -> io::Result<Value> {
         validate_artifact_name(artifact_name)?;
         validate_artifact_name(run_id)?;
-        let path = {
+        let (path, legacy_path) = {
             let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.artifacts_dir.join(run_id).join(artifact_name)
+            let primary = g.artifacts_dir.join(run_id).join(artifact_name);
+            let legacy = g.artifacts_dir.parent().map(|s| s.join("secrets/artifacts").join(run_id).join(artifact_name));
+            (primary, legacy)
         };
-        let bytes = std::fs::read(&path)?;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => match legacy_path.and_then(|lp| std::fs::read(lp).ok()) {
+                Some(b) => b,
+                None => return Err(e),
+            },
+        };
         if let Some(needle) = grep.filter(|s| !s.is_empty()) {
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().filter(|l| l.contains(needle)).collect();

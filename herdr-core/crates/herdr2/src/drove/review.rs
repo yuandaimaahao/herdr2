@@ -509,16 +509,26 @@ pub(super) async fn run_adversarial_review_gate(
         let rev_att_id = super::crypto::rand_id("att");
         let display = format!("reviewer · {}", task.key);
 
-        let warm_reviewer = core.drove.store.list_workers(Some(&run.id)).into_iter().find(|w| {
-            w.state == WorkerState::Idle
-                && w.role.as_deref() == Some("reviewer")
-                && w.read_only_dir.is_some()
-                && w.agent == rev_agent
-                && w.h2_agent
-                    .as_deref()
-                    .and_then(crate::agents::parse_id)
-                    .is_some_and(|aid| core.lock().reg.agents.get(&aid).is_some_and(|a| a.is_live()))
-        });
+        let preferred_rev_wid = task.review_state.as_ref().and_then(|s| s.reviewer_worker_id.as_deref());
+        let idle_reviewers: Vec<Worker> = core
+            .drove
+            .store
+            .list_workers(Some(&run.id))
+            .into_iter()
+            .filter(|w| {
+                w.state == WorkerState::Idle
+                    && w.role.as_deref() == Some("reviewer")
+                    && w.read_only_dir.is_some()
+                    && w.agent == rev_agent
+                    && w.h2_agent
+                        .as_deref()
+                        .and_then(crate::agents::parse_id)
+                        .is_some_and(|aid| core.lock().reg.agents.get(&aid).is_some_and(|a| a.is_live()))
+            })
+            .collect();
+        let warm_reviewer = preferred_rev_wid
+            .and_then(|pid| idle_reviewers.iter().find(|w| w.id == pid).cloned())
+            .or_else(|| idle_reviewers.into_iter().next());
 
         let (rev_worker_id, spawn_agent_id, reused_worker) = if let Some(warm) = warm_reviewer {
             let Some(aid) = warm.h2_agent.as_deref().and_then(crate::agents::parse_id) else {

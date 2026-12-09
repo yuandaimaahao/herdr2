@@ -37,8 +37,12 @@ pub fn attempt_plain_snap_dir(attempt_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("h2-drove-snap-{attempt_id}"))
 }
 
+pub fn attempt_git_obj_dir(attempt_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("h2-drove-objs-{attempt_id}"))
+}
+
 /// Ensures `<sys_temp>/herdr2-drove-diffs` exists (0700 via `platform::private_dir`) and clears
-/// any stale `<attempt_id>.patch`, ledger, or plain-dir snapshot before an attempt runs.
+/// any stale `<attempt_id>.patch`, ledger, plain-dir snapshot, or git object quarantine before an attempt runs.
 pub fn prepare_attempt_patch_slot(attempt_id: &str) -> PathBuf {
     let dir = attempt_patch_dir();
     let _ = crate::platform::private_dir(&dir);
@@ -46,6 +50,7 @@ pub fn prepare_attempt_patch_slot(attempt_id: &str) -> PathBuf {
     let _ = fs::remove_file(&patch_path);
     let _ = fs::remove_file(attempt_ledger_path(attempt_id));
     let _ = fs::remove_dir_all(attempt_plain_snap_dir(attempt_id));
+    let _ = fs::remove_dir_all(attempt_git_obj_dir(attempt_id));
     patch_path
 }
 
@@ -113,6 +118,7 @@ pub fn take_attempt_external_patch(attempt_id: &str) -> Option<String> {
     let _ = fs::remove_file(&patch_path);
     let _ = fs::remove_file(attempt_ledger_path(attempt_id));
     let _ = fs::remove_dir_all(attempt_plain_snap_dir(attempt_id));
+    let _ = fs::remove_dir_all(attempt_git_obj_dir(attempt_id));
     content
 }
 
@@ -140,6 +146,7 @@ pub fn delete_attempt_patch_files(attempt_ids: &[String]) {
         let _ = fs::remove_file(dir.join(format!("{clean}.patch")));
         let _ = fs::remove_file(attempt_ledger_path(clean));
         let _ = fs::remove_dir_all(attempt_plain_snap_dir(clean));
+        let _ = fs::remove_dir_all(attempt_git_obj_dir(clean));
     }
 }
 
@@ -197,12 +204,16 @@ pub fn persist_unconsumed_external_patch(
 /// Resolves the on-disk `.patch` artifact path for a completed upstream task when one exists
 /// (either from its inline review gate or from `persist_unconsumed_external_patch`).
 pub fn resolve_upstream_patch_path(drove: &DroveRuntime, run_id: &str, task: &Task) -> Option<PathBuf> {
-    let artifacts_run_dir = drove.paths.artifacts_dir.join(run_id);
-    if let Some(art_id) = task.review_state.as_ref().and_then(|s| s.patch_artifact_id.as_deref()) {
-        let p = artifacts_run_dir.join(format!("{art_id}.patch"));
-        if p.is_file() {
-            return Some(p);
-        }
+    let candidate_dirs =
+        [drove.paths.artifacts_dir.join(run_id), drove.paths.secrets_dir.join("artifacts").join(run_id)];
+    let find_patch = |stem: &str| -> Option<PathBuf> {
+        let fname = format!("{stem}.patch");
+        candidate_dirs.iter().map(|d| d.join(&fname)).find(|p| p.is_file())
+    };
+    if let Some(art_id) = task.review_state.as_ref().and_then(|s| s.patch_artifact_id.as_deref())
+        && let Some(p) = find_patch(art_id)
+    {
+        return Some(p);
     }
     let last_att = drove
         .store
@@ -210,14 +221,12 @@ pub fn resolve_upstream_patch_path(drove: &DroveRuntime, run_id: &str, task: &Ta
         .into_iter()
         .rev()
         .find(|a| a.kind.as_deref() != Some("review") && a.outcome == Some(Outcome::Succeeded))?;
-    if let Some(art_id) = last_att.review_round.as_ref().and_then(|r| r.patch_artifact_id.as_deref()) {
-        let p = artifacts_run_dir.join(format!("{art_id}.patch"));
-        if p.is_file() {
-            return Some(p);
-        }
+    if let Some(art_id) = last_att.review_round.as_ref().and_then(|r| r.patch_artifact_id.as_deref())
+        && let Some(p) = find_patch(art_id)
+    {
+        return Some(p);
     }
-    let ext_p = artifacts_run_dir.join(format!("attempt-{}.patch", last_att.id));
-    ext_p.is_file().then_some(ext_p)
+    find_patch(&format!("attempt-{}", last_att.id))
 }
 
 /// Lightweight byte backup of pre-review dirty/untracked files in `cwd` so accidental local
@@ -618,7 +627,7 @@ pub fn parse_salvaged_verdict_json(ai_content: &str, raw_reply: &str) -> Option<
 pub(super) fn extract_review_verdicts(tasks: &[Task]) -> Vec<Value> {
     let mut out = Vec::new();
     for t in tasks {
-        if t.template == Some(true) {
+        if t.template == Some(true) || matches!(t.status, TaskStatus::Cancelled | TaskStatus::Skipped) {
             continue;
         }
         let Some(data) = t.result.as_ref().and_then(|r| r.data.as_ref()) else {
@@ -631,14 +640,102 @@ pub(super) fn extract_review_verdicts(tasks: &[Task]) -> Vec<Value> {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase());
         if let Some(v) = raw_verdict
-            && matches!(v.as_str(), "changes_requested" | "request_changes" | "rejected")
+            && matches!(v.as_str(), "changes_requested" | "request_changes" | "rejected" | "needs_changes")
         {
             out.push(json!({
                 "taskId": t.id,
+                "taskKey": t.key,
                 "key": t.key,
                 "verdict": v,
                 "summary": t.result.as_ref().map(|r| r.summary.as_str()).unwrap_or(""),
             }));
+        }
+    }
+    out
+}
+
+/// Enforces review completion invariants on `POST /api/runs/<id>/complete` when `force != true`:
+/// blocks closing a Run while any non-cancelled/non-skipped task is awaiting user decision,
+/// pending Coordinator post-handoff review, or carrying an unresolved `changes_requested` verdict.
+pub(super) fn validate_run_review_completion_guard(tasks: &[Task]) -> Result<(), super::http::ApiErr> {
+    let active_tasks: Vec<&Task> = tasks
+        .iter()
+        .filter(|t| t.template != Some(true) && !matches!(t.status, TaskStatus::Cancelled | TaskStatus::Skipped))
+        .collect();
+    if active_tasks.iter().any(|t| t.review_circuit.as_ref().is_some_and(|rc| rc.awaiting_user_decision)) {
+        return Err(super::http::ApiErr::new(
+            409,
+            "review_circuit_open",
+            "run has task(s) in `awaiting_user_decision` after review circuit breaker tripped; report status, divergence, and your recommendation to the user first, then pass `--force` or cancel the task after user approval",
+        ));
+    }
+    if active_tasks.iter().any(|t| {
+        t.review_circuit
+            .as_ref()
+            .is_some_and(|rc| rc.stage == ReviewCircuitStage::HandoffToCoordinator && !rc.post_handoff_review_used)
+    }) {
+        return Err(super::http::ApiErr::new(
+            409,
+            "review_handoff_required",
+            "run has task(s) in `handoff_to_coordinator` awaiting Coordinator direct fix and post-handoff review (`h2 drove retry <task>`); resolve or pass `--force`",
+        ));
+    }
+    let unresolved = extract_review_verdicts(tasks);
+    if !unresolved.is_empty() {
+        let keys: Vec<&str> = unresolved.iter().filter_map(|v| v["key"].as_str()).collect();
+        return Err(super::http::ApiErr::new(
+            409,
+            "review_changes_requested",
+            format!(
+                "run has unresolved review `changes_requested` verdict(s) on [{}]; fix findings and re-run review via `h2 drove retry`, cancel the review task, or pass `--force`",
+                keys.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Collects workspace-relative file paths claimed or modified by concurrent sibling tasks sharing
+/// the same non-worktree `run.cwd` during `[att.started_at, now]`, excluding any file explicitly
+/// declared in `att`'s own `task.files`.
+pub(super) fn concurrent_shared_cwd_sibling_files(drove: &DroveRuntime, worker: &Worker, att: &Attempt) -> Vec<String> {
+    if worker.worktree.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return Vec::new();
+    }
+    let own_files: Vec<String> = drove
+        .store
+        .get_task(&att.task_id)
+        .map(|t| t.files.into_iter().map(|f| f.trim().trim_start_matches("./").replace('\\', "/")).collect())
+        .unwrap_or_default();
+    let workers = drove.store.list_workers(Some(&att.run_id));
+    let mut out = Vec::new();
+    for t in drove.store.list_tasks(&att.run_id) {
+        if t.id == att.task_id || t.template == Some(true) || t.isolation == Isolation::Worktree {
+            continue;
+        }
+        if t.effective_isolation == Some(Isolation::Worktree) {
+            continue;
+        }
+        let overlapped = t.status == TaskStatus::Running
+            || (t.status == TaskStatus::Succeeded && t.updated_at.as_str() >= att.started_at.as_str());
+        if !overlapped {
+            continue;
+        }
+        let ran_in_wt = t
+            .assign
+            .as_ref()
+            .and_then(|a| a.worker.as_deref())
+            .and_then(|wid| workers.iter().find(|w| w.id == wid))
+            .is_some_and(|w| w.worktree.as_deref().is_some_and(|s| !s.trim().is_empty()));
+        if ran_in_wt {
+            continue;
+        }
+        let modified = t.result.as_ref().and_then(|r| r.files_modified.as_ref()).cloned().unwrap_or_default();
+        for raw in t.files.into_iter().chain(modified) {
+            let norm = raw.trim().trim_start_matches("./").replace('\\', "/");
+            if !norm.is_empty() && !own_files.contains(&norm) && !out.contains(&norm) {
+                out.push(norm);
+            }
         }
     }
     out

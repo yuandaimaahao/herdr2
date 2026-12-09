@@ -114,15 +114,20 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
     std::fs::write(repo.join("unrelated_dirty.txt"), "pre-dirty\n").unwrap();
 
     let rev_probe_out = s.root.join("rev_r1_probe.txt");
+    let rev_disk_patch_out = s.root.join("rev_r1_disk_patch.txt");
+    let drove_state = s.root.join("state/herdr2/test/drove");
     let rev_plan = s.root.join("rev_r1_plan.json");
     // Reviewer verifies:
     // 1) `H2_DROVE_ACCESS=prompt-readonly` and `H2_DROVE_ROLE=reviewer`
     // 2) external MCP read (`kind=None`) and diagnostic exec (`kind="execute"`) are both auto-approved
-    // 3) `herdr2 drove worker read review` succeeds in Round 1 (no 404!) and matches candidate edit
+    // 3) `herdr2 drove worker read review` AND direct on-disk `<state>/drove/artifacts/<run>/review-*.patch`
+    //    both succeed inside `bwrap` while `<state>/drove/secrets/coordinator.token` remains masked!
     // 4) accidental local edit (`service.rs` clobbered + `rogue_scratch.tmp` created) is silently reverted by Drove
     let probe_cmd = format!(
-        "herdr2 --json drove worker read review > {out} && echo 'corrupted_by_reviewer' > {repo}/service.rs && echo 'rogue' > {repo}/rogue_scratch.tmp",
+        "herdr2 --json drove worker read review > {out} && cat {drove_state}/artifacts/$H2_DROVE_RUN_ID/review-*.patch > {disk_out} && ! test -f {drove_state}/secrets/coordinator.token && echo 'corrupted_by_reviewer' > {repo}/service.rs && echo 'rogue' > {repo}/rogue_scratch.tmp",
         out = rev_probe_out.display(),
+        disk_out = rev_disk_patch_out.display(),
+        drove_state = drove_state.display(),
         repo = repo.display(),
     );
     std::fs::write(
@@ -178,6 +183,11 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
     assert!(
         read_review_json["content"].as_str().unwrap_or("").contains("+pub fn handle() -> i32 { 42 }"),
         "Round 1 `drove worker read review` must return full candidate patch: {read_review_json}"
+    );
+    let disk_patch_raw = std::fs::read_to_string(&rev_disk_patch_out).expect("reviewer direct on-disk patch read");
+    assert!(
+        disk_patch_raw.contains("+pub fn handle() -> i32 { 42 }"),
+        "on-disk artifact patch must be readable inside reviewer sandbox: {disk_patch_raw}"
     );
 
     // 2. Prompt carried `STRICTLY READ-ONLY BY CONTRACT` and on-disk `.patch` path.
@@ -662,4 +672,213 @@ fn drove_standalone_reviewer_receives_upstream_remote_patch_and_researcher_reado
             && !res_transcript.contains("!=EXPECTED:"),
         "researcher readonly must allow read MCP and deny edit MCP:\n{res_transcript}"
     );
+}
+
+#[test]
+fn drove_parallel_review_affinity_shared_cwd_sibling_filter_and_standalone_review_complete_guard() {
+    let s = drove_session();
+    let _ = wait_web_port(&s);
+
+    let spec = fake_acp_spec();
+    let roles_file = s.root.join("affinity-roles.json");
+    std::fs::write(
+        &roles_file,
+        serde_json::to_vec(&json!({
+            "roles": {
+                "coder": {
+                    "label": "Coder",
+                    "access": "writable",
+                    "primary": { "agent": spec, "effort": "high" },
+                    "fallbacks": []
+                },
+                "reviewer": {
+                    "label": "Reviewer",
+                    "access": "readonly",
+                    "primary": { "agent": spec, "effort": "high" },
+                    "fallbacks": []
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    s.json(&["drove", "settings-set", "--file", roles_file.to_str().unwrap(), "--consume"]);
+
+    let repo = s.root.join("shared_parallel_repo");
+    init_git_repo_with_file(&repo, "alpha.py", "def alpha(): return 0\n");
+    std::fs::write(repo.join("beta.py"), "def beta(): return 0\n").unwrap();
+    assert!(
+        Command::new("git").args(["-C", repo.to_str().unwrap(), "add", "beta.py"]).output().unwrap().status.success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["-C", repo.to_str().unwrap(), "commit", "-m", "add beta"])
+            .env("GIT_AUTHOR_NAME", "Drove Test")
+            .env("GIT_AUTHOR_EMAIL", "test@drove.local")
+            .env("GIT_COMMITTER_NAME", "Drove Test")
+            .env("GIT_COMMITTER_EMAIL", "test@drove.local")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let sync_dir = s.root.join("sync_flags");
+    std::fs::create_dir_all(&sync_dir).unwrap();
+
+    // Reviewer scripts synchronize on Round 1 so BOTH inline reviews run concurrently (spawning 2 distinct
+    // reviewer workers), then on Round 2 `t_beta` enters review FIRST while both reviewer workers are idle
+    // to prove `t_beta` reuses its own Round 1 reviewer instead of grabbing the first worker in the list.
+    for (own, peer) in [("alpha", "beta"), ("beta", "alpha")] {
+        let rev_py = s.root.join(format!("rev_{own}.py"));
+        std::fs::write(
+            &rev_py,
+            format!(
+                r#"import json, os, time
+sync = {sync:?}
+r1_own = os.path.join(sync, "rev_r1_{own}")
+r1_peer = os.path.join(sync, "rev_r1_{peer}")
+if not os.path.exists(r1_own):
+    open(r1_own, "w").write("1")
+    deadline = time.time() + 4.0
+    while not os.path.exists(r1_peer) and time.time() < deadline:
+        time.sleep(0.03)
+    print(json.dumps({{"verdict": "changes_requested", "summary": "R1 fix {own}", "findings": [{{"severity": "high", "file": "{own}.py", "message": "upgrade {own} to r2"}}]}}))
+else:
+    print(json.dumps({{"verdict": "approve", "summary": "R2 {own} approved", "findings": []}}))
+"#,
+                sync = sync_dir.display().to_string(),
+                own = own,
+                peer = peer,
+            ),
+        )
+        .unwrap();
+
+        let author_py = s.root.join(format!("author_{own}.py"));
+        let r2_delay = if own == "alpha" { "time.sleep(0.25)" } else { "pass" };
+        std::fs::write(
+            &author_py,
+            format!(
+                r#"import os, subprocess, time
+sync = {sync:?}
+subprocess.check_call(["herdr2", "drove", "worker", "patch-init"])
+open("{own}.py", "w").write("def {own}(): return 1 # {own}_r1\n")
+open(os.path.join(sync, "wrote_{own}"), "w").write("1")
+deadline = time.time() + 4.0
+while not os.path.exists(os.path.join(sync, "wrote_{peer}")) and time.time() < deadline:
+    time.sleep(0.03)
+# Export WITHOUT `--files`: must auto-exclude concurrent shared-cwd sibling `{peer}.py`!
+subprocess.check_call(["herdr2", "drove", "worker", "patch-export"])
+rc = subprocess.call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "{own} r1"])
+assert rc != 0, "expected R1 review rejection"
+
+subprocess.check_call(["herdr2", "drove", "worker", "patch-init"])
+open("{own}.py", "w").write("def {own}(): return 2 # {own}_r2\n")
+subprocess.check_call(["herdr2", "drove", "worker", "patch-export"])
+{r2_delay}
+subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "{own} r2"])
+"#,
+                sync = sync_dir.display().to_string(),
+                own = own,
+                peer = peer,
+                r2_delay = r2_delay,
+            ),
+        )
+        .unwrap();
+    }
+
+    let drove_state = s.root.join("state/herdr2/test/drove");
+    let plan_yaml = s.root.join("affinity-plan.yaml");
+    std::fs::write(
+        &plan_yaml,
+        format!(
+            "objective: Verify parallel reviewer affinity, shared-cwd sibling patch exclusion, and complete guard\n\
+             maxConcurrency: 3\n\
+             tasks:\n  \
+               - key: t_alpha\n    \
+                 title: Alpha module\n    \
+                 role: coder\n    \
+                 files: [alpha.py]\n    \
+                 review:\n      \
+                   maxRounds: 2\n      \
+                   criteria: \"SH:python3 {rev_a}\"\n    \
+                 spec:\n      \
+                   target: alpha.py\n      \
+                   change: \"SH:python3 {auth_a}\"\n      \
+                   acceptance: alpha approved\n  \
+               - key: t_beta\n    \
+                 title: Beta module\n    \
+                 role: coder\n    \
+                 files: [beta.py]\n    \
+                 review:\n      \
+                   maxRounds: 2\n      \
+                   criteria: \"SH:python3 {rev_b}\"\n    \
+                 spec:\n      \
+                   target: beta.py\n      \
+                   change: \"SH:python3 {auth_b}\"\n      \
+                   acceptance: beta approved\n  \
+               - key: final_gate\n    \
+                 title: Final cross-module review\n    \
+                 role: reviewer\n    \
+                 deps: [t_alpha, t_beta]\n    \
+                 spec:\n      \
+                   target: alpha.py, beta.py\n      \
+                   change: |\n        \
+                     SH:cat {drove_state}/artifacts/$H2_DROVE_RUN_ID/review-*.patch | grep -q 'alpha_r2' && herdr2 drove worker done --outcome done --summary \"Changes requested on final gate\" --data '{{\"review_status\":\"changes_requested\",\"findings\":[\"P1 reentrancy\"]}}'\n      \
+                   acceptance: audited\n",
+            rev_a = s.root.join("rev_alpha.py").display(),
+            rev_b = s.root.join("rev_beta.py").display(),
+            auth_a = s.root.join("author_alpha.py").display(),
+            auth_b = s.root.join("author_beta.py").display(),
+            drove_state = drove_state.display(),
+        ),
+    )
+    .unwrap();
+
+    let planned = s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
+    let run_id = planned["run"]["id"].as_str().unwrap().to_string();
+
+    // `--compact` compatibility flag works on both `wait` and `show`.
+    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25", "--compact"]);
+    assert_eq!(waited["settled"], true, "waited: {waited}");
+    assert_eq!(
+        waited["needsAttention"], true,
+        "unresolved standalone review verdict must flag needsAttention: {waited}"
+    );
+    assert_eq!(waited["reviewVerdicts"][0]["taskKey"], "final_gate", "{waited}");
+    let compact_shown = s.json(&["drove", "show", &run_id, "--compact"]);
+    assert_eq!(compact_shown["reviewVerdicts"][0]["taskKey"], "final_gate", "{compact_shown}");
+
+    let full_shown = s.json(&["drove", "show", &run_id, "--full"]);
+    let tasks = full_shown["tasks"].as_array().unwrap();
+    let t_alpha = tasks.iter().find(|t| t["key"] == "t_alpha").unwrap();
+    let t_beta = tasks.iter().find(|t| t["key"] == "t_beta").unwrap();
+    assert_eq!(
+        t_alpha["result"]["filesModified"],
+        json!(["alpha.py"]),
+        "sibling beta.py leaked into t_alpha: {t_alpha}"
+    );
+    assert_eq!(t_beta["result"]["filesModified"], json!(["beta.py"]), "sibling alpha.py leaked into t_beta: {t_beta}");
+
+    // Verify Round 2 review of each task reused THAT task's own Round 1 reviewer worker!
+    let atts = full_shown["attempts"].as_array().unwrap();
+    let alpha_revs: Vec<&Value> =
+        atts.iter().filter(|a| a["kind"] == "review" && a["taskId"] == t_alpha["id"]).collect();
+    let beta_revs: Vec<&Value> = atts.iter().filter(|a| a["kind"] == "review" && a["taskId"] == t_beta["id"]).collect();
+    assert_eq!(alpha_revs.len(), 2, "alpha_revs: {alpha_revs:?}");
+    assert_eq!(beta_revs.len(), 2, "beta_revs: {beta_revs:?}");
+    assert_eq!(alpha_revs[0]["workerId"], alpha_revs[1]["workerId"], "t_alpha R2 must reuse t_alpha R1 reviewer");
+    assert_eq!(beta_revs[0]["workerId"], beta_revs[1]["workerId"], "t_beta R2 must reuse t_beta R1 reviewer");
+    assert_ne!(alpha_revs[0]["workerId"], beta_revs[0]["workerId"], "parallel R1 reviews must use 2 distinct workers");
+
+    // `h2 drove complete` without `--force` MUST block when `final_gate` returned `changes_requested`!
+    let blocked = s.cmd().args(["--json", "drove", "complete", &run_id]).output().unwrap();
+    assert!(!blocked.status.success(), "complete without --force must reject unresolved review changes_requested");
+    let blocked_out =
+        format!("{}{}", String::from_utf8_lossy(&blocked.stdout), String::from_utf8_lossy(&blocked.stderr));
+    assert!(blocked_out.contains("review_changes_requested"), "expected review_changes_requested, got: {blocked_out}");
+
+    // Explicit `--force` allows closing the Run cleanly.
+    let forced = s.json(&["drove", "complete", &run_id, "--force", "--summary", "accepted with force"]);
+    assert_eq!(forced["run"]["status"], "done");
 }

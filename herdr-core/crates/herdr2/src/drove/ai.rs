@@ -1743,6 +1743,13 @@ pub fn sanitize_and_verify_run_briefing(
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "attention".into());
+            if kind == "stall" {
+                let has_real_stall = events.iter().any(|e| e.kind.contains("stall") || e.kind.contains("spin"))
+                    || attempts.iter().any(|a| a.ended_at.is_none() && a.spinning_detected_at.is_some());
+                if !has_real_stall {
+                    continue;
+                }
+            }
             let severity = item
                 .get("severity")
                 .and_then(Value::as_str)
@@ -1826,76 +1833,14 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
         }
         let attempts = core.drove.store.list_attempts(Some(&run_id), None, None);
         let messages = core.drove.store.list_messages(&run_id, None, true, None);
-        let (events, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 20);
+        let (raw_events, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 30);
+        let events: Vec<_> = raw_events.into_iter().filter(|e| e.category != "ai").collect();
         let contracts = core.drove.store.list_contracts(&run_id, None);
         let as_of_event_id = events.iter().map(|e| e.id).max().unwrap_or(0);
 
-        let compact_tasks: Vec<Value> = tasks
-            .iter()
-            .filter(|t| t.template != Some(true))
-            .take(32)
-            .map(|t| {
-                json!({
-                    "id": t.id,
-                    "key": t.key,
-                    "title": t.title,
-                    "phase": t.phase,
-                    "status": t.status,
-                    "exec_phase": t.exec_phase,
-                    "review_stage": t.review_circuit.as_ref().map(|rc| rc.stage),
-                    "summary": t.result.as_ref().and_then(|r| r.compact_summary.as_deref().or(Some(r.summary.as_str()))).map(|s| s.chars().take(120).collect::<String>()),
-                })
-            })
-            .collect();
-        let pending_msgs: Vec<Value> = messages
-            .iter()
-            .filter(|m| m.needs_action && m.handled_at.is_none())
-            .take(8)
-            .map(|m| {
-                json!({
-                    "id": m.id,
-                    "seq": m.seq,
-                    "type": m.kind,
-                    "task_id": m.task_id,
-                    "subject": m.subject,
-                })
-            })
-            .collect();
-        let failed_attempts: Vec<Value> = attempts
-            .iter()
-            .rev()
-            .filter(|a| a.outcome == Some(Outcome::Failed))
-            .take(6)
-            .map(|a| {
-                json!({
-                    "id": a.id,
-                    "task_id": a.task_id,
-                    "failure": a.failure.as_ref().map(|f| format!("{:?}: {}", f.kind, f.message.chars().take(100).collect::<String>())),
-                })
-            })
-            .collect();
-        let recent_contracts: Vec<Value> = contracts
-            .iter()
-            .rev()
-            .take(8)
-            .map(|c| json!({ "seq": c.seq, "channel": c.channel, "key": c.key, "summary": c.summary }))
-            .collect();
-        let recent_events: Vec<Value> = events
-            .iter()
-            .take(10)
-            .map(|e| json!({ "id": e.id, "kind": e.kind, "status": e.status, "title": e.title }))
-            .collect();
-
         let lang = drove_ai_lang(&core, None);
-        let payload = json!({
-            "run_status": run.status,
-            "previous_summary": run.briefing.as_ref().and_then(|b| b.running_summary.clone()),
-            "tasks": compact_tasks,
-            "pending_messages": pending_msgs,
-            "failed_attempts": failed_attempts,
-            "contracts": recent_contracts,
-            "events": recent_events,
-        });
+        let payload =
+            super::protocol::build_run_briefing_payload(&run, &tasks, &attempts, &messages, &contracts, &events);
         let user_prompt = format_op_user_message("run_briefing", lang, &payload);
         let seed = build_run_seed_context(&core, &run_id);
         let Some(raw) = drove_complete(
@@ -1919,9 +1864,10 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
         let latest_tasks = core.drove.store.list_tasks(&run_id);
         let latest_atts = core.drove.store.list_attempts(Some(&run_id), None, None);
         let latest_msgs = core.drove.store.list_messages(&run_id, None, false, None);
-        let (latest_evs, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 60);
+        let (raw_latest_evs, _) = core.drove.store.list_daemon_events(Some(&run_id), None, None, None, 60);
+        let latest_evs: Vec<_> = raw_latest_evs.into_iter().filter(|e| e.category != "ai").collect();
         let latest_contracts = core.drove.store.list_contracts(&run_id, None);
-        if let Some(verified) = sanitize_and_verify_run_briefing(
+        if let Some(mut verified) = sanitize_and_verify_run_briefing(
             &raw,
             as_of_event_id,
             &latest_tasks,
@@ -1931,6 +1877,7 @@ pub fn spawn_run_narrator(core: Arc<Core>, run_id: String) {
             &latest_contracts,
         ) {
             let _ = core.drove.store.update_run(&run_id, |r| {
+                verified.version = r.briefing.as_ref().map_or(1, |b| b.version.saturating_add(1));
                 r.briefing = Some(verified.clone());
             });
         } else {

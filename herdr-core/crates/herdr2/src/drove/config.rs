@@ -40,7 +40,7 @@ impl DrovePaths {
             config_file,
             items_dir: state_dir.join("items"),
             workers_dir: state_dir.join("workers"),
-            artifacts_dir: secrets_dir.join("artifacts"),
+            artifacts_dir: state_dir.join("artifacts"),
             state_file: state_dir.join("state.json"),
             models_cache_file: state_dir.join("models-cache.json"),
             ai_key_file: secrets_dir.join("ai.key"),
