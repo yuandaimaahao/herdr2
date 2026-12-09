@@ -584,19 +584,20 @@ pub(super) async fn worker_done_http(
             super::fail_or_retry_task(core, &run.id, &task.id, &att.id, FailureKind::WorkerReported, &reason, max_r)
                 .await;
         }
+        let mut retired_ephemeral_aosp = false;
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if super::integrate::is_aosp_harness(&run.cwd) {
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-                let _ = core.drove.store.update_worker(&worker.id, |w| {
-                    w.worktree = None;
-                    w.cwd = run.cwd.clone();
-                });
+                super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
+                retired_ephemeral_aosp = true;
             } else {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
         }
-        mark_worker_idle(core, &worker.id);
+        if !retired_ephemeral_aosp {
+            mark_worker_idle(core, &worker.id);
+        }
         super::ai::spawn_run_narrator(core.clone(), run.id.clone());
         core.drove.wake_scheduler();
         return Ok(json!({ "ok": true, "attempt": upd_att, "task": core.drove.store.get_task(&task.id) }));
@@ -631,12 +632,23 @@ pub(super) async fn worker_done_http(
         ));
     }
 
-    let patch_paths = super::review_patch::validate_worker_done_patch(
+    let declared_files: Vec<String> = body["filesModified"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let patch_paths = super::review_patch::validate_and_reconcile_worker_patch(
+        core,
         &role_cfg,
         &task,
-        &att.id,
+        &worker,
+        &att,
+        work_cwd,
+        &touched,
+        &declared_files,
+        &summary,
         body["noChanges"].as_bool() == Some(true),
-    )?;
+    )
+    .await?;
     let patch_violations = find_scope_violations(&role_cfg, &patch_paths);
     if !patch_violations.is_empty() {
         return Err(ApiErr::new(
@@ -660,12 +672,15 @@ pub(super) async fn worker_done_http(
 
     let files_modified = if !patch_paths.is_empty() {
         Some(patch_paths)
+    } else if !declared_files.is_empty() {
+        Some(declared_files)
     } else {
-        body["filesModified"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        None
     };
 
     // M3 Gate 1: Task `spec.verify`
     let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd).await?;
+    core.drove.clear_attempt_verify_fail_gate(&att.id);
     let refreshed_att = core.drove.store.get_attempt(&att.id).unwrap_or(att);
     let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or(task);
 
@@ -778,12 +793,10 @@ pub(super) async fn worker_done_http(
     );
     super::ai::spawn_run_narrator(core.clone(), run.id.clone());
     if !keep_wt && worker.worktree.is_some() {
-        let _ = core.drove.store.update_worker(&worker.id, |w| {
-            w.worktree = None;
-            w.cwd = run.cwd.clone();
-        });
+        super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
+    } else {
+        mark_worker_idle(core, &worker.id);
     }
-    mark_worker_idle(core, &worker.id);
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(run.id.clone()),
         task_id: Some(refreshed_task.id.clone()),

@@ -1167,6 +1167,17 @@ impl Store {
         Ok(path)
     }
 
+    pub fn existing_artifact_path(&self, run_id: &str, artifact_name: &str) -> Option<PathBuf> {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let p = g.artifacts_dir.join(run_id).join(artifact_name);
+        p.is_file().then_some(p).or_else(|| {
+            g.artifacts_dir
+                .parent()
+                .map(|s| s.join("secrets/artifacts").join(run_id).join(artifact_name))
+                .filter(|x| x.is_file())
+        })
+    }
+
     pub fn read_artifact_slice(
         &self,
         run_id: &str,
@@ -1177,19 +1188,10 @@ impl Store {
     ) -> io::Result<Value> {
         validate_artifact_name(artifact_name)?;
         validate_artifact_name(run_id)?;
-        let (path, legacy_path) = {
-            let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let primary = g.artifacts_dir.join(run_id).join(artifact_name);
-            let legacy = g.artifacts_dir.parent().map(|s| s.join("secrets/artifacts").join(run_id).join(artifact_name));
-            (primary, legacy)
-        };
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => match legacy_path.and_then(|lp| std::fs::read(lp).ok()) {
-                Some(b) => b,
-                None => return Err(e),
-            },
-        };
+        let path = self
+            .existing_artifact_path(run_id, artifact_name)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "artifact not found"))?;
+        let bytes = std::fs::read(path)?;
         if let Some(needle) = grep.filter(|s| !s.is_empty()) {
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().filter(|l| l.contains(needle)).collect();

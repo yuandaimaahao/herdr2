@@ -13,6 +13,12 @@ use std::time::{Duration, Instant};
 pub(crate) struct AttemptTracking {
     pub baseline: Option<roles::DirtyBaseline>,
     pub external_patches: Vec<String>,
+    pub last_salvaged_patch: Option<String>,
+    pub unreported_local_files: Vec<String>,
+    pub patch_tool_watermark: u64,
+    pub no_changes_challenged_round: Option<u32>,
+    pub incomplete_challenged_round: Option<u32>,
+    pub verify_fail_gate: Option<(std::time::SystemTime, u64, Vec<String>)>,
     pub active_ask: bool,
     pub active_done: bool,
     pub reminded: bool,
@@ -28,6 +34,12 @@ impl AttemptTracking {
     pub fn is_empty(&self) -> bool {
         self.baseline.is_none()
             && self.external_patches.is_empty()
+            && self.last_salvaged_patch.is_none()
+            && self.unreported_local_files.is_empty()
+            && self.patch_tool_watermark == 0
+            && self.no_changes_challenged_round.is_none()
+            && self.incomplete_challenged_round.is_none()
+            && self.verify_fail_gate.is_none()
             && !self.active_ask
             && !self.active_done
             && !self.reminded
@@ -117,9 +129,43 @@ impl DroveRuntime {
         (!entry.external_patches.is_empty()).then(|| format!("{}\n", entry.external_patches.join("\n")))
     }
 
+    /// Salvages any programmer-authored `.patch` (from disk or in-memory tracking) into Run
+    /// artifacts (`attempt-<id>.patch`) before `/tmp` cleanup so failed/timed-out/conflicted
+    /// attempts never lose an already-exported diff.
+    fn salvage_attempt_patch_before_cleanup(&self, attempt_id: &str, removed: Option<&AttemptTracking>) {
+        let Some(att) = self.store.get_attempt(attempt_id) else {
+            return;
+        };
+        if att.kind.as_deref() == Some("review") {
+            return;
+        }
+        let art_name = format!("attempt-{attempt_id}.patch");
+        if self.paths.artifacts_dir.join(&att.run_id).join(&art_name).is_file() {
+            return;
+        }
+        let patch_opt = super::review_patch::read_patch_file_bounded(&super::review_patch::attempt_patch_path(
+            attempt_id,
+        ))
+        .or_else(|| {
+            removed.and_then(|tr| {
+                if !tr.external_patches.is_empty() {
+                    Some(format!("{}\n", tr.external_patches.join("\n")))
+                } else {
+                    tr.last_salvaged_patch.clone()
+                }
+            })
+        });
+        if let Some(patch) = patch_opt
+            && !super::review_patch::is_no_workspace_changes(&patch)
+        {
+            let _ = self.store.write_artifact(&att.run_id, &art_name, patch.as_bytes());
+        }
+    }
+
     /// Purges all transient in-memory tracking entries associated with a finished or cancelled `attempt_id`.
     pub fn cleanup_attempt(&self, attempt_id: &str) {
-        self.lock_tracking().attempts.remove(attempt_id);
+        let removed = self.lock_tracking().attempts.remove(attempt_id);
+        self.salvage_attempt_patch_before_cleanup(attempt_id, removed.as_ref());
         super::review_patch::delete_attempt_patch_files(&[attempt_id.to_string()]);
     }
 
@@ -134,19 +180,27 @@ impl DroveRuntime {
             .map(|a| a.id)
             .collect();
         let mut to_gc = settled_attempts.clone();
+        let mut removed_map: HashMap<String, AttemptTracking> = HashMap::new();
         let maybe_tokens = {
             let mut t = self.lock_tracking();
             if let Some(wt) = t.workers.remove(worker_id)
                 && let Some(prev) = wt.prev_attempt
             {
-                t.attempts.remove(&prev);
+                if let Some(rem) = t.attempts.remove(&prev) {
+                    removed_map.insert(prev.clone(), rem);
+                }
                 to_gc.push(prev);
             }
             for aid in settled_attempts {
-                t.attempts.remove(&aid);
+                if let Some(rem) = t.attempts.remove(&aid) {
+                    removed_map.insert(aid, rem);
+                }
             }
             t.worker_tokens.remove(worker_id).map(|_| t.worker_tokens.clone())
         };
+        for aid in &to_gc {
+            self.salvage_attempt_patch_before_cleanup(aid, removed_map.get(aid));
+        }
         super::review_patch::delete_attempt_patch_files(&to_gc);
         if let Some(snap) = maybe_tokens {
             config::save_worker_tokens(&self.paths, &snap);
@@ -546,6 +600,77 @@ impl DroveRuntime {
             a.stall_warned = true;
             true
         }
+    }
+
+    pub fn snapshot_attempt_patch_on_verify_fail(
+        &self,
+        attempt_id: &str,
+        max_item_id: u64,
+        local_touched: Vec<String>,
+    ) {
+        let cur_patch =
+            super::review_patch::read_patch_file_bounded(&super::review_patch::attempt_patch_path(attempt_id));
+        let mut t = self.lock_tracking();
+        let a = t.attempts.entry(attempt_id.to_string()).or_default();
+        if let Some(p) = cur_patch {
+            a.last_salvaged_patch = Some(p);
+        }
+        a.verify_fail_gate = Some((std::time::SystemTime::now(), max_item_id, local_touched));
+    }
+
+    pub fn get_attempt_verify_fail_gate(&self, attempt_id: &str) -> Option<(std::time::SystemTime, u64, Vec<String>)> {
+        self.lock_tracking().attempts.get(attempt_id).and_then(|a| a.verify_fail_gate.clone())
+    }
+
+    pub fn clear_attempt_verify_fail_gate(&self, attempt_id: &str) {
+        if let Some(a) = self.lock_tracking().attempts.get_mut(attempt_id) {
+            a.verify_fail_gate = None;
+        }
+    }
+
+    pub fn get_attempt_patch_tool_watermark(&self, attempt_id: &str) -> u64 {
+        self.lock_tracking().attempts.get(attempt_id).map_or(0, |a| a.patch_tool_watermark)
+    }
+
+    pub fn advance_attempt_patch_round(&self, attempt_id: &str, max_item_id: u64) {
+        let mut t = self.lock_tracking();
+        let a = t.attempts.entry(attempt_id.to_string()).or_default();
+        a.patch_tool_watermark = max_item_id;
+        a.verify_fail_gate = None;
+    }
+
+    /// Returns `true` if `no_changes: true` was already challenged in `round`, else records `round` and returns `false`.
+    pub fn mark_no_changes_challenged(&self, attempt_id: &str, round: u32) -> bool {
+        let mut t = self.lock_tracking();
+        let a = t.attempts.entry(attempt_id.to_string()).or_default();
+        if a.no_changes_challenged_round == Some(round) {
+            true
+        } else {
+            a.no_changes_challenged_round = Some(round);
+            false
+        }
+    }
+
+    /// Returns `true` if incomplete `.patch` was already challenged in `round`, else records `round` and returns `false`.
+    pub fn mark_incomplete_patch_challenged(&self, attempt_id: &str, round: u32) -> bool {
+        let mut t = self.lock_tracking();
+        let a = t.attempts.entry(attempt_id.to_string()).or_default();
+        if a.incomplete_challenged_round == Some(round) {
+            true
+        } else {
+            a.incomplete_challenged_round = Some(round);
+            false
+        }
+    }
+
+    pub fn set_attempt_unreported_local_files(&self, attempt_id: &str, files: Vec<String>) {
+        let mut t = self.lock_tracking();
+        let a = t.attempts.entry(attempt_id.to_string()).or_default();
+        a.unreported_local_files = files;
+    }
+
+    pub fn get_attempt_unreported_local_files(&self, attempt_id: &str) -> Vec<String> {
+        self.lock_tracking().attempts.get(attempt_id).map(|a| a.unreported_local_files.clone()).unwrap_or_default()
     }
 }
 

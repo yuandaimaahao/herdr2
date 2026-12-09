@@ -535,13 +535,19 @@ pub enum WorkerAction {
         #[arg(long)]
         attempt: Option<String>,
     },
-    /// Export the programmer's unified diff across initialized (or specified) repos into this attempt's `.patch` slot.
+    /// Export unified diff across initialized/specified repos (or `--stdin`) into this attempt's `.patch` slot.
     PatchExport {
         /// Optional repository or directory roots when `patch-init` was not called beforehand.
         paths: Vec<String>,
         /// Optional comma-separated file filter restricting exported diff paths.
         #[arg(long, value_delimiter = ',')]
         files: Vec<String>,
+        /// Append to existing `<attempt_id>.patch` instead of overwriting (for combining local + remote/multi-repo diffs).
+        #[arg(long)]
+        append: bool,
+        /// Read unified diff text from stdin (e.g. `buildlink exec '...' | h2 drove worker patch-export --stdin`).
+        #[arg(long)]
+        stdin: bool,
         #[arg(long)]
         attempt: Option<String>,
     },
@@ -1951,8 +1957,8 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
         WorkerAction::PatchInit { paths, attempt: Some(att) } if !att.trim().is_empty() => {
             return super::worker_patch::execute_patch_init(att, paths);
         }
-        WorkerAction::PatchExport { paths, files, attempt: Some(att) } if !att.trim().is_empty() => {
-            return super::worker_patch::execute_patch_export(att, paths, files);
+        WorkerAction::PatchExport { paths, files, append, stdin, attempt: Some(att) } if !att.trim().is_empty() => {
+            return super::worker_patch::execute_patch_export_opts(att, paths, files, &[], *append, *stdin);
         }
         _ => {}
     }
@@ -2086,7 +2092,7 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             let (att_id, _) = resolve_attempt(attempt)?;
             super::worker_patch::execute_patch_init(&att_id, &paths)
         }
-        WorkerAction::PatchExport { paths, files, attempt } => {
+        WorkerAction::PatchExport { paths, files, append, stdin, attempt } => {
             let mut sibling_files: Vec<String> = Vec::new();
             let att_id = if let Some(a) = attempt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                 a
@@ -2100,7 +2106,7 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             } else {
                 env_att.clone()
             };
-            super::worker_patch::execute_patch_export_with_excludes(&att_id, &paths, &files, &sibling_files)
+            super::worker_patch::execute_patch_export_opts(&att_id, &paths, &files, &sibling_files, append, stdin)
         }
         WorkerAction::Done { outcome, summary, reason, data, files, no_retry, no_changes, attempt } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;

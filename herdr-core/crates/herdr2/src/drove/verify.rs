@@ -125,6 +125,12 @@ pub(super) async fn run_task_verify_gate(
     let next_stag =
         if prev_hash == Some(res.output_hash.as_str()) { attempt.stagnant_rejections.unwrap_or(0) + 1 } else { 1 };
     let tail = tail_lines(&res.combined_output, 1800);
+    let max_item_id = core.drove.store.list_items(&worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
+    let baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
+    let sib = super::review_patch::concurrent_shared_cwd_sibling_files(&core.drove, worker, attempt);
+    let cur_touched: Vec<String> =
+        super::roles::diff_touched_paths(work_cwd, &baseline).into_iter().filter(|p| !sib.contains(p)).collect();
+    core.drove.snapshot_attempt_patch_on_verify_fail(&attempt.id, max_item_id, cur_touched);
     let _ = core.drove.store.update_attempt(&attempt.id, |a| {
         a.verify_rejections = Some(next_n);
         a.stagnant_rejections = Some(next_stag);
@@ -163,7 +169,15 @@ pub(super) async fn run_task_verify_gate(
         return Err(ApiErr::new(422, "verify_failed_exhausted", msg));
     }
 
-    Err(ApiErr::new(422, "verify_failed", msg))
+    let patch_path = super::review_patch::attempt_patch_path(&attempt.id);
+    Err(ApiErr::new(
+        422,
+        "verify_failed",
+        format!(
+            "{msg}\n[PATCH REFRESH] If you edit files to fix this verification failure, re-export your updated diff (`h2 drove worker patch-export` or remote `git diff` into `{}`) before calling `drove_finish`.",
+            patch_path.display()
+        ),
+    ))
 }
 
 /// Runs Run-level `run.verify` during `complete_run_http`. Returns `Ok(None)` when skipped/passed,

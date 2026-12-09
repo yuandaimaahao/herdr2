@@ -137,8 +137,19 @@ pub fn default_roles() -> BTreeMap<String, RoleConfig> {
                 "test/**".into(),
                 "tests/**".into(),
                 "__tests__/**".into(),
+                "**/test/**".into(),
+                "**/tests/**".into(),
+                "**/__tests__/**".into(),
+                "**/androidTest/**".into(),
                 "**/*.test.*".into(),
                 "**/*.spec.*".into(),
+                "**/*_test.*".into(),
+                "**/*_tests.*".into(),
+                "**/test_*.*".into(),
+                "**/*Test.java".into(),
+                "**/*Tests.java".into(),
+                "**/*Test.kt".into(),
+                "**/*Tests.kt".into(),
                 "**/fixtures/**".into(),
                 "**/testdata/**".into(),
             ],
@@ -475,8 +486,38 @@ pub fn validate_role_id(id: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+const LEGACY_V1_TESTER_ALLOWED_PATHS: &[&str] = &[
+    "test/**",
+    "tests/**",
+    "__tests__/**",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/fixtures/**",
+    "**/testdata/**",
+];
+
 pub fn resolve_role_config(cfg: &DroveConfig, role: &str) -> Option<RoleConfig> {
-    cfg.roles.get(role).cloned().or_else(|| default_roles().remove(role))
+    let builtins = default_roles();
+    if let Some(mut resolved) = cfg.roles.get(role).cloned() {
+        if resolved.allowed_paths.is_empty()
+            && let Some(builtin) = builtins.get(role)
+            && !builtin.allowed_paths.is_empty()
+        {
+            resolved.allowed_paths = builtin.allowed_paths.clone();
+        } else if role == "tester"
+            && resolved.allowed_paths.len() == LEGACY_V1_TESTER_ALLOWED_PATHS.len()
+            && resolved
+                .allowed_paths
+                .iter()
+                .zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter())
+                .all(|(a, b)| a == b)
+            && let Some(builtin) = builtins.get("tester")
+        {
+            resolved.allowed_paths = builtin.allowed_paths.clone();
+        }
+        return Some(resolved);
+    }
+    builtins.get(role).cloned()
 }
 
 pub fn validate_http_url(raw: &str, field: &str) -> Result<String, RpcError> {
@@ -515,8 +556,21 @@ pub fn load_config(paths: &DrovePaths) -> Result<DroveConfig, RpcError> {
             let mut cfg: DroveConfig = serde_json::from_str(&text).map_err(|e| {
                 RpcError::new("config", format!("{}: {e}", paths.config_file.display()), "fix drove.json")
             })?;
-            // Ensure all built-in roles exist if missing from older config, preserving user edits.
-            for (k, v) in default_roles() {
+            // Ensure all built-in roles exist if missing from older config, preserving user edits,
+            // and upgrade untouched v1 tester globs so nested multi-repo/AOSP test paths work out of the box.
+            let builtins = default_roles();
+            if let Some(tester) = cfg.roles.get_mut("tester")
+                && tester.allowed_paths.len() == LEGACY_V1_TESTER_ALLOWED_PATHS.len()
+                && tester
+                    .allowed_paths
+                    .iter()
+                    .zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter())
+                    .all(|(a, b)| a == b)
+                && let Some(bt) = builtins.get("tester")
+            {
+                tester.allowed_paths = bt.allowed_paths.clone();
+            }
+            for (k, v) in builtins {
                 cfg.roles.entry(k).or_insert(v);
             }
             // Align effort metadata with any embedded-effort model names (e.g. `gemini-4-neon-medium`).

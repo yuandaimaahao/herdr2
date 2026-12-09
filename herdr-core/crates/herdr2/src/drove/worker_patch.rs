@@ -4,7 +4,7 @@
 
 use super::review_patch::{
     attempt_git_obj_dir, attempt_ledger_path, attempt_patch_path, attempt_plain_snap_dir, extract_patch_touched_paths,
-    write_patch_file,
+    read_patch_file_bounded, write_patch_file,
 };
 use super::roles::{DIFF_CACHE_EXCLUDES, is_ephemeral_cache_path};
 use crate::rpc::RpcError;
@@ -108,6 +108,68 @@ pub fn execute_patch_init(attempt_id: &str, raw_paths: &[String]) -> Result<(Val
 
     for raw in &targets {
         let resolved = resolve_target_dir(&work_cwd, raw)?;
+        if super::integrate::is_aosp_harness(&resolved) {
+            match discover_aosp_harness_context(&resolved) {
+                Some(AospHarnessPatchContext::Local { repos }) if !repos.is_empty() => {
+                    for (repo_id, git_root) in repos {
+                        if entries.iter().any(|e| e.kind == "git" && e.root == git_root) {
+                            continue;
+                        }
+                        let pre_tree = compute_quarantined_git_tree_sha(&att, &git_root).map_err(RpcError::internal)?;
+                        entries.push(LedgerEntry {
+                            kind: "git".into(),
+                            label: repo_id,
+                            root: git_root.clone(),
+                            baseline: pre_tree,
+                        });
+                        newly_recorded.push(git_root);
+                    }
+                    continue;
+                }
+                Some(AospHarnessPatchContext::Buildlink { profile, root_arg, repos }) if !repos.is_empty() => {
+                    let pending: Vec<(String, String)> = repos
+                        .into_iter()
+                        .filter(|(_, rdir)| !entries.iter().any(|e| e.kind == "buildlink_git" && e.root == *rdir))
+                        .collect();
+                    if !pending.is_empty() {
+                        let reset_remote_q = entries.is_empty();
+                        let remote_trees = capture_buildlink_remote_tree_shas(
+                            &att,
+                            &resolved,
+                            &profile,
+                            root_arg.as_deref(),
+                            &pending,
+                            reset_remote_q,
+                        )
+                        .map_err(RpcError::internal)?;
+                        for (repo_id, rdir) in pending {
+                            if let Some(pre_tree) = remote_trees.get(&rdir) {
+                                entries.push(LedgerEntry {
+                                    kind: "buildlink_git".into(),
+                                    label: repo_id,
+                                    root: rdir.clone(),
+                                    baseline: pre_tree.clone(),
+                                });
+                                newly_recorded.push(format!("buildlink:{rdir}"));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => {
+                    if !entries.iter().any(|e| e.kind == "aosp_harness" && e.root == resolved) {
+                        entries.push(LedgerEntry {
+                            kind: "aosp_harness".into(),
+                            label: String::new(),
+                            root: resolved.clone(),
+                            baseline: String::new(),
+                        });
+                        newly_recorded.push(resolved);
+                    }
+                    continue;
+                }
+            }
+        }
         if let Some(git_root) = detect_git_toplevel(&resolved) {
             if entries.iter().any(|e| e.kind == "git" && e.root == git_root) {
                 continue;
@@ -159,7 +221,7 @@ pub fn execute_patch_export(
     raw_paths: &[String],
     filter_files: &[String],
 ) -> Result<(Value, String), RpcError> {
-    execute_patch_export_with_excludes(attempt_id, raw_paths, filter_files, &[])
+    execute_patch_export_opts(attempt_id, raw_paths, filter_files, &[], false, false)
 }
 
 pub fn execute_patch_export_with_excludes(
@@ -168,10 +230,51 @@ pub fn execute_patch_export_with_excludes(
     filter_files: &[String],
     exclude_files: &[String],
 ) -> Result<(Value, String), RpcError> {
+    execute_patch_export_opts(attempt_id, raw_paths, filter_files, exclude_files, false, false)
+}
+
+/// Writes or appends `patch` into `path` (preserving existing patch content when `append == true`
+/// and `patch` is empty, mirroring `h2 pair patch export --append`).
+fn write_or_append_patch_file(path: &Path, patch: &str, append: bool) -> Option<String> {
+    let trimmed = patch.trim_end();
+    if trimmed.trim().is_empty() {
+        if !append {
+            let _ = fs::remove_file(path);
+            return None;
+        }
+        return read_patch_file_bounded(path).map(|_| path.display().to_string());
+    }
+    if append && let Some(existing) = read_patch_file_bounded(path) {
+        let merged = format!("{}\n{}", existing.trim_end(), trimmed);
+        return write_patch_file(path, &merged);
+    }
+    write_patch_file(path, trimmed)
+}
+
+pub fn execute_patch_export_opts(
+    attempt_id: &str,
+    raw_paths: &[String],
+    filter_files: &[String],
+    exclude_files: &[String],
+    append: bool,
+    from_stdin: bool,
+) -> Result<(Value, String), RpcError> {
     let att = require_attempt_id(attempt_id)?;
-    let work_cwd = canon_dir_str(&default_worker_cwd());
-    let ledger_path = attempt_ledger_path(&att);
     let patch_path = attempt_patch_path(&att);
+
+    if from_stdin {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .take(2 * 1024 * 1024 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| RpcError::internal(format!("failed reading diff from stdin: {e}")))?;
+        let raw = String::from_utf8_lossy(&buf);
+        return finalize_exported_patch(&att, &patch_path, &raw, append);
+    }
+
+    let work_cwd = canon_dir_str(&default_worker_cwd());
+    let work_cwd_path = Path::new(&work_cwd);
+    let ledger_path = attempt_ledger_path(&att);
 
     let mut entries = read_ledger(&ledger_path);
     let fallback_targets: Vec<String> =
@@ -179,6 +282,35 @@ pub fn execute_patch_export_with_excludes(
 
     for raw in &fallback_targets {
         let resolved = resolve_target_dir(&work_cwd, raw)?;
+        if super::integrate::is_aosp_harness(&resolved) {
+            match discover_aosp_harness_context(&resolved) {
+                Some(AospHarnessPatchContext::Local { repos }) if !repos.is_empty() => {
+                    for (repo_id, git_root) in repos {
+                        if !entries.iter().any(|e| e.kind == "git" && e.root == git_root) {
+                            let head_tree =
+                                git_head_tree_sha(&git_root).unwrap_or_else(|| EMPTY_GIT_TREE_SHA.to_string());
+                            entries.push(LedgerEntry {
+                                kind: "git".into(),
+                                label: repo_id,
+                                root: git_root,
+                                baseline: head_tree,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    if !entries.iter().any(|e| e.kind == "aosp_harness" && e.root == resolved) {
+                        entries.push(LedgerEntry {
+                            kind: "aosp_harness".into(),
+                            label: String::new(),
+                            root: resolved,
+                            baseline: String::new(),
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(git_root) = detect_git_toplevel(&resolved) {
             if !entries.iter().any(|e| e.kind == "git" && e.root == git_root) {
                 let head_tree = git_head_tree_sha(&git_root).unwrap_or_else(|| EMPTY_GIT_TREE_SHA.to_string());
@@ -190,10 +322,13 @@ pub fn execute_patch_export_with_excludes(
             entries.push(LedgerEntry { kind: "plain".into(), label, root: resolved, baseline: String::new() });
         }
     }
+    disambiguate_entry_labels(&mut entries);
 
     let multi_or_external = entries.len() > 1 || entries.first().is_some_and(|e| e.root != work_cwd);
+    let single_repo = entries.len() == 1;
     let clean_filters: Vec<String> = filter_files
         .iter()
+        .flat_map(|s| s.split(','))
         .map(|f| f.trim().trim_start_matches("./").replace('\\', "/"))
         .filter(|f| !f.is_empty())
         .collect();
@@ -204,12 +339,46 @@ pub fn execute_patch_export_with_excludes(
         .collect();
 
     let mut chunks = Vec::new();
+    let mut buildlink_batch: Vec<(&LedgerEntry, Vec<String>, Vec<String>, String)> = Vec::new();
     for entry in &entries {
-        let prefix = if multi_or_external && !entry.label.is_empty() {
+        if entry.kind == "aosp_harness" {
+            if let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(&entry.root, &entry.root, false) {
+                let filtered = filter_unified_diff_sections(&aosp_diff.patch, &clean_filters, &clean_excludes);
+                if !filtered.trim().is_empty() {
+                    chunks.push(filtered.trim_end().to_string());
+                }
+            }
+            continue;
+        }
+        let is_remote_entry = entry.kind == "buildlink_git";
+        let Some(scoped_filters) = map_files_for_repo_opts(
+            &entry.root,
+            &entry.label,
+            work_cwd_path,
+            &clean_filters,
+            single_repo,
+            is_remote_entry,
+        ) else {
+            continue;
+        };
+        let scoped_excludes = map_files_for_repo_opts(
+            &entry.root,
+            &entry.label,
+            work_cwd_path,
+            &clean_excludes,
+            single_repo,
+            is_remote_entry,
+        )
+        .unwrap_or_default();
+        let prefix = if (multi_or_external || is_remote_entry) && !entry.label.is_empty() {
             format!("{}/", entry.label.trim_matches('/'))
         } else {
             String::new()
         };
+        if is_remote_entry {
+            buildlink_batch.push((entry, scoped_filters, scoped_excludes, prefix));
+            continue;
+        }
         if entry.kind == "git" {
             let (q_dir, alts) = repo_quarantine_git_env(&att, &entry.root).map_err(RpcError::internal)?;
             let post_tree =
@@ -229,14 +398,14 @@ pub fn execute_patch_export_with_excludes(
                 &post_tree,
                 "--",
             ]);
-            if clean_filters.is_empty() {
+            if scoped_filters.is_empty() {
                 cmd.arg(".");
                 cmd.args(DIFF_CACHE_EXCLUDES);
-                for ex in &clean_excludes {
+                for ex in &scoped_excludes {
                     cmd.arg(format!(":(exclude){ex}"));
                 }
             } else {
-                cmd.args(&clean_filters);
+                cmd.args(&scoped_filters);
             }
             let out = cmd
                 .output()
@@ -254,20 +423,38 @@ pub fn execute_patch_export_with_excludes(
             }
         } else {
             let snap_opt = (!entry.baseline.is_empty()).then(|| Path::new(&entry.baseline));
-            let diff = diff_plain_dirs(snap_opt, Path::new(&entry.root), &prefix, &clean_filters, &clean_excludes);
+            let diff = diff_plain_dirs(snap_opt, Path::new(&entry.root), &prefix, &scoped_filters, &scoped_excludes);
             if !diff.trim().is_empty() {
                 chunks.push(diff.trim_end().to_string());
             }
         }
     }
 
+    if !buildlink_batch.is_empty() {
+        let remote_diff =
+            export_buildlink_remote_diffs(&att, &work_cwd, &buildlink_batch).map_err(RpcError::internal)?;
+        if !remote_diff.trim().is_empty() {
+            chunks.push(remote_diff.trim_end().to_string());
+        }
+    }
+
     let combined = chunks.join("\n");
-    if let Some(saved_path) = write_patch_file(&patch_path, &combined) {
-        let files = extract_patch_touched_paths(&combined);
-        let bytes = combined.len() + 1;
+    finalize_exported_patch(&att, &patch_path, &combined, append)
+}
+
+fn finalize_exported_patch(
+    att: &str,
+    patch_path: &Path,
+    combined: &str,
+    append: bool,
+) -> Result<(Value, String), RpcError> {
+    if let Some(saved_path) = write_or_append_patch_file(patch_path, combined, append) {
+        let final_body = read_patch_file_bounded(patch_path).unwrap_or_default();
+        let files = extract_patch_touched_paths(&final_body);
+        let bytes = final_body.len();
         let val = json!({
             "ok": true,
-            "changed": true,
+            "changed": !files.is_empty() || bytes > 0,
             "attemptId": att,
             "patchFile": saved_path,
             "bytes": bytes,
@@ -276,7 +463,6 @@ pub fn execute_patch_export_with_excludes(
         let msg = format!("exported {} byte(s) across {} file(s) -> {}", bytes, files.len(), patch_path.display());
         Ok((val, msg))
     } else {
-        let _ = fs::remove_file(&patch_path);
         let val = json!({
             "ok": true,
             "changed": false,
@@ -288,6 +474,82 @@ pub fn execute_patch_export_with_excludes(
         });
         Ok((val, "no changes detected (patch file empty)".into()))
     }
+}
+
+fn disambiguate_entry_labels(entries: &mut [LedgerEntry]) {
+    let counts: Vec<usize> =
+        entries.iter().map(|e| entries.iter().filter(|o| !e.label.is_empty() && o.label == e.label).count()).collect();
+    for (entry, dup_count) in entries.iter_mut().zip(counts) {
+        if dup_count > 1 {
+            let comps: Vec<String> = Path::new(&entry.root)
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(os) => Some(os.to_string_lossy().to_string()),
+                    _ => None,
+                })
+                .collect();
+            let start = comps.len().saturating_sub(3);
+            entry.label = comps[start..].join("/");
+        }
+    }
+}
+
+/// Maps requested file paths (absolute, `work_cwd`-relative, `<label>/...`, or repo-relative)
+/// to paths inside `repo_root`, mirroring `pair::patch_file::map_files_for_repo`.
+/// Returns `None` when `requested_files` is non-empty and zero paths belong to `repo_root`.
+fn map_files_for_repo_opts(
+    repo_root: &str,
+    repo_label: &str,
+    work_cwd: &Path,
+    requested_files: &[String],
+    single_repo: bool,
+    virtual_remote: bool,
+) -> Option<Vec<String>> {
+    if requested_files.is_empty() {
+        return Some(Vec::new());
+    }
+    let root_path = Path::new(repo_root);
+    let label_trimmed = repo_label.trim_matches('/');
+    let label_prefix = (!label_trimmed.is_empty()).then(|| format!("{label_trimmed}/"));
+    let base_prefix = root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
+    let mut matched = Vec::new();
+    for raw in requested_files {
+        let mut clean = raw.trim().trim_start_matches("./");
+        if let Some(stripped_aosp) = clean.strip_prefix("aosp/")
+            && !label_trimmed.starts_with("aosp/")
+        {
+            clean = stripped_aosp;
+        }
+        if clean.is_empty() {
+            continue;
+        }
+        let p = Path::new(clean);
+        let rel_opt = if p.is_absolute() {
+            p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+        } else if !virtual_remote && let Ok(stripped) = work_cwd.join(p).strip_prefix(root_path) {
+            Some(stripped.to_string_lossy().replace('\\', "/"))
+        } else if let Some(ref lp) = label_prefix
+            && let Some(after) = clean.strip_prefix(lp.as_str())
+        {
+            Some(after.to_string())
+        } else if let Some(ref bp) = base_prefix
+            && let Some(after) = clean.strip_prefix(bp.as_str())
+            && (virtual_remote || root_path.join(after).exists())
+        {
+            Some(after.to_string())
+        } else if single_repo || (!virtual_remote && root_path.join(p).exists()) {
+            Some(clean.replace('\\', "/"))
+        } else {
+            None
+        };
+        if let Some(rel) = rel_opt {
+            let norm = rel.trim_matches('/').to_string();
+            if !norm.is_empty() && !matched.contains(&norm) {
+                matched.push(norm);
+            }
+        }
+    }
+    if matched.is_empty() { None } else { Some(matched) }
 }
 
 fn require_attempt_id(attempt_id: &str) -> Result<String, RpcError> {
@@ -659,167 +921,10 @@ fn diff_plain_dirs(
     out
 }
 
+#[path = "worker_patch_aosp.rs"]
+mod aosp;
+use aosp::*;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn patch_init_and_export_handles_multi_repo_git_and_preserves_ledger_across_verify_retries() {
-        let root = std::env::temp_dir().join(format!("herdr2-wpatch-{}", super::super::crypto::rand_id("t")));
-        let r1 = root.join("frameworks/base");
-        let r2 = root.join("vendor/Tran");
-        for r in [&r1, &r2] {
-            fs::create_dir_all(r).unwrap();
-            for args in [
-                &["init", "-b", "main"][..],
-                &["config", "user.email", "t@drove.local"][..],
-                &["config", "user.name", "Test"][..],
-            ] {
-                assert!(
-                    super::super::bg_std_command("git").arg("-C").arg(r).args(args).output().unwrap().status.success()
-                );
-            }
-            fs::write(r.join("Base.java"), "class Base {}\n").unwrap();
-            assert!(
-                super::super::bg_std_command("git")
-                    .args(["-C", r.to_str().unwrap(), "add", "."])
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-            assert!(
-                super::super::bg_std_command("git")
-                    .args(["-C", r.to_str().unwrap(), "commit", "-m", "init"])
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-        }
-        // Pre-existing uncommitted file in r1 before task starts.
-        fs::write(r1.join("OtherWorker.java"), "class OtherWorker {}\n").unwrap();
-
-        let att = format!("att_wpatch_{}", super::super::crypto::rand_id("a"));
-        let paths = vec![r1.display().to_string(), r2.display().to_string()];
-        let (init_val, _) = execute_patch_init(&att, &paths).unwrap();
-        assert_eq!(init_val["totalTrackedRoots"], 2);
-
-        // First edit + export.
-        fs::write(r1.join("Base.java"), "class Base { int x = 1; }\n").unwrap();
-        let (exp1, _) = execute_patch_export(&att, &[], &[]).unwrap();
-        assert_eq!(exp1["changed"], true);
-
-        // Simulate fixing a `verify` failure in r2 and re-exporting in the SAME round:
-        // must include BOTH r1 and r2 edits while still excluding `OtherWorker.java`!
-        fs::write(r2.join("NewSrv.java"), "class NewSrv {}\n").unwrap();
-        let (exp2, _) = execute_patch_export(&att, &[], &[]).unwrap();
-        let patch_txt = fs::read_to_string(attempt_patch_path(&att)).unwrap();
-        assert!(patch_txt.contains("int x = 1") && patch_txt.contains("class NewSrv"), "{patch_txt}");
-        assert!(!patch_txt.contains("OtherWorker"), "leaked pre-existing dirty file: {patch_txt}");
-        assert_eq!(exp2["files"].as_array().unwrap().len(), 2);
-
-        super::super::review_patch::delete_attempt_patch_files(&[att]);
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn quarantined_patch_export_captures_new_untracked_files_in_worktree_with_readonly_main_git_objects() {
-        let root = std::env::temp_dir().join(format!("herdr2-wt-roobj-{}", super::super::crypto::rand_id("t")));
-        let main_repo = root.join("main_repo");
-        let wt_dir = root.join("external_wt");
-        fs::create_dir_all(&main_repo).unwrap();
-        for args in [
-            &["init", "-b", "main"][..],
-            &["config", "user.email", "t@drove.local"][..],
-            &["config", "user.name", "Test"][..],
-        ] {
-            assert!(
-                super::super::bg_std_command("git")
-                    .arg("-C")
-                    .arg(&main_repo)
-                    .args(args)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-        }
-        fs::write(main_repo.join("README.md"), "# base\n").unwrap();
-        assert!(
-            super::super::bg_std_command("git")
-                .args(["-C", main_repo.to_str().unwrap(), "add", "."])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(
-            super::super::bg_std_command("git")
-                .args(["-C", main_repo.to_str().unwrap(), "commit", "-m", "init"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(
-            super::super::bg_std_command("git")
-                .args([
-                    "-C",
-                    main_repo.to_str().unwrap(),
-                    "worktree",
-                    "add",
-                    "--detach",
-                    wt_dir.to_str().unwrap(),
-                    "HEAD"
-                ])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-
-        // Lock `<main_repo>/.git/objects` and all existing subdirs read-only (simulating Codex's
-        // Landlock sandbox denying writes outside the linked worktree `cwd`).
-        let objs_dir = main_repo.join(".git/objects");
-        let set_tree_ro = |ro: bool| {
-            if let Ok(rd) = fs::read_dir(&objs_dir) {
-                for entry in rd.flatten() {
-                    if entry.path().is_dir()
-                        && let Ok(meta) = entry.metadata()
-                    {
-                        let mut p = meta.permissions();
-                        p.set_readonly(ro);
-                        let _ = fs::set_permissions(entry.path(), p);
-                    }
-                }
-            }
-            if let Ok(meta) = fs::metadata(&objs_dir) {
-                let mut p = meta.permissions();
-                p.set_readonly(ro);
-                let _ = fs::set_permissions(&objs_dir, p);
-            }
-        };
-        set_tree_ro(true);
-
-        let att = format!("att_roobj_{}", super::super::crypto::rand_id("a"));
-        let wt_paths = vec![wt_dir.display().to_string()];
-        execute_patch_init(&att, &wt_paths).expect("patch-init must succeed with readonly .git/objects");
-
-        fs::create_dir_all(wt_dir.join("docs/diagrams")).unwrap();
-        fs::write(wt_dir.join("docs/diagrams/pipeline.svg"), "<svg viewBox=\"0 0 100 50\"></svg>\n").unwrap();
-        fs::write(wt_dir.join("sibling_file.py"), "x = 1\n").unwrap();
-
-        let (exp, _) =
-            execute_patch_export_with_excludes(&att, &wt_paths, &[], &["sibling_file.py".to_string()]).unwrap();
-        set_tree_ro(false);
-
-        assert_eq!(exp["changed"], true, "must detect new untracked file in worktree: {exp}");
-        let patch_txt = fs::read_to_string(attempt_patch_path(&att)).unwrap();
-        assert!(patch_txt.contains("docs/diagrams/pipeline.svg") && patch_txt.contains("+<svg"), "{patch_txt}");
-        assert!(!patch_txt.contains("sibling_file.py"), "excluded sibling file must be omitted: {patch_txt}");
-
-        super::super::review_patch::delete_attempt_patch_files(&[att]);
-        let _ = fs::remove_dir_all(root);
-    }
-}
+#[path = "worker_patch_tests.rs"]
+mod tests;

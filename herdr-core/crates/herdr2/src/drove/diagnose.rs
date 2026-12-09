@@ -57,8 +57,35 @@ pub fn diagnose_task_with_tail(store: &Store, id_or_attempt: &str, tail: usize) 
     }
     let declared_files_modified: Vec<String> = declared_set.into_iter().collect();
     let live_dirty_files = parse_porcelain_paths(&git_status);
-    let files_modified =
-        if !declared_files_modified.is_empty() { declared_files_modified.clone() } else { live_dirty_files.clone() };
+
+    let resolved_patch_path = super::review_patch::resolve_task_patch_path(
+        store,
+        &task.run_id,
+        &task,
+        attempt.as_ref().map(|a| a.id.as_str()),
+        false,
+    );
+    let (patch_file, diff_excerpt, diff_truncated, patch_touched) = match resolved_patch_path {
+        Some(p) => {
+            let paths = super::review_patch::read_patch_file_bounded(&p)
+                .map(|raw| super::review_patch::extract_patch_touched_paths(&raw))
+                .unwrap_or_default();
+            let (exc, trunc) = match super::review_patch::read_patch_excerpt(&p, 16 * 1024) {
+                Some((e, t)) => (Some(e), t),
+                None => (None, false),
+            };
+            (Some(p.display().to_string()), exc, trunc, paths)
+        }
+        None => (None, None, false, Vec::new()),
+    };
+
+    let files_modified = if !declared_files_modified.is_empty() {
+        declared_files_modified.clone()
+    } else if !patch_touched.is_empty() {
+        patch_touched
+    } else {
+        live_dirty_files.clone()
+    };
 
     let attempt_tokens = attempt.as_ref().map(|a| a.tokens.clone());
     let worker_total_tokens = worker.as_ref().map(|w| w.totals.tokens);
@@ -99,6 +126,9 @@ pub fn diagnose_task_with_tail(store: &Store, id_or_attempt: &str, tail: usize) 
         worker_total_tokens,
         git_status,
         suggestion,
+        patch_file,
+        diff_excerpt,
+        diff_truncated,
     })
 }
 

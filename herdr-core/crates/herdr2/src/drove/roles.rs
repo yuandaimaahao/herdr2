@@ -180,7 +180,13 @@ pub fn find_scope_violations(role_cfg: &RoleConfig, touched: &[String]) -> Vec<S
             }
             touched
                 .iter()
-                .filter(|rel| !role_cfg.allowed_paths.iter().any(|pat| matches_glob(pat, rel)))
+                .filter(|rel| {
+                    let alt = rel.strip_prefix("aosp/").unwrap_or(rel.as_str());
+                    !role_cfg
+                        .allowed_paths
+                        .iter()
+                        .any(|pat| matches_glob(pat, rel) || (alt != rel.as_str() && matches_glob(pat, alt)))
+                })
                 .cloned()
                 .collect()
         }
@@ -213,6 +219,7 @@ pub fn check_pre_tool_paths(
                 return Err("Blocked by Drove scoped_write guardrail: allowedPaths is empty.".into());
             }
             let root = Path::new(workspace_cwd);
+            let ext_roots = collect_authorized_external_roots(root);
             let mut violations = Vec::new();
             for raw in candidate_paths {
                 let trimmed = raw.trim();
@@ -221,7 +228,10 @@ pub fn check_pre_tool_paths(
                 }
                 let p = Path::new(trimmed);
                 let rel_opt = if p.is_absolute() {
-                    p.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+                    p.strip_prefix(root)
+                        .ok()
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .or_else(|| strip_authorized_external_root(trimmed, &ext_roots))
                 } else {
                     let norm = trimmed.trim_start_matches("./").replace('\\', "/");
                     if norm.starts_with("../") || norm == ".." { None } else { Some(norm) }
@@ -229,7 +239,11 @@ pub fn check_pre_tool_paths(
                 match rel_opt {
                     None => violations.push(trimmed.to_string()),
                     Some(rel) => {
-                        if !allowed_paths.iter().any(|pat| matches_glob(pat, &rel)) {
+                        let alt = rel.strip_prefix("aosp/").unwrap_or(&rel);
+                        let matched = allowed_paths
+                            .iter()
+                            .any(|pat| matches_glob(pat, &rel) || (alt != rel && matches_glob(pat, alt)));
+                        if !matched {
                             violations.push(rel);
                         }
                     }
@@ -280,7 +294,19 @@ pub fn extract_tool_target_paths(payload: &serde_json::Value) -> Vec<String> {
 
 fn collect_input_paths(inp: &serde_json::Value, push: &mut impl FnMut(&str)) {
     let Some(obj) = inp.as_object() else { return };
-    for key in ["file_path", "filePath", "path", "Path", "target_file", "TargetFile", "notebook_path"] {
+    for key in [
+        "file_path",
+        "filePath",
+        "path",
+        "Path",
+        "target_file",
+        "TargetFile",
+        "notebook_path",
+        "remote_path",
+        "destination",
+        "old_path",
+        "new_path",
+    ] {
         if let Some(s) = obj.get(key).and_then(serde_json::Value::as_str) {
             push(s);
         }
@@ -294,6 +320,139 @@ fn collect_input_paths(inp: &serde_json::Value, push: &mut impl FnMut(&str)) {
             }
         }
     }
+}
+
+/// Collects `(external_abs_prefix, logical_rel_prefix)` pairs bound to `workspace_root` by an
+/// AOSP Harness workspace (`aosp` / `ext/<alias>` symlinks locally, or `.harness-target.json` /
+/// `.harness-worktree.json` / `.harness-ext-repos.json` remote `buildlink` roots) so `ScopedWrite`
+/// roles passing remote/symlink-resolved absolute paths to `buildlink.server_edit` or file tools
+/// are normalized to workspace-relative paths without permitting arbitrary host paths.
+fn collect_authorized_external_roots(workspace_root: &Path) -> Vec<(String, String)> {
+    let mut roots: Vec<(String, String)> = Vec::new();
+    let mut add = |abs_prefix: &str, rel_prefix: &str| {
+        let norm = abs_prefix.trim().replace('\\', "/").trim_end_matches('/').to_string();
+        if norm.is_empty() || norm == "/" {
+            return;
+        }
+        let rel = rel_prefix.trim_matches('/').to_string();
+        if !roots.iter().any(|(p, _)| p == &norm) {
+            roots.push((norm, rel));
+        }
+    };
+
+    if let Ok(canon_ws) = std::fs::canonicalize(workspace_root) {
+        add(&canon_ws.display().to_string(), "");
+    }
+    let main_root = std::fs::canonicalize(workspace_root.join("bin"))
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| workspace_root.to_path_buf());
+
+    for base in [workspace_root, main_root.as_path()] {
+        let aosp_link = base.join("aosp");
+        if let Ok(target) = std::fs::read_link(&aosp_link) {
+            let resolved = if target.is_absolute() { target } else { base.join(target) };
+            add(&resolved.display().to_string(), "");
+            if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                add(&canon.display().to_string(), "");
+            }
+        }
+        let ext_dir = base.join("ext");
+        if let Ok(rd) = std::fs::read_dir(&ext_dir) {
+            for entry in rd.flatten() {
+                let alias = entry.file_name().to_string_lossy().to_string();
+                let p = entry.path();
+                if let Ok(target) = std::fs::read_link(&p) {
+                    let resolved = if target.is_absolute() { target } else { ext_dir.join(target) };
+                    let rel_pref = format!("ext/{alias}");
+                    add(&resolved.display().to_string(), &rel_pref);
+                    if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                        add(&canon.display().to_string(), &rel_pref);
+                    }
+                }
+            }
+        }
+    }
+
+    let read_json = |p: std::path::PathBuf| -> Option<serde_json::Value> {
+        std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok())
+    };
+    if let Some(target) =
+        read_json(workspace_root.join(".harness-target.json")).or_else(|| read_json(main_root.join(".harness-target.json")))
+        && target.get("mode").and_then(serde_json::Value::as_str) == Some("buildlink")
+    {
+        for key in ["remote_root", "physical_root", "primary_remote_root", "root_arg"] {
+            if let Some(s) = target.get(key).and_then(serde_json::Value::as_str)
+                && s.starts_with('/')
+            {
+                add(s, "");
+            }
+        }
+    }
+    if let Some(wt_meta) = read_json(workspace_root.join(".harness-worktree.json")) {
+        for key in ["remote_worktree", "remote_root", "aosp_worktree"] {
+            if let Some(s) = wt_meta.get(key).and_then(serde_json::Value::as_str)
+                && s.starts_with('/')
+            {
+                add(s, "");
+            }
+        }
+        for map_key in ["repo_worktrees", "wt_paths", "repo_paths"] {
+            if let Some(obj) = wt_meta.get(map_key).and_then(serde_json::Value::as_object) {
+                for (repo_id, val) in obj {
+                    if let Some(s) = val.as_str()
+                        && s.starts_with('/')
+                    {
+                        let rel = if let Some(alias) = repo_id.strip_prefix('@') {
+                            format!("ext/{alias}")
+                        } else {
+                            repo_id.clone()
+                        };
+                        add(s, &rel);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ext_map) = read_json(workspace_root.join(".harness-ext-repos.json"))
+        .or_else(|| read_json(main_root.join(".harness-ext-repos.json")))
+        && let Some(obj) = ext_map.as_object()
+    {
+        for (alias, info) in obj {
+            if let Some(s) = info.get("path").and_then(serde_json::Value::as_str)
+                && s.starts_with('/')
+            {
+                add(s, &format!("ext/{alias}"));
+            }
+        }
+    }
+
+    // Match longest (most specific) prefixes first so `<root>.worktrees/drove-wt/repo` beats `<root>`.
+    roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    roots
+}
+
+fn strip_authorized_external_root(raw_path: &str, roots: &[(String, String)]) -> Option<String> {
+    let norm = raw_path.trim().replace('\\', "/");
+    if norm.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    for (prefix, rel_prefix) in roots {
+        if let Some(rest) = norm.strip_prefix(prefix.as_str())
+            && let Some(after_slash) = rest.strip_prefix('/')
+        {
+            let clean = after_slash.trim_matches('/');
+            if clean.is_empty() {
+                continue;
+            }
+            return Some(if rel_prefix.is_empty() {
+                clean.to_string()
+            } else {
+                format!("{rel_prefix}/{clean}")
+            });
+        }
+    }
+    None
 }
 
 /// Resolved launch access parameters for a Drove worker: converts `reviewer` + `Readonly` into
@@ -625,5 +784,84 @@ mod tests {
         assert_eq!(diff_touched_paths(cwd, &baseline), vec!["frameworks/base/Sidebar.java"]);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn aosp_buildlink_scoped_write_tester_allows_nested_tests_remote_worktree_paths_and_upgrades_legacy_v1() {
+        let tmp = std::env::temp_dir().join(format!("herdr2-aosp-tester-{}", super::super::crypto::rand_id("t")));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join(".harness-target.json"),
+            r#"{"mode":"buildlink","profile":"buildlink","remote_root":"/work/aosp.worktrees/drove-wt1","physical_root":"/work/aosp.worktrees/drove-wt1","primary_remote_root":"/work/aosp"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join(".harness-worktree.json"),
+            r#"{"mode":"buildlink","remote_root":"/work/aosp","remote_worktree":"/work/aosp.worktrees/drove-wt1","repo_worktrees":{"frameworks/base":"/work/aosp.worktrees/drove-wt1/frameworks/base"}}"#,
+        )
+        .unwrap();
+
+        // Simulate an existing v1 `drove.json` with the legacy 7-item tester globs.
+        let mut cfg = DroveConfig::default();
+        cfg.roles.get_mut("tester").unwrap().allowed_paths = vec![
+            "test/**".into(),
+            "tests/**".into(),
+            "__tests__/**".into(),
+            "**/*.test.*".into(),
+            "**/*.spec.*".into(),
+            "**/fixtures/**".into(),
+            "**/testdata/**".into(),
+        ];
+        let tester = super::super::config::resolve_role_config(&cfg, "tester").unwrap();
+
+        // AOSP nested Java/Kotlin/C++ test paths pass both post-turn and pre-tool (relative + remote worktree abs paths).
+        let ok_touched = vec![
+            "frameworks/base/services/tests/servicestests/src/com/android/server/SidebarServiceTest.java".to_string(),
+            "cts/tests/tests/view/src/android/view/cts/ViewTest.kt".to_string(),
+            "frameworks/native/services/surfaceflinger/tests/Layer_test.cpp".to_string(),
+        ];
+        assert!(find_scope_violations(&tester, &ok_touched).is_empty());
+
+        let ws = tmp.to_str().unwrap();
+        assert!(
+            check_pre_tool_paths(
+                ws,
+                RoleAccessMode::ScopedWrite,
+                &tester.allowed_paths,
+                &[
+                    "/work/aosp.worktrees/drove-wt1/frameworks/base/services/tests/SidebarServiceTest.java".into(),
+                    "/work/aosp/cts/tests/tests/view/ViewTest.java".into(),
+                    "frameworks/base/services/tests/FooTest.java".into(),
+                ],
+            )
+            .is_ok()
+        );
+
+        // Production service code in remote worktree and unrelated remote/host paths are still blocked!
+        assert!(
+            check_pre_tool_paths(
+                ws,
+                RoleAccessMode::ScopedWrite,
+                &tester.allowed_paths,
+                &["/work/aosp.worktrees/drove-wt1/frameworks/base/services/core/SidebarService.java".into()],
+            )
+            .is_err()
+        );
+        assert!(
+            check_pre_tool_paths(
+                ws,
+                RoleAccessMode::ScopedWrite,
+                &tester.allowed_paths,
+                &["/work/other_unrelated_repo/tests/SidebarServiceTest.java".into()],
+            )
+            .is_err()
+        );
+
+        // User-customized `allowed_paths` on `tester` must NOT be overwritten.
+        cfg.roles.get_mut("tester").unwrap().allowed_paths = vec!["custom_qa/**".into()];
+        let custom_tester = super::super::config::resolve_role_config(&cfg, "tester").unwrap();
+        assert_eq!(custom_tester.allowed_paths, vec!["custom_qa/**".to_string()]);
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }

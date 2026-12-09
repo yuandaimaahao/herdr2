@@ -249,6 +249,9 @@ pub async fn emit_review_circuit_escalation(
         return;
     };
     let history_block = format_circuit_history_block(rc);
+    let patch_note = super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, attempt_id, false)
+        .map(|p| format!("候选改动补丁文件：`{}`\n\n", p.display()))
+        .unwrap_or_default();
     match outcome {
         ReviewCircuitOutcome::ContinueNormal => {}
         ReviewCircuitOutcome::HandoffToCoordinator => {
@@ -258,7 +261,7 @@ pub async fn emit_review_circuit_escalation(
             );
             let body = format!(
                 "任务 `{}` (`{}`) 的审查已连续未通过 {}/{} 轮，触发 Review 熔断，停止常规 worker 修复-review 循环，现转交主 Agent（Coordinator）亲自接管处理。\n\n\
-                 前几轮关键未通过项汇总：\n{history_block}\n\n\
+                 {patch_note}前几轮关键未通过项汇总：\n{history_block}\n\n\
                  下一步要求（强制）：\n\
                  1. 主 Agent 亲自检查代码与分歧项并直接完成修复与本地验证（不要再派常规 worker 反复拉锯，也不要通过 `h2 drove add` 新建重复 review 任务）。\n\
                  2. 修复完成后，仅允许再执行 **1 次** `h2 drove retry {}` 进行终审复核（post-handoff review 1/1）。\n\
@@ -423,12 +426,31 @@ pub(super) async fn run_adversarial_review_gate(
     let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Review));
     let _rev_permit = core.drove.reviewer_semaphore(&run.id, run.max_concurrency as usize).acquire_owned().await.ok();
 
-    // 1. Consume programmer-generated round `.patch` exclusively (Core never guesses workspace diffs).
+    // 1. Consume programmer-generated round `.patch` exclusively (Core never guesses workspace diffs,
+    //    except on `PostHandoffReview` when the Coordinator edited files prior to `h2 drove retry` and
+    //    the retried attempt reported zero additional worker changes).
     let tree_sha = git_tree_sha(work_cwd);
+    let unreported_local_files = core.drove.get_attempt_unreported_local_files(&attempt.id);
     let round_patch = super::review_patch::take_attempt_external_patch(&attempt.id)
         .unwrap_or_else(|| "No workspace changes\n".into());
+    let max_item_id =
+        core.drove.store.list_items(&author_worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
+    core.drove.advance_attempt_patch_round(&attempt.id, max_item_id);
     let patch_text = if super::review_patch::is_no_workspace_changes(&round_patch) {
-        core.drove.record_attempt_external_patch(&attempt.id, None).unwrap_or_else(|| "No workspace changes\n".into())
+        core.drove
+            .record_attempt_external_patch(&attempt.id, None)
+            .or_else(|| {
+                if !is_post_handoff {
+                    return None;
+                }
+                let live_cand = capture_candidate_patch(work_cwd, &super::roles::DirtyBaseline::default());
+                if !super::review_patch::is_no_workspace_changes(&live_cand) && live_cand.starts_with("diff --git ") {
+                    return Some(live_cand);
+                }
+                super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, None, false)
+                    .and_then(|p| super::review_patch::read_patch_file_bounded(&p))
+            })
+            .unwrap_or_else(|| "No workspace changes\n".into())
     } else {
         core.drove
             .record_attempt_external_patch(&attempt.id, Some(round_patch.clone()))
@@ -438,7 +460,19 @@ pub(super) async fn run_adversarial_review_gate(
     let full_patch_path =
         core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes()).ok();
 
-    let prev_round = attempt.review_round.clone();
+    let prev_round = attempt.review_round.clone().or_else(|| {
+        is_post_handoff
+            .then(|| {
+                core.drove
+                    .store
+                    .list_attempts(Some(&run.id), Some(&task.id), None)
+                    .into_iter()
+                    .rev()
+                    .find(|a| a.id != attempt.id && a.kind.as_deref() != Some("review") && a.review_round.is_some())
+                    .and_then(|a| a.review_round)
+            })
+            .flatten()
+    });
     let (delta_artifact_id, delta_text_opt, delta_patch_path) = if round > 1 {
         let delta_id = format!("review-{}-delta-r{round}", attempt.id);
         let dp = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), round_patch.as_bytes()).ok();
@@ -769,6 +803,7 @@ pub(super) async fn run_adversarial_review_gate(
                 full_patch_path: full_patch_path.as_deref(),
                 delta_patch_path: delta_patch_path.as_deref(),
                 prev_round: prev_round.as_ref(),
+                unreported_local_files: &unreported_local_files,
             });
 
         let rev_start_iso = now_iso();
@@ -1055,6 +1090,8 @@ pub(super) async fn run_adversarial_review_gate(
 
     match circuit_outcome {
         ReviewCircuitOutcome::HandoffToCoordinator | ReviewCircuitOutcome::AwaitingUserDecision => {
+            let is_ephemeral_aosp_wt =
+                super::integrate::is_aosp_harness(&run.cwd) && author_worker.worktree.is_some();
             let handoff_sync_note = match super::integrate::sync_worktree_for_coordinator_handoff(
                 core,
                 run,
@@ -1062,15 +1099,7 @@ pub(super) async fn run_adversarial_review_gate(
             )
             .await
             {
-                Ok(_) => {
-                    if super::integrate::is_aosp_harness(&run.cwd) && author_worker.worktree.is_some() {
-                        let _ = core.drove.store.update_worker(&author_worker.id, |w| {
-                            w.worktree = None;
-                            w.cwd = run.cwd.clone();
-                        });
-                    }
-                    None
-                }
+                Ok(_) => None,
                 Err(preserved) => Some(preserved),
             };
             let failure_msg = match &handoff_sync_note {
@@ -1082,7 +1111,11 @@ pub(super) async fn run_adversarial_review_gate(
                 a.ended_at = Some(now_iso());
                 a.failure = Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: failure_msg });
             });
-            mark_worker_idle(core, &author_worker.id);
+            if is_ephemeral_aosp_wt {
+                super::pool::retire_ephemeral_worktree_worker(core, &author_worker.id, true).await;
+            } else {
+                mark_worker_idle(core, &author_worker.id);
+            }
             let failed_task = mark_task_failed_and_propagate(core, &run.id, &task.id)
                 .or(updated_task_opt)
                 .unwrap_or_else(|| task.clone());

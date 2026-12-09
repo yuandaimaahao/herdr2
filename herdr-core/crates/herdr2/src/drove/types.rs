@@ -1196,6 +1196,12 @@ pub struct Diagnosis {
     pub git_status: String,
     pub suggestion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diff_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<AttemptAiDiagnosis>,
 }
 

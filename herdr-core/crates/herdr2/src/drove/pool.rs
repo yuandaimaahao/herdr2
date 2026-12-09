@@ -202,13 +202,12 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                         )
                     })
                     && let Some(run) = core.drove.store.get_run(&attempt.run_id)
-                    && super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok()
-                    && super::integrate::is_aosp_harness(&run.cwd)
                 {
-                    let _ = core.drove.store.update_worker(&worker.id, |w| {
-                        w.worktree = None;
-                        w.cwd = run.cwd.clone();
-                    });
+                    let synced =
+                        super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok();
+                    if super::integrate::is_aosp_harness(&run.cwd) && (synced || !std::path::Path::new(wt).exists()) {
+                        retire_ephemeral_worktree_worker(core, &worker.id, false).await;
+                    }
                 }
                 return;
             }
@@ -250,10 +249,17 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                 return;
             }
             if !core.drove.mark_attempt_reminded(&attempt_id) {
+                let patch_hint = if !super::review_patch::has_attempt_patch(&attempt_id) {
+                    format!(
+                        " Export your diff into `{}` first (`h2 drove worker patch-export`, or `no_changes: true` only if zero files changed), then",
+                        super::review_patch::attempt_patch_path(&attempt_id).display()
+                    )
+                } else {
+                    String::new()
+                };
                 let msg = format!(
                     "You ended your turn without calling `drove_finish` (or `h2 drove worker done`). \
-                     If you finished task `{}`, call the `drove_finish` MCP tool with `outcome: \"done\"` and `summary` \
-                     (or `h2 drove worker done --outcome done --summary \"...\"`).",
+                     If you finished task `{}`:{patch_hint} call `drove_finish` with `outcome: \"done\"` and `summary`.",
                     attempt.task_id
                 );
                 let _ = core.send(agent_id, &msg, false, None, Some("drove")).await;
@@ -538,6 +544,7 @@ async fn finish_unsettled_attempt(
     core.drove.cleanup_attempt(&attempt.id);
     core.ai.evict_session(&format!("drove:loop:{}", attempt.id));
     if keep_worker_idle {
+        let mut retired_ephemeral_aosp = false;
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let run_opt = core.drove.store.get_run(&attempt.run_id);
             let is_aosp = run_opt.as_ref().is_some_and(|r| super::integrate::is_aosp_harness(&r.cwd));
@@ -545,17 +552,16 @@ async fn finish_unsettled_attempt(
                 if let Some(ref r) = run_opt {
                     super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
                 }
-                let run_cwd = run_opt.map(|r| r.cwd).unwrap_or_else(|| worker.cwd.clone());
-                let _ = core.drove.store.update_worker(&worker.id, |w| {
-                    w.worktree = None;
-                    w.cwd = run_cwd;
-                });
+                retire_ephemeral_worktree_worker(core, &worker.id, false).await;
+                retired_ephemeral_aosp = true;
             } else {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
         }
-        mark_worker_idle(core, &worker.id);
+        if !retired_ephemeral_aosp {
+            mark_worker_idle(core, &worker.id);
+        }
     } else {
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
             && let Some(run) = core.drove.store.get_run(&attempt.run_id)
@@ -976,6 +982,53 @@ pub fn mark_worker_idle(core: &Arc<Core>, worker_id: &str) {
         patch.insert("drove.task".into(), None);
         patch.insert("drove.display".into(), Some(idle_title.clone()));
         update_agent_display(core, aid, idle_title, patch);
+    }
+}
+
+/// Retires a worker whose ephemeral AOSP Harness worktree has been removed (or quarantined after
+/// circuit-breaker handoff) so future tasks never warm-reuse a live ACP process stuck in an
+/// unlinked local `cwd` or bound to a deleted remote `buildlink --root <remote_root>.worktrees/...`.
+///
+/// When `defer_kill` is `true` (called inside an in-flight `drove_finish` / `worker done` HTTP
+/// handler), the worker is marked `Closed` synchronously in `Store` and its underlying ACP session
+/// is closed asynchronously once the HTTP reply flushes / current turn settles.
+pub async fn retire_ephemeral_worktree_worker(core: &Arc<Core>, worker_id: &str, defer_kill: bool) {
+    let aid_opt =
+        core.drove.store.get_worker(worker_id).and_then(|w| w.h2_agent).as_deref().and_then(crate::agents::parse_id);
+    let _ = core.drove.store.update_worker(worker_id, |w| {
+        w.state = WorkerState::Closed;
+        w.current_attempt_id = None;
+        w.worktree = None;
+        w.last_active_at = now_iso();
+    });
+    if defer_kill {
+        let core_bg = core.clone();
+        let wid_bg = worker_id.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if let Some(aid) = aid_opt {
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+                while tokio::time::Instant::now() < deadline {
+                    let busy = core_bg
+                        .lock()
+                        .reg
+                        .agents
+                        .get(&aid)
+                        .is_some_and(|a| a.is_live() && a.status.as_ref().is_some_and(|s| s.state == "working"));
+                    if !busy {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                core_bg.kill(&[aid]).await;
+            }
+            core_bg.drove.cleanup_worker(&wid_bg);
+        });
+    } else {
+        if let Some(aid) = aid_opt {
+            core.kill(&[aid]).await;
+        }
+        core.drove.cleanup_worker(worker_id);
     }
 }
 
@@ -2363,118 +2416,5 @@ pub fn build_token_map() -> HashMap<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mk_tool_item(id: u64, tool_id: &str, kind: &str, title: &str, status: &str) -> Item {
-        Item {
-            id,
-            worker_id: "wrk_1".into(),
-            attempt_id: Some("att_1".into()),
-            ts: now_iso(),
-            kind: "tool".into(),
-            text: None,
-            tool: Some(ItemTool {
-                id: tool_id.into(),
-                title: Some(title.into()),
-                kind: Some(kind.into()),
-                status: Some(status.into()),
-                locations: None,
-                input: None,
-                output: None,
-            }),
-            usage: None,
-        }
-    }
-
-    #[test]
-    fn distinct_finished_tools_deduplicates_streaming_updates() {
-        let items = vec![
-            mk_tool_item(1, "tc_1", "execute", "cargo test", "pending"),
-            mk_tool_item(2, "tc_1", "execute", "cargo test", "in_progress"),
-            mk_tool_item(3, "tc_1", "execute", "cargo test", "completed"),
-            mk_tool_item(4, "tc_2", "read", "Read", "completed"),
-            mk_tool_item(5, "tc_1", "execute", "cargo test", "completed"),
-        ];
-        let distinct = collect_distinct_finished_tools(&items);
-        assert_eq!(distinct.len(), 2);
-        assert_eq!(distinct[0].id, "tc_2");
-        assert_eq!(distinct[1].id, "tc_1");
-        assert!(is_generic_tool_title("Read"));
-        assert!(is_generic_tool_title("bash"));
-        assert!(!is_generic_tool_title("cargo test --package herdr2"));
-    }
-
-    #[test]
-    fn worker_usage_watermark_accumulates_deltas_without_double_counting() {
-        let dir = std::env::temp_dir().join(format!("herdr2-pool-test-{}", super::super::crypto::rand_id("t")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let paths = crate::paths::Paths {
-            state: dir.clone(),
-            config: dir.join("config.toml"),
-            socket: dir.join("core.sock"),
-            holder_socket: dir.join("core.holder.sock"),
-        };
-        let ai = crate::ai::AiRuntime::open(&paths).unwrap();
-        let drove = super::super::DroveRuntime::open(&paths, ai).unwrap();
-
-        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 10_000), 10_000);
-        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 10_000), 0);
-        // Transient zero usage_update must not reset the watermark or cause double counting.
-        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 0), 0);
-        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 25_000), 15_000);
-        // Compaction / session reset drops used tokens below watermark: count new usage cleanly.
-        assert_eq!(drove.advance_worker_usage_watermark("wrk_1", 4_000), 4_000);
-
-        // Explicit (input, output, cache_read) usage watermark returns only incremental per-attempt deltas.
-        assert_eq!(drove.advance_worker_explicit_usage_watermark("wrk_1", 1000, 200, 500), (1000, 200, 500));
-        assert_eq!(drove.advance_worker_explicit_usage_watermark("wrk_1", 1600, 350, 900), (600, 150, 400));
-        assert_eq!(drove.advance_worker_explicit_usage_watermark("wrk_1", 1600, 350, 900), (0, 0, 0));
-
-        // Cross-attempt attribution routes stale pre-min_turn frames back to previous attempt.
-        drove.set_worker_last_attempt("wrk_1", "att_1");
-        drove.set_worker_last_attempt("wrk_1", "att_2");
-        drove.set_attempt_min_turn("att_2", 3);
-        let worker = Worker {
-            id: "wrk_1".into(),
-            run_id: "run_1".into(),
-            agent: "agy".into(),
-            model: None,
-            context_window: None,
-            effort: None,
-            fast: None,
-            session_key: "run_1:wrk_1".into(),
-            h2_agent: Some("a1".into()),
-            cwd: "/tmp".into(),
-            worktree: None,
-            state: WorkerState::Busy,
-            current_attempt_id: Some("att_2".into()),
-            pid: None,
-            fingerprint: Fingerprint::default(),
-            context: WorkerContext::default(),
-            totals: WorkerTotals::default(),
-            created_at: now_iso(),
-            last_active_at: now_iso(),
-            role: Some("coder".into()),
-            forked_from: None,
-            protocol_gen: Some(1),
-            read_only_dir: None,
-        };
-        assert_eq!(resolve_signal_attempt_id(&drove, "wrk_1", Some(&worker), Some(2)).as_deref(), Some("att_1"));
-        assert_eq!(resolve_signal_attempt_id(&drove, "wrk_1", Some(&worker), Some(3)).as_deref(), Some("att_2"));
-
-        // Estimated output tokens accumulate and clear cleanly.
-        assert_eq!(drove.add_attempt_estimated_output("att_2", 120), 120);
-        assert_eq!(drove.add_attempt_estimated_output("att_2", 80), 200);
-        drove.clear_loop_watermark("att_2");
-        assert_eq!(drove.add_attempt_estimated_output("att_2", 10), 10);
-
-        assert!(is_recoverable_model_or_quota_error("HTTP 429 Too Many Requests: rate_limit_error"));
-        assert!(is_recoverable_model_or_quota_error("RESOURCE_EXHAUSTED: quota exceeded"));
-        assert!(!is_recoverable_model_or_quota_error("syntax error in Cargo.toml"));
-        assert!(same_acp_adapter_family("antigravity", "agy"));
-        assert!(same_acp_adapter_family("cursor-agent", "cursor"));
-        assert!(same_acp_adapter_family("grok", "grok"));
-        assert!(!same_acp_adapter_family("claude", "codex"));
-    }
-}
+#[path = "pool_tests.rs"]
+mod tests;

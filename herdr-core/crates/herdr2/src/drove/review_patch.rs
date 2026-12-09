@@ -84,8 +84,14 @@ pub fn peek_attempt_patch_paths(attempt_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[path = "patch_guard.rs"]
+pub(crate) mod patch_guard;
+pub(super) use self::patch_guard::validate_and_reconcile_worker_patch;
+pub use self::patch_guard::{read_patch_excerpt, resolve_task_patch_path};
+
 /// Enforces the single-track programmer-generated `.patch` contract on `worker done` / `drove_finish`:
 /// writable/scoped-write tasks MUST export `<attempt_id>.patch` (or explicitly pass `no_changes: true`).
+#[allow(dead_code)]
 pub(super) fn validate_worker_done_patch(
     role_cfg: &RoleConfig,
     task: &Task,
@@ -96,16 +102,7 @@ pub(super) fn validate_worker_done_patch(
     let requires_patch = access != RoleAccessMode::Readonly && task.kind.as_deref() != Some("exec");
     let patch_opt = read_patch_file_bounded(&attempt_patch_path(attempt_id));
     if requires_patch && !no_changes && patch_opt.is_none() {
-        let p = attempt_patch_path(attempt_id);
-        return Err(super::http::ApiErr::new(
-            422,
-            "missing_patch",
-            format!(
-                "Missing programmer-generated diff patch at `{}`: export your changes first via `h2 drove worker patch-export` (or write unified `git diff` to `{}`), then retry `drove_finish` / `h2 drove worker done` (or pass `no_changes: true` / `--no-changes` if zero files were modified).",
-                p.display(),
-                p.display(),
-            ),
-        ));
+        return Err(self::patch_guard::missing_patch_err(attempt_id, None));
     }
     Ok(patch_opt.map(|p| extract_patch_touched_paths(&p)).unwrap_or_default())
 }
@@ -205,29 +202,7 @@ pub fn persist_unconsumed_external_patch(
 /// Resolves the on-disk `.patch` artifact path for a completed upstream task when one exists
 /// (either from its inline review gate or from `persist_unconsumed_external_patch`).
 pub fn resolve_upstream_patch_path(drove: &DroveRuntime, run_id: &str, task: &Task) -> Option<PathBuf> {
-    let candidate_dirs =
-        [drove.paths.artifacts_dir.join(run_id), drove.paths.secrets_dir.join("artifacts").join(run_id)];
-    let find_patch = |stem: &str| -> Option<PathBuf> {
-        let fname = format!("{stem}.patch");
-        candidate_dirs.iter().map(|d| d.join(&fname)).find(|p| p.is_file())
-    };
-    if let Some(art_id) = task.review_state.as_ref().and_then(|s| s.patch_artifact_id.as_deref())
-        && let Some(p) = find_patch(art_id)
-    {
-        return Some(p);
-    }
-    let last_att = drove
-        .store
-        .list_attempts(Some(run_id), Some(&task.id), None)
-        .into_iter()
-        .rev()
-        .find(|a| a.kind.as_deref() != Some("review") && a.outcome == Some(Outcome::Succeeded))?;
-    if let Some(art_id) = last_att.review_round.as_ref().and_then(|r| r.patch_artifact_id.as_deref())
-        && let Some(p) = find_patch(art_id)
-    {
-        return Some(p);
-    }
-    find_patch(&format!("attempt-{}", last_att.id))
+    resolve_task_patch_path(&drove.store, run_id, task, None, true)
 }
 
 /// Lightweight byte backup of pre-review dirty/untracked files in `cwd` so accidental local
@@ -334,6 +309,7 @@ pub struct InlineReviewPromptInput<'a> {
     pub full_patch_path: Option<&'a Path>,
     pub delta_patch_path: Option<&'a Path>,
     pub prev_round: Option<&'a AttemptReview>,
+    pub unreported_local_files: &'a [String],
 }
 
 /// Builds the prompt-governed read-only Drove Reviewer prompt, feeding `full_patch_text` on Round 1
@@ -353,10 +329,27 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
         ""
     };
     let cwd_disambiguation = if inp.work_cwd != inp.run_cwd {
-        format!(
-            "IMPORTANT PATH RULE: Candidate changes live in isolated worktree `{}` (your process cwd is base repo `{}`). When reading local files or searching symbols, ALWAYS pass absolute paths under `{}/...` — NEVER relative paths (which would read unmerged stale files in `{}`).\n",
-            inp.work_cwd, inp.run_cwd, inp.work_cwd, inp.run_cwd
-        )
+        if let Some(bl_wt) = super::integrate::read_aosp_buildlink_worktree_meta(inp.work_cwd) {
+            let base_root = bl_wt.remote_root.as_deref().unwrap_or("<primary_remote_root>");
+            let repos_note = if bl_wt.repos.is_empty() {
+                String::new()
+            } else {
+                format!(" (isolated repo(s): [{}])", bl_wt.repos.join(", "))
+            };
+            format!(
+                "IMPORTANT REMOTE WORKTREE PATH RULE: Candidate changes live on the remote `buildlink` server inside isolated worktree `{}`{repos_note} (local overlay `{}`; your process cwd `{}` binds `buildlink` MCP to base root `{base_root}`). Whenever calling `buildlink` read/search tools (`server_read`, `server_read_many`, `server_search`, `server_find`, `server_ls`, `server_stat`) on an isolated candidate repo, ALWAYS pass `root: \"{}\"` (or full remote path `{}/<repo>/...`) — NEVER omit `root` on isolated repos, which would read unmerged stale files from `{base_root}`.\n",
+                bl_wt.remote_worktree,
+                inp.work_cwd,
+                inp.run_cwd,
+                bl_wt.remote_worktree,
+                bl_wt.remote_worktree.trim_end_matches('/'),
+            )
+        } else {
+            format!(
+                "IMPORTANT PATH RULE: Candidate changes live in isolated worktree `{}` (your process cwd is base repo `{}`). When reading local files or searching symbols, ALWAYS pass absolute paths under `{}/...` — NEVER relative paths (which would read unmerged stale files in `{}`).\n",
+                inp.work_cwd, inp.run_cwd, inp.work_cwd, inp.run_cwd
+            )
+        }
     } else {
         String::new()
     };
@@ -409,6 +402,13 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
         patch_files_block.push_str(
             "SCOPE & CONTEXT RULE: Local or remote working trees may contain uncommitted edits from earlier rounds — treat the patch file above as the authoritative boundary of what changed in THIS round (never assume bare `git diff HEAD` equals this round), and read full local/remote source files (e.g. `Read` / `buildlink.server_read`) to audit surrounding locks, caller contracts, and lifecycle.\n",
         );
+    }
+    if !inp.unreported_local_files.is_empty() {
+        let extra: Vec<&str> = inp.unreported_local_files.iter().take(16).map(String::as_str).collect();
+        patch_files_block.push_str(&format!(
+            "Supervisor note: local workspace also changed outside programmer's reported patch: {} (may be concurrent edit or build side-effect; ignore unless coupled to the task).\n",
+            extra.join(", ")
+        ));
     }
 
     let mut patch_preview: String = active_patch.chars().take(MAX_INLINE_REVIEW_PATCH_CHARS).collect();
@@ -879,6 +879,7 @@ mod tests {
             full_patch_path: Some(Path::new("/tmp/artifacts/review-att1-r2.patch")),
             delta_patch_path: Some(Path::new("/tmp/artifacts/review-att1-delta-r2.patch")),
             prev_round: Some(&prev),
+            unreported_local_files: &[],
         });
         assert!(prompt.contains("ONLY_ROUND2_DELTA_MARKER"), "{prompt}");
         assert!(
@@ -896,5 +897,55 @@ mod tests {
         .unwrap();
         assert_eq!(salvaged.verdict, "approve");
         assert!(salvaged.findings.is_none());
+    }
+
+    #[test]
+    fn inline_review_prompt_injects_remote_buildlink_worktree_root_disambiguation() {
+        let tmp = std::env::temp_dir().join(format!("herdr2-rev-blwt-{}", super::super::crypto::rand_id("t")));
+        let run_dir = tmp.join("harness");
+        let wt_dir = tmp.join("wt-1");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::create_dir_all(&wt_dir).unwrap();
+        fs::write(
+            wt_dir.join(".harness-worktree.json"),
+            r#"{"mode":"buildlink","remote_root":"/work/aosp","remote_worktree":"/work/aosp.worktrees/drove-wt-99","repos":["frameworks/base"]}"#,
+        )
+        .unwrap();
+        let task: Task = serde_json::from_value(json!({
+            "id": "tsk_bl",
+            "runId": "run_bl",
+            "key": "impl-boot",
+            "title": "Boot phase check",
+            "spec": {
+                "target": "frameworks/base/SidebarService.java",
+                "change": "Add boot phase",
+                "acceptance": "Clean boot"
+            },
+            "status": "running",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+
+        let prompt = build_inline_review_prompt(&InlineReviewPromptInput {
+            task: &task,
+            spec: &ReviewSpec::default(),
+            run_cwd: run_dir.to_str().unwrap(),
+            work_cwd: wt_dir.to_str().unwrap(),
+            round: 1,
+            max_rounds: 2,
+            is_post_handoff: false,
+            full_patch_text: "diff --git a/frameworks/base/SidebarService.java b/frameworks/base/SidebarService.java\n",
+            delta_patch_text: None,
+            full_patch_path: None,
+            delta_patch_path: None,
+            prev_round: None,
+            unreported_local_files: &[],
+        });
+        assert!(prompt.contains("IMPORTANT REMOTE WORKTREE PATH RULE"), "{prompt}");
+        assert!(prompt.contains("root: \"/work/aosp.worktrees/drove-wt-99\""), "{prompt}");
+        assert!(prompt.contains("isolated repo(s): [frameworks/base]"), "{prompt}");
+
+        let _ = fs::remove_dir_all(tmp);
     }
 }
