@@ -1171,26 +1171,6 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
     if include_system_prompt && let Some(s) = spec.system_prompt.as_deref().filter(|s| !s.is_empty()) {
         obj.insert("systemPrompt".into(), json!({ "append": s }));
     }
-    if presets::is_claude_agent(None, &spec.argv) {
-        let mut cc_opts = serde_json::Map::new();
-        if !spec.env.contains_key("ENABLE_TOOL_SEARCH") {
-            // Claude Code applies `~/.claude/settings.json` env after subprocess env. When a user has
-            // `ENABLE_TOOL_SEARCH=true` alongside non-Anthropic/Magpie routes, Turn 1 fails with
-            // `400 tools.defer_loading`. Programmatic `_meta.claudeCode.options.settings.env` overrides
-            // user settings cleanly so tools are declared in full on every route.
-            cc_opts.insert(
-                "settings".into(),
-                json!({
-                    "env": {
-                        "ENABLE_TOOL_SEARCH": "false"
-                    }
-                }),
-            );
-        }
-        if !cc_opts.is_empty() {
-            obj.insert("claudeCode".into(), json!({ "options": Value::Object(cc_opts) }));
-        }
-    }
     if presets::is_codex_agent(None, &spec.argv)
         && (spec.mcp_profile.as_deref() == Some("drove-worker") || spec.inject_mcp)
     {
@@ -3143,13 +3123,13 @@ mod tests {
         };
 
         let claude_worker = mk_spec(vec!["claude-agent-acp"], Some("drove-worker"));
-        let meta_worker = build_session_meta(&claude_worker, true).expect("claude meta");
-        assert!(meta_worker["claudeCode"]["options"].get("strictMcpConfig").is_none());
-        assert_eq!(meta_worker["claudeCode"]["options"]["settings"]["env"]["ENABLE_TOOL_SEARCH"], json!("false"));
+        assert!(build_session_meta(&claude_worker, true).is_none());
 
-        let claude_normal = mk_spec(vec!["claude-agent-acp"], None);
-        let meta_normal = build_session_meta(&claude_normal, true).expect("claude normal meta");
-        assert!(meta_normal["claudeCode"]["options"].get("strictMcpConfig").is_none());
+        let mut claude_with_prompt = mk_spec(vec!["claude-agent-acp"], None);
+        claude_with_prompt.system_prompt = Some("extra".into());
+        let meta_prompt = build_session_meta(&claude_with_prompt, true).expect("claude prompt meta");
+        assert!(meta_prompt.get("claudeCode").is_none());
+        assert_eq!(meta_prompt["systemPrompt"]["append"], json!("extra"));
 
         let codex_worker = mk_spec(vec!["codex-acp"], Some("drove-worker"));
         let meta_codex_worker = build_session_meta(&codex_worker, true).expect("codex worker meta");
