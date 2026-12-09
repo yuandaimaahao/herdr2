@@ -114,7 +114,7 @@ impl DroveRuntime {
                 entry.external_patches.push(trimmed);
             }
         }
-        (!entry.external_patches.is_empty()).then(|| entry.external_patches.join("\n"))
+        (!entry.external_patches.is_empty()).then(|| format!("{}\n", entry.external_patches.join("\n")))
     }
 
     /// Purges all transient in-memory tracking entries associated with a finished or cancelled `attempt_id`.

@@ -130,7 +130,8 @@ pub fn read_patch_file_bounded(path: &Path) -> Option<String> {
         buf.truncate(MAX_SAVED_PATCH_BYTES);
     }
     let text = String::from_utf8_lossy(&buf).into_owned();
-    (!text.trim().is_empty()).then_some(text)
+    let trimmed = text.trim_end();
+    (!trimmed.trim().is_empty()).then(|| format!("{trimmed}\n"))
 }
 
 pub fn delete_attempt_patch_files(attempt_ids: &[String]) {
