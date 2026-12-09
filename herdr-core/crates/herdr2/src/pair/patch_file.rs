@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -59,6 +58,7 @@ pub(crate) fn prepare_dispatch_patch_slot(dispatch_id: &str) -> PathBuf {
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(dispatch_ledger_path(dispatch_id));
     let _ = fs::remove_file(std::env::temp_dir().join(format!("h2-pre-{dispatch_id}.tsv")));
+    let _ = fs::remove_file(Path::new("/tmp").join(format!("h2-pre-{dispatch_id}.tsv")));
     path
 }
 
@@ -129,11 +129,12 @@ pub(crate) fn delete_dispatch_patch_files(dispatch_ids: &[String]) {
         let _ = fs::remove_file(dir.join(format!("{clean}-cumulative.patch")));
         let _ = fs::remove_file(dir.join(format!("{clean}.ledger.tsv")));
         let _ = fs::remove_file(tmp.join(format!("h2-pre-{clean}.tsv")));
+        let _ = fs::remove_file(Path::new("/tmp").join(format!("h2-pre-{clean}.tsv")));
     }
 }
 
 fn git_toplevel(dir: &str) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = crate::platform::bg_command("git")
         .args(["-C", dir, "rev-parse", "--show-toplevel"])
         .output()
         .map_err(|e| format!("failed to run git in `{dir}`: {e}"))?;
@@ -148,7 +149,7 @@ fn git_toplevel(dir: &str) -> Result<String, String> {
 /// `GIT_INDEX_FILE`, leaving `HEAD`, `.git/index`, and hooks completely untouched.
 fn snapshot_git_worktree(repo_root: &str) -> Result<String, String> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let idx_out = Command::new("git")
+    let idx_out = crate::platform::bg_command("git")
         .args(["-C", repo_root, "rev-parse", "--git-path", "index"])
         .output()
         .map_err(|e| format!("git rev-parse --git-path failed in `{repo_root}`: {e}"))?;
@@ -170,12 +171,12 @@ fn snapshot_git_worktree(repo_root: &str) -> Result<String, String> {
     if real_idx.is_file() {
         let _ = fs::copy(&real_idx, &tmp_idx);
     }
-    let add_out = Command::new("git")
+    let add_out = crate::platform::bg_command("git")
         .args(["-C", repo_root, "add", "-A"])
         .env("GIT_INDEX_FILE", &tmp_idx)
         .output();
     let tree_res = match add_out {
-        Ok(o) if o.status.success() => Command::new("git")
+        Ok(o) if o.status.success() => crate::platform::bg_command("git")
             .args(["-C", repo_root, "write-tree"])
             .env("GIT_INDEX_FILE", &tmp_idx)
             .output()
@@ -192,7 +193,7 @@ fn snapshot_git_worktree(repo_root: &str) -> Result<String, String> {
 }
 
 fn git_head_tree_or_empty(repo_root: &str) -> String {
-    Command::new("git")
+    crate::platform::bg_command("git")
         .args(["-C", repo_root, "rev-parse", "--verify", "HEAD^{tree}"])
         .output()
         .ok()
@@ -202,15 +203,60 @@ fn git_head_tree_or_empty(repo_root: &str) -> String {
         .unwrap_or_else(|| GIT_EMPTY_TREE_SHA.to_string())
 }
 
-fn read_ledger_entries(ledger_path: &Path) -> Vec<(String, String)> {
+#[derive(Clone, Debug)]
+struct LedgerRepoEntry {
+    root: String,
+    pre_tree: String,
+    alias: Option<String>,
+}
+
+/// Canonicalizes `path` if it exists; otherwise canonicalizes its nearest existing ancestor and
+/// re-appends the remaining suffix components so intermediate symlinks (like `<harness>/aosp -> <AOSP_ROOT>`)
+/// resolve accurately even for deleted or not-yet-created files.
+pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        missing.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+        if let Ok(mut canon) = fs::canonicalize(cur) {
+            for comp in missing.into_iter().rev() {
+                canon.push(comp);
+            }
+            return canon;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn clean_relative_alias(raw: &str) -> Option<String> {
+    let norm = raw.trim().replace('\\', "/");
+    let trimmed = norm.trim_start_matches("./").trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." || trimmed.starts_with('/') || trimmed.split('/').any(|p| p == "..") {
+        return None;
+    }
+    if trimmed.as_bytes().get(1) == Some(&b':') && trimmed.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn read_ledger_entries(ledger_path: &Path) -> Vec<LedgerRepoEntry> {
     let Ok(raw) = fs::read_to_string(ledger_path) else { return Vec::new() };
-    let mut entries = Vec::new();
+    let mut entries: Vec<LedgerRepoEntry> = Vec::new();
     for line in raw.lines() {
-        let Some((repo, sha)) = line.split_once('\t') else { continue };
-        let r = repo.trim();
-        let s = sha.trim();
-        if !r.is_empty() && !s.is_empty() && !entries.iter().any(|(er, _)| er == r) {
-            entries.push((r.to_string(), s.to_string()));
+        let mut cols = line.split('\t');
+        let Some(repo) = cols.next().map(str::trim) else { continue };
+        let Some(sha) = cols.next().map(str::trim) else { continue };
+        let alias = cols.next().and_then(clean_relative_alias);
+        if !repo.is_empty() && !sha.is_empty() && !entries.iter().any(|e| e.root == repo) {
+            entries.push(LedgerRepoEntry { root: repo.to_string(), pre_tree: sha.to_string(), alias });
         }
     }
     entries
@@ -226,21 +272,34 @@ pub(crate) fn cli_patch_record(dispatch_id: &str, repos: &[String]) -> Result<Va
         ensure_dir(parent).map_err(|e| format!("failed to prepare ledger dir: {e}"))?;
     }
     let mut entries = read_ledger_entries(&ledger);
-    let targets: Vec<String> =
-        if repos.is_empty() { vec![".".into()] } else { repos.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
+    let targets: Vec<String> = if repos.is_empty() {
+        vec![".".into()]
+    } else {
+        repos.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    };
     let mut recorded = Vec::new();
     let mut skipped = Vec::new();
     for dir in targets {
         let root = git_toplevel(&dir)?;
-        if entries.iter().any(|(r, _)| r == &root) {
+        let alias = clean_relative_alias(&dir);
+        if let Some(existing) = entries.iter_mut().find(|e| e.root == root) {
+            if existing.alias.is_none() && alias.is_some() {
+                existing.alias = alias;
+            }
             skipped.push(root);
             continue;
         }
         let tree = snapshot_git_worktree(&root)?;
-        entries.push((root.clone(), tree));
+        entries.push(LedgerRepoEntry { root: root.clone(), pre_tree: tree, alias });
         recorded.push(root);
     }
-    let serialized: String = entries.iter().map(|(r, t)| format!("{r}\t{t}\n")).collect();
+    let serialized: String = entries
+        .iter()
+        .map(|e| match e.alias.as_deref() {
+            Some(a) => format!("{}\t{}\t{a}\n", e.root, e.pre_tree),
+            None => format!("{}\t{}\n", e.root, e.pre_tree),
+        })
+        .collect();
     fs::write(&ledger, serialized.as_bytes()).map_err(|e| format!("failed to write ledger: {e}"))?;
     Ok(json!({
         "dispatchId": id,
@@ -250,16 +309,47 @@ pub(crate) fn cli_patch_record(dispatch_id: &str, repos: &[String]) -> Result<Va
     }))
 }
 
+/// `h2 pair patch export --id <dispatch_id> --stdin [--append]`: writes or appends a unified diff
+/// piped from stdin (e.g. from `buildlink exec` or `ssh`) into `<dispatch_id>.patch`.
+pub(crate) fn cli_patch_export_stdin(dispatch_id: &str, append: bool) -> Result<Value, String> {
+    let id = validate_dispatch_id(dispatch_id)?;
+    let mut buf = Vec::new();
+    io::stdin()
+        .take((MAX_SAVED_PATCH_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading diff from stdin: {e}"))?;
+    if buf.len() > MAX_SAVED_PATCH_BYTES {
+        buf.truncate(MAX_SAVED_PATCH_BYTES);
+    }
+    let raw = String::from_utf8_lossy(&buf);
+    let patch_path = dispatch_patch_path(&id);
+    let written = write_sub_exported_patch(&patch_path, &raw, append)?;
+    let final_body = read_patch_file_bounded(&patch_path).unwrap_or_default();
+    let stats = parse_unified_diff_stats(&final_body);
+    let touched: Vec<String> = stats.into_iter().map(|s| s.path).collect();
+    Ok(json!({
+        "dispatchId": id,
+        "patchFile": written,
+        "bytes": final_body.len(),
+        "repos": Vec::<String>::new(),
+        "files": touched,
+        "fromStdin": true,
+    }))
+}
+
 /// `h2 pair patch export --id <dispatch_id> [--repo <DIR>...] [--files <PATHS...>] [--append]`:
 /// exports the sub-agent's incremental unified diff across 1..N Git repos (optionally scoped to the
 /// exact `--files` the sub-agent modified so concurrent human/build edits are excluded) into
 /// `<sys_temp>/herdr2-pair-diffs/<dispatch_id>.patch`.
+///
+/// Preserves `<dispatch_id>.ledger.tsv` across exports so `--auto-fix` retries and corrected
+/// `--files` re-runs stay anchored to the dispatch-start baseline (Core cleans it on finalize/evict).
 pub(crate) fn cli_patch_export(
     dispatch_id: &str,
     repos: &[String],
     files: &[String],
     append: bool,
-    keep_ledger: bool,
+    _keep_ledger: bool,
 ) -> Result<Value, String> {
     let id = validate_dispatch_id(dispatch_id)?;
     let ledger = dispatch_ledger_path(&id);
@@ -267,14 +357,18 @@ pub(crate) fn cli_patch_export(
     let mut used_head_fallback = false;
     for dir in repos.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let root = git_toplevel(dir)?;
-        if !entries.iter().any(|(r, _)| r == &root) {
-            entries.push((root.clone(), git_head_tree_or_empty(&root)));
+        if !entries.iter().any(|e| e.root == root) {
+            entries.push(LedgerRepoEntry {
+                root: root.clone(),
+                pre_tree: git_head_tree_or_empty(&root),
+                alias: clean_relative_alias(dir),
+            });
             used_head_fallback = true;
         }
     }
     if entries.is_empty() {
         let root = git_toplevel(".")?;
-        entries.push((root.clone(), git_head_tree_or_empty(&root)));
+        entries.push(LedgerRepoEntry { root: root.clone(), pre_tree: git_head_tree_or_empty(&root), alias: None });
         used_head_fallback = true;
     }
 
@@ -289,36 +383,39 @@ pub(crate) fn cli_patch_export(
     let cwd_canon = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
     let cwd_toplevel = git_toplevel(".").ok();
     let use_repo_prefix =
-        entries.len() > 1 || entries.iter().any(|(root, _)| Some(root.as_str()) != cwd_toplevel.as_deref());
-    let labels = compute_unique_repo_labels(&entries);
+        entries.len() > 1 || entries.iter().any(|e| Some(e.root.as_str()) != cwd_toplevel.as_deref());
+    let labels = compute_unique_repo_labels(&entries, &cwd, &cwd_canon);
 
     let mut combined = String::new();
     let mut exported_repos = Vec::new();
-    for ((root, pre_tree), label) in entries.iter().zip(labels.iter()) {
-        let Some(scoped_paths) = map_files_for_repo(root, label, &cwd_canon, &requested_files, entries.len() == 1)
+    let mut any_repo_dirty = false;
+    for (entry, label) in entries.iter().zip(labels.iter()) {
+        let post_tree = snapshot_git_worktree(&entry.root)?;
+        if post_tree == entry.pre_tree {
+            continue;
+        }
+        any_repo_dirty = true;
+        let Some(scoped_paths) =
+            map_files_for_repo(&entry.root, label, &cwd, &cwd_canon, &requested_files, entries.len() == 1)
         else {
             continue;
         };
-        let post_tree = snapshot_git_worktree(root)?;
-        if &post_tree == pre_tree {
-            continue;
-        }
-        let mut cmd = Command::new("git");
-        cmd.args(["-C", root, "diff"]);
+        let mut cmd = crate::platform::bg_command("git");
+        cmd.args(["-C", &entry.root, "diff"]);
         if use_repo_prefix {
             cmd.arg(format!("--src-prefix=a/{label}/"));
             cmd.arg(format!("--dst-prefix=b/{label}/"));
         }
-        cmd.arg(pre_tree).arg(&post_tree);
+        cmd.arg(&entry.pre_tree).arg(&post_tree);
         if !scoped_paths.is_empty() {
             cmd.arg("--");
             for sp in &scoped_paths {
                 cmd.arg(sp);
             }
         }
-        let out = cmd.output().map_err(|e| format!("git diff failed in `{root}`: {e}"))?;
+        let out = cmd.output().map_err(|e| format!("git diff failed in `{}`: {e}", entry.root))?;
         if !out.status.success() {
-            return Err(format!("git diff failed in `{root}`: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!("git diff failed in `{}`: {}", entry.root, String::from_utf8_lossy(&out.stderr).trim()));
         }
         let chunk = String::from_utf8_lossy(&out.stdout);
         if !chunk.trim().is_empty() {
@@ -326,46 +423,118 @@ pub(crate) fn cli_patch_export(
                 combined.push('\n');
             }
             combined.push_str(&chunk);
-            exported_repos.push(root.clone());
+            exported_repos.push(entry.root.clone());
         }
     }
 
     let patch_path = dispatch_patch_path(&id);
     let written = write_sub_exported_patch(&patch_path, &combined, append)?;
-    if !keep_ledger {
-        let _ = fs::remove_file(&ledger);
-    }
     let final_body = read_patch_file_bounded(&patch_path).unwrap_or_default();
     let stats = parse_unified_diff_stats(&final_body);
     let touched: Vec<String> = stats.into_iter().map(|s| s.path).collect();
-    Ok(json!({
+    let mut resp = json!({
         "dispatchId": id,
         "patchFile": written,
         "bytes": final_body.len(),
         "repos": exported_repos,
         "files": touched,
         "usedHeadFallback": used_head_fallback,
-    }))
+        "ledgerPreserved": ledger.is_file(),
+    });
+    if final_body.is_empty() && any_repo_dirty && !requested_files.is_empty() {
+        resp["warning"] = json!("modified repositories had changes, but none matched `--files`; ledger preserved for retry");
+    }
+    Ok(resp)
 }
 
-fn compute_unique_repo_labels(entries: &[(String, String)]) -> Vec<String> {
-    let bases: Vec<String> = entries
+/// Maps a canonical `repo_root` back to a `cwd`-relative path when reachable directly under `cwd`
+/// or through workspace symlinks (`<cwd>/aosp`, `<cwd>/ext/<alias>`, or top-level symlink dirs).
+fn infer_workspace_repo_label(entry: &LedgerRepoEntry, cwd_raw: &Path, cwd_canon: &Path) -> Option<String> {
+    let root_path = Path::new(&entry.root);
+    if let Some(ref alias) = entry.alias
+        && canonicalize_with_missing_tail(&cwd_raw.join(alias)) == root_path
+    {
+        return Some(alias.clone());
+    }
+    if let Ok(rel) = root_path.strip_prefix(cwd_canon) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        let clean = s.trim_matches('/');
+        if !clean.is_empty() {
+            return Some(clean.to_string());
+        }
+    }
+    // Check `<cwd>/aosp` and `<cwd>/ext/*` symlinks (AOSP Harness workspace conventions) plus
+    // any top-level symlink directory inside `<cwd>`.
+    let mut symlink_mounts: Vec<(String, PathBuf)> = Vec::new();
+    for candidate_name in ["aosp"] {
+        let link = cwd_raw.join(candidate_name);
+        if let Ok(target) = fs::canonicalize(&link)
+            && target.is_dir()
+        {
+            symlink_mounts.push((candidate_name.to_string(), target));
+        }
+    }
+    let ext_dir = cwd_raw.join("ext");
+    if let Ok(rd) = fs::read_dir(&ext_dir) {
+        for item in rd.flatten() {
+            if let Some(name) = item.file_name().to_str().filter(|s| !s.is_empty())
+                && let Ok(target) = fs::canonicalize(item.path())
+                && target.is_dir()
+            {
+                symlink_mounts.push((format!("ext/{name}"), target));
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(cwd_raw) {
+        for item in rd.flatten() {
+            let Ok(ft) = item.file_type() else { continue };
+            if !ft.is_symlink() {
+                continue;
+            }
+            let os_name = item.file_name();
+            let Some(name) = os_name.to_str().filter(|s| !s.is_empty() && *s != "aosp") else {
+                continue;
+            };
+            if let Ok(target) = fs::canonicalize(item.path())
+                && target.is_dir()
+            {
+                symlink_mounts.push((name.to_string(), target));
+            }
+        }
+    }
+    for (mount_prefix, mount_target) in symlink_mounts {
+        if let Ok(rel) = root_path.strip_prefix(&mount_target) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let clean = rel_str.trim_matches('/');
+            return Some(if clean.is_empty() { mount_prefix } else { format!("{mount_prefix}/{clean}") });
+        }
+    }
+    None
+}
+
+fn compute_unique_repo_labels(entries: &[LedgerRepoEntry], cwd_raw: &Path, cwd_canon: &Path) -> Vec<String> {
+    let raw_labels: Vec<(Option<String>, String)> = entries
         .iter()
-        .map(|(r, _)| {
-            Path::new(r)
+        .map(|e| {
+            let ws = infer_workspace_repo_label(e, cwd_raw, cwd_canon);
+            let base = Path::new(&e.root)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("repo")
-                .to_string()
+                .to_string();
+            (ws, base)
         })
         .collect();
     entries
         .iter()
-        .zip(bases.iter())
-        .map(|((r, _), b)| {
-            if bases.iter().filter(|x| *x == b).count() > 1
-                && let Some(parent) = Path::new(r).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+        .zip(raw_labels.iter())
+        .map(|(e, (ws, b))| {
+            if let Some(ws_lbl) = ws {
+                return ws_lbl.clone();
+            }
+            if raw_labels.iter().filter(|(o_ws, o_b)| o_ws.is_none() && o_b == b).count() > 1
+                && let Some(parent) = Path::new(&e.root).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
                 && !parent.is_empty()
             {
                 format!("{parent}/{b}")
@@ -379,6 +548,7 @@ fn compute_unique_repo_labels(entries: &[(String, String)]) -> Vec<String> {
 fn map_files_for_repo(
     repo_root: &str,
     repo_label: &str,
+    cwd_raw: &Path,
     cwd_canon: &Path,
     requested_files: &[String],
     single_repo: bool,
@@ -387,22 +557,54 @@ fn map_files_for_repo(
         return Some(Vec::new());
     }
     let root_path = Path::new(repo_root);
-    let label_prefix = format!("{repo_label}/");
+    let label_prefix = format!("{}/", repo_label.trim_matches('/'));
+    let label_without_aosp = repo_label.strip_prefix("aosp/").map(|rest| format!("{rest}/"));
+    let base_prefix =
+        root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
+    let aosp_link = cwd_raw.join("aosp");
+    let has_aosp_dir = aosp_link.is_dir();
+
     let mut matched = Vec::new();
     for raw in requested_files {
-        let clean = raw.trim().trim_start_matches("./");
+        let clean_norm = raw.trim().replace('\\', "/");
+        let clean = clean_norm.trim_start_matches("./");
         if clean.is_empty() {
             continue;
         }
         let p = Path::new(clean);
+        let cwd_joined = cwd_raw.join(p);
+        let cwd_resolved = canonicalize_with_missing_tail(&cwd_joined);
+        let traversed_external_symlink = !cwd_resolved.starts_with(cwd_canon);
+
         let rel_opt = if p.is_absolute() {
-            p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+            let abs_resolved = canonicalize_with_missing_tail(p);
+            abs_resolved
+                .strip_prefix(root_path)
+                .or_else(|_| p.strip_prefix(root_path))
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        } else if let Ok(stripped) = cwd_resolved.strip_prefix(root_path) {
+            Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if let Ok(stripped) = cwd_canon.join(p).strip_prefix(root_path) {
+            Some(stripped.to_string_lossy().replace('\\', "/"))
+        } else if has_aosp_dir
+            && let Ok(stripped) = canonicalize_with_missing_tail(&aosp_link.join(p)).strip_prefix(root_path)
+        {
             Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if let Some(after_label) = clean.strip_prefix(&label_prefix) {
             Some(after_label.to_string())
-        } else if single_repo || root_path.join(p).exists() {
-            Some(clean.replace('\\', "/"))
+        } else if let Some(ref no_aosp_pfx) = label_without_aosp
+            && let Some(after_no_aosp) = clean.strip_prefix(no_aosp_pfx.as_str())
+        {
+            Some(after_no_aosp.to_string())
+        } else if let Some(ref bp) = base_prefix
+            && let Some(after_base) = clean.strip_prefix(bp.as_str())
+            && root_path.join(after_base).exists()
+        {
+            Some(after_base.to_string())
+        } else if root_path.join(p).exists() || (single_repo && !traversed_external_symlink && !clean.starts_with("aosp/"))
+        {
+            Some(clean.to_string())
         } else {
             None
         };
@@ -416,26 +618,44 @@ fn map_files_for_repo(
     if matched.is_empty() { None } else { Some(matched) }
 }
 
+fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut cur = path;
+    loop {
+        if cur.is_dir() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+}
+
 /// Partition sub-agent-authored patch file stats into `(local_cwd_files, external_files)` and
 /// identify any local checkpoint changes outside the sub-agent's `.patch` (for a low-priority
 /// supervisor note without polluting `.patch`).
+///
+/// Only files belonging to `cwd`'s own single Git repository count as `local_cwd_files` (eligible
+/// for `h2 pair rollback`); files reached through external symlinks (`aosp/<subrepo>`, `ext/*`)
+/// or remote repositories go into `external_files`.
 pub(crate) fn reconcile_sub_patch_with_supervisor(
     cwd: &str,
     patch_stats: Vec<CheckpointFileStat>,
     supervisor_local_files: &[CheckpointFileStat],
 ) -> (Vec<CheckpointFileStat>, Vec<String>, Vec<String>) {
     let cwd_path = Path::new(cwd);
+    let cwd_toplevel = git_toplevel(cwd).ok();
     let mut local_files = Vec::new();
     let mut external_files = Vec::new();
     for stat in patch_stats {
-        let in_local_cwd = supervisor_local_files.iter().any(|lf| lf.path == stat.path)
-            || cwd_path.join(&stat.path).exists();
+        let candidate = cwd_path.join(&stat.path);
+        let in_same_git_repo = cwd_toplevel.is_some()
+            && candidate.exists()
+            && nearest_existing_dir(&candidate)
+                .and_then(|d| git_toplevel(&d.display().to_string()).ok())
+                == cwd_toplevel;
+        let in_local_cwd = supervisor_local_files.iter().any(|lf| lf.path == stat.path) || in_same_git_repo;
         if in_local_cwd {
             local_files.push(stat);
-        } else {
-            if !external_files.contains(&stat.path) {
-                external_files.push(stat.path);
-            }
+        } else if !external_files.contains(&stat.path) {
+            external_files.push(stat.path);
         }
     }
     let unreported: Vec<String> = supervisor_local_files
@@ -455,9 +675,9 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
     format!(
         "[Pair Dispatch {id} · Patch Missing]\n\
          You modified files for this task, but `{patch}` was not generated (Core never generates `.patch` on your behalf).\n\
-         Export ONLY the unified diff of the files YOU modified in this round into `{patch}` right now:\n\
-         - Local/mounted Git repo(s): `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`\n\
-         - Remote Git repo(s) without `h2`: export your `git diff <pre> <post> -- <files>` output into local `{patch}`.\n\
+         Export ONLY the unified diff of the files YOU modified in this round into LOCAL `{patch}` right now:\n\
+         - Local/symlinked Git repo(s): `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`\n\
+         - Remote Git repo(s) without `h2`: pipe your `git diff <pre> <post> -- <files>` stdout into `h2 pair patch export --id {id} --stdin`, or write it to local `{patch}`.\n\
          Do NOT re-run full test suites; reply in 1 line once `{patch}` is written.",
         id = dispatch_id,
         patch = patch_path.display(),
@@ -669,7 +889,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let run_git = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = crate::platform::bg_command("git")
                 .args(args)
                 .current_dir(&tmp)
                 .env("GIT_AUTHOR_NAME", "T")

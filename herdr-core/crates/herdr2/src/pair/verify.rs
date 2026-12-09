@@ -3,7 +3,7 @@
 
 use super::types::*;
 use super::{
-    DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES, MAX_VERIFY_OUTPUT_BYTES, VERIFY_TIMEOUT_SECS,
+    DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES, MAX_VERIFY_OUTPUT_BYTES,
     dispatch_elapsed_ms,
 };
 use crate::checkpoint::{self, CheckpointFileStat};
@@ -188,7 +188,12 @@ fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
     }
 }
 
-pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult {
+pub(crate) async fn run_verify_command_with_timeout(
+    cwd: &str,
+    cmd: &str,
+    timeout_secs: u64,
+) -> PairVerifyResult {
+    let effective_timeout_secs = if timeout_secs == 0 { 86_400 } else { timeout_secs };
     let started = Instant::now();
     let started_ms = crate::runtime::now_ms();
     let mut command = if cfg!(windows) {
@@ -234,7 +239,7 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
             let _ = r.read_to_end(&mut buf);
             buf
         });
-        match tokio::time::timeout(Duration::from_secs(VERIFY_TIMEOUT_SECS), child.wait()).await {
+        match tokio::time::timeout(Duration::from_secs(effective_timeout_secs), child.wait()).await {
             Ok(Ok(status)) => {
                 let raw_bytes = tokio::time::timeout(Duration::from_secs(2), read_task)
                     .await
@@ -276,7 +281,7 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
                     cmd: cmd.to_string(),
                     exit_code: None,
                     ok: false,
-                    output: format!("verify command timed out after {VERIFY_TIMEOUT_SECS}s"),
+                    output: format!("verify command timed out after {effective_timeout_secs}s"),
                     truncated: false,
                     duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
                     auto_retried: false,
@@ -286,7 +291,7 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
             }
         }
     }
-    match tokio::time::timeout(Duration::from_secs(VERIFY_TIMEOUT_SECS), command.output()).await {
+    match tokio::time::timeout(Duration::from_secs(effective_timeout_secs), command.output()).await {
         Ok(Ok(out)) => {
             let mut combined = String::from_utf8_lossy(&out.stderr).to_string();
             let out_str = String::from_utf8_lossy(&out.stdout);
@@ -325,7 +330,7 @@ pub(crate) async fn run_verify_command(cwd: &str, cmd: &str) -> PairVerifyResult
             cmd: cmd.to_string(),
             exit_code: None,
             ok: false,
-            output: format!("verify command timed out after {VERIFY_TIMEOUT_SECS}s"),
+            output: format!("verify command timed out after {effective_timeout_secs}s"),
             truncated: false,
             duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
             auto_retried: false,
@@ -352,6 +357,12 @@ pub(crate) fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[Stri
 }
 
 fn file_matches_hint(path: &str, hint: &str) -> bool {
+    file_matches_hint_exact(path, hint)
+        || path.strip_prefix("aosp/").is_some_and(|p| file_matches_hint_exact(p, hint))
+        || hint.strip_prefix("aosp/").is_some_and(|h| file_matches_hint_exact(path, h))
+}
+
+fn file_matches_hint_exact(path: &str, hint: &str) -> bool {
     if path == hint {
         return true;
     }
@@ -474,6 +485,44 @@ pub(crate) fn restore_paths_from_pre_ref(
     Ok(())
 }
 
+/// True when a tool call executed *after* `verify_cmd` is strictly non-mutating wrt workspace
+/// source files (read/search tools, `h2 pair patch` export/record, writing the temporary
+/// `herdr2-pair-diffs/*.patch` artifact, or `buildlink` read-only MCP queries), so it must NOT
+/// invalidate self-verify deduplication.
+fn is_non_mutating_post_verify_tool(title: &str, detail: &str, tool_kind: Option<&str>) -> bool {
+    if matches!(tool_kind.map(str::trim), Some("read" | "search")) {
+        return true;
+    }
+    let lower_title = title.to_ascii_lowercase();
+    let lower_blob = format!("{lower_title}\n{}", detail.to_ascii_lowercase());
+    const READONLY_BUILDLINK_TOOLS: &[&str] = &[
+        "server_read",
+        "server_read_many",
+        "server_stat",
+        "server_search",
+        "server_find",
+        "server_ls",
+        "server_locks",
+        "server_context",
+    ];
+    if READONLY_BUILDLINK_TOOLS.iter().any(|t| {
+        lower_title == *t || lower_title.ends_with(&format!("__{t}")) || lower_title.ends_with(&format!(":{t}"))
+    }) {
+        return true;
+    }
+    if lower_blob.contains("pair patch export") || lower_blob.contains("pair patch record") {
+        return true;
+    }
+    if lower_blob.contains("herdr2-pair-diffs")
+        && !lower_blob.contains("server_edit")
+        && !lower_blob.contains("server_write")
+        && !lower_blob.contains("server_patch")
+    {
+        return true;
+    }
+    false
+}
+
 /// Returns the truncated output (possibly empty) of the sub-agent's most recent clean run of
 /// `verify_cmd` this turn when no later mutation forces re-verification; `None` if re-verification
 /// is required.
@@ -506,7 +555,8 @@ pub(crate) fn find_clean_sub_verify_output(
             } else if matches!(s.as_str(), "failed" | "error" | "cancelled" | "rejected" | "denied") {
                 last_terminal_run = Some((false, String::new()));
             }
-        } else if last_terminal_run.is_some() && !matches!(tool_kind.as_deref().map(str::trim), Some("read" | "search"))
+        } else if last_terminal_run.is_some()
+            && !is_non_mutating_post_verify_tool(title, detail_str, tool_kind.as_deref())
         {
             // The sub kept mutating the workspace after its verify run: force re-verification.
             last_terminal_run = None;
@@ -727,7 +777,7 @@ pub(crate) async fn send_self_fix_prompt(
          The independent verification command `{cmd}` failed after your turn.\n\n\
          Detected root cause: {digest}\n\n\
          Verification output:\n{out}\n\n\
-         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, refresh `{patch}` (`h2 pair patch export --id {id} --files ...`) with your fix, and reply concisely with what you fixed.",
+         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, refresh LOCAL `{patch}` (`h2 pair patch export --id {id} --files ...` for local/symlinked repos, or `--stdin` / local patch write for remote repos) with your fix, and reply concisely with what you fixed.",
         id = ctx.dispatch_id,
         cmd = cmd,
         digest = digest,
@@ -884,6 +934,32 @@ mod tests {
         let (out, trunc) = find_clean_sub_verify_output(&with_out, "pytest -q", 0).unwrap();
         assert_eq!(out, "33 passed in 0.1s");
         assert!(!trunc);
+
+        // Post-verify `.patch` export and read-only `buildlink` tools must NOT wipe deduplication.
+        let with_patch_export = vec![
+            mk_tc("./bin/harness check", Some("execute"), 10),
+            mk_tc("mcp__buildlink__server_read", Some("other"), 11),
+            mk_tc("h2 pair patch export --id dp_1 --files aosp/frameworks/base/Foo.java", Some("execute"), 12),
+            mk_tc("Write /tmp/herdr2-pair-diffs/dp_1.patch", Some("edit"), 13),
+        ];
+        assert!(sub_already_verified_cleanly(&with_patch_export, "./bin/harness check", 0));
+
+        // Real post-verify remote mutation (`server_edit`) MUST invalidate deduplication.
+        let with_remote_edit = vec![
+            mk_tc("./bin/harness check", Some("execute"), 10),
+            mk_tc("mcp__buildlink__server_edit", Some("other"), 11),
+        ];
+        assert!(!sub_already_verified_cleanly(&with_remote_edit, "./bin/harness check", 0));
+
+        // Leading `aosp/` prefix equivalence in `compute_unhinted_files`.
+        let stat = vec![CheckpointFileStat {
+            path: "aosp/frameworks/base/services/Foo.java".into(),
+            status: Some("M".into()),
+            added: 2,
+            deleted: 0,
+            binary: false,
+        }];
+        assert!(compute_unhinted_files(&stat, &["frameworks/base/services/Foo.java".into()]).is_empty());
     }
 
     #[test]

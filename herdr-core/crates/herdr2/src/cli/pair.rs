@@ -68,6 +68,9 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
+        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
         /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
         #[arg(long)]
         idle_ttl: Option<u64>,
@@ -164,6 +167,9 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
+        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
         /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
         #[arg(long)]
         idle_ttl: Option<u64>,
@@ -294,6 +300,9 @@ pub enum PairSub {
         /// Timeout in seconds for waiting on this dispatch.
         #[arg(long)]
         timeout: Option<f64>,
+        /// Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -382,7 +391,10 @@ pub enum PairPatchSub {
         /// Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches).
         #[arg(long)]
         append: bool,
-        /// Keep `<id>.ledger.tsv` on disk instead of removing it after export.
+        /// Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos.
+        #[arg(long)]
+        stdin: bool,
+        /// Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility).
         #[arg(long)]
         keep_ledger: bool,
     },
@@ -512,6 +524,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
+            verify_timeout,
             idle_ttl,
             auto_bind,
             reviewer,
@@ -564,6 +577,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 || auto_checkpoint.is_some()
                 || auto_sync_context.is_some()
                 || timeout.is_some()
+                || verify_timeout.is_some()
                 || idle_ttl.is_some()
                 || !rev_flags.is_empty();
             if has_sub_fields {
@@ -628,6 +642,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 if let Some(t) = timeout {
                     spec.dispatch_timeout_sec = t;
                 }
+                if let Some(vt) = verify_timeout {
+                    spec.verify_timeout_sec = vt;
+                }
                 if let Some(ttl) = idle_ttl {
                     spec.idle_ttl_sec = ttl;
                 }
@@ -659,6 +676,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
+            verify_timeout,
             idle_ttl,
             system_prompt,
             reviewer,
@@ -733,6 +751,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(t) = timeout {
                 params["dispatchTimeoutSec"] = json!(t);
+            }
+            if let Some(vt) = verify_timeout {
+                params["verifyTimeoutSec"] = json!(vt);
             }
             if let Some(ttl) = idle_ttl {
                 params["idleTtlSec"] = json!(ttl);
@@ -834,6 +855,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             new_task,
             review,
             timeout,
+            verify_timeout,
             on,
         } => {
             let resolved_task = if stdin || task.as_deref() == Some("-") {
@@ -905,6 +927,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(t) = timeout {
                 params["timeout"] = json!(t);
+            }
+            if let Some(vt) = verify_timeout {
+                params["verifyTimeoutSec"] = json!(vt);
             }
             if let Some(m) = on {
                 params["on"] = json!(m);
@@ -1070,17 +1095,24 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
             let human = format!("Recorded {rec_n} repo baseline(s) ({skip_n} already recorded) for {did}");
             Ok(Out { json: r, human })
         }
-        PairPatchSub::Export { id, repos, files, append, keep_ledger } => {
+        PairPatchSub::Export { id, repos, files, append, stdin, keep_ledger } => {
             let did = resolve_patch_dispatch_id(id)?;
-            let r = crate::pair::patch_file::cli_patch_export(&did, &repos, &files, append, keep_ledger)
-                .map_err(RpcError::invalid_params)?;
+            let r = if stdin {
+                crate::pair::patch_file::cli_patch_export_stdin(&did, append).map_err(RpcError::invalid_params)?
+            } else {
+                crate::pair::patch_file::cli_patch_export(&did, &repos, &files, append, keep_ledger)
+                    .map_err(RpcError::invalid_params)?
+            };
             let human = match r["patchFile"].as_str() {
                 Some(pf) => format!(
                     "Exported {} byte(s) across {} file(s) -> {pf}",
                     r["bytes"].as_u64().unwrap_or(0),
                     r["files"].as_array().map_or(0, Vec::len),
                 ),
-                None => format!("No diff changes exported for {did}"),
+                None => match r["warning"].as_str() {
+                    Some(w) => format!("No diff changes exported for {did} ({w})"),
+                    None => format!("No diff changes exported for {did}"),
+                },
             };
             Ok(Out { json: r, human })
         }

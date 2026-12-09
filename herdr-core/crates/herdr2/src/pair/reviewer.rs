@@ -588,6 +588,7 @@ pub(crate) async fn run_reviewer_turn(
         pre_context_used,
         after_turn: 0,
         stall_timeout_secs: 0.0,
+        verify_timeout_secs: super::VERIFY_TIMEOUT_SECS,
         created_ms: now_ms(),
         started_at: Instant::now(),
         reviewer: None,

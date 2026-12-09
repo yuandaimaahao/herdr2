@@ -6999,6 +6999,13 @@
               "string",
               "null"
             ]
+          },
+          "verifyTimeoutSec": {
+            "default": 200,
+            "description": "Timeout in seconds for independent `--verify` shell execution (`0` = no hard cap; default 200).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -21884,6 +21891,18 @@
               "null"
             ]
           }
+        },
+        {
+          "name": "verifyTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -22311,6 +22330,20 @@
             "description": "Optional shell command run independently by Core after the sub-agent finishes.",
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).",
+          "name": "verifyTimeoutSec",
+          "required": false,
+          "schema": {
+            "description": "Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }

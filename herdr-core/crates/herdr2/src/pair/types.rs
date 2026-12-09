@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 0;
+pub const DEFAULT_VERIFY_TIMEOUT_SEC: u64 = 200;
 pub const DEFAULT_IDLE_TTL_SEC: u64 = 1800;
 pub const MAX_DISPATCH_HISTORY: usize = 20;
 pub const MAX_DIFF_EXCERPT_BYTES: usize = 16 * 1024;
@@ -54,6 +55,10 @@ pub fn is_pair_child_label(labels: &BTreeMap<String, String>) -> bool {
 
 fn default_timeout_sec() -> u64 {
     DEFAULT_DISPATCH_TIMEOUT_SEC
+}
+
+fn default_verify_timeout_sec() -> u64 {
+    DEFAULT_VERIFY_TIMEOUT_SEC
 }
 
 fn default_idle_ttl_sec() -> u64 {
@@ -226,6 +231,9 @@ pub struct PairSubSpec {
     /// Optional hard wall-clock timeout in seconds per dispatch (`0` = no hard time cap, waits as long as sub-agent is alive and working; default 0).
     #[serde(default = "default_timeout_sec")]
     pub dispatch_timeout_sec: u64,
+    /// Timeout in seconds for independent `--verify` shell execution (`0` = no hard cap; default 200).
+    #[serde(default = "default_verify_timeout_sec")]
+    pub verify_timeout_sec: u64,
     /// Idle TTL in seconds after which an unused paired sub-agent process hibernates (`0` disables hibernation; default 1800).
     #[serde(default = "default_idle_ttl_sec")]
     pub idle_ttl_sec: u64,
@@ -251,6 +259,7 @@ impl PairSubSpec {
             auto_checkpoint: true,
             auto_sync_context: true,
             dispatch_timeout_sec: DEFAULT_DISPATCH_TIMEOUT_SEC,
+            verify_timeout_sec: DEFAULT_VERIFY_TIMEOUT_SEC,
             idle_ttl_sec: DEFAULT_IDLE_TTL_SEC,
             system_prompt: None,
             reviewer: None,
@@ -622,6 +631,8 @@ pub struct PairBindParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_timeout_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_timeout_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_ttl_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -761,6 +772,9 @@ pub struct PairDispatchParams {
     /// Optional timeout override in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_timeout_sec: Option<u64>,
     /// Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).
     #[serde(default)]
     pub new_task: bool,

@@ -42,7 +42,7 @@ use telemetry::{extract_cli_sub_post_turn, wait_while_sub_working};
 use types::*;
 use verify::*;
 
-const VERIFY_TIMEOUT_SECS: u64 = 120;
+const VERIFY_TIMEOUT_SECS: u64 = types::DEFAULT_VERIFY_TIMEOUT_SEC;
 const LIVENESS_HEARTBEAT_SECS: u64 = 30;
 const DEAD_STALL_WATCHDOG_SECS: u64 = 900;
 const MAX_SPEC_FIELD_BYTES: usize = 8 * 1024;
@@ -975,6 +975,9 @@ impl PairRuntime {
             if let Some(to) = p.dispatch_timeout_sec {
                 spec.dispatch_timeout_sec = if to == 0 { 0 } else { to.clamp(10, 86_400) };
             }
+            if let Some(vto) = p.verify_timeout_sec {
+                spec.verify_timeout_sec = if vto == 0 { 0 } else { vto.clamp(5, 86_400) };
+            }
             if let Some(ttl) = p.idle_ttl_sec {
                 spec.idle_ttl_sec = ttl;
             }
@@ -1489,9 +1492,31 @@ impl PairRuntime {
             let rec = if let Some(id) = p.dispatch_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 b.history.iter().rev().find(|r| r.id == id)
             } else {
-                b.history.iter().rev().find(|r| r.pre_ref.is_some())
+                b.history.iter().rev().find(|r| {
+                    r.pre_ref.is_some() || !r.external_files.is_empty() || !r.external_repos.is_empty()
+                })
             }
             .ok_or_else(|| RpcError::new("not_found", "no rollback checkpoint available for this pair", ""))?;
+            let has_external = !rec.external_files.is_empty() || !rec.external_repos.is_empty();
+            if has_external && (rec.files.is_empty() || !p.force) {
+                let patch_hint = rec
+                    .patch_file
+                    .as_deref()
+                    .map(|pf| format!("revert directly in the touched repos (patch: `{pf}`)"))
+                    .unwrap_or_else(|| "revert changes directly in the touched repositories".into());
+                return Err(RpcError::new(
+                    "unavailable",
+                    format!(
+                        "dispatch {} modified external/remote repositories outside the main workspace Git repo; `h2 pair rollback` only rolls back the main workspace repository",
+                        rec.id
+                    ),
+                    if rec.files.is_empty() {
+                        patch_hint
+                    } else {
+                        format!("{patch_hint}, or pass `--force` to roll back only the main workspace repo")
+                    },
+                ));
+            }
             let pre_ref = rec.pre_ref.clone().ok_or_else(|| {
                 RpcError::new("unavailable", format!("dispatch {} has no pre-dispatch checkpoint", rec.id), "")
             })?;
@@ -1943,6 +1968,10 @@ impl PairRuntime {
         // a positive `--timeout` acts as an inactivity/stall threshold (never killing an actively progressing agent).
         let stall_timeout_secs =
             p.timeout.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(binding.spec.dispatch_timeout_sec as f64);
+        let verify_timeout_secs = p
+            .verify_timeout_sec
+            .map(|v| if v == 0 { 0 } else { v.clamp(5, 86_400) })
+            .unwrap_or(binding.spec.verify_timeout_sec);
         let (reviewer_spec, prior_review, prev_review_round, prev_review_base_ref) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr);
@@ -1976,6 +2005,7 @@ impl PairRuntime {
             pre_context_used,
             after_turn,
             stall_timeout_secs,
+            verify_timeout_secs,
             created_ms,
             started_at,
             reviewer: reviewer_spec,
@@ -3000,6 +3030,7 @@ pub(crate) struct DispatchFinalizeCtx {
     pre_context_used: u64,
     after_turn: u64,
     stall_timeout_secs: f64,
+    pub(crate) verify_timeout_secs: u64,
     created_ms: u64,
     started_at: Instant,
     /// Active reviewer spec snapshot (None = no review for this dispatch).
@@ -3238,7 +3269,7 @@ async fn finalize_dispatch(
                     digest: None,
                 })
             } else {
-                let mut v = run_verify_command(&ctx.cwd, cmd).await;
+                let mut v = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
                 if !v.ok {
                     v.digest = distill_verify_failure(&ctx.core.ai, cmd, &v.output).await;
                     if ctx.auto_fix
@@ -3277,7 +3308,7 @@ async fn finalize_dispatch(
                             &mut reverted_unhinted_files,
                         )
                         .await;
-                        let mut v2 = run_verify_command(&ctx.cwd, cmd).await;
+                        let mut v2 = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
                         v2.auto_retried = true;
                         if !v2.ok {
                             v2.digest = distill_verify_failure(&ctx.core.ai, cmd, &v2.output).await;
@@ -3603,6 +3634,7 @@ async fn finalize_dispatch(
         b.updated_ms = finished_ms;
     });
 
+    let _ = std::fs::remove_file(patch_file::dispatch_ledger_path(&ctx.dispatch_id));
     if !evicted_refs.is_empty() {
         spawn_delete_pair_refs(ctx.cwd.clone(), evicted_refs);
     }

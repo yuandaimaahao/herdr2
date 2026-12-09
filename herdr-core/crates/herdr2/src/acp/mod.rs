@@ -7,6 +7,7 @@ pub mod presets;
 pub mod proto;
 pub mod transport;
 pub mod warm_pool;
+pub(crate) mod workspace_quirks;
 
 use crate::pair::is_pair_child_label;
 use crate::permissions::{self, Decision, PublicPermission, PublicPermissionOption, PublicQuestion};
@@ -206,6 +207,7 @@ pub async fn spawn_session_with_fallback_loader(
     presets::apply_claude_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_cursor_env_quirks(&spec.argv, &mut spec.env);
     presets::apply_codex_env_quirks(&spec.argv, &mut spec.env);
+    workspace_quirks::apply_dsh_cwd_quirks(&mut spec.argv, &spec.cwd);
     let t_spawn = std::time::Instant::now();
     let (transport, waiter, mut inbound_rx) = Transport::spawn(&spec.argv, &spec.env, &spec.cwd)?;
     let spawn_ms = t_spawn.elapsed().as_millis();
@@ -1172,7 +1174,9 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
         obj.insert("systemPrompt".into(), json!({ "append": s }));
     }
     if presets::is_codex_agent(None, &spec.argv)
-        && (spec.mcp_profile.as_deref() == Some("drove-worker") || spec.inject_mcp)
+        && (spec.mcp_profile.as_deref() == Some("drove-worker")
+            || spec.inject_mcp
+            || workspace_quirks::codex_workspace_has_mcp_servers(&spec.cwd, &spec.env))
     {
         // `@agentclientprotocol/codex-acp` does not await `mcpServers` startup on `session/new`
         // unless `_meta.mcpStartupAwaitTimeoutMs` is explicitly provided. Without it, Turn 1 can

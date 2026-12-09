@@ -648,10 +648,11 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
     let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "multi-repo remote diff clean" })]);
     configure_fake_presets(&s, Some(&plan));
 
-    // Local workspace (`cwd`) stays completely untouched during this dispatch.
-    let local_repo = s.root.join("local-cwd");
-    init_git_repo(&local_repo);
-    // Two independent external/remote Git repos outside `local_repo`.
+    // Local workspace (`cwd`) is a plain non-Git directory (like a real `<HARNESS_DIR>` workspace)
+    // so `git -C "$r" rev-parse --git-path index` cannot accidentally borrow a `./.git/index`.
+    let local_dir = s.root.join("local-harness-cwd");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    // Two independent external/remote Git repos outside `local_dir`.
     let ext_a = s.root.join("remote/frameworks_base");
     let ext_b = s.root.join("remote/vendor_trangame");
     init_git_repo(&ext_a);
@@ -666,13 +667,14 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
         format!(
             "#!/bin/sh\n\
              set -eu\n\
-             PATCH=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*into `\\(\\/[^`]*\\.patch\\)`.*/\\1/p' | head -n1)\n\
+             DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
              LEDGER=\"{root}/h2-pre-test.tsv\"\n\
              rm -f \"$LEDGER\"\n\
              for r in \"{a}\" \"{b}\"; do\n\
                idx=$(git -C \"$r\" rev-parse --git-path index)\n\
-               tmp=$(mktemp)\n\
-               cp \"$idx\" \"$tmp\" 2>/dev/null || true\n\
+               case \"$idx\" in /*) ;; *) idx=\"$r/$idx\";; esac\n\
+               tmp=$(mktemp) && rm -f \"$tmp\"\n\
+               [ -f \"$idx\" ] && cp \"$idx\" \"$tmp\" || true\n\
                t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree)\n\
                rm -f \"$tmp\"\n\
                printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"\n\
@@ -680,16 +682,17 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
              echo 'round1-a-edit' >> \"{a}/hello.txt\"\n\
              echo 'round1-b-edit' >> \"{b}/hello.txt\"\n\
              echo 'brand-new-helper' > \"{b}/NewHelper.java\"\n\
-             while IFS=\"$(printf '\\t')\" read -r r pre; do\n\
-               [ -z \"$r\" ] && continue\n\
+             for r in \"{a}\" \"{b}\"; do\n\
+               pre=$(awk -F'\\t' -v k=\"$r\" '$1==k{{print $2; exit}}' \"$LEDGER\")\n\
                name=$(basename \"$r\")\n\
                idx=$(git -C \"$r\" rev-parse --git-path index)\n\
-               tmp=$(mktemp)\n\
-               cp \"$idx\" \"$tmp\" 2>/dev/null || true\n\
+               case \"$idx\" in /*) ;; *) idx=\"$r/$idx\";; esac\n\
+               tmp=$(mktemp) && rm -f \"$tmp\"\n\
+               [ -f \"$idx\" ] && cp \"$idx\" \"$tmp\" || true\n\
                post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree)\n\
                rm -f \"$tmp\"\n\
                [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$name/\" --dst-prefix=\"b/$name/\" \"$pre\" \"$post\"\n\
-             done < \"$LEDGER\" > \"$PATCH\"\n\
+             done | \"$H2_BIN\" pair patch export --id \"$DID\" --stdin\n\
              rm -f \"$LEDGER\"\n\
              printf '<pair-result>{{\"changed\":true,\"repos\":[\"remote/frameworks_base\",\"remote/vendor_trangame\"],\"targets\":[\"frameworks_base/hello.txt\",\"vendor_trangame/hello.txt\",\"vendor_trangame/NewHelper.java\"]}}</pair-result>\\n'\n",
             root = s.root.display(),
@@ -701,7 +704,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
     #[cfg(unix)]
     std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
-    let main_t = spawn_mock_claude_terminal(&s, local_repo.to_str().unwrap());
+    let main_t = spawn_mock_claude_terminal(&s, local_dir.to_str().unwrap());
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // Default `--review auto` (no `--review force` needed!) must automatically trigger the reviewer.
@@ -938,5 +941,85 @@ fn missing_patch_one_shot_nudge_recovers_sub_agent_patch_before_review() {
     assert!(
         prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
         "{prompt_log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_aosp_harness_subrepos_support_scoped_patch_export_diff_and_reject_fake_rollback() {
+    let s = Session::new();
+    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "symlinked subrepos clean" })]);
+    configure_fake_presets(&s, Some(&plan));
+
+    // Simulate `<harness_dir>` (even when `git init`'d) pointing to `<aosp_root>` via `aosp` symlink.
+    let aosp_root = s.root.join("aosp-tree");
+    let fw_repo = aosp_root.join("frameworks/base");
+    let sep_repo = aosp_root.join("system/sepolicy");
+    init_git_repo(&fw_repo);
+    init_git_repo(&sep_repo);
+    // Prior dirty edit + concurrent file in `frameworks/base` that MUST be excluded.
+    std::fs::write(fw_repo.join("hello.txt"), "initial\nprior-dirty\n").unwrap();
+    std::fs::write(fw_repo.join("concurrent.txt"), "human-concurrent\n").unwrap();
+
+    let harness_dir = s.root.join("aosp-harness-ws");
+    init_git_repo(&harness_dir);
+    std::os::unix::fs::symlink(&aosp_root, harness_dir.join("aosp")).unwrap();
+
+    let script = s.root.join("symlink_subrepo_edit.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         set -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+         \"$H2_BIN\" pair patch record --id \"$DID\" aosp/frameworks/base aosp/system/sepolicy\n\
+         echo 'fw-sub-edit' >> aosp/frameworks/base/hello.txt\n\
+         echo 'sep-sub-edit' >> aosp/system/sepolicy/hello.txt\n\
+         echo 'human-touched' >> aosp/frameworks/base/concurrent.txt\n\
+         # First try a typo `--files` path: must export 0 bytes WITHOUT deleting the pre-edit ledger!\n\
+         \"$H2_BIN\" pair patch export --id \"$DID\" --files aosp/frameworks/base/no_such_file.txt\n\
+         # Now export the real symlinked `--files` paths: must exclude both `prior-dirty` and `concurrent.txt`.\n\
+         \"$H2_BIN\" pair patch export --id \"$DID\" --files aosp/frameworks/base/hello.txt,aosp/system/sepolicy/hello.txt\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let main_t = spawn_mock_claude_terminal(&s, harness_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "aosp/frameworks/base/hello.txt,aosp/system/sepolicy/hello.txt",
+        "--verify",
+        "grep -q fw-sub-edit aosp/frameworks/base/hello.txt",
+        "--verify-timeout",
+        "200",
+        "--sync-context",
+        "false",
+        &format!("SH:{}", script.display()),
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["review"]["verdict"], "approved", "{d}");
+    let ext: Vec<&str> = d["externalFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(ext.contains(&"aosp/frameworks/base/hello.txt") && ext.contains(&"aosp/system/sepolicy/hello.txt"), "{d}");
+    let excerpt = d["diffExcerpt"].as_str().unwrap_or("");
+    assert!(excerpt.contains("+fw-sub-edit") && excerpt.contains("+sep-sub-edit"), "{excerpt}");
+    assert!(!excerpt.contains("+prior-dirty") && !excerpt.contains("concurrent"), "{excerpt}");
+
+    // `h2 pair diff --path aosp/frameworks/base/hello.txt` filters cleanly by workspace symlink path.
+    let diff_fw = s.json(&["pair", "diff", "--main", &main_t, "--path", "aosp/frameworks/base/hello.txt"]);
+    assert_eq!(diff_fw["files"].as_array().map(Vec::len), Some(1), "{diff_fw}");
+    assert!(diff_fw["patch"].as_str().unwrap_or("").contains("+fw-sub-edit"), "{diff_fw}");
+    assert!(!diff_fw["patch"].as_str().unwrap_or("").contains("+sep-sub-edit"), "{diff_fw}");
+
+    // `h2 pair rollback` must refuse false-positive rollback of external symlinked sub-repos even though `harness_dir` is a Git repo.
+    let (_, rb_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(rb_err["error"]["kind"], "unavailable", "{rb_err}");
+    assert!(
+        rb_err["error"]["message"].as_str().unwrap_or("").contains("only rolls back the main workspace repository"),
+        "{rb_err}"
     );
 }
