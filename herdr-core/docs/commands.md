@@ -1727,16 +1727,18 @@ Worker protocol subcommands invoked by spawned worker ACP sessions
 Usage: h2 drove worker [OPTIONS] <COMMAND>
 
 Commands:
-  context     Print current worker & active attempt context from the daemon
-  inbox       Drain unread notes sent to this worker attempt
-  ask         Ask the coordinator a blocking question and print the reply
-  note        Post a non-blocking progress note to the coordinator
-  read        Read a dependency task result, `#contract:<seq>`, verify log, or review patch slice
-  contract    Publish or list shared interface contracts on a Run channel
-  check-path  Fast zero-RPC check whether target file paths satisfy the worker role's `allowedPaths`
-  guard-hook  Fast zero-RPC PreToolUse hook reading tool JSON from stdin and exiting 2 on out-of-scope edits
-  done        Submit task attempt completion or explicit failure to the Drove daemon gates
-  help        Print this message or the help of the given subcommand(s)
+  context       Print current worker & active attempt context from the daemon
+  inbox         Drain unread notes sent to this worker attempt
+  ask           Ask the coordinator a blocking question and print the reply
+  note          Post a non-blocking progress note to the coordinator
+  read          Read a dependency task result, `#contract:<seq>`, verify log, or review patch slice
+  contract      Publish or list shared interface contracts on a Run channel
+  check-path    Fast zero-RPC check whether target file paths satisfy the worker role's `allowedPaths`
+  guard-hook    Fast zero-RPC PreToolUse hook reading tool JSON from stdin and exiting 2 on out-of-scope edits
+  patch-init    Record idempotent pre-edit `git write-tree` / directory baseline(s) before modifying 1..N repos
+  patch-export  Export unified diff across initialized/specified repos (or `--stdin`) into this attempt's `.patch` slot
+  done          Submit task attempt completion or explicit failure to the Drove daemon gates
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -1823,6 +1825,7 @@ Options:
       --data <DATA>        
       --files <FILES>      
       --no-retry           
+      --no-changes         Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement)
       --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
   -h, --help               Print help
 ```
@@ -1866,6 +1869,41 @@ Options:
       --json               JSON output even in a terminal
       --subject <SUBJECT>  
       --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
+  -h, --help               Print help
+```
+
+## h2 drove worker patch-export
+
+```text
+Export unified diff across initialized/specified repos (or `--stdin`) into this attempt's `.patch` slot
+
+Usage: h2 drove worker patch-export [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...  Optional repository or directory roots when `patch-init` was not called beforehand
+
+Options:
+      --files <FILES>      Optional comma-separated file filter restricting exported diff paths
+      --json               JSON output even in a terminal
+      --append             Append to existing `<attempt_id>.patch` instead of overwriting (for combining local + remote/multi-repo diffs)
+      --stdin              Read unified diff text from stdin (e.g. `buildlink exec '...' | h2 drove worker patch-export --stdin`)
+      --attempt <ATTEMPT>  
+  -h, --help               Print help
+```
+
+## h2 drove worker patch-init
+
+```text
+Record idempotent pre-edit `git write-tree` / directory baseline(s) before modifying 1..N repos
+
+Usage: h2 drove worker patch-init [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...  Target Git repository or directory roots (defaults to worker workspace cwd)
+
+Options:
+      --attempt <ATTEMPT>  
+      --json               JSON output even in a terminal
   -h, --help               Print help
 ```
 
@@ -2801,6 +2839,7 @@ Commands:
   diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
   rollback    Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
+  patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2874,6 +2913,9 @@ Options:
 
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
+
+      --verify-timeout <VERIFY_TIMEOUT>
+          Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap)
 
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
@@ -3017,6 +3059,9 @@ Options:
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
 
+      --verify-timeout <VERIFY_TIMEOUT>
+          Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap)
+
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
 
@@ -3108,26 +3153,75 @@ Delegate a concrete task to the paired sub-agent and return its reply, diff stat
 Usage: h2 pair dispatch [OPTIONS] [TASK]
 
 Arguments:
-  [TASK]  Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin)
+  [TASK]
+          Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin)
 
 Options:
-      --json                         JSON output even in a terminal
-      --stdin                        Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`)
-      --main <MAIN>                  Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --title <TITLE>                Optional concise title for history/UI display
-      --files <FILES>                Focus file paths (comma-separated or repeatable)
-      --acceptance <ACCEPTANCE>      Acceptance criteria for the delegated task
-      --constraints <CONSTRAINTS>    Guardrails or out-of-scope constraints
-      --check <CHECK>                Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
-      --verify <VERIFY>              Optional shell verification command run independently after the sub-agent completes
-      --sync-context <SYNC_CONTEXT>  Force or skip first-turn main->sub context sync [possible values: true, false]
-      --strict-files                 Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification
-      --auto-fix <AUTO_FIX>          Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled) [possible values: true, false]
-      --no-wait                      Return immediately without waiting for the sub-agent turn to settle
-      --new-task                     Start a fresh review cycle for an unrelated subtask (resets reviewer rounds)
-      --timeout <TIMEOUT>            Timeout in seconds for waiting on this dispatch
-      --on <MACHINE>                 Target remote machine (`h2 machine ls`)
-  -h, --help                         Print help
+      --json
+          JSON output even in a terminal
+
+      --stdin
+          Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`)
+
+      --main <MAIN>
+          Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+
+      --title <TITLE>
+          Optional concise title for history/UI display
+
+      --files <FILES>
+          Focus file paths (comma-separated or repeatable)
+
+      --acceptance <ACCEPTANCE>
+          Acceptance criteria for the delegated task
+
+      --constraints <CONSTRAINTS>
+          Guardrails or out-of-scope constraints
+
+      --check <CHECK>
+          Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
+
+      --verify <VERIFY>
+          Optional shell verification command run independently after the sub-agent completes
+
+      --sync-context <SYNC_CONTEXT>
+          Force or skip first-turn main->sub context sync
+          
+          [possible values: true, false]
+
+      --strict-files
+          Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification
+
+      --auto-fix <AUTO_FIX>
+          Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled)
+          
+          [possible values: true, false]
+
+      --no-wait
+          Return immediately without waiting for the sub-agent turn to settle
+
+      --new-task
+          Start a fresh review cycle for an unrelated subtask (resets reviewer rounds)
+
+      --review <auto|force|skip>
+          Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`
+
+          Possible values:
+          - auto:  Review runs after a clean verify when local files changed (default)
+          - force: Always run review, even with no local file changes (e.g. remote/external workspace edits)
+          - skip:  Skip review for this dispatch (low-risk mechanical slices)
+
+      --timeout <TIMEOUT>
+          Timeout in seconds for waiting on this dispatch
+
+      --verify-timeout <VERIFY_TIMEOUT>
+          Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap)
+
+      --on <MACHINE>
+          Target remote machine (`h2 machine ls`)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## h2 pair ls
@@ -3141,6 +3235,57 @@ Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
+```
+
+## h2 pair patch
+
+```text
+Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
+
+Usage: h2 pair patch [OPTIONS] <COMMAND>
+
+Commands:
+  record  Idempotently snapshot pre-edit Git working tree(s) into `<dispatch_id>.ledger.tsv` without touching `HEAD` or `.git/index`
+  export  Export the incremental unified diff (scoped to `--files` when given) into `<temp>/herdr2-pair-diffs/<id>.patch`
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 pair patch export
+
+```text
+Export the incremental unified diff (scoped to `--files` when given) into `<temp>/herdr2-pair-diffs/<id>.patch`
+
+Usage: h2 pair patch export [OPTIONS]
+
+Options:
+      --id <ID>        Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`
+      --json           JSON output even in a terminal
+      --repo <DIR>     Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default)
+      --files <FILES>  Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits)
+      --append         Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches)
+      --stdin          Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos
+      --keep-ledger    Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility)
+  -h, --help           Print help
+```
+
+## h2 pair patch record
+
+```text
+Idempotently snapshot pre-edit Git working tree(s) into `<dispatch_id>.ledger.tsv` without touching `HEAD` or `.git/index`
+
+Usage: h2 pair patch record [OPTIONS] [REPOS]...
+
+Arguments:
+  [REPOS]...  Git repository directory/directories to record (defaults to `.`)
+
+Options:
+      --id <ID>  Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 pair reset
