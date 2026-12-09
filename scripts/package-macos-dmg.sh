@@ -40,11 +40,15 @@ ln -s /Applications "$STAGE/Applications"
 
 mkdir -p "$(dirname "$OUT_DMG")"
 rm -f "$OUT_DMG"
-# macOS Spotlight indexing can transiently cause `hdiutil create` to fail with "Resource busy".
+STAGE_MB="$(du -sm "$STAGE" | awk '{print $1}')"
+DMG_MB=$((STAGE_MB + STAGE_MB / 2 + 128))
+# macOS Spotlight indexing can transiently cause `hdiutil create` to fail with "Resource busy",
+# and auto-sizing `-srcfolder` without `-size` can under-estimate volume overhead ("No space left on device").
 for attempt in 1 2 3 4 5; do
   if hdiutil create \
     -volname "Herdr2" \
     -srcfolder "$STAGE" \
+    -size "${DMG_MB}m" \
     -ov \
     -format UDZO \
     "$OUT_DMG"; then

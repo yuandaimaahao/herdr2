@@ -102,9 +102,12 @@ jobs:
           sh herdr-core/scripts/package "$CORE_BIN" "dist/ota/herdr2-core-${TARGET}.tar.gz"
           tar -xzf "herdr-app/dist/herdr2-${TARGET}.tar.gz" -C dist/unpack
           file "$CORE_BIN" dist/unpack/Herdr2.app/Contents/MacOS/Herdr2 dist/unpack/Herdr2.app/Contents/Helpers/h2
+          cp "$CORE_BIN" dist/unpack/h2-core-bin
+          rm -rf herdr-app/target herdr-core/target
+          df -h
           bash scripts/package-macos-dmg.sh \
             dist/unpack/Herdr2.app \
-            "$CORE_BIN" \
+            dist/unpack/h2-core-bin \
             "dist/installers/Herdr2-${{ needs.prepare.outputs.version }}-${TARGET}.dmg"
 
       - uses: actions/upload-artifact@v4
