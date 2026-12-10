@@ -4,21 +4,39 @@
 //! or in-flight turns. The core's `api` layer forwards every `im.*` RPC here
 //! over one JSON-RPC line on the `im.sock` endpoint.
 
-use crate::im::config::{ImPaths, is_configured, load_config, load_secrets};
+use crate::im::config::{ImPaths, append_diagnostic, is_configured, load_config, load_secrets};
 use crate::paths::Paths;
 use crate::platform;
 use crate::rpc::RpcError;
 use serde_json::{Value, json};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const MUX_CONNECT_ATTEMPTS: usize = 5;
+const SUPERVISOR_INITIAL_RECHECK: Duration = Duration::from_secs(5);
+const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(20);
+const SUPERVISOR_POKE_DEBOUNCE: Duration = Duration::from_secs(3);
+
+static SUPERVISOR_POKE: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
+
+fn supervisor_poke() -> &'static Arc<tokio::sync::Notify> {
+    SUPERVISOR_POKE.get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+}
+
+/// Nudges the core's background IM daemon supervisor to check immediately
+/// (e.g. when a desktop client connects or reconnects).
+pub fn poke_supervisor() {
+    supervisor_poke().notify_one();
+}
 
 /// Serves the standalone IM gateway until `im.daemon.stop`, a termination
 /// signal, or a fatal bind failure. Returns the process exit code only.
 pub fn run(paths: Paths) -> i32 {
-    if let Err(err) = paths.create_dirs().and_then(|()| ImPaths::from_paths(&paths).ensure_dirs()) {
+    let im_paths = ImPaths::from_paths(&paths);
+    if let Err(err) = paths.create_dirs().and_then(|()| im_paths.ensure_dirs()) {
         eprintln!("im daemon: cannot create state directories: {err}");
         return 1;
     }
@@ -30,7 +48,9 @@ pub fn run(paths: Paths) -> i32 {
     {
         Ok(lock) => lock,
         Err(err) => {
-            eprintln!("im daemon: cannot open lock file: {err}");
+            let msg = format!("cannot open lock file: {err}");
+            eprintln!("im daemon: {msg}");
+            append_diagnostic(&im_paths, "daemon", "error", &msg);
             return 1;
         }
     };
@@ -42,29 +62,27 @@ pub fn run(paths: Paths) -> i32 {
         eprintln!("im daemon: another instance holds the lock but is not reachable");
         return 0;
     }
-    // The mux's `local` line dials `h2 connect`; the core must be up first.
-    if let Err(err) = crate::client::connect_or_start(&paths) {
-        eprintln!("im daemon: cannot reach the h2 core: {}", err.message);
-        return 1;
-    }
     let cfg = match herdr_proto::endpoints::load_or_migrate(
         &paths.endpoints_file(),
         Some(&paths.state.join("machines.json")),
     ) {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("im daemon: cannot load {}: {err}", paths.endpoints_file().display());
+            let msg = format!("cannot load {}: {err}", paths.endpoints_file().display());
+            eprintln!("im daemon: {msg}");
+            append_diagnostic(&im_paths, "daemon", "error", &msg);
             return 1;
         }
     };
-    let dialer = herdr_proto::mux::ProcessDialer {
+    let dialer: Arc<dyn herdr_proto::mux::EndpointDialer> = Arc::new(herdr_proto::mux::ProcessDialer {
         local_h2_bin: crate::client::exe_path().unwrap_or_else(|| PathBuf::from("h2")),
         ssh_bin: PathBuf::from("ssh"),
-    };
-    let mux = match herdr_proto::mux::CoreMux::connect(cfg, Arc::new(dialer), true) {
+    });
+    let mux = match connect_mux_with_retry(&paths, &cfg, &dialer) {
         Ok(mux) => mux,
         Err(err) => {
             eprintln!("im daemon: {err}");
+            append_diagnostic(&im_paths, "daemon", "error", &err);
             return 1;
         }
     };
@@ -73,7 +91,9 @@ pub fn run(paths: Paths) -> i32 {
     let bound = match platform::AsyncListener::bind(&socket) {
         Ok(bound) => bound,
         Err(err) => {
-            eprintln!("im daemon: cannot bind {}: {err}", socket.display());
+            let msg = format!("cannot bind {}: {err}", socket.display());
+            eprintln!("im daemon: {msg}");
+            append_diagnostic(&im_paths, "daemon", "error", &msg);
             im.shutdown();
             return 1;
         }
@@ -81,7 +101,9 @@ pub fn run(paths: Paths) -> i32 {
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(runtime) => runtime,
         Err(err) => {
-            eprintln!("im daemon: cannot start the async runtime: {err}");
+            let msg = format!("cannot start the async runtime: {err}");
+            eprintln!("im daemon: {msg}");
+            append_diagnostic(&im_paths, "daemon", "error", &msg);
             im.shutdown();
             return 1;
         }
@@ -90,11 +112,14 @@ pub fn run(paths: Paths) -> i32 {
         let listener = match platform::AsyncListener::serve(bound) {
             Ok(listener) => listener,
             Err(err) => {
-                eprintln!("im daemon: cannot serve {}: {err}", socket.display());
+                let msg = format!("cannot serve {}: {err}", socket.display());
+                eprintln!("im daemon: {msg}");
+                append_diagnostic(&im_paths, "daemon", "error", &msg);
                 im.shutdown();
                 return;
             }
         };
+        append_diagnostic(&im.paths, "daemon", "info", &format!("im daemon started (pid={})", std::process::id()));
         // Inside the runtime so the gateway's spawned loops have a home.
         crate::im::start_mux(&im, &paths, Arc::clone(&mux));
         serve_loop(Arc::clone(&im), listener, socket.clone()).await;
@@ -102,12 +127,37 @@ pub fn run(paths: Paths) -> i32 {
     0
 }
 
+/// Connects to the local h2 core and dials the CoreMux with short retries so
+/// transient cold-boot startup contention never causes the IM daemon to exit.
+fn connect_mux_with_retry(
+    paths: &Paths,
+    cfg: &herdr_proto::endpoints::EndpointsConfig,
+    dialer: &Arc<dyn herdr_proto::mux::EndpointDialer>,
+) -> Result<Arc<herdr_proto::mux::CoreMux>, String> {
+    let mut last_err = String::new();
+    for attempt in 0..MUX_CONNECT_ATTEMPTS {
+        if let Err(err) = crate::client::connect_or_start(paths) {
+            last_err = format!("cannot reach the h2 core: {}", err.message);
+        } else {
+            match herdr_proto::mux::CoreMux::connect(cfg.clone(), Arc::clone(dialer), true) {
+                Ok(mux) => return Ok(mux),
+                Err(err) => last_err = err,
+            }
+        }
+        if attempt + 1 < MUX_CONNECT_ATTEMPTS {
+            let delay_ms = 400u64 * (attempt as u64 + 1);
+            std::thread::sleep(Duration::from_millis(delay_ms)); // arch-guard: blocking-thread-ok (sync daemon bootstrap before tokio runtime)
+        }
+    }
+    Err(last_err)
+}
+
 /// Accepts one one-shot JSON-RPC request per connection until `im.daemon.stop`
 /// or a host termination; then shuts the gateway down and cleans the socket.
 async fn serve_loop(im: Arc<crate::im::ImRuntime>, mut listener: platform::AsyncListener, socket: PathBuf) {
     // `watch` (not `Notify`): a stop sent between loop iterations is still seen.
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-    loop {
+    let reason = loop {
         tokio::select! {
             accepted = listener.accept() => {
                 match accepted {
@@ -117,10 +167,11 @@ async fn serve_loop(im: Arc<crate::im::ImRuntime>, mut listener: platform::Async
                     Err(err) => eprintln!("im daemon: accept failed: {err}"),
                 }
             }
-            _ = stop_rx.changed() => break,
-            _ = platform::termination() => break,
+            _ = stop_rx.changed() => break "im.daemon.stop",
+            _ = platform::termination() => break "termination signal",
         }
-    }
+    };
+    append_diagnostic(&im.paths, "daemon", "info", &format!("im daemon stopping ({reason})"));
     im.shutdown();
     platform::remove_endpoint(&socket);
 }
@@ -265,22 +316,13 @@ fn encode(err: serde_json::Error) -> RpcError {
     RpcError::internal(format!("cannot encode reply: {err}"))
 }
 
-/// Spawns `h2 im daemon` detached (null stdio, no console window), keeping the
-/// session/socket env but stripping terminal/agent identity variables. The
-/// daemon shares `paths`' session; the argument documents that contract.
+/// Spawns `h2 im daemon` fully detached via `client::spawn_detached`
+/// (independent systemd user service on Linux, `setsid()` + child reaper on
+/// Unix/macOS, `CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW` with explicit
+/// handle list on Windows), logging stderr to `<state>/im-daemon.log`.
 pub fn spawn_detached(paths: &Paths) -> Result<(), RpcError> {
-    let _ = paths;
-    let exe = crate::client::exe_path()
-        .ok_or_else(|| RpcError::new("internal", "cannot locate the h2 binary", "install h2 on PATH"))?;
-    let mut cmd = platform::bg_command(exe);
-    cmd.args(["im", "daemon"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    for var in ["H2_TERMINAL_ID", "H2_TERMINAL_SOCKET", "H2_AGENT_ID", "H2_AGENT_SOCKET"] {
-        cmd.env_remove(var);
-    }
-    cmd.spawn().map(|_| ()).map_err(|e| RpcError::new("internal", format!("cannot spawn the im daemon: {e}"), ""))
+    crate::client::spawn_detached(paths, &["im", "daemon"], "im-daemon.log")
+        .map_err(|e| RpcError::new("internal", format!("cannot spawn the im daemon: {e}"), ""))
 }
 
 /// One JSON-RPC call to the im daemon on `paths.im_socket()`. With
@@ -354,26 +396,75 @@ fn call_daemon_blocking(
     Ok(reply.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// Starts the im daemon detached when some account is enabled and configured
-/// and nobody is listening on the socket yet. Called by the core at startup.
-pub fn autostart_if_configured(paths: &Paths) {
+/// Whether at least one local IM account is enabled and has credentials.
+pub(crate) fn has_enabled_configured_accounts(paths: &Paths) -> bool {
     let im_paths = ImPaths::from_paths(paths);
-    let Ok(cfg) = load_config(&im_paths) else { return };
+    let Ok(cfg) = load_config(&im_paths) else { return false };
     let secrets = load_secrets(&im_paths);
-    let configured = cfg
-        .accounts
+    cfg.accounts
         .iter()
-        .any(|a| a.enabled && is_configured(a, &secrets.accounts.get(&a.id).cloned().unwrap_or_default()));
-    if !configured {
+        .any(|a| a.enabled && is_configured(a, &secrets.accounts.get(&a.id).cloned().unwrap_or_default()))
+}
+
+/// Non-blocking probe: true when another `h2 im daemon` already holds
+/// `im-daemon.lock` (running or mid-bootstrap before binding `im.sock`).
+pub(crate) fn is_daemon_lock_held(paths: &Paths) -> bool {
+    let lock_path = paths.state.join("im-daemon.lock");
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) else {
+        return false;
+    };
+    !platform::try_lock(&file)
+}
+
+/// Synchronously ensures the standalone IM daemon is running when some local
+/// account is enabled & configured and no instance is listening or starting.
+pub fn autostart_if_configured(paths: &Paths) {
+    if !has_enabled_configured_accounts(paths) {
         return;
     }
-    if platform::connect(&paths.im_socket()).is_ok() {
+    if platform::connect(&paths.im_socket()).is_ok() || is_daemon_lock_held(paths) {
         return;
     }
-    let owned = paths.clone();
-    let _ = std::thread::Builder::new().name("im-daemon-autostart".into()).spawn(move || {
-        let _ = spawn_detached(&owned);
-    });
+    if let Err(err) = spawn_detached(paths) {
+        let im_paths = ImPaths::from_paths(paths);
+        append_diagnostic(&im_paths, "daemon", "error", &format!("autostart failed: {}", err.message));
+    }
+}
+
+/// Supervises the standalone IM daemon from `herdr2-core serve`: ensures it
+/// starts right after the core begins accepting, rechecks shortly after boot
+/// for cold-start races, self-heals if the daemon ever dies unexpectedly, and
+/// responds immediately when a desktop client connects (`poke_supervisor`).
+/// Returns the task handle so the caller can abort it cleanly on shutdown
+/// without contending with `core.stop.notify_one()`.
+pub fn start_supervisor(paths: Paths) -> tokio::task::JoinHandle<()> {
+    let poke = Arc::clone(supervisor_poke());
+    tokio::spawn(async move {
+        // Let the core enter `listener.accept()` before the IM daemon dials in.
+        tokio::task::yield_now().await;
+        let mut next_delay = SUPERVISOR_INITIAL_RECHECK;
+        loop {
+            let p = paths.clone();
+            let _ = tokio::task::spawn_blocking(move || autostart_if_configured(&p)).await;
+            let last_check = Instant::now();
+            let sleep = tokio::time::sleep(next_delay);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    () = &mut sleep => {
+                        next_delay = SUPERVISOR_INTERVAL;
+                        break;
+                    }
+                    _ = poke.notified() => {
+                        if last_check.elapsed() >= SUPERVISOR_POKE_DEBOUNCE {
+                            next_delay = SUPERVISOR_INTERVAL;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -564,6 +655,45 @@ mod tests {
 
         server.await.expect("serve loop joins after stop");
         assert!(platform::connect(&socket).is_err(), "socket endpoint must be cleaned up after stop");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lock_probe_and_configured_account_detection() {
+        let (root, paths) = scratch("lock-probe");
+        assert!(!is_daemon_lock_held(&paths));
+        assert!(!has_enabled_configured_accounts(&paths));
+
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths.state.join("im-daemon.lock"))
+            .unwrap();
+        assert!(platform::try_lock(&lock_file));
+        assert!(is_daemon_lock_held(&paths), "held lock must be reported as busy");
+        drop(lock_file);
+        assert!(!is_daemon_lock_held(&paths), "released lock must no longer report busy");
+
+        let im_paths = ImPaths::from_paths(&paths);
+        let mut cfg = crate::im::config::ImConfig::default();
+        let mut acc = crate::im::config::ImAccountConfig::new("feishu".into(), crate::im::config::ImPlatformKind::Feishu, None);
+        acc.app_id = "cli_probe".into();
+        cfg.accounts.push(acc);
+        crate::im::config::save_config(&im_paths, &cfg).unwrap();
+        assert!(!has_enabled_configured_accounts(&paths), "missing secret is not configured");
+
+        let mut secrets = crate::im::config::ImSecretsStore::default();
+        secrets
+            .accounts
+            .insert("feishu".into(), crate::im::config::ImAccountSecret { app_secret: "sec_probe".into(), bot_token: String::new() });
+        crate::im::config::save_secrets(&im_paths, &secrets).unwrap();
+        assert!(has_enabled_configured_accounts(&paths), "enabled account with credentials is configured");
+
+        cfg.accounts[0].enabled = false;
+        crate::im::config::save_config(&im_paths, &cfg).unwrap();
+        assert!(!has_enabled_configured_accounts(&paths), "disabled account must not autostart");
+
         let _ = std::fs::remove_dir_all(root);
     }
 }

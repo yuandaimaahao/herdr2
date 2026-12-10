@@ -334,6 +334,9 @@ impl AsyncListener {
 /// Pipe names vanish with their last handle.
 pub fn remove_endpoint(_: &Path) {}
 
+/// Application-level ping/pong deadlines handle half-open IM sockets on Windows.
+pub fn configure_tcp_keepalive(_stream: &tokio::net::TcpStream) {}
+
 // --- Files -----------------------------------------------------------------
 
 /// Default homes for state and config (XDG_STATE_HOME / XDG_CONFIG_HOME win).
