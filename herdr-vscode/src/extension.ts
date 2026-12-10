@@ -61,14 +61,19 @@ export function activate(context: vscode.ExtensionContext): void {
     const draftCount = store.draftSummaries.length;
     if (draftCount > 0) {
       const modeTag = store.steerMode ? tr("Steer", "抢占") : tr("Queue", "排队");
+      const targetTag = cand ? ` → ${cand.address}` : "";
       draftStatusItem.text = tr(
-        `$(comment-discussion) Herdr2: Send ${draftCount} Note(s) [${modeTag}]`,
-        `$(comment-discussion) Herdr2: 发送 ${draftCount} 条批注 [${modeTag}]`,
+        `$(comment-discussion) Herdr2: Send ${draftCount} Note(s)${targetTag} [${modeTag}]`,
+        `$(comment-discussion) Herdr2: 发送 ${draftCount} 条批注${targetTag} [${modeTag}]`,
       );
       draftStatusItem.backgroundColor = new vscode.ThemeColor("statusBarItem.prominentBackground");
       draftStatusItem.tooltip = tr(
-        "Click to deliver all draft line-level review notes to a Herdr2 Agent",
-        "点击将所有待发行级批注投递给 Herdr2 Agent",
+        cand
+          ? `Click to deliver all draft line-level review notes to ${cand.label}`
+          : "Click to deliver all draft line-level review notes to a Herdr2 Agent",
+        cand
+          ? `点击将所有待发行级批注投递给 ${cand.label}`
+          : "点击将所有待发行级批注投递给 Herdr2 Agent",
       );
       draftStatusItem.show();
     } else {
@@ -182,6 +187,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("herdr2.sendSingleCommentNow", (reply: vscode.CommentReply) =>
       reviewCtrl.sendSingleCommentNow(reply),
+    ),
+    vscode.commands.registerCommand("herdr2.sendAllReviewsFromReply", (reply?: vscode.CommentReply) =>
+      reviewCtrl.sendAllReviewsFromReply(reply),
+    ),
+    vscode.commands.registerCommand("herdr2.sendThreadReview", (thread?: vscode.CommentThread) =>
+      reviewCtrl.sendThreadReview(thread),
     ),
     vscode.commands.registerCommand("herdr2.editReviewComment", (comment: vscode.Comment) => {
       reviewCtrl.editComment(comment);

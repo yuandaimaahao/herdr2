@@ -13,6 +13,7 @@ let registeredContentProvider: { provideTextDocumentContent(uri: any): Promise<s
 let lastTreeProvider: any = null;
 let gitInputBox = { value: "" };
 let quickPickQueue: any[] = [];
+let quickPickCalls = 0;
 let inputBoxQueue: Array<string | undefined> = [];
 let warningQueue: Array<string | undefined> = [];
 
@@ -138,6 +139,7 @@ mock.module("vscode", () => ({
       return { dispose: () => {} };
     },
     showQuickPick: async (items: any[]) => {
+      quickPickCalls += 1;
       const next = quickPickQueue.shift();
       if (typeof next === "function") return next(items);
       return next ?? items[0];
@@ -253,7 +255,12 @@ process.stdin.on("data", (c) => {
     if (req.method === "events.subscribe") {
       result = { seq: 1, channel: 2, agents: [], terminals: [] };
     } else if (req.method === "agent.list") {
-      result = { agents: [{ address: "a1", name: "codex-lead", cwd: repo, turn: 1, status: { state: "idle" } }] };
+      result = {
+        agents: [
+          { address: "a1", name: "codex-lead", cwd: repo, turn: 1, status: { state: "idle" } },
+          { address: "a3", name: "claude-helper", cwd: "/tmp/other-workspace", turn: 1, status: { state: "idle" } },
+        ],
+      };
     } else if (req.method === "terminal.list") {
       result = { terminals: [] };
     } else if (req.method === "checkpoint.list") {
@@ -372,6 +379,54 @@ process.stdin.on("data", (c) => {
     expect(sentReview.comments[0].hunk_header).toContain("@@ -1,1 +1,1 @@");
     expect(sentReview.comments[0].snippet).toContain("+export const limit = 25;");
 
+    // 3b. Verify sending defaults directly to the selected live Agent without prompting QuickPick,
+    //     sendThreadReview sends only the selected thread, and switching target via selectTarget redirects subsequent sends
+    quickPickCalls = 0;
+    const mkThread = (line: number): any => ({
+      uri: rightUri,
+      range: new MockRange(line, 0, line, 10),
+      comments: [],
+      canReply: true,
+      collapsibleState: 0,
+      label: "",
+      disposed: false,
+      dispose() {
+        this.disposed = true;
+      },
+    });
+    const tA = mkThread(0);
+    const tB = mkThread(0);
+    const tC = mkThread(0);
+    await registeredCommands.get("herdr2.addReviewComment")!({ thread: tA, text: "Note A only" });
+    await registeredCommands.get("herdr2.addReviewComment")!({ thread: tB, text: "Note B stays" });
+    await registeredCommands.get("herdr2.sendThreadReview")!(tA);
+    expect(quickPickCalls).toBe(0);
+    const sentSingle = JSON.parse(fs.readFileSync(path.join(tmp, "last-review.json"), "utf8"));
+    expect(sentSingle.target).toBe("a1");
+    expect(sentSingle.comments).toHaveLength(1);
+    expect(sentSingle.comments[0].body).toBe("Note A only");
+    expect(tA.disposed).toBe(true);
+    expect(tB.disposed).toBe(false);
+
+    // Switch target Agent via herdr2.selectTarget -> a3, then send all without another prompt
+    quickPickQueue.push((items: any[]) => items.find((it) => it.address === "a3"));
+    await registeredCommands.get("herdr2.selectTarget")!();
+    expect(quickPickCalls).toBe(1);
+
+    inputBoxQueue.push(""); // skip optional overall note when sending 2 notes
+    await registeredCommands.get("herdr2.sendAllReviewsFromReply")!({ thread: tC, text: "Note C with B" });
+    expect(quickPickCalls).toBe(1); // no re-prompt on send after target was selected
+    const sentAll = JSON.parse(fs.readFileSync(path.join(tmp, "last-review.json"), "utf8"));
+    expect(sentAll.target).toBe("a3");
+    expect(sentAll.comments).toHaveLength(2);
+    expect(sentAll.comments.map((c: any) => c.body)).toEqual(["Note B stays", "Note C with B"]);
+    expect(tB.disposed).toBe(true);
+    expect(tC.disposed).toBe(true);
+
+    // Restore a1 as selected target for subsequent bisect assertions
+    quickPickQueue.push((items: any[]) => items.find((it) => it.address === "a1"));
+    await registeredCommands.get("herdr2.selectTarget")!();
+
     // 4. Verify Core AI commit message populates VS Code SCM inputBox
     gitInputBox.value = "";
     await registeredCommands.get("herdr2.generateCommitMessage")!();
@@ -387,5 +442,26 @@ process.stdin.on("data", (c) => {
       d.dispose();
     }
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("only shows deleteReviewThread title trash icon when thread is non-empty and exposes send-current/send-all buttons", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
+    const titleMenus: Array<{ command: string; when?: string }> = pkg.contributes?.menus?.["comments/commentThread/title"] ?? [];
+    for (const cmd of ["herdr2.sendThreadReview", "herdr2.sendAllReviews", "herdr2.deleteReviewThread"]) {
+      const entry = titleMenus.find((m) => m.command === cmd);
+      expect(entry).toBeDefined();
+      expect(entry?.when).toContain("commentController == herdr2-review");
+      expect(entry?.when).toContain("!commentThreadIsEmpty");
+    }
+
+    const selectEntry = titleMenus.find((m) => m.command === "herdr2.selectTarget");
+    expect(selectEntry).toBeDefined();
+    expect(selectEntry?.when).toBe("commentController == herdr2-review");
+
+    const contextMenus: Array<{ command: string; when?: string }> = pkg.contributes?.menus?.["comments/commentThread/context"] ?? [];
+    for (const cmd of ["herdr2.addReviewComment", "herdr2.sendSingleCommentNow", "herdr2.sendAllReviewsFromReply"]) {
+      const entry = contextMenus.find((m) => m.command === cmd && m.when?.includes("commentThreadIsEmpty"));
+      expect(entry).toBeDefined();
+    }
   });
 });

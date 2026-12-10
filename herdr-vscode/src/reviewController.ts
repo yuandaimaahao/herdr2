@@ -49,22 +49,17 @@ interface ThreadMeta {
 export class Herdr2ReviewController implements vscode.Disposable {
   private readonly controller: vscode.CommentController;
   private readonly threads = new Map<vscode.CommentThread, ThreadMeta>();
+  private readonly storeSubscription: vscode.Disposable;
 
   constructor(private readonly store: Herdr2WorkspaceStore) {
     this.controller = vscode.comments.createCommentController(
       "herdr2-review",
       tr("Herdr2 Line Review → Agent", "Herdr2 行级批注 → 发给 Agent"),
     );
-    this.controller.options = {
-      prompt: tr(
-        "Write line-level feedback or modification request for Herdr2 Agent…",
-        "针对选中行输入提问、评审意见或修改要求（可攒多处后一键发给 Agent）…",
-      ),
-      placeHolder: tr(
-        "Describe what the Agent should change or explain on these lines…",
-        "说明希望 Agent 在此处如何修改或解释…",
-      ),
-    };
+    this.syncControllerOptions();
+    this.storeSubscription = this.store.onDidChange.event(() => {
+      this.syncControllerOptions();
+    });
 
     this.controller.commentingRangeProvider = {
       provideCommentingRanges: (document: vscode.TextDocument): vscode.Range[] => {
@@ -103,7 +98,35 @@ export class Herdr2ReviewController implements vscode.Disposable {
     };
   }
 
+  private syncControllerOptions(): void {
+    const current = this.store.getCurrentCandidate();
+    if (current) {
+      this.controller.options = {
+        prompt: tr(
+          `Target Agent: ${current.label} — Write line-level feedback or request…`,
+          `当前目标 Agent: ${current.label} — 输入针对选中行的评审意见或修改要求…`,
+        ),
+        placeHolder: tr(
+          `Describe what ${current.address} should change or explain on these lines…`,
+          `说明希望 ${current.address} 在此处如何修改或解释…`,
+        ),
+      };
+      return;
+    }
+    this.controller.options = {
+      prompt: tr(
+        "Write line-level feedback or modification request for Herdr2 Agent…",
+        "针对选中行输入提问、评审意见或修改要求（可攒多处后一键发给 Agent）…",
+      ),
+      placeHolder: tr(
+        "Describe what the Agent should change or explain on these lines…",
+        "说明希望 Agent 在此处如何修改或解释…",
+      ),
+    };
+  }
+
   public dispose(): void {
+    this.storeSubscription.dispose();
     this.controller.dispose();
     this.threads.clear();
   }
@@ -230,11 +253,48 @@ export class Herdr2ReviewController implements vscode.Disposable {
   }
 
   public async sendSingleCommentNow(reply: vscode.CommentReply): Promise<void> {
+    if (!reply.text.trim()) {
+      void vscode.window.showInformationMessage(
+        tr("Please enter a review note before sending.", "请先输入标注内容再发送。"),
+      );
+      return;
+    }
     const meta = this.addComment(reply);
     if (!meta) {
       return;
     }
     await this.deliverThreads([meta]);
+  }
+
+  public async sendAllReviewsFromReply(reply?: vscode.CommentReply): Promise<void> {
+    if (reply) {
+      if (reply.text.trim()) {
+        const added = this.addComment(reply);
+        if (!added) {
+          return;
+        }
+      } else if (reply.thread && (!reply.thread.comments || reply.thread.comments.length === 0)) {
+        // Close the empty composer thread if user chose "Send All Notes" for existing drafts
+        if (this.threads.size > 0) {
+          reply.thread.dispose();
+        }
+      }
+    }
+    await this.sendAllReviews();
+  }
+
+  public async sendThreadReview(thread?: vscode.CommentThread): Promise<void> {
+    if (!thread) {
+      return;
+    }
+    const meta = this.threads.get(thread);
+    if (!meta) {
+      void vscode.window.showInformationMessage(
+        tr("No saved review note on this thread yet.", "当前批注尚未保存内容。"),
+      );
+      return;
+    }
+    await this.deliverThreads([meta], false);
   }
 
   public editComment(comment: vscode.Comment): void {
@@ -318,13 +378,32 @@ export class Herdr2ReviewController implements vscode.Disposable {
       return null;
     }
 
-    const defaultAddr = preferred || this.store.selectedTarget || liveCandidates[0].address;
-    const exactLive = liveCandidates.find((c) => c.address === defaultAddr);
-
-    if (liveCandidates.length === 1 && exactLive) {
-      return { address: exactLive.address, kind: exactLive.kind, status: exactLive.status };
+    // 1. Default directly to the currently selected Agent/Session if it is live
+    //    so users are not prompted to re-pick on every send.
+    const selectedLive = this.store.selectedTarget
+      ? liveCandidates.find((c) => c.address === this.store.selectedTarget)
+      : undefined;
+    if (selectedLive) {
+      return { address: selectedLive.address, kind: selectedLive.kind, status: selectedLive.status };
     }
 
+    // 2. Fall back to a live checkpoint target hint if present.
+    const preferredLive = preferred
+      ? liveCandidates.find((c) => c.address === preferred)
+      : undefined;
+    if (preferredLive) {
+      return { address: preferredLive.address, kind: preferredLive.kind, status: preferredLive.status };
+    }
+
+    // 3. If only one live candidate exists, use it without prompting.
+    if (liveCandidates.length === 1) {
+      const only = liveCandidates[0];
+      return { address: only.address, kind: only.kind, status: only.status };
+    }
+
+    // 4. Prompt only when no selected/hinted live target is active and multiple live targets exist,
+    //    then pin the chosen target for subsequent sends.
+    const defaultAddr = liveCandidates[0].address;
     const picked = await vscode.window.showQuickPick(
       liveCandidates.map((c) => ({
         label: c.address === defaultAddr ? `$(check) ${c.label}` : c.label,
@@ -339,6 +418,7 @@ export class Herdr2ReviewController implements vscode.Disposable {
     if (!picked) {
       return null;
     }
+    await this.store.selectTarget(picked.candidate.address, true);
     return {
       address: picked.candidate.address,
       kind: picked.candidate.kind,

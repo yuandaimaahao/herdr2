@@ -71,7 +71,7 @@
         "command": "herdr2.selectTarget",
         "title": "%cmd.selectTarget%",
         "category": "Herdr2",
-        "icon": "$(terminal)"
+        "icon": "$(arrow-swap)"
       },
       {
         "command": "herdr2.snapQuick",
@@ -153,7 +153,20 @@
       {
         "command": "herdr2.sendSingleCommentNow",
         "title": "%cmd.sendSingleCommentNow%",
-        "category": "Herdr2"
+        "category": "Herdr2",
+        "icon": "$(send)"
+      },
+      {
+        "command": "herdr2.sendAllReviewsFromReply",
+        "title": "%cmd.sendAllReviewsFromReply%",
+        "category": "Herdr2",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "herdr2.sendThreadReview",
+        "title": "%cmd.sendThreadReview%",
+        "category": "Herdr2",
+        "icon": "$(send)"
       },
       {
         "command": "herdr2.editReviewComment",
@@ -181,7 +194,7 @@
         "command": "herdr2.sendAllReviews",
         "title": "%cmd.sendAllReviews%",
         "category": "Herdr2",
-        "icon": "$(send)"
+        "icon": "$(rocket)"
       },
       {
         "command": "herdr2.clearAllReviews",
@@ -326,9 +339,24 @@
       ],
       "comments/commentThread/title": [
         {
-          "command": "herdr2.deleteReviewThread",
-          "when": "commentController == herdr2-review",
+          "command": "herdr2.sendThreadReview",
+          "when": "commentController == herdr2-review && !commentThreadIsEmpty",
           "group": "inline@1"
+        },
+        {
+          "command": "herdr2.sendAllReviews",
+          "when": "commentController == herdr2-review && !commentThreadIsEmpty",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr2.selectTarget",
+          "when": "commentController == herdr2-review",
+          "group": "inline@3"
+        },
+        {
+          "command": "herdr2.deleteReviewThread",
+          "when": "commentController == herdr2-review && !commentThreadIsEmpty",
+          "group": "inline@4"
         }
       ],
       "comments/commentThread/context": [
@@ -341,6 +369,11 @@
           "command": "herdr2.sendSingleCommentNow",
           "when": "commentController == herdr2-review && commentThreadIsEmpty",
           "group": "inline@2"
+        },
+        {
+          "command": "herdr2.sendAllReviewsFromReply",
+          "when": "commentController == herdr2-review && commentThreadIsEmpty",
+          "group": "inline@3"
         },
         {
           "command": "herdr2.addReviewComment",
