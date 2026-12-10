@@ -319,6 +319,12 @@ pub(crate) fn is_cli_foreground(fg: &Foreground) -> bool {
             || low.contains("\\cursor-agent\\")
             || low.contains("/.grok/")
             || low.contains("\\.grok\\")
+            || low.contains("/.qoder-cn/")
+            || low.contains("\\.qoder-cn\\")
+            || low.contains("/qoderclicn/")
+            || low.contains("\\qoderclicn\\")
+            || clean.starts_with("qoderclicn-")
+            || clean.starts_with("qodercli-")
             || matches!(
                 clean,
                 "cursor-agent"
@@ -336,6 +342,11 @@ pub(crate) fn is_cli_foreground(fg: &Foreground) -> bool {
                     | "traex"
                     | "trae-cli"
                     | "qoder"
+                    | "qodercli"
+                    | "qodercn"
+                    | "qoder-cn"
+                    | "qoderclicn"
+                    | "qoder-cli-cn"
                     | "dsh"
             )
     })

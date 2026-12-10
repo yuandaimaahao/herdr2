@@ -120,9 +120,16 @@ pub const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec {
         key: "qoder",
         display_name: "Qoder",
-        aliases: &["qoder", "qodercli"],
+        aliases: &["qoder", "qodercli", "qoder-cli"],
         supports_pair: false,
-        transcript_provider: None,
+        transcript_provider: Some("qoder"),
+    },
+    ProviderSpec {
+        key: "qodercn",
+        display_name: "Qoder CN",
+        aliases: &["qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "qoder cn"],
+        supports_pair: false,
+        transcript_provider: Some("qodercn"),
     },
     ProviderSpec {
         key: "kiro",
@@ -193,12 +200,24 @@ pub fn provider_spec(raw: &str) -> Option<&'static ProviderSpec> {
     if let Some(spec) = match_alias(&stem) {
         return Some(spec);
     }
+    if stem.starts_with("qoderclicn-") {
+        return match_alias("qodercn");
+    }
+    if stem.starts_with("qodercli-") {
+        return match_alias("qoder");
+    }
 
     if !trimmed.contains('/') && !trimmed.contains('\\') {
         return None;
     }
 
     let lower = trimmed.replace('\\', "/").to_ascii_lowercase();
+    if lower.contains("/.qoder-cn/") || lower.contains("/qoderclicn/") {
+        return match_alias("qodercn");
+    }
+    if lower.contains("/.qoder/") || lower.contains("/qodercli/") {
+        return match_alias("qoder");
+    }
     if lower.contains("/claude/versions/") || lower.contains("/claude-code/") {
         return match_alias("claude");
     }
@@ -333,6 +352,11 @@ mod tests {
         assert_eq!(canonical_agent_key("oh-my-pi"), Some("omp"));
         assert_eq!(canonical_agent_key("kimicodecli"), Some("kimi"));
         assert_eq!(canonical_agent_key("traecli"), Some("trae"));
+        assert_eq!(canonical_agent_key("qodercn"), Some("qodercn"));
+        assert_eq!(canonical_agent_key("qoder-cn"), Some("qodercn"));
+        assert_eq!(canonical_agent_key("qoderclicn"), Some("qodercn"));
+        assert_eq!(canonical_agent_key("qoder-cli-cn"), Some("qodercn"));
+        assert_eq!(canonical_agent_key("qoderclicn-1.1.109"), Some("qodercn"));
         assert_eq!(canonical_agent_key("glm-acp-agent"), Some("glm"));
         assert_eq!(canonical_agent_key("--resume"), None);
         assert_eq!(canonical_agent_key(""), None);
@@ -356,6 +380,12 @@ mod tests {
             canonical_agent_key("/home/dev/.npm/_npx/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js"),
             Some("dsh")
         );
+        assert_eq!(
+            canonical_agent_key("/home/dev/.qoder-cn/bin/qoderclicn/qoderclicn-1.1.109"),
+            Some("qodercn")
+        );
+        assert_eq!(canonical_agent_key("/home/dev/.qoder-cn/entry/qodercn"), Some("qodercn"));
+        assert_eq!(canonical_agent_key("/home/dev/.qoder/bin/qodercli/qodercli-1.1.109"), Some("qoder"));
     }
 
     #[test]
@@ -372,6 +402,7 @@ mod tests {
         assert_eq!(agent_display_name("all"), "All CLI Agents");
         assert_eq!(agent_display_name("antigravity"), "Antigravity");
         assert_eq!(agent_display_name("omp"), "oh-my-pi");
+        assert_eq!(agent_display_name("qoderclicn"), "Qoder CN");
         assert_eq!(agent_display_name("unknown-tool"), "CLI Agent");
 
         assert!(supports_pair("claude"));

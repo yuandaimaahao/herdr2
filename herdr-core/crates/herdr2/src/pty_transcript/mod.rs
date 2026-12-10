@@ -11,7 +11,7 @@ mod tests;
 pub(crate) use discovery::{
     ProcAgyProbe, claude_root, claude_slug, codex_root, created_ms, cursor_project_slug, cwd_matches,
     find_agy_transcript_by_cid, find_claude_session_file, find_codex_rollout_by_sid, grok_project_slug,
-    grok_sid_from_path, mtime_ms, normalize_cwd, pick_agy_log_file, probe_agy_proc, sorted_subdirs_desc,
+    grok_sid_from_path, mtime_ms, normalize_cwd, pick_agy_log_file, probe_agy_proc, qoder_root, sorted_subdirs_desc,
 };
 pub(crate) use parsers::{
     clean_claude_text, is_claude_user_noise, parse_claude_jsonl, parse_codex_jsonl, strip_system_reminders,
@@ -67,6 +67,8 @@ pub(super) enum Provider {
     Qwen,
     Pi,
     Agy,
+    Qoder,
+    QoderCn,
 }
 
 impl Provider {
@@ -79,6 +81,8 @@ impl Provider {
             Provider::Qwen => "qwen",
             Provider::Pi => "pi",
             Provider::Agy => "agy",
+            Provider::Qoder => "qoder",
+            Provider::QoderCn => "qodercn",
         }
     }
 }
@@ -133,7 +137,7 @@ pub(super) struct Candidate {
 
 pub(super) fn candidate_session_id(c: &Candidate) -> Option<String> {
     match c.provider {
-        Provider::Claude | Provider::Cursor | Provider::Qwen => c
+        Provider::Claude | Provider::Cursor | Provider::Qwen | Provider::Qoder | Provider::QoderCn => c
             .path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -425,6 +429,12 @@ pub(super) fn extract_transcript_with_home(
             }
             Provider::Qwen => discover_qwen(home, &norm_cwd, min_mtime),
             Provider::Pi => discover_pi(home, &norm_cwd, min_mtime),
+            Provider::Qoder => {
+                discover_qoder(home, false, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            }
+            Provider::QoderCn => {
+                discover_qoder(home, true, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            }
             Provider::Agy => {
                 if let Some(cid) = snap.pinned_session_id.as_deref().filter(|s| is_valid_agy_cid(s)) {
                     let logs = home.join(".gemini/antigravity-cli/brain").join(cid).join(".system_generated/logs");
@@ -460,7 +470,7 @@ pub(super) fn extract_transcript_with_home(
         };
         if let Some(best) = picked {
             let (entries, mut meta) = match best.provider {
-                Provider::Claude => parse_claude_jsonl(&best.path),
+                Provider::Claude | Provider::Qoder | Provider::QoderCn => parse_claude_jsonl(&best.path),
                 Provider::Codex => parse_codex_jsonl(&best.path),
                 Provider::Cursor => parse_cursor_jsonl(&best.path),
                 Provider::Grok => parse_grok_jsonl(&best.path),
@@ -520,6 +530,8 @@ pub(super) fn ordered_providers(hint: Option<&str>) -> Vec<Provider> {
         Some("qwen") => vec![Provider::Qwen],
         Some("pi") => vec![Provider::Pi],
         Some("agy") => vec![Provider::Agy],
+        Some("qoder") => vec![Provider::Qoder],
+        Some("qodercn") => vec![Provider::QoderCn],
         _ => Vec::new(),
     }
 }

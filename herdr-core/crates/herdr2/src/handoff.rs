@@ -269,6 +269,10 @@ pub fn default_pty_argv(preset: &str) -> Vec<String> {
         "grok" => vec!["grok".into(), "--always-approve".into()],
         "zcode" | "zcode-cli" => vec!["zcode".into(), "--mode".into(), "yolo".into()],
         "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
+        "qoder" | "qodercli" | "qoder-cli" => vec!["qodercli".into(), "--dangerously-skip-permissions".into()],
+        "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => {
+            vec!["qoderclicn".into(), "--dangerously-skip-permissions".into()]
+        }
         "goose" => vec!["goose".into()],
         other if !other.is_empty() => vec![other.to_string()],
         _ => Vec::new(),

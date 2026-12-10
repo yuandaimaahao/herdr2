@@ -48,6 +48,7 @@ pub fn is_bypass_mode_id(mode: &str) -> bool {
             | "dangerously-skip-permissions"
             | "dangerously_skip_permissions"
             | "agent-full-access"
+            | "yolo"
     )
 }
 

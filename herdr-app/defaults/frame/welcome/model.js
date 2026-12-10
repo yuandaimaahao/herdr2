@@ -259,6 +259,7 @@ export function canonicalAgentId(raw) {
   if (id === "cursor-agent") return "cursor";
   if (id === "grok-build") return "grok";
   if (id === "dsh-tui") return "dsh";
+  if (id === "qoder-cn" || id === "qoderclicn" || id === "qoder-cli-cn") return "qodercn";
   return id;
 }
 
@@ -330,6 +331,7 @@ const AGENT_DISPLAY_NAMES = {
   trae: "TRAE CLI",
   qwen: "Qwen Code",
   qoder: "Qoder",
+  qodercn: "Qoder CN",
   glm: "GLM",
   dsh: "DSH",
   kiro: "Kiro",
@@ -339,7 +341,7 @@ const AGENT_DISPLAY_NAMES = {
 
 const AGENT_PREF_ORDER = [
   "claude", "codex", "agy", "cursor", "grok", "opencode", "pi",
-  "kimi", "copilot", "hermes", "zcode", "trae", "qwen", "glm", "dsh", "qoder", "kiro", "amp",
+  "kimi", "copilot", "hermes", "zcode", "trae", "qwen", "glm", "dsh", "qoder", "qodercn", "kiro", "amp",
 ];
 
 export function summarizeDetectedAgents(knownList, probeSnap, adapterStatus) {

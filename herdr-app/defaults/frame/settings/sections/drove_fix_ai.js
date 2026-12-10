@@ -478,6 +478,7 @@ export const droveFixAiMethods = {
     if (id === "cursor-agent") return "cursor";
     if (id === "grok-build") return "grok";
     if (id === "dsh-tui") return "dsh";
+    if (id === "qoder-cn" || id === "qoderclicn" || id === "qoder-cli-cn") return "qodercn";
     return id;
   },
 
@@ -496,6 +497,7 @@ export const droveFixAiMethods = {
       dsh: ["dsh-tui"],
       copilot: ["copilot"],
       qoder: ["qodercli"],
+      qodercn: ["qoderclicn", "--dangerously-skip-permissions"],
     };
     return cliFallback[id] ? [...cliFallback[id]] : null;
   },
@@ -522,6 +524,7 @@ export const droveFixAiMethods = {
       "kimi",
       "copilot",
       "qoder",
+      "qodercn",
       "dsh",
     ];
     const knownList = Array.isArray(this.droveFixKnownAgents?.[machineKey])
@@ -763,7 +766,7 @@ export const droveFixAiMethods = {
   },
 
   async resolveFixAgentLaunch(targetMachine, readyAgents, preferredAgentId = null) {
-    const prefOrder = ["claude", "agy", "codex", "cursor", "grok", "opencode", "hermes", "zcode", "kimi", "copilot", "qoder", "dsh"];
+    const prefOrder = ["claude", "agy", "codex", "cursor", "grok", "opencode", "hermes", "zcode", "kimi", "copilot", "qoder", "qodercn", "dsh"];
     const want = this.canonicalFixAgentId(preferredAgentId);
     const machineKey = targetMachine ?? "__local__";
     let knownList = null;

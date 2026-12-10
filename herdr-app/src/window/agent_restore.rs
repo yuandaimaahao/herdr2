@@ -231,6 +231,7 @@ impl AppWindow {
                     | "glm"
                     | "dsh"
                     | "qoder"
+                    | "qodercn"
                     | "crush"
             );
             let mut params = json!({ "keep": true, "async_start": true });

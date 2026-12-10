@@ -10,7 +10,7 @@ import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/m
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"];
+const ACP_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "qodercn", "dsh"];
 const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
 const ACP_ALIAS = { ...DEFAULT_ACP_ALIAS };
 
@@ -59,7 +59,7 @@ function withAlpha(hex, alphaHex) {
 function providerPresetOf(rec) {
   if (!rec) return null;
   const raw = String(rec.agent || rec.program?.key || rec.report?.app || rec.template || "").toLowerCase();
-  for (const key of ["claude", "codex", "agy", "antigravity", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "dsh"]) {
+  for (const key of ["claude", "codex", "agy", "antigravity", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "trae", "qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "dsh"]) {
     if (raw.includes(key)) return ACP_ALIAS[key] ?? key;
   }
   return null;

@@ -1247,6 +1247,7 @@ fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Opt
 fn alternate_agent_commands(key: &str) -> &'static [&'static str] {
     match key {
         "trae" => &["traex", "trae-cli"],
+        "qodercn" => &["qodercn", "qoder-cn"],
         _ => &[],
     }
 }
@@ -1972,6 +1973,7 @@ mod tests {
     #[test]
     fn trae_alternate_binaries_include_traex_and_trae_cli() {
         assert_eq!(alternate_agent_commands("trae"), &["traex", "trae-cli"]);
+        assert_eq!(alternate_agent_commands("qodercn"), &["qodercn", "qoder-cn"]);
         assert!(alternate_agent_commands("claude").is_empty());
     }
 

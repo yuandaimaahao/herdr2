@@ -104,6 +104,10 @@ pub(crate) fn is_known_agent_preset(name: &str) -> bool {
             | "crush"
             | "qoder"
             | "qodercli"
+            | "qodercn"
+            | "qoder-cn"
+            | "qoderclicn"
+            | "qoder-cli-cn"
             | "dsh"
             | "dsh-tui"
             | "opencode"
@@ -174,6 +178,9 @@ pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
         "kiro" | "kiro-cli" => vec!["kiro-cli".into(), "chat".into(), "--trust-all-tools".into()],
         "crush" => vec!["crush".into(), "--yolo".into()],
         "qoder" | "qodercli" => vec!["qodercli".into(), "--dangerously-skip-permissions".into()],
+        "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => {
+            vec!["qoderclicn".into(), "--dangerously-skip-permissions".into()]
+        }
         "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
         _ => crate::handoff::default_pty_argv(clean),
     }
@@ -201,6 +208,7 @@ pub(crate) fn resolve_cli_preset_argv_with_permissions(
         "kiro" | "kiro-cli" => vec!["kiro-cli".into(), "chat".into()],
         "crush" => vec!["crush".into()],
         "qoder" | "qodercli" => vec!["qodercli".into()],
+        "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => vec!["qoderclicn".into()],
         "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
         "opencode" => vec!["opencode".into()],
         "cursor" | "cursor-agent" => vec!["cursor-agent".into()],
@@ -241,7 +249,18 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
                 argv.push("-c".into());
                 argv.push(format!("model_reasoning_effort={eff}"));
             }
-            _ => {}
+            _ => {
+                let is_qoder = crate::pty_adapters::unwrap_shell_cli_argv(argv)
+                    .first()
+                    .and_then(|s| crate::providers::canonical_agent_key(s))
+                    .is_some_and(|k| matches!(k, "qoder" | "qodercn"));
+                if is_qoder
+                    && !argv.iter().any(|a| a == "--reasoning-effort" || a.starts_with("--reasoning-effort="))
+                {
+                    argv.push("--reasoning-effort".into());
+                    argv.push(eff.to_string());
+                }
+            }
         }
     }
 }
@@ -981,6 +1000,20 @@ mod tests {
         assert_eq!(
             resolve_cli_preset_argv_with_permissions("ubuntu-wsl/codex", PermissionMode::Ask),
             vec!["codex".to_string(), "--no-daemon".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv("ubuntu-wsl/qodercn"),
+            vec!["qoderclicn".to_string(), "--dangerously-skip-permissions".to_string()]
+        );
+        assert_eq!(
+            resolve_cli_preset_argv_with_permissions("qoder-cn", PermissionMode::Ask),
+            vec!["qoderclicn".to_string()]
+        );
+        let mut qcn_argv = resolve_cli_preset_argv("qodercn");
+        append_cli_model_effort(&mut qcn_argv, Some("qmodel_latest"), Some("high"));
+        assert_eq!(
+            qcn_argv,
+            vec!["qoderclicn", "--dangerously-skip-permissions", "--model", "qmodel_latest", "--reasoning-effort", "high"]
         );
         assert_eq!(resolve_cli_preset_argv("/usr/local/bin/my-agent"), vec!["/usr/local/bin/my-agent".to_string()]);
     }

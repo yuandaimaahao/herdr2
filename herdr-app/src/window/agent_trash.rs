@@ -755,6 +755,8 @@ impl AppWindow {
             "antigravity-cli" | "agy" | "agy.real" => "antigravity",
             "zcode-cli" => "zcode",
             "traecli" | "traex" | "trae-cli" => "trae",
+            "qodercli" => "qoder",
+            "qoderclicn" | "qoder-cn" | "qoder-cli-cn" => "qodercn",
             "oh-my-pi" => "omp",
             other => other,
         }

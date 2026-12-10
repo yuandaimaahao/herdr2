@@ -60,6 +60,7 @@ pub fn detect_agent_kind(preset: Option<&str>, argv: &[String], app_hint: Option
             "glm" | "glm-acp-agent" => return "glm".into(),
             "zcode" | "zcode-cli" | "zcode-acp-server" => return "zcode".into(),
             "trae" | "traecli" | "traex" | "trae-cli" => return "trae".into(),
+            "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => return "qodercn".into(),
             "dsh" => return "dsh".into(),
             _ => {}
         }
@@ -101,6 +102,8 @@ fn normalize_kind_token(raw: &str) -> String {
         "zcode".into()
     } else if lower.contains("trae") {
         "trae".into()
+    } else if lower.contains("qodercn") || lower.contains("qoder-cn") || lower.contains("qoderclicn") || lower.contains("qoder-cli-cn") {
+        "qodercn".into()
     } else if lower.contains("glm") {
         "glm".into()
     } else if lower == "dsh" {
@@ -372,6 +375,14 @@ fn command_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf>
                 push_dir(&mut dirs, h.join(".config/opencode/commands"));
             }
         }
+        "qodercn" => {
+            if has_cwd {
+                push_dir(&mut dirs, cwd.join(".qoder-cn/commands"));
+            }
+            if let Some(h) = home {
+                push_dir(&mut dirs, h.join(".qoder-cn/commands"));
+            }
+        }
         _ => {
             if has_cwd {
                 push_dir(&mut dirs, cwd.join(".claude/commands"));
@@ -446,6 +457,16 @@ fn skill_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
             }
             if let Some(h) = home {
                 push_dir(&mut dirs, h.join(".config/opencode/skills"));
+                push_dir(&mut dirs, h.join(".agents/skills"));
+            }
+        }
+        "qodercn" => {
+            if has_cwd {
+                push_dir(&mut dirs, cwd.join(".qoder-cn/skills"));
+                push_dir(&mut dirs, cwd.join(".agents/skills"));
+            }
+            if let Some(h) = home {
+                push_dir(&mut dirs, h.join(".qoder-cn/skills"));
                 push_dir(&mut dirs, h.join(".agents/skills"));
             }
         }
@@ -744,6 +765,9 @@ mod tests {
         assert_eq!(detect_agent_kind(None, &["cursor-agent".into(), "acp".into()], None), "cursor");
         assert_eq!(detect_agent_kind(Some("grok"), &[], None), "grok");
         assert_eq!(detect_agent_kind(None, &["grok".into(), "agent".into(), "stdio".into()], None), "grok");
+        assert_eq!(detect_agent_kind(Some("qodercn"), &[], None), "qodercn");
+        assert_eq!(detect_agent_kind(None, &["qoderclicn".into(), "--acp".into()], None), "qodercn");
+        assert_eq!(detect_agent_kind(None, &[], Some("qoder-cli-cn")), "qodercn");
 
         let cursor_cmds = builtin_commands_for("cursor");
         assert!(cursor_cmds.iter().any(|c| c.name == "review"));

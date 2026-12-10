@@ -22,6 +22,8 @@ pub const BUILTIN_PRESETS: &[(&str, &[&str])] = &[
     ("glm", &["glm-acp-agent"]),
     ("zcode", &["zcode-acp-server"]),
     ("trae", &["traecli", "--acp"]),
+    ("qodercn", &["qoderclicn", "--acp"]),
+    ("qoder-cn", &["qoderclicn", "--acp"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1113,6 +1115,7 @@ fn fallback_acp_binaries(preset_id: Option<&str>, program: &str) -> &'static [&'
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     match (preset_id, base.as_str()) {
         (Some("trae"), "traecli") | (_, "traecli") => &["traex", "trae-cli"],
+        (Some("qodercn" | "qoder-cn"), "qoderclicn") | (_, "qoderclicn") => &["qodercn", "qoder-cn"],
         _ => &[],
     }
 }
@@ -1223,6 +1226,14 @@ mod tests {
         assert_eq!(t.preset.as_deref(), Some("trae"));
         assert_eq!(t.argv, ["traecli", "--acp"]);
         assert_eq!(fallback_acp_binaries(Some("trae"), "traecli"), &["traex", "trae-cli"]);
+
+        let qcn = resolve(Some("qodercn"), &[], None, &BTreeMap::new()).unwrap();
+        assert_eq!(qcn.preset.as_deref(), Some("qodercn"));
+        assert_eq!(qcn.argv, ["qoderclicn", "--acp"]);
+        let qcn_alias = resolve(Some("qoder-cn"), &[], None, &BTreeMap::new()).unwrap();
+        assert_eq!(qcn_alias.preset.as_deref(), Some("qoder-cn"));
+        assert_eq!(qcn_alias.argv, ["qoderclicn", "--acp"]);
+        assert_eq!(fallback_acp_binaries(Some("qodercn"), "qoderclicn"), &["qodercn", "qoder-cn"]);
     }
 
     #[cfg(unix)]

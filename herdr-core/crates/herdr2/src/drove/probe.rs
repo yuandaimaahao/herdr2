@@ -113,9 +113,9 @@ fn collect_probe_targets(core: &Core) -> Vec<(String, Vec<String>)> {
     let mut seen_cmds: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut targets: Vec<(String, Vec<String>)> = Vec::new();
 
-    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`, `cursor` vs `cursor-agent`).
+    // Canonical display names avoid duplicate aliases (e.g. `agy` vs `antigravity`, `cursor` vs `cursor-agent`, `qodercn` vs `qoder-cn`).
     for (name, cmd) in BUILTIN_PRESETS {
-        if *name == "antigravity" || *name == "cursor-agent" {
+        if *name == "antigravity" || *name == "cursor-agent" || *name == "qoder-cn" {
             continue;
         }
         let argv: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();

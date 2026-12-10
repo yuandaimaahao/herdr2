@@ -255,11 +255,20 @@ const KNOWN_AGENTS: &[KnownAgentSpec] = &[
     },
     KnownAgentSpec {
         id: "qoder",
-        aliases: &[],
+        aliases: &["qodercli"],
         name: "Qoder",
         bins: &["qodercli", "qoder"],
-        markers: &[&[".qoder"], &[".qoder-cn"]],
+        markers: &[&[".qoder"]],
         skills_rel: &[".qoder", "skills"],
+        shared_skills_dir: false,
+    },
+    KnownAgentSpec {
+        id: "qodercn",
+        aliases: &["qoder-cn", "qoderclicn", "qoder-cli-cn"],
+        name: "Qoder CN",
+        bins: &["qoderclicn", "qodercn", "qoder-cn"],
+        markers: &[&[".qoder-cn"]],
+        skills_rel: &[".qoder-cn", "skills"],
         shared_skills_dir: false,
     },
     KnownAgentSpec {
@@ -387,6 +396,7 @@ fn user_bin_search_dirs(home: &Path) -> Vec<PathBuf> {
         &[".bun", "bin"][..],
         &[".cargo", "bin"][..],
         &[".qoder", "entry"][..],
+        &[".qoder-cn", "entry"][..],
         &[".gemini", "antigravity-cli", "bin"][..],
         &[".local", "share", "pnpm"][..],
     ] {
@@ -1657,11 +1667,13 @@ mod tests {
     fn known_agents_align_with_supported_agents_and_preserve_antigravity_alias() {
         for id in [
             "claude", "codex", "agy", "cursor", "opencode", "pi", "kimi", "copilot", "qwen", "hermes", "zcode", "trae",
-            "glm", "dsh", "qoder", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
+            "glm", "dsh", "qoder", "qodercn", "kiro", "amp", "grok", "goose", "crush", "omp", "windsurf",
         ] {
             assert!(lookup_known_agent(id).is_some(), "missing known agent {id}");
         }
         assert_eq!(lookup_known_agent("antigravity").map(|a| a.id), Some("agy"));
+        assert_eq!(lookup_known_agent("qoderclicn").map(|a| a.id), Some("qodercn"));
+        assert_eq!(lookup_known_agent("qoder-cn").map(|a| a.id), Some("qodercn"));
     }
 
     #[test]
@@ -1675,6 +1687,7 @@ mod tests {
         let home = PathBuf::from(if cfg!(windows) { r"C:\Users\tester" } else { "/home/tester" });
         assert_eq!(validate_ai_target_dir("$HOME/.hermes/skills", &home), Some(home.join(".hermes/skills")));
         assert_eq!(validate_ai_target_dir("${HOME}/.qoder/skills", &home), Some(home.join(".qoder/skills")));
+        assert_eq!(validate_ai_target_dir("${HOME}/.qoder-cn/skills", &home), Some(home.join(".qoder-cn/skills")));
         assert_eq!(
             validate_remote_target_dir("$HOME/.trae/skills/", "/home/dev"),
             Some("/home/dev/.trae/skills".into())

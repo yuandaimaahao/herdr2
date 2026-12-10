@@ -282,6 +282,9 @@ pub fn normalize_mode_value(raw: &str, is_claude: bool, choices: &[AcpConfigChoi
         if choices.iter().any(|c| c.value == "agent-full-access") {
             return "agent-full-access".into();
         }
+        if choices.iter().any(|c| c.value == "yolo") {
+            return "yolo".into();
+        }
     }
     raw.to_string()
 }
@@ -289,7 +292,7 @@ pub fn normalize_mode_value(raw: &str, is_claude: bool, choices: &[AcpConfigChoi
 /// Returns the bypass mode choice offered by `config_options` (when present).
 pub fn bypass_mode_for_options(options: &[AcpConfigOption]) -> Option<(String, Option<String>)> {
     let opt = options.iter().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))?;
-    let wire = ["bypassPermissions", "agent-full-access"]
+    let wire = ["bypassPermissions", "agent-full-access", "yolo"]
         .into_iter()
         .find(|candidate| opt.options.iter().any(|c| c.value == *candidate))?;
     Some((wire.to_string(), Some(opt.source.clone())))
@@ -3063,6 +3066,19 @@ mod tests {
         assert!(config_option_matches_value(&opts, "fast-mode", &json!(false)));
         assert!(!config_option_matches_value(&opts, "fast-mode", &json!(true)));
         assert!(!config_option_matches_value(&[], "mode", &json!("bypassPermissions")));
+        let qodercn_mode_choices = vec![choice("default"), choice("yolo")];
+        assert_eq!(normalize_mode_value("bypass-permissions", false, &qodercn_mode_choices), "yolo");
+        let qodercn_opts = vec![AcpConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some("mode".into()),
+            kind: "select".into(),
+            current_value: json!("default"),
+            options: qodercn_mode_choices,
+            source: "config".into(),
+        }];
+        assert_eq!(bypass_mode_for_options(&qodercn_opts), Some(("yolo".into(), Some("config".into()))));
 
         let key = "test-unique-adapter-quirk-bin";
         assert!(!adapter_prefers_untagged_mcp(Some(key)));

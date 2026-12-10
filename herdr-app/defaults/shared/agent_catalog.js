@@ -11,6 +11,9 @@ export const DEFAULT_ACP_ALIAS = {
   traecli: "trae",
   traex: "trae",
   "trae-cli": "trae",
+  "qoder-cn": "qodercn",
+  qoderclicn: "qodercn",
+  "qoder-cli-cn": "qodercn",
   "dsh-tui": "dsh",
 };
 

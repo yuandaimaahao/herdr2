@@ -7,7 +7,7 @@ export { reviewerNodeId };
 export const COORD_ID = "coord:run";
 export const workerNodeId = (id: string) => `worker:${id}`;
 
-const HOST_SESSION_PREFIX_RE = /^(antigravity|claude|codex|cursor|kimi|dsh|zcode|devin|opencode|qoder)[-_]/i;
+const HOST_SESSION_PREFIX_RE = /^(antigravity|claude|codex|cursor|kimi|dsh|zcode|devin|opencode|qodercn|qoder-cn|qoder)[-_]/i;
 
 /** Resolve coordinator host label, falling back to transcript host or hostSession prefix when "unknown". */
 export function coordinatorHostLabel(run: Pick<Run, "coordinator">, fallbackHost?: string): string {

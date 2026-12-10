@@ -306,6 +306,7 @@ fn provider_aliases_for_agent(agent: &str) -> &'static [&'static str] {
         "zcode" | "glm" => &["zcode"],
         "dsh" => &["deepseek"],
         "qoder" => &["qoder", "qoder-cn"],
+        "qodercn" | "qoder-cn" | "qoderclicn" => &["qoder-cn"],
         _ => &[],
     }
 }

@@ -32,6 +32,7 @@ const BUILTIN_CLI_AGENTS = [
   { key: "omp", name: "oh-my-pi", icon: "icons/omp.svg", tint: true },
   { key: "copilot", name: "Copilot", icon: "icons/copilot.svg", tint: true },
   { key: "qoder", name: "Qoder", icon: "icons/qoder.svg", tint: true },
+  { key: "qodercn", name: "Qoder CN", icon: "icons/qoder.svg", tint: true },
 ];
 
 const SUPPORTED_AGENT_SET = new Set(BUILTIN_CLI_AGENTS.map((a) => a.key));
@@ -56,6 +57,7 @@ function normalizeAgentKey(raw) {
   if (s === "omp" || s === "oh-my-pi") return "omp";
   if (s === "copilot" || s === "github-copilot") return "copilot";
   if (s === "qoder" || s === "qodercli") return "qoder";
+  if (s === "qodercn" || s === "qoder-cn" || s === "qoderclicn" || s === "qoder-cli-cn" || s === "qoder cn") return "qodercn";
   if (s === "amp") return "amp";
   if (s === "kiro" || s === "kiro-cli") return "kiro";
   if (s === "crush") return "crush";

@@ -118,22 +118,34 @@ pub(crate) fn claude_root(home: &Path, override_dir: Option<&Path>) -> PathBuf {
     home.join(".claude")
 }
 
-pub(super) fn discover_claude(home: &Path, override_dir: Option<&Path>, cwd: &str, min_mtime: u64) -> Vec<Candidate> {
-    let projects_dir = claude_root(home, override_dir).join("projects");
+pub(crate) fn qoder_root(home: &Path, is_cn: bool) -> PathBuf {
+    let env_key = if is_cn { "QODERCN_CONFIG_DIR" } else { "QODER_CONFIG_DIR" };
+    if let Some(env_dir) = std::env::var_os(env_key).filter(|s| !s.is_empty()) {
+        return PathBuf::from(env_dir);
+    }
+    home.join(if is_cn { ".qoder-cn" } else { ".qoder" })
+}
+
+pub(super) fn discover_claude_projects(
+    projects_dir: &Path,
+    provider: Provider,
+    cwd: &str,
+    min_mtime: u64,
+) -> Vec<Candidate> {
     if !projects_dir.is_dir() {
         return Vec::new();
     }
     let slug_dir = projects_dir.join(claude_slug(cwd));
     let mut out = Vec::new();
     if slug_dir.is_dir() {
-        collect_claude_dir(&slug_dir, cwd, min_mtime, false, &mut out);
+        collect_claude_dir(&slug_dir, provider, cwd, min_mtime, false, &mut out);
     }
     if !out.is_empty() {
         return out;
     }
 
     // Fallback: scan up to the 12 most recent project directories and check JSONL `"cwd"`.
-    let Ok(entries) = fs::read_dir(&projects_dir) else {
+    let Ok(entries) = fs::read_dir(projects_dir) else {
         return out;
     };
     let mut dirs: Vec<(u64, PathBuf)> = entries
@@ -145,12 +157,28 @@ pub(super) fn discover_claude(home: &Path, override_dir: Option<&Path>, cwd: &st
         .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     for (_, dir) in dirs.into_iter().take(12) {
-        collect_claude_dir(&dir, cwd, min_mtime, true, &mut out);
+        collect_claude_dir(&dir, provider, cwd, min_mtime, true, &mut out);
     }
     out
 }
 
-pub(super) fn collect_claude_dir(dir: &Path, cwd: &str, min_mtime: u64, require_cwd: bool, out: &mut Vec<Candidate>) {
+pub(super) fn discover_claude(home: &Path, override_dir: Option<&Path>, cwd: &str, min_mtime: u64) -> Vec<Candidate> {
+    discover_claude_projects(&claude_root(home, override_dir).join("projects"), Provider::Claude, cwd, min_mtime)
+}
+
+pub(super) fn discover_qoder(home: &Path, is_cn: bool, cwd: &str, min_mtime: u64) -> Vec<Candidate> {
+    let provider = if is_cn { Provider::QoderCn } else { Provider::Qoder };
+    discover_claude_projects(&qoder_root(home, is_cn).join("projects"), provider, cwd, min_mtime)
+}
+
+pub(super) fn collect_claude_dir(
+    dir: &Path,
+    provider: Provider,
+    cwd: &str,
+    min_mtime: u64,
+    require_cwd: bool,
+    out: &mut Vec<Candidate>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -176,7 +204,7 @@ pub(super) fn collect_claude_dir(dir: &Path, cwd: &str, min_mtime: u64, require_
         {
             continue;
         }
-        out.push(Candidate { path, provider: Provider::Claude, mtime_ms: mt, first_ts_ms: first_ts });
+        out.push(Candidate { path, provider, mtime_ms: mt, first_ts_ms: first_ts });
     }
 }
 
@@ -327,12 +355,7 @@ pub(super) fn discover_qwen(home: &Path, cwd: &str, min_mtime: u64) -> Vec<Candi
     let mut out = discover_gemini_or_qwen(home, ".qwen", Provider::Qwen, cwd, min_mtime);
     let slug_chats = home.join(".qwen/projects").join(claude_slug(cwd)).join("chats");
     if slug_chats.is_dir() {
-        collect_claude_dir(&slug_chats, cwd, min_mtime, false, &mut out);
-        for c in &mut out {
-            if c.path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-                c.provider = Provider::Qwen;
-            }
-        }
+        collect_claude_dir(&slug_chats, Provider::Qwen, cwd, min_mtime, false, &mut out);
     }
     out
 }

@@ -30,7 +30,7 @@ export const DROVE_DEFAULT_ROLE_SUMMARIES_EN = {
   "只读异构代码审查、并发安全与架构审计": "Read-only cross-model code review, concurrency safety, and architecture audits",
   "跨仓源码检索、架构摸底与日志分析": "Cross-repo code search, architecture discovery, and log analysis",
 };
-export const DROVE_FALLBACK_AGENTS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qoder", "kimi", "dsh"];
+export const DROVE_FALLBACK_AGENTS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qoder", "qodercn", "kimi", "dsh"];
 export const DROVE_EFFORTS = ["low", "medium", "high", "xhigh"];
 export const DROVE_ROLE_STRENGTH_PRESETS = {
   coder: [
@@ -99,6 +99,8 @@ export const DROVE_AGENT_ICONS = {
   "cursor-agent": { path: "icons/cursor.svg", tint: true },
   kimi: { path: "icons/kimi.svg", tint: false },
   qoder: { path: "icons/qoder.svg", tint: true },
+  qodercn: { path: "icons/qoder.svg", tint: true },
+  "qoder-cn": { path: "icons/qoder.svg", tint: true },
   dsh: { path: "icons/dsh-tui.svg", tint: true },
   copilot: { path: "icons/copilot.svg", tint: true },
   hermes: { path: "icons/hermes.svg", tint: true },
@@ -265,6 +267,17 @@ export const SUPPORTED_AGENTS_CATALOG = [
     name: "Qoder",
     cli: "qodercli",
     acpMode: "none",
+  },
+  {
+    id: "qodercn",
+    name: "Qoder CN",
+    cli: "qoderclicn",
+    acpMode: "builtin",
+    acpCommand: "qoderclicn --acp",
+    install: {
+      argv: ["npm", "install", "-g", "@qodercn-ai/qoderclicn"],
+      display: "npm install -g @qodercn-ai/qoderclicn",
+    },
   },
   {
     id: "kiro",

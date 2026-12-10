@@ -15,7 +15,7 @@ h2 read lead --last
 
 Without `--bg`, `h2 run` waits for the first ACP turn to settle (default 180s check-in, exit 124 if still running while leaving the agent live).
 
-Built-in `--agent` presets (14 total): `agy`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `dsh`, `kimi`, `qwen`, `pi`, `hermes`, `glm`, `zcode`, `trae`, custom `[agents]` tables in `~/.config/herdr2/config.toml`, or explicit command lines (`h2 run --agent "python3 my_acp.py"`).
+Built-in `--agent` presets (15 total): `agy`, `claude`, `codex`, `opencode`, `copilot`, `grok`, `dsh`, `kimi`, `qwen`, `pi`, `hermes`, `glm`, `zcode`, `trae`, `qodercn`, custom `[agents]` tables in `~/.config/herdr2/config.toml`, or explicit command lines (`h2 run --agent "python3 my_acp.py"`).
 
 Interactive workspace PTY terminals (`t*`) and plain non-agent commands:
 

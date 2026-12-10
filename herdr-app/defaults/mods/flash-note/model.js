@@ -22,6 +22,7 @@ export const ACP_PRESETS = new Set([
   "glm",
   "zcode",
   "trae",
+  "qodercn",
   "dsh-tui",
   "dsh",
 ]);
@@ -32,6 +33,9 @@ export const ACP_AGENT_KEY = {
   traecli: "trae",
   traex: "trae",
   "trae-cli": "trae",
+  "qoder-cn": "qodercn",
+  qoderclicn: "qodercn",
+  "qoder-cli-cn": "qodercn",
 };
 
 const CURATED_AGENT_CATALOG = {

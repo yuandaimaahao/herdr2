@@ -134,6 +134,27 @@ test("new-menu supports built-in TRAE CLI in both ACP and CLI modes", () => {
   ]);
 });
 
+test("new-menu supports built-in Qoder CN in both ACP and CLI modes", () => {
+  const h = makeNewMenuHarness("acp");
+  const view = new h.NewMenu();
+  const qodercn = {
+    key: "qodercn",
+    name: "Qoder CN",
+    icon: "icons/qoder.svg",
+    tint: true,
+    run: ["qoderclicn", "--dangerously-skip-permissions"],
+    installed: true,
+  };
+
+  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, true);
+  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
+
+  expect(h.runs).toEqual([
+    { name: "tab.new", args: { space: "sp1", acp: true, agent: "qodercn", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"] } },
+  ]);
+});
+
 test("prompt polishFallbackMessage surfaces invalid response and context drift clearly", () => {
   const hEn = makePromptHarness("en");
   expect(hEn.polishFallbackMessage("ai_invalid_response")).toContain("non-JSON");
