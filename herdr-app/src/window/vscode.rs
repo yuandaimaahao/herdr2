@@ -100,6 +100,97 @@ pub(super) fn parse_ssh_authority(target: &str, via: bool) -> Result<String, Str
     Ok(stripped.to_string())
 }
 
+fn encode_remote_authority(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'@' | b':') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn decode_wsl_cli_output(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    // `wsl.exe` emits un-BOM'd UTF-16LE on Windows unless `WSL_UTF8=1` is honored.
+    if bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes.contains(&0) {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(trimmed).into_owned()
+}
+
+/// Parses `wsl.exe --list --quiet` output; Microsoft WSL guarantees the default
+/// distribution is listed on the first non-empty line without localized labels.
+#[cfg(any(windows, test))]
+pub(super) fn parse_default_wsl_distro_output(bytes: &[u8]) -> Option<String> {
+    let text = decode_wsl_cli_output(bytes);
+    text.lines()
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}' || c == '\0'))
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(all(windows, not(test)))]
+fn detect_default_wsl_distro() -> Option<String> {
+    let output = crate::spawn::command("wsl.exe")
+        .env("WSL_UTF8", "1")
+        .args(["--list", "--quiet"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_default_wsl_distro_output(&output.stdout)
+}
+
+#[cfg(any(not(windows), test))]
+fn detect_default_wsl_distro() -> Option<String> {
+    None
+}
+
+/// Resolves the WSL distribution name for a `wsl+<distro>` VS Code remote authority.
+///
+/// Order:
+/// 1. Explicit `entry.distro` from `endpoints.json`
+/// 2. Live Windows default distribution via `wsl.exe --list --quiet` (so VS Code
+///    matches an already-open `wsl+<distro>` window cleanly)
+/// 3. Remote-WSL's built-in `"default"` authority alias (never a hardcoded `"Ubuntu"`,
+///    which breaks on `Ubuntu2404`, `Ubuntu-24.04`, `Debian`, etc.)
+fn resolve_wsl_distro(entry: &EndpointEntry) -> String {
+    if let Some(explicit) = entry
+        .distro
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit.to_string();
+    }
+    detect_default_wsl_distro().unwrap_or_else(|| "default".to_string())
+}
+
 pub(super) fn build_vscode_folder_args(
     entry: &EndpointEntry,
     folder: &str,
@@ -111,12 +202,7 @@ pub(super) fn build_vscode_folder_args(
     match entry.kind {
         EndpointKind::Local => Ok(vec![trimmed.to_string()]),
         EndpointKind::Wsl => {
-            let distro = entry
-                .distro
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Ubuntu");
+            let distro = encode_remote_authority(&resolve_wsl_distro(entry));
             let uri = format!(
                 "vscode-remote://wsl+{distro}{}",
                 encode_remote_uri_path(trimmed)
@@ -158,12 +244,7 @@ pub(super) fn build_vscode_file_args(
             }
         }
         EndpointKind::Wsl => {
-            let distro = entry
-                .distro
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Ubuntu");
+            let distro = resolve_wsl_distro(entry);
             if let Some(ln) = line.filter(|n| *n > 0) {
                 Ok(vec![
                     "--remote".to_string(),
@@ -172,8 +253,9 @@ pub(super) fn build_vscode_file_args(
                     format!("{}:{ln}:{col}", ensure_leading_slash(trimmed)),
                 ])
             } else {
+                let encoded_distro = encode_remote_authority(&distro);
                 let uri = format!(
-                    "vscode-remote://wsl+{distro}{}",
+                    "vscode-remote://wsl+{encoded_distro}{}",
                     encode_remote_uri_path(trimmed)
                 );
                 Ok(vec!["--file-uri".to_string(), uri])
@@ -268,6 +350,29 @@ fn macos_editor_fallbacks(cmd: &str) -> &'static [&'static str] {
     }
 }
 
+fn windows_editor_fallbacks(cmd: &str) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let program_files = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from);
+    let rel_paths: &[&str] = match cmd.to_ascii_lowercase().as_str() {
+        "code" => &["Microsoft VS Code\\bin\\code.cmd"],
+        "code-insiders" => &["Microsoft VS Code Insiders\\bin\\code-insiders.cmd"],
+        "cursor" => &["cursor\\resources\\app\\bin\\cursor.cmd"],
+        "windsurf" => &["Windsurf\\bin\\windsurf.cmd"],
+        "trae" => &["Trae\\bin\\trae.cmd"],
+        _ => &[],
+    };
+    for rel in rel_paths {
+        if let Some(base) = &local_app_data {
+            out.push(base.join("Programs").join(rel));
+        }
+        if let Some(base) = &program_files {
+            out.push(base.join(rel));
+        }
+    }
+    out
+}
+
 fn spawn_editor_process(editor_cmd: &str, args: &[String]) -> Result<(), String> {
     let trimmed = editor_cmd.trim();
     let program = if trimmed.is_empty() { "code" } else { trimmed };
@@ -298,7 +403,10 @@ fn spawn_editor_process(editor_cmd: &str, args: &[String]) -> Result<(), String>
 
     match try_direct(program) {
         Ok(_) => return Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                || (cfg!(windows) && err.raw_os_error() == Some(193)) =>
+        {
             if cfg!(target_os = "macos") {
                 for cand in macos_editor_fallbacks(program) {
                     if std::path::Path::new(cand).is_file() && try_direct(cand).is_ok() {
@@ -310,6 +418,14 @@ fn spawn_editor_process(editor_cmd: &str, args: &[String]) -> Result<(), String>
                 for ext in [".cmd", ".exe", ".bat"] {
                     let with_ext = format!("{program}{ext}");
                     if try_direct(&with_ext).is_ok() {
+                        return Ok(());
+                    }
+                }
+                for cand in windows_editor_fallbacks(program) {
+                    if cand.is_file()
+                        && let Some(s) = cand.to_str()
+                        && try_direct(s).is_ok()
+                    {
                         return Ok(());
                     }
                 }
@@ -539,7 +655,7 @@ impl AppWindow {
 mod vscode_tests {
     use super::{
         EndpointEntry, EndpointKind, build_deeplink_uri, build_vscode_file_args,
-        build_vscode_folder_args, editor_url_scheme,
+        build_vscode_folder_args, editor_url_scheme, parse_default_wsl_distro_output,
     };
 
     fn wsl_entry(distro: Option<&str>) -> EndpointEntry {
@@ -623,6 +739,53 @@ mod vscode_tests {
             build_vscode_file_args(&ssh, "/repo/README.md", false, Some(7), Some(2)).unwrap(),
             vec!["--remote", "ssh-remote+devbox", "--goto", "/repo/README.md:7:2"]
         );
+        let wsl_default = wsl_entry(None);
+        assert_eq!(
+            build_vscode_folder_args(&wsl_default, "/home/zzh0838/Work/herdr2").unwrap(),
+            vec![
+                "--folder-uri",
+                "vscode-remote://wsl+default/home/zzh0838/Work/herdr2"
+            ]
+        );
+        assert_eq!(
+            build_vscode_file_args(&wsl_default, "/repo/src/main.rs", false, None, None).unwrap(),
+            vec!["--file-uri", "vscode-remote://wsl+default/repo/src/main.rs"]
+        );
+        assert_eq!(
+            build_vscode_file_args(&wsl_default, "/repo/src/main.rs", false, Some(12), None).unwrap(),
+            vec!["--remote", "wsl+default", "--goto", "/repo/src/main.rs:12:1"]
+        );
+    }
+
+    #[test]
+    fn parses_wsl_list_quiet_utf8_and_utf16le_outputs() {
+        // UTF-8 (WSL_UTF8=1)
+        assert_eq!(
+            parse_default_wsl_distro_output(b"\r\nUbuntu2404\r\ndocker-desktop\r\n").as_deref(),
+            Some("Ubuntu2404")
+        );
+        // UTF-8 with BOM
+        assert_eq!(
+            parse_default_wsl_distro_output(b"\xEF\xBB\xBFUbuntu-24.04\nDebian\n").as_deref(),
+            Some("Ubuntu-24.04")
+        );
+        // Un-BOM'd UTF-16LE (default wsl.exe output on Windows)
+        let mut utf16: Vec<u8> = Vec::new();
+        for ch in "Ubuntu2404\r\ndocker-desktop\r\n".encode_utf16() {
+            utf16.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(
+            parse_default_wsl_distro_output(&utf16).as_deref(),
+            Some("Ubuntu2404")
+        );
+        // UTF-16LE with BOM
+        let mut utf16_bom = vec![0xFF, 0xFE];
+        utf16_bom.extend_from_slice(&utf16);
+        assert_eq!(
+            parse_default_wsl_distro_output(&utf16_bom).as_deref(),
+            Some("Ubuntu2404")
+        );
+        assert_eq!(parse_default_wsl_distro_output(b"\r\n   \r\n"), None);
     }
 
     #[test]

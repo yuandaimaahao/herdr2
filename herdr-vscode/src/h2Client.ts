@@ -257,11 +257,11 @@ export class H2Client extends EventEmitter {
     this.reconnectDelayMs = 400;
 
     // Subscribe to real-time agent/terminal/checkpoint events on a dedicated channel.
+    // Note: `this.eventChannel` is bound synchronously inside `handleControlPayload`
+    // as soon as the `events.subscribe` reply frame arrives so coalesced event
+    // frames in the same stdout chunk are never dropped.
     try {
       const sub = await this.call<SubscribeResult>("events.subscribe", {});
-      if (typeof sub.channel === "number") {
-        this.eventChannel = sub.channel;
-      }
       this.emit("connected", sub);
     } catch (err) {
       this.emit("connected", { seq: 0, agents: [], terminals: [] });
@@ -347,6 +347,9 @@ export class H2Client extends EventEmitter {
           ),
         );
       } else {
+        if (entry.method === "events.subscribe" && typeof msg.result?.channel === "number") {
+          this.eventChannel = msg.result.channel;
+        }
         entry.resolve(msg.result);
       }
     }
