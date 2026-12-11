@@ -32,6 +32,23 @@ pub fn build_http_client(
     builder.build().map_err(|e| format!("HTTP 客户端初始化失败: {e}"))
 }
 
+/// Builds a `reqwest::Client` that bypasses ambient environment proxies.
+/// Used as a fallback when no explicit per-account proxy is configured and a
+/// stale ambient proxy (e.g. a local proxy app not yet launched after reboot)
+/// rejects connections.
+pub fn build_direct_http_client(connect_timeout: Duration, timeout: Option<Duration>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().connect_timeout(connect_timeout).no_proxy();
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().map_err(|e| format!("直连 HTTP 客户端初始化失败: {e}"))
+}
+
+/// Returns true when ambient proxy env vars would route `target` through a proxy.
+pub fn has_ambient_proxy(target: &url::Url) -> bool {
+    resolve_ws_proxy(target, None).is_some()
+}
+
 fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains("://") { trimmed.to_string() } else { format!("http://{trimmed}") }
@@ -235,6 +252,7 @@ pub async fn connect_ws(ws_url: &str, explicit_proxy: Option<&str>, timeout: Dur
             }
         };
         let _ = tcp.set_nodelay(true);
+        crate::platform::configure_tcp_keepalive(&tcp);
         let (ws_stream, _) = tokio_tungstenite::client_async_tls_with_config(ws_url, tcp, None, None)
             .await
             .map_err(|e| format_ws_error(&e))?;

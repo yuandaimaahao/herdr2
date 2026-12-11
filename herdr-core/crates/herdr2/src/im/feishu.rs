@@ -19,7 +19,7 @@ use crate::im::platform::{
     InboundActionKind, InboundAttachment, InboundEvent, InboundMessage, LoginState, PlatformCapabilities,
     PlatformGateway, SendOpts, SentCardHandle, StreamSession,
 };
-use crate::im::ws::{build_http_client, connect_ws};
+use crate::im::ws::{build_direct_http_client, build_http_client, connect_ws, has_ambient_proxy};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::multipart::{Form, Part};
@@ -36,6 +36,11 @@ const LARK_OPEN_DOMAIN: &str = "https://open.larksuite.com";
 const FEISHU_ACCOUNTS_DOMAIN: &str = "https://accounts.feishu.cn";
 const LARK_ACCOUNTS_DOMAIN: &str = "https://accounts.larksuite.com";
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const WS_PONG_TIMEOUT: Duration = Duration::from_secs(25);
+const WS_MAX_PING_INTERVAL_SEC: u64 = 60;
+const WS_RECONNECT_MAX_BACKOFF_SECS: u64 = 30;
 /// Safe UTF-8 byte ceiling for a single Feishu CardKit 2.0 streaming card payload
 /// (Feishu enforces ~30 KB serialized envelope limit across the whole card JSON).
 const FEISHU_STREAM_CARD_MAX_BYTES: usize = 20_000;
@@ -452,14 +457,35 @@ impl FeishuGateway {
 
     async fn fetch_ws_endpoint(&self) -> Result<(String, i32, u64), String> {
         let url = format!("{}/callback/ws/endpoint", self.open_base);
-        let resp = self
-            .client
-            .post(&url)
-            .header("locale", "zh")
-            .json(&json!({ "AppID": self.app_id, "AppSecret": self.app_secret }))
-            .send()
-            .await
-            .map_err(|e| format!("请求飞书 WS 端点失败: {e}"))?;
+        let payload = json!({ "AppID": self.app_id, "AppSecret": self.app_secret });
+        let resp = match self.client.post(&url).header("locale", "zh").json(&payload).send().await {
+            Ok(r) => r,
+            Err(primary_err) => {
+                // Mirror `connect_ws`'s ambient-proxy fallback: if no explicit account proxy is set
+                // and a stale/unstarted ambient proxy blocks boot-time connect, try direct once.
+                let parsed = url::Url::parse(&url).ok();
+                if self.proxy.is_empty() && parsed.as_ref().is_some_and(has_ambient_proxy) {
+                    let direct = build_direct_http_client(Duration::from_secs(15), Some(Duration::from_secs(30)))
+                        .map_err(|_| format!("请求飞书 WS 端点失败: {primary_err}"))?;
+                    match direct.post(&url).header("locale", "zh").json(&payload).send().await {
+                        Ok(r) => {
+                            append_diagnostic(
+                                &self.paths,
+                                &self.account_id,
+                                "info",
+                                "ambient proxy unreachable during WS endpoint fetch; fell back to direct connection",
+                            );
+                            r
+                        }
+                        Err(direct_err) => {
+                            return Err(format!("请求飞书 WS 端点失败: {primary_err}；直连亦失败: {direct_err}"));
+                        }
+                    }
+                } else {
+                    return Err(format!("请求飞书 WS 端点失败: {primary_err}"));
+                }
+            }
+        };
         let status = resp.status();
         let raw = resp.text().await.map_err(|e| format!("读取飞书 WS 端点响应失败 (HTTP {status}): {e}"))?;
         let v: Value = serde_json::from_str(&raw).map_err(|e| {
@@ -478,7 +504,8 @@ impl FeishuGateway {
             ));
         }
         let ws_url = v["data"]["URL"].as_str().filter(|s| !s.is_empty()).ok_or("飞书未返回 WebSocket URL")?.to_string();
-        let ping_interval = v["data"]["ClientConfig"]["PingInterval"].as_u64().unwrap_or(120).clamp(15, 300);
+        let ping_interval =
+            v["data"]["ClientConfig"]["PingInterval"].as_u64().unwrap_or(60).clamp(15, WS_MAX_PING_INTERVAL_SEC);
         let service_id = url::Url::parse(&ws_url)
             .ok()
             .and_then(|u| u.query_pairs().find(|(k, _)| k == "service_id").and_then(|(_, v)| v.parse::<i32>().ok()))
@@ -491,7 +518,7 @@ impl FeishuGateway {
         let identity_cell: Arc<Mutex<Option<BotIdentity>>> = Arc::new(Mutex::new(None));
         let slash_synced = Arc::new(AtomicBool::new(false));
 
-        let mut backoff_secs = 3u64;
+        let mut backoff_secs = 2u64;
         while !self.stopped.load(Ordering::Relaxed) {
             let (ws_url, service_id, mut ping_interval_sec) = match self.fetch_ws_endpoint().await {
                 Ok(x) => x,
@@ -503,7 +530,7 @@ impl FeishuGateway {
                         _ = self.stop_notify.notified() => break,
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
                     }
-                    backoff_secs = (backoff_secs * 2).min(60);
+                    backoff_secs = (backoff_secs * 2).min(WS_RECONNECT_MAX_BACKOFF_SECS);
                     continue;
                 }
             };
@@ -519,12 +546,11 @@ impl FeishuGateway {
                         _ = self.stop_notify.notified() => break,
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
                     }
-                    backoff_secs = (backoff_secs * 2).min(60);
+                    backoff_secs = (backoff_secs * 2).min(WS_RECONNECT_MAX_BACKOFF_SECS);
                     continue;
                 }
             };
 
-            backoff_secs = 3;
             append_diagnostic(&self.paths, &self.account_id, "info", "feishu websocket connected");
             {
                 let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -557,126 +583,195 @@ impl FeishuGateway {
             let mut ping_timer = tokio::time::interval(Duration::from_secs(ping_interval_sec));
             ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             ping_timer.tick().await; // consume immediate tick
+            let mut watchdog = tokio::time::interval(Duration::from_secs(5));
+            watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            watchdog.tick().await;
 
             // Send an initial pbbp2 ping right after connecting (matches official lark-oapi behavior).
             let init_ping = PbFrame::ping(service_id).encode();
             let mut disconnect_reason: Option<String> = None;
-            if let Err(err) = write.send(WsMessage::Binary(init_ping.into())).await {
-                disconnect_reason = Some(format!("发送初始飞书心跳失败: {err}"));
-            } else {
-                loop {
-                    tokio::select! {
-                        _ = self.stop_notify.notified() => {
-                            let _ = write.close().await;
-                            break;
-                        }
-                        _ = ping_timer.tick() => {
-                            let dead_after = Duration::from_secs(ping_interval_sec.saturating_mul(2) + 30);
-                            if last_activity.elapsed() > dead_after {
-                                disconnect_reason = Some(format!(
-                                    "飞书长连接心跳超时（{}s 未收到服务端响应）",
-                                    last_activity.elapsed().as_secs()
-                                ));
-                                let _ = write.close().await;
+            match tokio::time::timeout(WS_WRITE_TIMEOUT, write.send(WsMessage::Binary(init_ping.into()))).await {
+                Err(_) => {
+                    disconnect_reason = Some(format!("发送初始飞书心跳超时（{}s）", WS_WRITE_TIMEOUT.as_secs()));
+                }
+                Ok(Err(err)) => {
+                    disconnect_reason = Some(format!("发送初始飞书心跳失败: {err}"));
+                }
+                Ok(Ok(())) => {
+                    let mut awaiting_pong_since = Some(Instant::now());
+                    loop {
+                        tokio::select! {
+                            _ = self.stop_notify.notified() => {
+                                let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, write.close()).await;
                                 break;
                             }
-                            let ping = PbFrame::ping(service_id).encode();
-                            if let Err(err) = write.send(WsMessage::Binary(ping.into())).await {
-                                disconnect_reason = Some(format!("发送飞书心跳失败: {err}"));
-                                break;
-                            }
-                        }
-                        next = read.next() => {
-                            let Some(msg_res) = next else {
-                                disconnect_reason = Some("飞书 WebSocket 连接已被服务端关闭".into());
-                                break;
-                            };
-                            let ws_msg = match msg_res {
-                                Ok(m) => m,
-                                Err(err) => {
-                                    disconnect_reason = Some(format!("飞书 WebSocket 读取失败: {err}"));
+                            _ = watchdog.tick() => {
+                                if let Some(since) = awaiting_pong_since
+                                    && since.elapsed() >= WS_PONG_TIMEOUT
+                                {
+                                    disconnect_reason = Some(format!(
+                                        "飞书长连接心跳响应超时（{}s 未收到 pong）",
+                                        since.elapsed().as_secs()
+                                    ));
+                                    let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, write.close()).await;
                                     break;
                                 }
-                            };
-                            last_activity = Instant::now();
-                            match ws_msg {
-                                WsMessage::Binary(bin) => {
-                                    let frame = match PbFrame::decode(&bin) {
-                                        Ok(f) => f,
-                                        Err(err) => {
-                                            append_diagnostic(
-                                                &self.paths,
-                                                &self.account_id,
-                                                "warn",
-                                                &format!("feishu pbbp2 frame decode failed: {err}"),
-                                            );
+                                let dead_after =
+                                    Duration::from_secs(ping_interval_sec + WS_PONG_TIMEOUT.as_secs() + 15);
+                                if last_activity.elapsed() > dead_after {
+                                    disconnect_reason = Some(format!(
+                                        "飞书长连接心跳超时（{}s 未收到服务端响应）",
+                                        last_activity.elapsed().as_secs()
+                                    ));
+                                    let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, write.close()).await;
+                                    break;
+                                }
+                            }
+                            _ = ping_timer.tick() => {
+                                let ping = PbFrame::ping(service_id).encode();
+                                match tokio::time::timeout(
+                                    WS_WRITE_TIMEOUT,
+                                    write.send(WsMessage::Binary(ping.into())),
+                                )
+                                .await
+                                {
+                                    Err(_) => {
+                                        disconnect_reason = Some(format!(
+                                            "发送飞书心跳超时（{}s）",
+                                            WS_WRITE_TIMEOUT.as_secs()
+                                        ));
+                                        break;
+                                    }
+                                    Ok(Err(err)) => {
+                                        disconnect_reason = Some(format!("发送飞书心跳失败: {err}"));
+                                        break;
+                                    }
+                                    Ok(Ok(())) => {
+                                        awaiting_pong_since.get_or_insert_with(Instant::now);
+                                    }
+                                }
+                            }
+                            next = read.next() => {
+                                let Some(msg_res) = next else {
+                                    disconnect_reason = Some("飞书 WebSocket 连接已被服务端关闭".into());
+                                    break;
+                                };
+                                let ws_msg = match msg_res {
+                                    Ok(m) => m,
+                                    Err(err) => {
+                                        disconnect_reason = Some(format!("飞书 WebSocket 读取失败: {err}"));
+                                        break;
+                                    }
+                                };
+                                last_activity = Instant::now();
+                                awaiting_pong_since = None;
+                                backoff_secs = 2;
+                                match ws_msg {
+                                    WsMessage::Binary(bin) => {
+                                        let frame = match PbFrame::decode(&bin) {
+                                            Ok(f) => f,
+                                            Err(err) => {
+                                                append_diagnostic(
+                                                    &self.paths,
+                                                    &self.account_id,
+                                                    "warn",
+                                                    &format!("feishu pbbp2 frame decode failed: {err}"),
+                                                );
+                                                continue;
+                                            }
+                                        };
+                                        let frame_type = frame.header("type").unwrap_or("");
+                                        if frame.method == 0 && frame_type == "pong" {
+                                            if let Some(p) = &frame.payload
+                                                && let Ok(cfg) = serde_json::from_slice::<Value>(p)
+                                                && let Some(raw_pi) = cfg["PingInterval"].as_u64()
+                                            {
+                                                let pi = raw_pi.clamp(15, WS_MAX_PING_INTERVAL_SEC);
+                                                if pi != ping_interval_sec {
+                                                    ping_interval_sec = pi;
+                                                    ping_timer =
+                                                        tokio::time::interval(Duration::from_secs(ping_interval_sec));
+                                                    ping_timer.set_missed_tick_behavior(
+                                                        tokio::time::MissedTickBehavior::Delay,
+                                                    );
+                                                    ping_timer.tick().await;
+                                                }
+                                            }
                                             continue;
                                         }
-                                    };
-                                    let frame_type = frame.header("type").unwrap_or("");
-                                    if frame.method == 0 && frame_type == "pong" {
-                                        if let Some(p) = &frame.payload
-                                            && let Ok(cfg) = serde_json::from_slice::<Value>(p)
-                                            && let Some(pi) = cfg["PingInterval"].as_u64().filter(|&n| (15..=300).contains(&n))
-                                            && pi != ping_interval_sec
-                                        {
-                                            ping_interval_sec = pi;
-                                            ping_timer = tokio::time::interval(Duration::from_secs(ping_interval_sec));
-                                            ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                                            ping_timer.tick().await;
-                                        }
-                                        continue;
-                                    }
-                                    if frame.method == 1 {
-                                        let t0 = Instant::now();
-                                        let full_payload = reassemble_fragment(&mut frags, &frame);
-                                        if let Some(payload_bytes) = full_payload {
-                                            let ack_data = self.process_ws_event(&payload_bytes, &events_tx);
-                                            let elapsed = t0.elapsed().as_millis().to_string();
-                                            let mut ack_headers: Vec<PbHeader> = frame
-                                                .headers
-                                                .iter()
-                                                .filter(|h| h.key != "biz_rt")
-                                                .cloned()
-                                                .collect();
-                                            ack_headers.push(PbHeader { key: "biz_rt".into(), value: elapsed });
-                                            let ack_json = match ack_data {
-                                                Some(val) => {
-                                                    let encoded = base64::engine::general_purpose::STANDARD
-                                                        .encode(val.to_string().as_bytes());
-                                                    json!({ "code": 200, "data": encoded })
+                                        if frame.method == 1 {
+                                            let t0 = Instant::now();
+                                            let full_payload = reassemble_fragment(&mut frags, &frame);
+                                            if let Some(payload_bytes) = full_payload {
+                                                let ack_data = self.process_ws_event(&payload_bytes, &events_tx);
+                                                let elapsed = t0.elapsed().as_millis().to_string();
+                                                let mut ack_headers: Vec<PbHeader> = frame
+                                                    .headers
+                                                    .iter()
+                                                    .filter(|h| h.key != "biz_rt")
+                                                    .cloned()
+                                                    .collect();
+                                                ack_headers.push(PbHeader { key: "biz_rt".into(), value: elapsed });
+                                                let ack_json = match ack_data {
+                                                    Some(val) => {
+                                                        let encoded = base64::engine::general_purpose::STANDARD
+                                                            .encode(val.to_string().as_bytes());
+                                                        json!({ "code": 200, "data": encoded })
+                                                    }
+                                                    None => json!({ "code": 200 }),
+                                                };
+                                                let ack_frame = PbFrame {
+                                                    seq_id: frame.seq_id,
+                                                    log_id: frame.log_id,
+                                                    service: frame.service,
+                                                    method: frame.method,
+                                                    headers: ack_headers,
+                                                    payload_encoding: frame.payload_encoding,
+                                                    payload_type: frame.payload_type,
+                                                    payload: Some(ack_json.to_string().into_bytes()),
+                                                    log_id_new: frame.log_id_new,
+                                                };
+                                                match tokio::time::timeout(
+                                                    WS_WRITE_TIMEOUT,
+                                                    write.send(WsMessage::Binary(ack_frame.encode().into())),
+                                                )
+                                                .await
+                                                {
+                                                    Err(_) => {
+                                                        disconnect_reason = Some(format!(
+                                                            "发送飞书事件 ACK 超时（{}s）",
+                                                            WS_WRITE_TIMEOUT.as_secs()
+                                                        ));
+                                                        break;
+                                                    }
+                                                    Ok(Err(err)) => {
+                                                        disconnect_reason = Some(format!("发送飞书事件 ACK 失败: {err}"));
+                                                        break;
+                                                    }
+                                                    Ok(Ok(())) => {}
                                                 }
-                                                None => json!({ "code": 200 }),
-                                            };
-                                            let ack_frame = PbFrame {
-                                                seq_id: frame.seq_id,
-                                                log_id: frame.log_id,
-                                                service: frame.service,
-                                                method: frame.method,
-                                                headers: ack_headers,
-                                                payload_encoding: frame.payload_encoding,
-                                                payload_type: frame.payload_type,
-                                                payload: Some(ack_json.to_string().into_bytes()),
-                                                log_id_new: frame.log_id_new,
-                                            };
-                                            if let Err(err) = write.send(WsMessage::Binary(ack_frame.encode().into())).await {
-                                                disconnect_reason = Some(format!("发送飞书事件 ACK 失败: {err}"));
-                                                break;
                                             }
                                         }
                                     }
+                                    WsMessage::Ping(d) => {
+                                        if let Ok(Err(err)) =
+                                            tokio::time::timeout(WS_WRITE_TIMEOUT, write.send(WsMessage::Pong(d))).await
+                                        {
+                                            disconnect_reason = Some(format!("发送飞书 WS Pong 失败: {err}"));
+                                            break;
+                                        }
+                                    }
+                                    WsMessage::Close(close_frame) => {
+                                        disconnect_reason = Some(match close_frame {
+                                            Some(cf) => {
+                                                format!("飞书长连接关闭 (code={}, reason={})", cf.code, cf.reason)
+                                            }
+                                            None => "飞书长连接已关闭".into(),
+                                        });
+                                        break;
+                                    }
+                                    _ => {}
                                 }
-                                WsMessage::Ping(d) => {
-                                    let _ = write.send(WsMessage::Pong(d)).await;
-                                }
-                                WsMessage::Close(close_frame) => {
-                                    disconnect_reason = Some(match close_frame {
-                                        Some(cf) => format!("飞书长连接关闭 (code={}, reason={})", cf.code, cf.reason),
-                                        None => "飞书长连接已关闭".into(),
-                                    });
-                                    break;
-                                }
-                                _ => {}
                             }
                         }
                     }
@@ -692,7 +787,7 @@ impl FeishuGateway {
                     _ = self.stop_notify.notified() => break,
                     _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
                 }
-                backoff_secs = (backoff_secs * 2).min(60);
+                backoff_secs = (backoff_secs * 2).min(WS_RECONNECT_MAX_BACKOFF_SECS);
             }
         }
         let id_snap = identity_cell.lock().unwrap_or_else(|p| p.into_inner()).clone();

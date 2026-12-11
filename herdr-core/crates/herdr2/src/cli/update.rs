@@ -318,6 +318,16 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
     };
     let status = call(paths, "server.status", json!({}))?;
     if had_im_daemon {
+        // The freshly restarted core already supervises and starts im-daemon;
+        // wait briefly for it before falling back so we never spawn a duplicate.
+        for _ in 0..30 {
+            if crate::platform::connect(&paths.im_socket()).is_ok()
+                || crate::im::daemon::is_daemon_lock_held(paths)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         crate::im::daemon::autostart_if_configured(paths);
     }
     let human = format!(

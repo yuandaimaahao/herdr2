@@ -232,12 +232,17 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
     let log = paths.state.join(log);
     let exe = exe_path()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "cannot resolve herdr2 executable path"))?;
-    let exe = if args.first() == Some(&"serve") { platform::core_executable(&exe) } else { exe };
+    let exe = if matches!(args.first(), Some(&"serve" | &"im")) { platform::core_executable(&exe) } else { exe };
     let mut cmd = Command::new(exe);
     if args.first() == Some(&"serve") {
         platform::core_environment(&mut cmd, &paths.state);
     }
-    // A core started from inside an agent is not that agent's:
+    if args.first() == Some(&"im") {
+        for var in ["H2_TERMINAL_ID", "H2_TERMINAL_SOCKET", "H2_AGENT_ID", "H2_AGENT_SOCKET"] {
+            cmd.env_remove(var);
+        }
+    }
+    // A core or IM daemon started from inside an agent is not that agent's:
     // ending the agent must not end it.
     cmd.args(args).env_remove(crate::sweep::VAR).env(crate::sweep::RUNTIME, "1");
     #[cfg(target_os = "linux")]

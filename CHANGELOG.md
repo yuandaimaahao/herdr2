@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.42
+
+### 中文
+
+**Drove 与 Pair 补丁协议重构（AOSP 多仓与远端工作树）**
+- **多仓与远端补丁采集协议**：Drove（`h2 drove worker patch-init/patch-export`）与 Pair（`h2 pair patch record/export`）支持跨多仓库、符号链接 AOSP 工作树以及 Harness / Buildlink 远端工作区，提供 `--stdin` 管道导入、`--append` 增量合并、`--no-changes` 显式声明与 `missing_patch` / `patch_guard` 门禁校验。
+- **审查员只读隔离与产物链路修复**：统一 Pair 与 Drove 审查员的 Prompt 级只读约束及根目录提示（Reviewer root hints），向沙箱审查员暴露 `.patch` 产物路径、保留尾部换行符以兼容 `git apply`，并修复评审拒绝时的 `complete` 放行守卫与 AI 裁决兜底。
+- **Pair 心跳、超时与校验模式控制**：新增 TUI/ACP 实时进度心跳、Cursor 身份锁与宿主 Token 遥测；`h2 pair dispatch` 新增 `--verify-timeout`（`verifyTimeoutSec`）、零测试校验守卫以及按次派发 `--review <auto|force|skip>` 模式。
+
+**ACP 运行时与 MCP 兼容性**
+- **恢复 Claude 全局 MCP 与工具延迟加载**：停止覆盖 Claude `ENABLE_TOOL_SEARCH` 以保证通过 Magpie 正常使用 MCP 延迟加载，并停止屏蔽 Claude ACP Worker/Sub-agent 的用户全局 MCP 服务；新增 Codex/DSH 工作区兼容适配（`workspace_quirks`）。
+
+**桌面端模型目录、状态仲裁与 IM 桥接**
+- **模型目录与状态推断**：补全 Grok/Cursor 模型目录发现与共享 `model_picker.js`，支持从缓存探测中刷新已安装状态；拆分 `terminal/status_infer.rs` 与 `foreground_tests.rs`，优化 Windows Git Bash 前台进程探测与 PTY 状态仲裁。
+- **IM 桥接与 CoreMux 优化**：移除 `pair/loop_guard` 冗余模块，重构 IM `pty_watch`/`uplink` 流式回复保真与多端点路由；刷新 `docs/commands.md` CLI 参考文档。
+
+### English
+
+**Drove & Pair Patch Protocol Overhaul (Multi-Repo & AOSP Support)**
+- **Multi-repo & remote worktree patch capture**: Added `h2 drove worker patch-init/patch-export` and `h2 pair patch record/export` with support for symlinked AOSP multi-repo layouts, Harness / Buildlink remote worktrees, `--stdin` piping, `--append` merging, explicit `--no-changes` declaration, and `missing_patch` / `patch_guard` verification gates.
+- **Reviewer isolation & patch artifact fixes**: Unified prompt-level read-only reviewer constraints and root hints across Pair and Drove, exposed `.patch` artifacts to sandboxed reviewers, preserved trailing newlines for `git apply`, and guarded `complete` against rejected reviews with AI verdict salvage.
+- **Pair heartbeats, verify timeout & per-dispatch review modes**: Added live TUI/ACP progress heartbeats, Cursor identity lock, and agent-host token telemetry; added `--verify-timeout` (`verifyTimeoutSec`), a zero-test verify guard, and `--review <auto|force|skip>` per-dispatch controls.
+
+**ACP Runtime & MCP Compatibility**
+- **Claude global MCP & lazy tool loading**: Stopped overriding `ENABLE_TOOL_SEARCH` so MCP lazy loading works via Magpie, stopped blocking user global MCP servers on Claude ACP workers and sub-agents, and added Codex/DSH workspace quirks handling (`workspace_quirks.rs`).
+
+**Desktop Model Catalog, Status Arbitration & IM Bridge**
+- **Model picker & status inference**: Completed Grok/Cursor model catalog discovery and shared `model_picker.js` with live installed-status refresh; extracted `terminal/status_infer.rs` and `foreground_tests.rs`, improving Windows Git Bash foreground detection and PTY status arbitration.
+- **IM bridge & CoreMux**: Removed redundant `pair/loop_guard`, refactored IM `pty_watch`/`uplink` streaming reply preservation and multi-endpoint routing, and refreshed `docs/commands.md`.
+
 ## v2.0.41
 
 ### 中文

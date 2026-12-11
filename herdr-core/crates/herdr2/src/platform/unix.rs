@@ -111,6 +111,60 @@ pub fn remove_endpoint(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Enables OS-level TCP keepalive probes on long-lived outbound IM sockets so
+/// silent route/TUN/VPN transitions tear down dead connections promptly.
+pub fn configure_tcp_keepalive(stream: &tokio::net::TcpStream) {
+    let fd = stream.as_raw_fd();
+    let yes: libc::c_int = 1;
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            (&raw const yes).cast(),
+            std::mem::size_of_val(&yes) as libc::socklen_t,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let idle: libc::c_int = 30;
+            let intvl: libc::c_int = 10;
+            let cnt: libc::c_int = 3;
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPIDLE,
+                (&raw const idle).cast(),
+                std::mem::size_of_val(&idle) as libc::socklen_t,
+            );
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPINTVL,
+                (&raw const intvl).cast(),
+                std::mem::size_of_val(&intvl) as libc::socklen_t,
+            );
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPCNT,
+                (&raw const cnt).cast(),
+                std::mem::size_of_val(&cnt) as libc::socklen_t,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let idle: libc::c_int = 30;
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_KEEPALIVE,
+                (&raw const idle).cast(),
+                std::mem::size_of_val(&idle) as libc::socklen_t,
+            );
+        }
+    }
+}
+
 // --- Files -----------------------------------------------------------------
 
 /// Default homes for state and config (XDG_STATE_HOME / XDG_CONFIG_HOME win).

@@ -158,3 +158,112 @@ fn im_account_crud_secrets_allowlist_and_schema() {
     }
     let _ = Value::Null;
 }
+
+#[test]
+fn core_autostarts_and_heals_im_daemon_on_cold_boot() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let s = Session::new();
+
+    // Seed an enabled & configured Feishu account BEFORE the core starts (cold-boot state).
+    // Point proxy at refused localhost port 1 so no external network traffic occurs.
+    let cfg_dir = s.root.join("config/herdr2");
+    let secrets_dir = s.root.join("state/herdr2/test/secrets");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&secrets_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("im.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "accounts": [{
+                "id": "feishu",
+                "platform": "feishu",
+                "name": "Cold Boot Bot",
+                "enabled": true,
+                "appId": "cli_cold_boot",
+                "domain": "feishu",
+                "proxy": "http://127.0.0.1:1"
+            }],
+            "workspaces": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        secrets_dir.join("im.json"),
+        serde_json::to_vec_pretty(&json!({
+            "accounts": { "feishu": { "appSecret": "sec_cold_boot" } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Start core via a non-IM command (just like reopening herdr-app after reboot).
+    let _ = s.json(&["ls"]);
+
+    // Core's IM supervisor must proactively bring up im-daemon without any `im.*` call.
+    let im_sock = s.socket().with_extension("im.sock");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut pid1 = 0u64;
+    while Instant::now() < deadline {
+        if let Ok(mut stream) = UnixStream::connect(&im_sock) {
+            let _ = writeln!(stream, r#"{{"jsonrpc":"2.0","id":1,"method":"im.daemon.ping","params":{{}}}}"#);
+            let _ = stream.flush();
+            let mut line = String::new();
+            if BufReader::new(stream).read_line(&mut line).is_ok()
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["result"]["ok"] == json!(true)
+            {
+                pid1 = v["result"]["pid"].as_u64().unwrap_or(0);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(pid1 > 0, "core must proactively autostart im-daemon on cold boot");
+    assert!(
+        s.root.join("state/herdr2/test/im-daemon.log").exists(),
+        "im-daemon must log stderr to <state>/im-daemon.log instead of /dev/null"
+    );
+
+    // Stop im-daemon unexpectedly while core remains running, then simulate a desktop
+    // framed client reconnect (`hello` with `framed: true`) after debounce window.
+    {
+        let mut stream = UnixStream::connect(&im_sock).unwrap();
+        let _ = writeln!(stream, r#"{{"jsonrpc":"2.0","id":1,"method":"im.daemon.stop","params":{{}}}}"#);
+        let _ = stream.flush();
+    }
+    let stop_deadline = Instant::now() + Duration::from_secs(4);
+    while UnixStream::connect(&im_sock).is_ok() && Instant::now() < stop_deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(UnixStream::connect(&im_sock).is_err(), "im-daemon should stop cleanly");
+
+    // Wait past the 3s poke debounce, then send a framed hello to nudge the supervisor.
+    std::thread::sleep(Duration::from_millis(3200));
+    {
+        let mut conn = s.connect();
+        let _ = conn.call(1, "hello", json!({"framed": true}));
+    }
+
+    let heal_deadline = Instant::now() + Duration::from_secs(8);
+    let mut pid2 = 0u64;
+    while Instant::now() < heal_deadline {
+        if let Ok(mut stream) = UnixStream::connect(&im_sock) {
+            let _ = writeln!(stream, r#"{{"jsonrpc":"2.0","id":1,"method":"im.daemon.ping","params":{{}}}}"#);
+            let _ = stream.flush();
+            let mut line = String::new();
+            if BufReader::new(stream).read_line(&mut line).is_ok()
+                && let Ok(v) = serde_json::from_str::<Value>(&line)
+                && v["result"]["ok"] == json!(true)
+            {
+                pid2 = v["result"]["pid"].as_u64().unwrap_or(0);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(pid2 > 0 && pid2 != pid1, "core supervisor must self-heal im-daemon (pid1={pid1}, pid2={pid2})");
+}

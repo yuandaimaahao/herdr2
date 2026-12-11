@@ -93,9 +93,10 @@ pub fn serve() -> io::Result<()> {
         crate::drove::start_background(&core);
         crate::cron::start_background(&core);
         // Real daemon traffic: `im.*` RPCs forward to the standalone im daemon
-        // (autostarted detached), so bots survive this core stopping or restarting.
+        // (autostarted detached and supervised), so bots survive core restarts
+        // and self-heal if the IM daemon fails on cold boot or dies later.
         core.use_im_daemon.store(true, std::sync::atomic::Ordering::SeqCst);
-        crate::im::daemon::autostart_if_configured(&core.paths);
+        let im_supervisor = crate::im::daemon::start_supervisor(core.paths.clone());
         crate::acp::adapters::start_background(&core);
         core.warm_pool.start_reaper();
         crate::pair::PairRuntime::start_reaper(&core);
@@ -116,6 +117,7 @@ pub fn serve() -> io::Result<()> {
                 }
             }
         }
+        im_supervisor.abort();
         platform::remove_endpoint(&socket);
         finish(&core).await
     })
@@ -265,6 +267,9 @@ pub(crate) async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut w
     // Another core dialing in says who it is in its hello.
     let hello: Value = serde_json::from_str(&line).unwrap_or_default();
     crate::remote::peer_joined(&core, &conn, &hello["params"]);
+    if core.use_im_daemon.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::im::daemon::poke_supervisor();
+    }
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
     let result = tokio::select! {
