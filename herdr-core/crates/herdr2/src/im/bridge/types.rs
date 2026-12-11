@@ -183,6 +183,7 @@ pub(super) struct PtyReplyBaseline {
 pub(super) struct PtyTranscriptDelta {
     pub(super) assistant_text: String,
     pub(super) plan_text: Option<String>,
+    pub(super) question_text: Option<String>,
     pub(super) last_activity: Option<String>,
     pub(super) error_message: Option<String>,
     pub(super) awaiting_post_tool: bool,
@@ -192,6 +193,7 @@ impl PtyTranscriptDelta {
     pub(super) fn has_deliverable(&self) -> bool {
         !self.assistant_text.trim().is_empty()
             || self.plan_text.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || self.question_text.as_deref().is_some_and(|s| !s.trim().is_empty())
             || self.error_message.as_deref().is_some_and(|s| !s.trim().is_empty())
     }
 }

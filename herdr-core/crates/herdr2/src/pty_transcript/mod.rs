@@ -5,6 +5,7 @@
 mod discovery;
 mod parsers;
 mod parsers_ext;
+mod question;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +23,7 @@ pub(crate) use parsers_ext::{
 };
 
 #[allow(unused_imports)]
-use self::{discovery::*, parsers::*, parsers_ext::*};
+use self::{discovery::*, parsers::*, parsers_ext::*, question::*};
 #[allow(unused_imports)]
 use crate::acp::proto::AcpContextUsage;
 use crate::api::ReadSessionMeta;

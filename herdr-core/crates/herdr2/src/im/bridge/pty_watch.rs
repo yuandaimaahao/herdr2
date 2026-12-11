@@ -404,12 +404,8 @@ impl ConversationBridge {
         feedback: Option<&mut InitialPtyFeedback>,
         send_opts: SendOpts,
     ) -> bool {
-        let primary_text = if !delta.assistant_text.trim().is_empty() {
-            delta.assistant_text.as_str()
-        } else {
-            delta.plan_text.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("")
-        };
-        let (mut body, send_files) = extract_send_file_directives(primary_text);
+        let primary_text = compose_pty_structured_primary(&delta);
+        let (mut body, send_files) = extract_send_file_directives(&primary_text);
         if let Some(notice) = blocked_notice.filter(|s| !s.trim().is_empty()) {
             body = if body.is_empty() { notice.to_string() } else { format!("{notice}\n\n{body}") };
         }
@@ -665,12 +661,14 @@ impl ConversationBridge {
             return;
         }
         if try_transcript {
-            let max_flush_attempts =
-                if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
-                    3
-                } else {
-                    1
-                };
+            let need_q = blocked_info.is_some() && latest_delta.question_text.is_none();
+            let max_flush_attempts = if need_q
+                || (!latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn))
+            {
+                3
+            } else {
+                1
+            };
             for attempt in 0..max_flush_attempts {
                 if feedback.cancel.load(Ordering::Relaxed) {
                     self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
@@ -680,17 +678,23 @@ impl ConversationBridge {
                     tokio::time::sleep(Duration::from_millis(450)).await;
                 }
                 let entries = self.poll_local_pty_transcript(tid).await;
-                let final_delta = extract_transcript_delta_for_turn(
+                let mut final_delta = extract_transcript_delta_for_turn(
                     &entries,
                     &baseline.before_cursor,
                     Some(baseline.before_user_count),
                 );
+                if blocked_info.is_some() && final_delta.question_text.is_none() {
+                    final_delta.question_text = extract_latest_pending_question(&entries);
+                }
                 if final_delta.has_deliverable() {
                     latest_delta = final_delta;
                     latest_entries = entries;
-                    break;
+                    if !need_q || latest_delta.question_text.is_some() {
+                        break;
+                    }
+                } else {
+                    latest_entries = entries;
                 }
-                latest_entries = entries;
             }
         }
 
@@ -742,12 +746,15 @@ impl ConversationBridge {
         let content = if raw_mode {
             if screen_changed { last_seen.clone() } else { String::new() }
         } else if !screen_changed {
-            String::new()
+            if blocked_info.is_some() { extract_blocked_screen_prompt(&last_seen) } else { String::new() }
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &last_seen, Some(&baseline.sent_prompt));
-            // An empty cleaned delta means nothing new was said: a TUI chrome/spinner redraw must
-            // never dump the entire historical screen.
-            clean_terminal_output(&delta)
+            let cleaned = clean_terminal_output(&delta);
+            if cleaned.trim().is_empty() && blocked_info.is_some() {
+                extract_blocked_screen_prompt(&last_seen)
+            } else {
+                cleaned
+            }
         };
 
         let formatted =
@@ -966,12 +973,14 @@ impl ConversationBridge {
             return;
         }
         if try_transcript {
-            let max_flush_attempts =
-                if !latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn) {
-                    2
-                } else {
-                    1
-                };
+            let need_q = blocked_info.is_some() && latest_delta.question_text.is_none();
+            let max_flush_attempts = if need_q
+                || (!latest_delta.has_deliverable() && (saw_working || last_turn > baseline.before_terminal_turn))
+            {
+                2
+            } else {
+                1
+            };
             for attempt in 0..max_flush_attempts {
                 if feedback.cancel.load(Ordering::Relaxed) {
                     self.cancel_pty_turn_feedback(cfg, gw, peer_id, addr, feedback, &latest_delta).await;
@@ -983,17 +992,23 @@ impl ConversationBridge {
                 if let Ok(v) = self.call_rpc("agent.read", json!({ "agent": addr })).await {
                     self.record_rpc_session_meta(addr, &v);
                     let entries = parse_entries_from_rpc(&v);
-                    let final_delta = extract_transcript_delta_for_turn(
+                    let mut final_delta = extract_transcript_delta_for_turn(
                         &entries,
                         &baseline.before_cursor,
                         Some(baseline.before_user_count),
                     );
+                    if blocked_info.is_some() && final_delta.question_text.is_none() {
+                        final_delta.question_text = extract_latest_pending_question(&entries);
+                    }
                     if final_delta.has_deliverable() {
                         latest_delta = final_delta;
                         latest_entries = entries;
-                        break;
+                        if !need_q || latest_delta.question_text.is_some() {
+                            break;
+                        }
+                    } else {
+                        latest_entries = entries;
                     }
-                    latest_entries = entries;
                 }
             }
         }
@@ -1052,12 +1067,15 @@ impl ConversationBridge {
         let content = if raw_mode {
             if screen_changed { text.clone() } else { String::new() }
         } else if !screen_changed {
-            String::new()
+            if blocked_info.is_some() { extract_blocked_screen_prompt(&text) } else { String::new() }
         } else {
             let delta = extract_pty_delta(&baseline.before_screen, &text, Some(&baseline.sent_prompt));
-            // An empty cleaned delta means nothing new was said: a TUI chrome/spinner redraw must
-            // never dump the entire historical screen.
-            clean_terminal_output(&delta)
+            let cleaned = clean_terminal_output(&delta);
+            if cleaned.trim().is_empty() && blocked_info.is_some() {
+                extract_blocked_screen_prompt(&text)
+            } else {
+                cleaned
+            }
         };
 
         let formatted =

@@ -71,6 +71,9 @@ pub(super) fn value_text_snippet(val: Option<&Value>) -> Option<String> {
 }
 
 pub(super) fn claude_tool_detail(name: &str, input: &Value) -> Option<String> {
+    if let Some(q) = format_question_tool_detail(name, input) {
+        return Some(q);
+    }
     match name {
         "Edit" | "MultiEdit" => {
             let path = input.get("file_path").and_then(Value::as_str).unwrap_or("file");
@@ -645,6 +648,9 @@ pub(super) fn format_todos(todos: &[Value]) -> Vec<String> {
 }
 
 pub(super) fn summarize_claude_tool(name: &str, input: &Value) -> (Option<String>, String) {
+    if let Some(q) = summarize_question_tool(name, input) {
+        return q;
+    }
     let str_field = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     match name {
         "Bash" => {
@@ -679,6 +685,9 @@ pub(super) fn summarize_claude_tool(name: &str, input: &Value) -> (Option<String
 }
 
 pub(super) fn codex_tool_detail(name: &str, args: &Value) -> Option<String> {
+    if let Some(q) = format_question_tool_detail(name, args) {
+        return Some(q);
+    }
     match name {
         "apply_patch" => args.as_str().and_then(cap_tool_detail),
         "shell" | "shell_command" | "exec_command" => {
@@ -950,6 +959,9 @@ pub(super) fn join_codex_message_texts(payload: &Value, types: &[&str]) -> Strin
 }
 
 pub(super) fn summarize_codex_tool(name: &str, args: &Value) -> (Option<String>, String) {
+    if let Some(q) = summarize_question_tool(name, args) {
+        return q;
+    }
     let str_field = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     match name {
         "shell" | "shell_command" | "exec_command" => {

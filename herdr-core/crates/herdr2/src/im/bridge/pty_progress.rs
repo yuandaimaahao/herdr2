@@ -107,7 +107,10 @@ pub(super) fn format_pty_waiting_status(addr: &str, elapsed_secs: u64, working: 
 }
 
 pub(super) fn is_structured_coding_agent_type(agent_type: Option<&str>) -> bool {
-    matches!(agent_type.map(str::trim), Some("claude" | "codex" | "agy" | "cursor" | "gemini" | "qwen" | "grok" | "pi"))
+    matches!(
+        agent_type.map(str::trim),
+        Some("claude" | "codex" | "agy" | "cursor" | "gemini" | "qwen" | "grok" | "pi" | "qoder" | "qodercn")
+    )
 }
 
 /// True when a PTY session is backed by a structured coding-agent transcript (`transcript.jsonl` /
@@ -147,7 +150,11 @@ pub(super) fn should_push_pty_stream_update(last_rendered: &str, next_rendered: 
         Some(idx) => prev_body[..idx].trim_end(),
         None => prev_body,
     };
-    if prev_core.is_empty() || prev_core.starts_with("> ⏳") || prev_core.starts_with("> _") {
+    if prev_core.is_empty()
+        || prev_core.starts_with("> ⏳")
+        || prev_core.starts_with("> _")
+        || prev_core.starts_with("> ⚠️")
+    {
         return true;
     }
     if next_body.starts_with("> ⏳") || next_body.starts_with("> _") {
@@ -258,13 +265,10 @@ pub(super) fn build_pty_stream_preview(
 ) -> Option<String> {
     if let Some((kind, msg)) = blocked_info {
         let notice = format_blocked_notice(addr, kind.as_deref(), msg);
-        if !delta.assistant_text.trim().is_empty() {
-            return Some(format!("{}\n\n{notice}", delta.assistant_text.trim()));
-        }
-        return Some(notice);
+        return Some(compose_blocked_structured_body(&notice, &delta.assistant_text, delta.question_text.as_deref()));
     }
 
-    // 1. Structured assistant text or execution plan is available (placed FIRST for prefix stability).
+    // 1. Structured assistant text, pending question, or execution plan is available (placed FIRST for prefix stability).
     //    When `show_activity == false` and the agent is still actively running tools (`working && awaiting_post_tool`)
     //    with only brief pre-tool chatter (non-substantive), hold off streaming disposable transition one-liners
     //    so the card doesn't flash intermediate narration before the real answer.
@@ -272,14 +276,12 @@ pub(super) fn build_pty_stream_preview(
         && !cfg.show_activity
         && delta.awaiting_post_tool
         && delta.plan_text.is_none()
+        && delta.question_text.is_none()
         && !is_substantive_assistant_block(&delta.assistant_text);
-    if !suppress_pre_tool_chatter && (!delta.assistant_text.trim().is_empty() || delta.plan_text.is_some()) {
-        let mut render = String::new();
-        if !delta.assistant_text.trim().is_empty() {
-            render.push_str(&delta.assistant_text);
-        } else if let Some(plan) = &delta.plan_text {
-            render.push_str(plan);
-        }
+    if !suppress_pre_tool_chatter
+        && (!delta.assistant_text.trim().is_empty() || delta.plan_text.is_some() || delta.question_text.is_some())
+    {
+        let mut render = compose_pty_structured_primary(delta);
         if cfg.show_activity
             && let Some(act) = &delta.last_activity
         {
@@ -671,6 +673,8 @@ fn extract_transcript_delta_with_floor(
     let mut preserved_substantive: Vec<String> = Vec::new();
     let mut post_tool_assistant_parts: Vec<String> = Vec::new();
     let mut latest_plan: Option<String> = None;
+    let mut question_text: Option<String> = None;
+    let mut question_pending = false;
     let mut last_activity: Option<String> = None;
     let mut last_completed_tool: Option<String> = None;
     let mut saw_tool = false;
@@ -680,6 +684,9 @@ fn extract_transcript_delta_with_floor(
             Entry::Assistant { text, .. } => {
                 let t = text.trim();
                 if !t.is_empty() {
+                    if !question_pending {
+                        question_text = None;
+                    }
                     all_assistant_parts.push(t.to_string());
                     post_tool_assistant_parts.push(t.to_string());
                 }
@@ -711,16 +718,33 @@ fn extract_transcript_delta_with_floor(
                     latest_plan = Some(format!("### 📋 执行计划\n{}", lines.join("\n")));
                 }
             }
-            Entry::ToolCall { title, status, .. } => {
+            Entry::ToolCall { title, tool_kind, status, detail, .. } => {
                 saw_tool = true;
                 retain_substantive_before_clear(&mut preserved_substantive, &mut post_tool_assistant_parts);
-                if status == "completed" || status == "done" {
-                    last_activity = None;
-                    if !title.trim().is_empty() {
-                        last_completed_tool = Some(truncate_activity_snippet(title, 48));
+                let is_q = is_question_tool_entry(tool_kind.as_deref(), title);
+                let is_done = matches!(status.as_str(), "completed" | "done" | "failed");
+                if is_q {
+                    if !is_done {
+                        question_text = extract_question_entry_body(title, detail.as_deref());
+                        question_pending = question_text.is_some();
+                        last_activity = Some("🙋 正在等待你的回答…".to_string());
+                    } else {
+                        question_text = None;
+                        question_pending = false;
+                        last_activity = None;
                     }
-                } else if !title.trim().is_empty() {
-                    last_activity = Some(format!("⚙️ 正在处理：{}", title.trim()));
+                } else {
+                    if !question_pending {
+                        question_text = None;
+                    }
+                    if is_done {
+                        last_activity = None;
+                        if !title.trim().is_empty() {
+                            last_completed_tool = Some(truncate_activity_snippet(title, 48));
+                        }
+                    } else if !title.trim().is_empty() {
+                        last_activity = Some(format!("⚙️ 正在处理：{}", title.trim()));
+                    }
                 }
             }
             Entry::Error { message, .. } if !message.trim().is_empty() => {
@@ -741,7 +765,118 @@ fn extract_transcript_delta_with_floor(
         &post_tool_assistant_parts,
         all_assistant_parts.last().map(String::as_str),
     );
-    PtyTranscriptDelta { assistant_text, plan_text: latest_plan, last_activity, error_message, awaiting_post_tool }
+    PtyTranscriptDelta {
+        assistant_text,
+        plan_text: latest_plan,
+        question_text,
+        last_activity,
+        error_message,
+        awaiting_post_tool,
+    }
+}
+
+fn is_question_tool_entry(tool_kind: Option<&str>, title: &str) -> bool {
+    let low_kind = tool_kind.unwrap_or("").trim().to_ascii_lowercase();
+    let low_title = title.trim().to_ascii_lowercase();
+    crate::status::is_question_tool_name(&low_kind) || crate::status::is_question_tool_name(&low_title)
+}
+
+fn extract_question_entry_body(title: &str, detail: Option<&str>) -> Option<String> {
+    if let Some(d) = detail.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(d.to_string());
+    }
+    let t = title.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some((_, rest)) = t.split_once(':') {
+        let q = rest.trim();
+        if !q.is_empty() {
+            return Some(format!("**问题**：{q}"));
+        }
+    }
+    None
+}
+
+/// Extracts the active pending question body (Markdown question + numbered options) from the
+/// current turn of a structured CLI transcript, even when no prior cursor was recorded.
+pub(super) fn extract_latest_pending_question(entries: &[Entry]) -> Option<String> {
+    let start = latest_active_user_index(entries).map_or(0, |i| i + 1);
+    let mut pending: Option<String> = None;
+    for entry in &entries[start..] {
+        match entry {
+            Entry::ToolCall { title, tool_kind, status, detail, .. }
+                if is_question_tool_entry(tool_kind.as_deref(), title) =>
+            {
+                let is_done = matches!(status.as_str(), "completed" | "done" | "failed");
+                if !is_done {
+                    pending = extract_question_entry_body(title, detail.as_deref());
+                } else {
+                    pending = None;
+                }
+            }
+            Entry::ToolCall { .. } => {
+                // Non-question tool started after an answered question means we're past it.
+            }
+            _ => {}
+        }
+    }
+    pending
+}
+
+pub(super) fn compose_pty_structured_primary(delta: &PtyTranscriptDelta) -> String {
+    let base = if !delta.assistant_text.trim().is_empty() {
+        delta.assistant_text.trim()
+    } else {
+        delta.plan_text.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("")
+    };
+    let q = delta.question_text.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    match (base.is_empty(), q) {
+        (true, Some(q)) => q.to_string(),
+        (false, Some(q)) if !base.contains(q) => format!("{base}\n\n{q}"),
+        _ => base.to_string(),
+    }
+}
+
+pub(super) fn compose_blocked_structured_body(
+    notice: &str,
+    assistant_text: &str,
+    question_text: Option<&str>,
+) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let n = notice.trim();
+    if !n.is_empty() {
+        parts.push(n);
+    }
+    let a = assistant_text.trim();
+    if !a.is_empty() {
+        parts.push(a);
+    }
+    if let Some(q) = question_text.map(str::trim).filter(|s| !s.is_empty())
+        && !a.contains(q)
+    {
+        parts.push(q);
+    }
+    parts.join("\n\n")
+}
+
+/// Extracts the visible interactive prompt/question block from the tail of a raw PTY screen
+/// when a blocked CLI has no structured JSONL question entry.
+pub(super) fn extract_blocked_screen_prompt(screen: &str) -> String {
+    let cleaned = clean_terminal_output(screen);
+    if !cleaned.trim().is_empty() {
+        let lines: Vec<&str> = cleaned.lines().collect();
+        let take_from = lines.len().saturating_sub(28);
+        return lines[take_from..].join("\n").trim().to_string();
+    }
+    let sanitized = crate::im::formatting::sanitize_terminal_text(screen);
+    let lines: Vec<&str> = sanitized
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let take_from = lines.len().saturating_sub(24);
+    lines[take_from..].join("\n").trim().to_string()
 }
 
 fn is_substantive_assistant_block(s: &str) -> bool {

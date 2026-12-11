@@ -71,17 +71,18 @@ impl ConversationBridge {
         status_msg: &str,
         recipients: Vec<(String, String, bool)>,
     ) {
-        let (local_tid, cur_turn, cwd) = match parse_target_kind(term_addr) {
-            Some((None, TargetKey::Terminal(tid))) => {
-                let st = self.inproc_core().map(|core| core.lock());
-                let turn = st.as_ref().and_then(|st| st.pty_reg.terminals.get(&tid)).map_or(0, |t| t.turn);
+        let (local_tid, cur_turn, cwd) = match (self.inproc_core(), parse_target_kind(term_addr)) {
+            (Some(core), Some((None, TargetKey::Terminal(tid)))) => {
+                let st = core.lock();
+                let turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
                 let cwd = st
-                    .as_ref()
-                    .and_then(|st| st.pty_reg.terminals.get(&tid))
+                    .pty_reg
+                    .terminals
+                    .get(&tid)
                     .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
                 (Some(tid), turn, cwd)
             }
-            Some((Some(_), TargetKey::Terminal(_))) => {
+            (_, Some((_, TargetKey::Terminal(_)))) => {
                 let rec = self.lookup_mirror_terminal(term_addr);
                 let turn = rec.as_ref().and_then(|v| v["turn"].as_u64()).unwrap_or(0);
                 let cwd = rec.and_then(|v| {
@@ -96,8 +97,8 @@ impl ConversationBridge {
             _ => return,
         };
 
-        // Wait briefly so the CLI's final JSONL line flushes to disk before reading.
-        if matches!(ev_type, "finished" | "lost") || matches!(status_state, "done" | "idle" | "error") {
+        // Wait briefly so the CLI's final/blocked JSONL line flushes to disk before reading.
+        if matches!(ev_type, "finished" | "lost") || matches!(status_state, "done" | "idle" | "error" | "blocked") {
             tokio::time::sleep(Duration::from_millis(350)).await;
         }
 
@@ -123,10 +124,7 @@ impl ConversationBridge {
                 }
                 let notice = format_blocked_notice(term_addr, status_kind, status_msg);
                 let mut sent_structured = false;
-                if is_bound
-                    && try_transcript
-                    && let Some(cur) = &existing_cursor
-                {
+                if try_transcript {
                     let entries = if let Some(tid) = local_tid {
                         self.poll_local_pty_transcript(tid).await
                     } else {
@@ -136,9 +134,21 @@ impl ConversationBridge {
                             .map(|v| parse_entries_from_rpc(&v))
                             .unwrap_or_default()
                     };
-                    let delta = extract_transcript_delta(&entries, &cur.transcript);
-                    if delta.has_deliverable()
-                        && self
+                    let mut delta = if is_bound
+                        && let Some(cur) = &existing_cursor
+                    {
+                        extract_transcript_delta(&entries, &cur.transcript)
+                    } else {
+                        PtyTranscriptDelta::default()
+                    };
+                    if delta.question_text.is_none() {
+                        delta.question_text = extract_latest_pending_question(&entries);
+                    }
+                    if delta.has_deliverable() {
+                        if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
+                            self.warm_remote_target_meta(term_addr).await;
+                        }
+                        if self
                             .deliver_pty_structured_reply(
                                 &cfg,
                                 &gw,
@@ -151,28 +161,57 @@ impl ConversationBridge {
                                 SendOpts::default(),
                             )
                             .await
-                    {
-                        self.commit_pty_cursor(
-                            &account_id,
-                            term_addr,
-                            Some(TranscriptCursor::from_entries(&entries)),
-                            None,
-                            Some(cur_turn),
-                            Some(Some(sig.clone())),
-                        );
-                        sent_structured = true;
+                        {
+                            self.commit_pty_cursor(
+                                &account_id,
+                                term_addr,
+                                Some(TranscriptCursor::from_entries(&entries)),
+                                None,
+                                Some(cur_turn),
+                                Some(Some(sig.clone())),
+                            );
+                            sent_structured = true;
+                        }
                     }
                 }
                 if !sent_structured {
                     if cfg.platform == crate::im::config::ImPlatformKind::Feishu {
                         self.warm_remote_target_meta(term_addr).await;
                     }
+                    let screen = if let Some(tid) = local_tid {
+                        self.inproc_core()
+                            .map(|core| {
+                                let st = core.lock();
+                                core.screen_text(&st, tid).unwrap_or_default()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        self.call_rpc("terminal.read", json!({ "terminal": term_addr, "lines": 60 }))
+                            .await
+                            .ok()
+                            .and_then(|v| v["text"].as_str().map(String::from))
+                            .unwrap_or_default()
+                    };
+                    let prompt_excerpt = extract_blocked_screen_prompt(&screen);
+                    let body = if prompt_excerpt.is_empty() {
+                        notice
+                    } else {
+                        format_pty_for_im(&prompt_excerpt, term_addr, cfg.effective_max_chars(), raw_mode, Some(&notice))
+                            .body
+                    };
                     if self
-                        .send_chunked_for_target(&cfg, &gw, &peer_id, Some(term_addr), &notice, SendOpts::default())
+                        .send_chunked_for_target(&cfg, &gw, &peer_id, Some(term_addr), &body, SendOpts::default())
                         .await
                         .is_ok()
                     {
-                        self.commit_pty_cursor(&account_id, term_addr, None, None, Some(cur_turn), Some(Some(sig)));
+                        self.commit_pty_cursor(
+                            &account_id,
+                            term_addr,
+                            None,
+                            (!screen.is_empty()).then_some(screen),
+                            Some(cur_turn),
+                            Some(Some(sig)),
+                        );
                     }
                 }
                 continue;
@@ -580,23 +619,45 @@ impl ConversationBridge {
                 if !already {
                     let ask_id = NEXT_ASK_ID.fetch_add(1, Ordering::Relaxed);
                     let first_q = q.questions.first();
-                    let question_text = first_q
-                        .map(|item| item.question.clone())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| q.title.clone());
-                    let options = first_q
-                        .map(|item| {
-                            item.options
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, o)| AskPromptOption {
-                                    index: idx,
-                                    label: o.label.clone(),
-                                    description: o.description.clone(),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let question_text = if q.questions.len() > 1 {
+                        q.questions
+                            .iter()
+                            .enumerate()
+                            .map(|(qi, item)| {
+                                let mut block = format!("**问题 {}**：{}", qi + 1, item.question.trim());
+                                for (oi, o) in item.options.iter().enumerate() {
+                                    match o.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                        Some(d) => block.push_str(&format!("\n{}. **{}** — {d}", oi + 1, o.label)),
+                                        None => block.push_str(&format!("\n{}. {}", oi + 1, o.label)),
+                                    }
+                                }
+                                block
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    } else {
+                        first_q
+                            .map(|item| item.question.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| q.title.clone())
+                    };
+                    let options = if q.questions.len() == 1 {
+                        first_q
+                            .map(|item| {
+                                item.options
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(idx, o)| AskPromptOption {
+                                        index: idx,
+                                        label: o.label.clone(),
+                                        description: o.description.clone(),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     let prompt = AskPrompt { ask_id, target_label: label.clone(), question: question_text, options };
                     let card = gw.send_ask(&peer_id, &prompt).await.ok().flatten();
                     let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());

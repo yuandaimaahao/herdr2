@@ -1025,3 +1025,56 @@ fn feishu_never_drops_substantive_replies_on_system_wakeup_or_post_tool_status()
         delta.assistant_text
     );
 }
+
+#[test]
+fn cli_ask_question_tool_call_flows_into_structured_im_delta_and_blocked_preview() {
+    let tmp = crate::test_tmp().join(format!("herdr-im-agy-q-{}", crate::platform::random_hex()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let path = tmp.join("transcript.jsonl");
+    let pending_jsonl = format!(
+        "{}\n{}\n",
+        json!({"type":"USER_INPUT","created_at":"2026-12-11T02:00:00Z","content":"<USER_REQUEST>\n实现无绑定模式\n</USER_REQUEST>"}),
+        json!({
+            "type":"PLANNER_RESPONSE",
+            "created_at":"2026-12-11T02:00:05Z",
+            "tool_calls":[{
+                "name":"ask_question",
+                "args":{
+                    "questions": r#"[{"is_multi_select":false,"options":["(Recommended) 默认支持无绑定","通过开关开启"],"question":"无绑定模式是否默认开启？"}]"#
+                }
+            }]
+        }),
+    );
+    std::fs::write(&path, &pending_jsonl).unwrap();
+
+    let (entries, _) = crate::pty_transcript::parse_agy_jsonl(&path);
+    let delta = extract_transcript_delta(&entries, &TranscriptCursor::default());
+    assert!(delta.has_deliverable(), "pending ask_question must be deliverable even with no assistant text");
+    let q = delta.question_text.as_deref().expect("expected formatted question_text");
+    assert!(q.contains("无绑定模式是否默认开启？"), "{q}");
+    assert!(q.contains("1. (Recommended) 默认支持无绑定"), "{q}");
+    assert_eq!(extract_latest_pending_question(&entries).as_deref(), Some(q));
+
+    let cfg = ImAccountConfig::new("test".into(), crate::im::config::ImPlatformKind::Feishu, None);
+    let blocked = (Some("question".to_string()), String::new());
+    let preview = build_pty_stream_preview(&cfg, "t1", &delta, Some(&blocked), "", Duration::from_secs(3), false, false)
+        .expect("blocked preview");
+    assert!(preview.contains("正在等待交互提问"), "{preview}");
+    assert!(preview.contains("无绑定模式是否默认开启？"), "{preview}");
+    assert!(preview.contains("1. (Recommended) 默认支持无绑定"), "{preview}");
+
+    // Once the user answers (`GENERIC` response arrives in agy transcript), the question is no longer pending.
+    let answered_jsonl = format!(
+        "{pending_jsonl}{}\n{}\n",
+        json!({"type":"GENERIC","created_at":"2026-12-11T02:01:00Z","content":"A1: (Recommended) 默认支持无绑定"}),
+        json!({"type":"PLANNER_RESPONSE","created_at":"2026-12-11T02:01:05Z","content":"好的，已按默认支持无绑定实现。"}),
+    );
+    std::fs::write(&path, &answered_jsonl).unwrap();
+    let (entries2, _) = crate::pty_transcript::parse_agy_jsonl(&path);
+    assert!(extract_latest_pending_question(&entries2).is_none());
+    let delta2 = extract_transcript_delta(&entries2, &TranscriptCursor::default());
+    assert!(delta2.question_text.is_none());
+    assert!(delta2.assistant_text.contains("已按默认支持无绑定实现"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

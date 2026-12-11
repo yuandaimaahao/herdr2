@@ -116,6 +116,9 @@ pub(super) fn extract_gemini_text(val: Option<&Value>) -> String {
 }
 
 pub(super) fn generic_tool_detail(name: &str, args: &Value) -> Option<String> {
+    if let Some(q) = format_question_tool_detail(name, args) {
+        return Some(q);
+    }
     let lower = name.to_ascii_lowercase();
     let str_field = |k: &str| args.get(k).and_then(Value::as_str);
     if lower.contains("edit") || lower.contains("replace") {
@@ -186,6 +189,9 @@ pub(super) fn extract_plan_lines(raw: &str) -> Vec<String> {
 }
 
 pub(super) fn summarize_generic_tool(name: &str, args: &Value) -> (Option<String>, String) {
+    if let Some(q) = summarize_question_tool(name, args) {
+        return q;
+    }
     let lower = name.to_ascii_lowercase();
     let str_field = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     if lower.contains("shell") || lower.contains("bash") || lower.contains("exec") || lower.contains("command") {
@@ -350,6 +356,14 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
     let mut entries = Vec::new();
     let mut meta = ReadSessionMeta::default();
     let mut turn: u64 = 0;
+    let mut pending_question_indices: Vec<usize> = Vec::new();
+    let complete_pending_questions = |entries: &mut [Entry], indices: &mut Vec<usize>| {
+        for idx in indices.drain(..) {
+            if let Some(Entry::ToolCall { status, .. }) = entries.get_mut(idx) {
+                *status = "completed".to_string();
+            }
+        }
+    };
 
     for line in lines {
         let trimmed = line.trim();
@@ -364,6 +378,9 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         }
         let ts_ms = v.get("created_at").and_then(Value::as_str).map(parse_ts_ms).unwrap_or(0);
         match v.get("type").and_then(Value::as_str) {
+            Some("GENERIC") => {
+                complete_pending_questions(&mut entries, &mut pending_question_indices);
+            }
             Some("CHECKPOINT") => {
                 let content = v.get("content").and_then(Value::as_str).unwrap_or("");
                 if v.get("source").and_then(Value::as_str) == Some("SYSTEM")
@@ -377,6 +394,7 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                 }
             }
             Some("USER_INPUT") => {
+                complete_pending_questions(&mut entries, &mut pending_question_indices);
                 let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
                 let clean = strip_user_request_wrapper(raw);
                 if !clean.is_empty() {
@@ -385,6 +403,7 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                 }
             }
             Some("PLANNER_RESPONSE") => {
+                complete_pending_questions(&mut entries, &mut pending_question_indices);
                 if let Some(thinking) = v.get("thinking").and_then(Value::as_str) {
                     let clean = thinking.trim();
                     if !clean.is_empty() {
@@ -428,16 +447,21 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                         }
                         let (tool_kind, title) = summarize_generic_tool(name, args);
                         let detail = generic_tool_detail(name, args);
+                        let is_q = tool_kind.as_deref() == Some("ask_question");
+                        let idx = entries.len();
                         entries.push(Entry::ToolCall {
                             turn,
                             id,
                             title,
                             tool_kind,
-                            status: "completed".to_string(),
+                            status: if is_q { "in_progress" } else { "completed" }.to_string(),
                             detail,
                             attachments: vec![],
                             ts_ms,
                         });
+                        if is_q {
+                            pending_question_indices.push(idx);
+                        }
                     }
                 }
                 if let Some(content) = v.get("content").and_then(Value::as_str) {

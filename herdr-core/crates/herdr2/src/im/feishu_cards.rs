@@ -281,6 +281,10 @@ pub(super) fn build_collapsible_terminal_card(raw_text: &str) -> Option<Value> {
     }
 
     let before = raw_text[..start].trim();
+    // Never hide a blocked permission/question prompt behind a collapsed panel on mobile.
+    if before.contains("> ⚠️") {
+        return None;
+    }
     let close_skip = if after_start[end_rel..].starts_with("\n```") { 4 } else { 3 };
     let after = after_start[end_rel + close_skip..].trim();
 
@@ -423,25 +427,45 @@ pub(super) fn build_approval_card(prompt: &ApprovalPrompt, resolved: Option<(boo
     })
 }
 
+fn compact_feishu_button_label(raw: &str, max_chars: usize) -> String {
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let head: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
 pub(super) fn build_ask_card(prompt: &AskPrompt, resolved_answer: Option<&str>) -> Value {
     let (title, template) = match resolved_answer {
         None => (format!("🙋 Agent 需要你的确认 (#{})", prompt.ask_id), "blue"),
         Some(_) => (format!("✅ 已提交回答 (#{})", prompt.ask_id), "green"),
     };
-    let mut md = format!("**会话**：`{}`\n\n{}", prompt.target_label, prompt.question);
+    let mut md = format!("**会话**：`{}`\n\n{}", prompt.target_label, prompt.question.trim());
+    // Render full option labels and descriptions in wrapped Markdown so Feishu mobile never
+    // truncates long descriptions inside single-line buttons.
+    if resolved_answer.is_none() && !prompt.options.is_empty() {
+        md.push_str("\n\n");
+        for opt in &prompt.options {
+            match opt.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => md.push_str(&format!("{}. **{}** — {d}\n", opt.index + 1, opt.label.trim())),
+                None => md.push_str(&format!("{}. {}\n", opt.index + 1, opt.label.trim())),
+            }
+        }
+        md = md.trim_end().to_string();
+    }
     if let Some(ans) = resolved_answer {
         md.push_str(&format!("\n\n**你的回答**：{ans}"));
     }
-    let mut elements = vec![json!({ "tag": "markdown", "content": md })];
+    let mut elements = vec![json!({ "tag": "markdown", "content": normalize_feishu_markdown(&md) })];
     if resolved_answer.is_none() {
         for opt in &prompt.options {
-            let label = match &opt.description {
-                Some(d) if !d.trim().is_empty() => format!("{}. {} — {}", opt.index + 1, opt.label, d.trim()),
-                _ => format!("{}. {}", opt.index + 1, opt.label),
-            };
+            let short = compact_feishu_button_label(&opt.label, 24);
+            let btn_label = format!("{}. {short}", opt.index + 1);
             elements.push(json!({
                 "tag": "button",
-                "text": { "tag": "plain_text", "content": label },
+                "text": { "tag": "plain_text", "content": btn_label },
                 "type": if opt.index == 0 { "primary" } else { "default" },
                 "width": "fill",
                 "size": "medium",
@@ -597,5 +621,44 @@ mod tests {
 
         assert!(has_feishu_rich_markdown(&norm));
         assert!(!has_feishu_rich_markdown("已收到请求，请稍候。"));
+    }
+
+    #[test]
+    fn ask_card_renders_full_options_in_markdown_and_keeps_mobile_buttons_concise() {
+        let prompt = AskPrompt {
+            ask_id: 7,
+            target_label: "t1".into(),
+            question: "无绑定模式应该作为默认行为，还是通过配置开关开启？".into(),
+            options: vec![
+                crate::im::platform::AskPromptOption {
+                    index: 0,
+                    label: "默认支持无绑定模式并保留现有会话别名以便平滑迁移".into(),
+                    description: Some("任意绝对路径或存在的目录作为 root 都可直接操作，无需额外配置。".into()),
+                },
+                crate::im::platform::AskPromptOption {
+                    index: 1,
+                    label: "通过配置开关显式开启".into(),
+                    description: None,
+                },
+            ],
+        };
+        let card = build_ask_card(&prompt, None);
+        let elems = card["body"]["elements"].as_array().unwrap();
+        let md = elems[0]["content"].as_str().unwrap();
+        assert!(md.contains("1. **默认支持无绑定模式并保留现有会话别名以便平滑迁移** — 任意绝对路径"), "{md}");
+        assert!(md.contains("2. 通过配置开关显式开启"), "{md}");
+        let btn0 = elems[1]["text"]["content"].as_str().unwrap();
+        assert!(btn0.starts_with("1. "), "{btn0}");
+        assert!(btn0.chars().count() <= 28, "button text should stay concise on mobile: {btn0}");
+        assert!(!btn0.contains("任意绝对路径"), "long description must stay in markdown, not single-line button: {btn0}");
+    }
+
+    #[test]
+    fn collapsible_terminal_card_never_hides_blocked_question_prompts() {
+        let long_lines = (0..18).map(|i| format!("option {i}")).collect::<Vec<_>>().join("\n");
+        let blocked = format!(
+            "> ⚠️ **`t1` 正在等待交互提问** — 可直接回复继续\n\n🖥️ **`t1` 终端输出**\n```terminal\n{long_lines}\n```"
+        );
+        assert!(build_collapsible_terminal_card(&blocked).is_none());
     }
 }
