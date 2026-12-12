@@ -108,6 +108,10 @@ export default class PairDialog extends View {
     this.reviewerMaxRounds = 2;
     this.reviewerModelPickerOpen = false;
 
+    this.commitInput = InputState.new({
+      value: "",
+      placeholder: tr("Commit SHA after manual integration", "手动合入后的提交 SHA"),
+    });
     this.customArgsInput = InputState.new({
       value: "",
       placeholder: tr("Optional custom CLI launch args (e.g. my-cli --yolo)…", "可选自定义 CLI 启动命令或附加参数…"),
@@ -450,15 +454,48 @@ export default class PairDialog extends View {
     }
     this.expandedDispatchId = rec.id;
     cx.notify();
-    if (rec.preRef && rec.postRef && !this.diffCache[rec.id]) {
+    this.commitInput.set_value("");
+    if ((rec.candidate || rec.patchFile || (rec.preRef && rec.postRef)) && !this.diffCache[rec.id]) {
       this.diffCache[rec.id] = { loading: true, patch: "" };
       cx.notify();
       try {
         const d = await this.callPair(["diff", "--main", this.mainLocal, "--dispatch-id", rec.id]);
-        this.diffCache[rec.id] = { loading: false, patch: String(d?.patch || "") };
+        this.diffCache[rec.id] = { loading: false, patch: String(d?.patch || ""), truncated: Boolean(d?.truncated) };
       } catch (e) {
         this.diffCache[rec.id] = { loading: false, patch: "", error: String(e?.message || e) };
       }
+      cx.notify();
+    }
+  }
+
+  async decideCandidate(cx, rec, action) {
+    if (this.busy || rec?.status !== "pending" || !rec.candidate?.commit) return;
+    this.busy = action;
+    this.error = this.notice = null;
+    this.dismissRollbackPreview(cx);
+    cx.notify();
+    try {
+      const args = [action, "--main", this.mainLocal, "--dispatch-id", rec.id];
+      if (action === "merge") args.push("--candidate", rec.candidate.commit);
+      if (action === "merged") {
+        const sha = String(this.commitInput.value() || "").trim();
+        if (!sha) throw new Error(tr("Enter the landed commit SHA.", "请填写实际合入的提交 SHA。"));
+        args.push("--commit", sha);
+      }
+      const result = await this.callPair(args);
+      this.commitInput.set_value("");
+      await this.refresh(cx);
+      if (action === "merge" && !result.merged) {
+        this.error = [result.reason, result.files?.join(", "), result.hint].filter(Boolean).join(" · ");
+      } else {
+        this.notice = action === "reject"
+          ? tr("Checkout kept for rework.", "已保留工作区，可继续派发返工。")
+          : tr("Integrated", "已合入") + " " + result.landedCommit;
+      }
+    } catch (e) {
+      this.error = [e.message, e.hint].filter(Boolean).join(" · ");
+    } finally {
+      this.busy = null;
       cx.notify();
     }
   }
@@ -511,7 +548,7 @@ export default class PairDialog extends View {
           `Rollback preview found conflicts for ${boundId}: ${this.rollbackPreview.conflicts.join("; ")}`,
           `派发 ${boundId} 的回滚预览发现冲突：${this.rollbackPreview.conflicts.join("；")}`,
         );
-        this.rollbackConflictId = boundId;
+        this.rollbackConflictId = this.rollbackPreview.mode.startsWith("v2-") ? null : boundId;
         cx.notify();
         return;
       }
@@ -549,7 +586,9 @@ export default class PairDialog extends View {
     this.rollbackConflictId = null;
     this.rollbackPreview = null;
     this.rollbackForceConfirmId = null;
-    const msg = tr(
+    const msg = res?.mode === "v2-revert" ? tr("Revert committed.", "已提交撤销改动。")
+      : res?.mode === "v2-discard" ? tr("Isolated checkout discarded.", "已丢弃隔离工作区。")
+      : tr(
       `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (sub-authored patch reversed)" : " (full snapshot)"}.`,
       `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（仅反转副手补丁）" : "（完整快照恢复）"}。`,
     );
@@ -819,7 +858,7 @@ export default class PairDialog extends View {
     const reviewerLive = Boolean(this.binding?.reviewerLive && reviewerAddrFull);
     const st = statusMeta(this.binding?.status);
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
-    const hasRollback = (Array.isArray(this.binding?.history) ? this.binding.history : []).some((r) => Boolean(r?.preRef));
+    const hasRollback = (Array.isArray(this.binding?.history) ? this.binding.history : []).some((r) => Boolean(r?.preRef || r?.candidate) && r.status !== "rolled_back");
     const usageRow = renderUsageRow(this, t);
     const historySection = renderHistorySection(this, t);
     const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
@@ -959,6 +998,8 @@ export default class PairDialog extends View {
                         if (pv?.conflicts?.length) {
                           return tr("Rollback preview — conflicts found", "回滚预览 —— 发现冲突");
                         }
+                        if (pv?.mode === "v2-discard-preview") return tr("Discard the isolated checkout", "丢弃隔离工作区");
+                        if (pv?.mode === "v2-revert-preview") return tr("Create a revert commit", "生成撤销提交");
                         if (pv?.force) {
                           return tr(
                             "Force rollback preview — confirm to overwrite the full pre-dispatch snapshot",
@@ -994,7 +1035,7 @@ export default class PairDialog extends View {
                   h_flex()
                     .gap(6)
                     .pt(2)
-                    .when(Boolean(this.rollbackPreview?.conflicts?.length), (row) =>
+                    .when(Boolean(this.rollbackPreview?.conflicts?.length) && !this.rollbackPreview?.mode?.startsWith("v2-"), (row) =>
                       // Conflict preview: Force & Dismiss, bound to the preview dispatch id.
                       row.child(
                         this.pill("pair-act-rb-force", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {

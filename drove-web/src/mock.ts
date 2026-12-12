@@ -1468,7 +1468,7 @@ function inTrash(run: Run): boolean {
 
 export function mockListRuns(trash = false): RunSummary[] {
   return sortRuns(db.runs.filter((run) => inTrash(run) === trash)).map((run) => {
-    const taskCounts: RunSummary["taskCounts"] = { pending: 0, ready: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0, skipped: 0 };
+    const taskCounts: RunSummary["taskCounts"] = { pending: 0, ready: 0, running: 0, awaiting_approval: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0, skipped: 0 };
     for (const task of db.tasks) if (task.runId === run.id) taskCounts[task.status]++;
     return clone({ ...run, taskCounts });
   });

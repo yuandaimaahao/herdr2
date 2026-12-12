@@ -44,6 +44,14 @@ export function statusMeta(status) {
       return { label: tr("Needs approval", "待确认"), color: "#f59e0b" };
     case "verify_failed":
       return { label: tr("Verify failed", "验证未通过"), color: "#f97316" };
+    case "pending":
+      return { label: tr("Awaiting merge", "待合入"), color: "#f59e0b" };
+    case "merged":
+      return { label: tr("Merged", "已合入"), color: "#22c55e" };
+    case "rejected":
+      return { label: tr("Returned for rework", "已退回返工"), color: "#f59e0b" };
+    case "workspace_changed":
+      return { label: tr("Checkout changed", "工作区已变化"), color: "#f97316" };
     case "rolled_back":
       return { label: tr("Rolled back", "已回滚"), color: "#94a3b8" };
     case "timeout":
@@ -527,6 +535,7 @@ export function renderHistorySection(d, t) {
                 )
                 .when(Boolean(rec.review), (s) => s.child(reviewDetailBlock(t, rec.review)))
                 .when(Boolean(dc?.loading), (s) => s.child(div().text_color(t.dim).child(tr("Loading diff…", "正在加载 Diff…"))))
+                .when(Boolean(dc?.error), (s) => s.child(div().text_color("#ef4444").child(dc.error)))
                 .when(Boolean(patchPreview), (s) =>
                   s.child(
                     div()
@@ -538,7 +547,21 @@ export function renderHistorySection(d, t) {
                       .child(patchPreview),
                   ),
                 )
-                .when(Boolean(rec.preRef && rec.status !== "rolled_back"), (s) =>
+                .when(Boolean(dc?.truncated || dc?.patch?.length > 1600), (s) =>
+                  s.child(div().text_color(t.muted).child(tr("Preview shortened. Inspect with ", "预览已截短，请查看 ") + `h2 pair diff --id ${rec.id}`)),
+                )
+                .when(Boolean(rec.candidate?.commit), (s) =>
+                  s.child(div().text_color(t.muted).child(`${rec.candidate.targetBranch} ← ${rec.candidate.commit}`)),
+                )
+                .when(i === 0 && rec.status === "pending" && Boolean(rec.candidate?.commit), (s) =>
+                  s.child(h_flex().gap(6)
+                    .child(d.pill("pair-merge", tr("Confirm merge", "确认合入"), true, (_e, cx) => d.decideCandidate(cx, rec, "merge")))
+                    .child(d.pill("pair-reject", tr("Request edits", "退回返工"), false, (_e, cx) => d.decideCandidate(cx, rec, "reject"))))
+                   .child(Input.new(d.commitInput).id("pair-manual-sha").w_full().h(26).px(8).rounded(6)
+                     .border_1().border_color(t.border).text_color(t.foreground))
+                   .child(d.pill("pair-merged", tr("Record manual merge", "登记手动合入"), false, (_e, cx) => d.decideCandidate(cx, rec, "merged"))),
+                )
+                .when(Boolean((rec.preRef || rec.candidate) && rec.status !== "rolled_back"), (s) =>
                   s.child(
                     h_flex()
                       .gap(6)
@@ -548,7 +571,7 @@ export function renderHistorySection(d, t) {
                           d.doRollbackDispatch(cx, rec.id, false);
                         }),
                       )
-                      .when(d.rollbackConflictId === rec.id, (f) =>
+                      .when(!rec.candidate && d.rollbackConflictId === rec.id, (f) =>
                         f.child(
                           d.pill(`pair-hist-rbf-${i}`, tr("Force Overwrite", "强制覆盖回滚"), true, (_e, cx) => {
                             d.doRollbackDispatch(cx, rec.id, true);

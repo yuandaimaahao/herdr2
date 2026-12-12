@@ -552,6 +552,7 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
     run() {},
     h2: async (args: string[]) => {
       h2Calls.push(args);
+      if (args[1] === "diff") return { code: 0, stdout: JSON.stringify({ patch: "+isolated candidate" }) };
       if (args[0] === "pair" && args[1] === "rollback" && args.includes("--dry-run")) {
         return dryRunReply;
       }
@@ -684,6 +685,25 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
   expect(dialog.error).toBe("dispatch dp_9 modified external/remote repositories outside the main workspace Git repo\nrevert directly in the touched repos");
   expect(String(dialog.rollbackErrorHint)).toContain("revert directly");
   expect(dialog.rollbackConflictId).toBeNull();
+
+  const rec = { id: "dp_reviewed", status: "pending", candidate: { commit: "abc", targetBranch: "feature" } };
+  dialog.binding = { history: [rec] };
+  await dialog.toggleHistoryExpand(cx, rec);
+  const awaiting = dialog.render(cx).node;
+  expect(textOf(awaiting)).toContain("+isolated candidate");
+  for (const id of ["pair-merge", "pair-merged", "pair-reject", "pair-manual-sha"]) {
+    expect(findById(awaiting, id)).toBeTruthy();
+  }
+  h2Calls.length = 0;
+  await dialog.decideCandidate(cx, rec, "merge");
+  expect(h2Calls[0]).toEqual(["pair", "merge", "--main", "t10", "--dispatch-id", rec.id, "--candidate", "abc", "--json"]);
+  for (const mode of ["v2-discard-preview", "v2-revert-preview"]) {
+    dryRunReply = { code: 0, stdout: JSON.stringify({ dispatchId: rec.id, mode, conflicts: ["busy"] }) };
+    await dialog.doRollbackDispatch(cx, rec.id, false);
+    const preview = dialog.render(cx).node;
+    expect(findById(preview, "pair-act-rb-force")).toBeNull();
+    expect(findById(preview, "pair-act-rb-confirm")).toBeNull();
+  }
 
   // 6. Preview without a dispatch id is refused outright: no preview, no buttons.
   h2Calls.length = 0;

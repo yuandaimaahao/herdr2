@@ -886,7 +886,7 @@ has 125 programs (agents, editors, runtimes, tools, databases, infra);
 - All 29 shipped defaults are mods too — read them as examples:
   `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
   `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
-  `pair` (1-to-1 Pair Mode overlay & controls; its rollback previews the sub-authored patch first and asks for a second confirmation before a force snapshot restore), `pane` (pane header),
+  `pair` (inspect isolated candidates, confirm or record a merge, request rework, preview discard or revert), `pane` (pane header),
   `peek` (structured ACP & CLI conversation view + side-chat), `picker`,
   `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
   `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,

@@ -118,6 +118,7 @@ export function agentModel(agent?: string, model?: string, fallback = "未分配
 
 /** Map a task status onto a :root status token (`--st-*`). */
 export function taskToken(s: TaskStatus): string {
+  if (s === "awaiting_approval") return "ready";
   if (s === "succeeded") return "done";
   if (s === "cancelled") return "pending";
   if (s === "skipped") return "skipped";

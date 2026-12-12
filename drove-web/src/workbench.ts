@@ -225,6 +225,9 @@ export function deriveTaskStatusBadge(
   const unselected = branchUnselected(task, allTasks);
   const cause = taskFailure(task, attempts);
   const awaiting = attempts.some((a) => a.awaitingLateDone && !a.endedAt);
+  if (task.status === "awaiting_approval") {
+    return { token: "ready", label: t("status.awaiting_approval"), pulse: false, cause: null, unselected: false };
+  }
   const token =
     task.status === "skipped" || unselected
       ? "skipped"

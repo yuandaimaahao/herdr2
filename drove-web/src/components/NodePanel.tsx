@@ -309,6 +309,15 @@ function TaskPanel({
       }
       onClose={onClose}
     >
+      {task.status === "awaiting_approval" && (
+        <div className="circuit-banner circuit-banner--handoff">
+          <div className="circuit-banner__head">{t("status.awaiting_approval")}</div>
+          <p>{t("task.approveHint")}</p>
+          <code>h2 drove diff {task.id}</code>
+          {task.delivery?.candidate && <p><code>{task.delivery.candidate.targetBranch} ← {task.delivery.candidate.commit}</code></p>}
+          <code>{task.delivery?.worktree}</code>
+        </div>
+      )}
       {cause && (
         <div className={`fail-banner fail-banner--${cause.bucket}`}>
           <div className="fail-banner__class">{t(`fail.bucket.${cause.bucket}`)}</div>
