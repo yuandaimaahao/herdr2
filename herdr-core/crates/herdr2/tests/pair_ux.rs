@@ -164,7 +164,8 @@ fn strict_files_and_vendor_collateral_protection_revert_unhinted_edits() {
         "false",
         "SH:printf 'ok\\n' > hello.txt && printf 'bad\\n' > vendor/dep.rs && printf 'extra\\n' > note.txt",
     ]);
-    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["status"], "pending", "{d1}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(read_file(&repo_dir.join("hello.txt")), "ok\n", "{d1}");
     assert_eq!(read_file(&repo_dir.join("vendor/dep.rs")), "orig\n", "vendor must be auto-reverted: {d1}");
     let reverted: Vec<&str> =
@@ -189,7 +190,8 @@ fn strict_files_and_vendor_collateral_protection_revert_unhinted_edits() {
         "false",
         "SH:printf 'ok2\\n' > hello.txt && printf 'rogue\\n' > rogue.txt",
     ]);
-    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["status"], "pending", "{d2}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert!(!repo_dir.join("rogue.txt").exists(), "rogue.txt must be reverted: {d2}");
     assert_eq!(read_file(&repo_dir.join("hello.txt")), "ok2\n", "{d2}");
     let reverted2: Vec<&str> =
@@ -288,7 +290,8 @@ done
         verify_cmd,
         "write the token",
     ]);
-    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["status"], "pending", "{d1}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(d1["verify"]["ok"], true, "{d1}");
     assert_eq!(d1["verify"]["autoRetried"], true, "{d1}");
     assert!(d1["summary"].as_str().unwrap_or("").contains("after 1 auto-fix"), "{d1}");
@@ -379,10 +382,10 @@ fn verify_runs_exactly_once_despite_sub_executing_same_command_twice() {
         "false",
         task.as_str(),
     ]);
-    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["status"], "workspace_changed", "{d}");
     assert_eq!(d["verify"]["ok"], true, "{d}");
     assert!(not_deduped(&d["verify"]), "verify must be Core-executed, not deduped: {d}");
-    let runs = read_file(&repo_dir.join("verify-runs.txt"));
+    let runs = read_file(&std::path::Path::new(d["worktree"].as_str().unwrap()).join("verify-runs.txt"));
     assert_eq!(runs.lines().count(), 3, "2 sub runs + exactly 1 Core run expected: {runs}{d}");
 }
 

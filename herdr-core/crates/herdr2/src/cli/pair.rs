@@ -327,7 +327,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints.
-        #[arg(long)]
+        #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
         /// Filter unified diff to a specific relative file path.
         #[arg(long)]
@@ -336,16 +336,57 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves
-    /// unrelated edits & the staged index; refuses missing/unsafe/ambiguous data).
+    /// Owner-only: fast-forward a pinned pending candidate into the owner branch.
+    Merge {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
+        #[arg(long)]
+        candidate: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: record the real commit produced by a manual integration of a pending candidate.
+    Merged {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Real commit now on the target branch representing the integrated work.
+        #[arg(long)]
+        commit: String,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded).
+    Reject {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches.
     Rollback {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
-        #[arg(long)]
+        #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
-        /// Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
+        /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
         #[arg(long)]
         force: bool,
         /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace.
@@ -1035,6 +1076,91 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             } else {
                 patch.to_string()
             };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Merge { main, dispatch_id, candidate, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(c) = candidate {
+                params["candidate"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.merge", params)?;
+            let human = if r["merged"].as_bool() == Some(true) {
+                format!(
+                    "Merged dispatch {} into {} (landed {})",
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["targetBranch"].as_str().unwrap_or("?"),
+                    r["landedCommit"].as_str().unwrap_or("?"),
+                )
+            } else {
+                let mut out = format!(
+                    "Manual integration required for dispatch {} ({}): {}",
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["status"].as_str().unwrap_or("?"),
+                    r["reason"].as_str().unwrap_or("owner branch diverged"),
+                );
+                if let Some(h) = r["hint"].as_str() {
+                    out.push_str(&format!("\n  hint: {h}"));
+                }
+                out
+            };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Merged { main, dispatch_id, commit, on } => {
+            let mut params = json!({ "commit": commit });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.merged", params)?;
+            let exact_tag = if r["exact"].as_bool() == Some(true) { "exact" } else { "manual/mixed" };
+            let human = format!(
+                "Recorded manual merge for dispatch {} on {} ({}; landed {})",
+                r["dispatchId"].as_str().unwrap_or("?"),
+                r["targetBranch"].as_str().unwrap_or("?"),
+                exact_tag,
+                r["landedCommit"].as_str().unwrap_or("?"),
+            );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Reject { main, dispatch_id, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.reject", params)?;
+            let human = format!(
+                "Returned dispatch {} to the worker for edits (worktree kept; re-dispatch to rework)",
+                r["dispatchId"].as_str().unwrap_or("?"),
+            );
             Ok(Out { json: r, human })
         }
         PairSub::Rollback { main, dispatch_id, force, dry_run, on } => {

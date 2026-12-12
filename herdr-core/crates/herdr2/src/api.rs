@@ -491,6 +491,15 @@ methods! { Ctx<'_>;
     "pair.diff" => pair_diff, crate::pair::types::PairDiffParams => crate::pair::types::PairDiffResult,
         "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
         errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];
+    "pair.merge" => pair_merge, crate::pair::types::PairMergeParams => crate::pair::types::PairMergeResult,
+        "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.merged" => pair_merged, crate::pair::types::PairMergedParams => crate::pair::types::PairMergedResult,
+        "Owner-only: register the real commit a manual integration of a pending candidate produced.",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.reject" => pair_reject, crate::pair::types::PairRejectParams => crate::pair::types::PairRejectResult,
+        "Owner-only: return a pending candidate to the worker for edits (keeps the isolated worktree, invalidates approval).",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.rollback" => pair_rollback, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
         "Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserving unrelated edits and the staged index), or with force restore the full pre-dispatch snapshot.",
         errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];

@@ -2846,7 +2846,10 @@ Commands:
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
   diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
-  rollback    Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves unrelated edits & the staged index; refuses missing/unsafe/ambiguous data)
+  merge       Owner-only: fast-forward a pinned pending candidate into the owner branch
+  merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
+  reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+  rollback    Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
   patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help        Print this message or the help of the given subcommand(s)
@@ -3246,6 +3249,38 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 pair merge
+
+```text
+Owner-only: fast-forward a pinned pending candidate into the owner branch
+
+Usage: h2 pair merge [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --candidate <CANDIDATE>      Explicit candidate commit SHA; must match the dispatch's pinned candidate
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
+## h2 pair merged
+
+```text
+Owner-only: record the real commit produced by a manual integration of a pending candidate
+
+Usage: h2 pair merged [OPTIONS] --commit <COMMIT>
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --commit <COMMIT>            Real commit now on the target branch representing the integrated work
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
 ## h2 pair patch
 
 ```text
@@ -3298,6 +3333,21 @@ Options:
   -h, --help     Print help
 ```
 
+## h2 pair reject
+
+```text
+Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+
+Usage: h2 pair reject [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
 ## h2 pair reset
 
 ```text
@@ -3315,7 +3365,7 @@ Options:
 ## h2 pair rollback
 
 ```text
-Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves unrelated edits & the staged index; refuses missing/unsafe/ambiguous data)
+Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
 
 Usage: h2 pair rollback [OPTIONS]
 
@@ -3323,7 +3373,7 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
-      --force                      Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
+      --force                      Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
       --dry-run                    Preview mode/affectedFiles/conflicts/warnings without touching the workspace
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help

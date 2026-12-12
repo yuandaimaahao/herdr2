@@ -187,7 +187,7 @@ fn reviewer_runs_unrestricted_tools_with_local_snapshot_guard_and_recursion_bloc
         "false",
         "SH:echo from-sub >> hello.txt",
     ]);
-    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["status"], "pending", "{d}");
     let review = &d["review"];
     assert_eq!(review["verdict"], "approved", "{d}");
     assert_eq!(review["round"], 1, "{d}");
@@ -203,7 +203,8 @@ fn reviewer_runs_unrestricted_tools_with_local_snapshot_guard_and_recursion_bloc
 
     // Post-turn local snapshot guard must silently revert any accidental local reviewer edit
     // while keeping the sub-agent's verified edit intact.
-    let final_hello = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
+    let final_hello =
+        std::fs::read_to_string(std::path::Path::new(d["worktree"].as_str().unwrap()).join("hello.txt")).unwrap();
     assert_eq!(final_hello, "initial\nfrom-sub\n", "reviewer local mutation must be reverted: {final_hello}");
 
     // Reviewer session labels and recursion guard via RPC caller.
@@ -286,7 +287,7 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
         "false",
         "SH:echo r2 >> hello.txt",
     ]);
-    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["status"], "pending", "{d2}");
     assert_eq!(d2["review"]["verdict"], "approved", "{d2}");
     assert_eq!(d2["review"]["round"], 2, "{d2}");
     assert_eq!(d2["review"]["handoffToMain"], false, "{d2}");
@@ -296,6 +297,7 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
     assert!(st2["binding"]["reviewBaseRef"].is_null(), "{st2}");
     assert!(st2["binding"]["reviewHandoffTurn"].is_null(), "{st2}");
 
+    s.json(&["pair", "merge", "--main", &main_t]);
     // Next subtask starts back at round 1 with the same warm reviewer.
     let d3 = s.json(&[
         "pair",
@@ -310,9 +312,9 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
         "false",
         "SH:echo r3 >> hello.txt",
     ]);
-    assert_eq!(d3["status"], "done", "{d3}");
+    assert_eq!(d3["status"], "pending", "{d3}");
     assert_eq!(d3["review"]["round"], 1, "fresh subtask restarts at round 1: {d3}");
-    assert_eq!(d3["review"]["reviewerAddr"], reviewer_a, "{d3}");
+    assert_ne!(d3["review"]["reviewerAddr"], reviewer_a, "{d3}");
 }
 
 #[test]
@@ -396,14 +398,17 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
         "false",
         "SH:echo h4 >> hello.txt",
     ]);
-    assert_eq!(d4["status"], "done", "{d4}");
+    assert_eq!(d4["status"], "pending", "{d4}");
     assert_eq!(d4["review"]["round"], 1, "--new-task restarts at round 1: {d4}");
 }
 
 #[test]
 fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
     let s = Session::new();
-    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "never used" })]);
+    let plan = write_review_plan(
+        &s.root,
+        &[json!({ "verdict": "approved", "summary": "initial" }), json!({"verdict":"approved","summary":"rebound"})],
+    );
     configure_fake_presets(&s, Some(&plan));
     let repo_dir = s.root.join("repo-skip");
     init_git_repo(&repo_dir);
@@ -448,7 +453,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
         "false",
         "SH:echo ok1 >> hello.txt",
     ]);
-    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["status"], "pending", "{d2}");
     let reviewer_a = d2["review"]["reviewerAddr"].as_str().unwrap().to_owned();
     let sub_a = d2["subAddr"].as_str().unwrap().to_owned();
 
@@ -466,6 +471,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
     assert_eq!(st2["binding"]["subAddr"], sub_a, "sub-agent stays bound: {st2}");
 
     // Dispatch proceeds without any review.
+    s.json(&["pair", "merge", "--main", &main_t]);
     let d3 = s.json(&[
         "pair",
         "dispatch",
@@ -479,10 +485,11 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
         "false",
         "SH:echo ok2 >> hello.txt",
     ]);
-    assert_eq!(d3["status"], "done", "{d3}");
+    assert_eq!(d3["status"], "pending", "{d3}");
     assert!(d3["review"].is_null(), "no review after reviewer disabled: {d3}");
-    assert_eq!(d3["subAddr"], sub_a, "{d3}");
+    assert_ne!(d3["subAddr"], sub_a, "{d3}");
 
+    s.json(&["pair", "merge", "--main", &main_t]);
     // Killing the MAIN terminates both the sub-agent and any live reviewer.
     s.json(&["pair", "bind", "--main", &main_t, "--reviewer", "fakerev", "--sandbox", "false"]);
     let d4 = s.json(&[
@@ -498,7 +505,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
         "false",
         "SH:echo ok3 >> hello.txt",
     ]);
-    assert_eq!(d4["status"], "done", "{d4}");
+    assert_eq!(d4["status"], "pending", "{d4}");
     let reviewer2 = d4["review"]["reviewerAddr"].as_str().unwrap().to_owned();
     let sub2 = d4["subAddr"].as_str().unwrap().to_owned();
     rpc_ok(&s, "terminal.kill", json!({ "terminal": main_t }));
@@ -538,13 +545,14 @@ fn reviewer_spawn_failure_keeps_valid_sub_work() {
         "SH:echo works >> hello.txt",
     ]);
     // Reviewer error must NOT destroy the sub-agent's valid, verified work.
-    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["status"], "changes_requested", "{d}");
     assert_eq!(d["review"]["verdict"], "error", "{d}");
     assert!(d["verify"]["ok"].as_bool().unwrap_or(false), "{d}");
     let st = s.json(&["pair", "status", "--main", &main_t]);
     assert!(st["binding"]["reviewerAddr"].is_null(), "failed reviewer respawns next time: {st}");
     assert_eq!(st["binding"]["subAddr"], d["subAddr"], "{st}");
-    let content = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
+    let content =
+        std::fs::read_to_string(std::path::Path::new(d["worktree"].as_str().unwrap()).join("hello.txt")).unwrap();
     assert!(content.contains("works"), "sub-agent work must survive reviewer failure: {content:?}");
 }
 
@@ -576,7 +584,7 @@ fn review_mode_skip_skips_reviewer_and_reports_reason() {
         "false",
         "SH:echo rmskip >> hello.txt",
     ]);
-    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["status"], "pending", "{d}");
     assert!(d["review"].is_null(), "reviewer must not run with --review skip: {d}");
     assert_eq!(d["reviewSkippedReason"], "skipped by --review skip", "{d}");
     let st = s.json(&["pair", "status", "--main", &main_t]);
@@ -645,13 +653,14 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
 #[test]
 fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() {
     let s = Session::new();
-    let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "multi-repo remote diff clean" })]);
+    let plan =
+        write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "multi-repo remote diff clean" })]);
     configure_fake_presets(&s, Some(&plan));
 
     // Local workspace (`cwd`) is a plain non-Git directory (like a real `<HARNESS_DIR>` workspace)
     // so `git -C "$r" rev-parse --git-path index` cannot accidentally borrow a `./.git/index`.
     let local_dir = s.root.join("local-harness-cwd");
-    std::fs::create_dir_all(&local_dir).unwrap();
+    init_git_repo(&local_dir);
     // Two independent external/remote Git repos outside `local_dir`.
     let ext_a = s.root.join("remote/frameworks_base");
     let ext_b = s.root.join("remote/vendor_trangame");
@@ -730,8 +739,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
     let patch_file = d["patchFile"].as_str().expect("patchFile populated").to_string();
     assert!(std::path::Path::new(&patch_file).is_file(), "patch file exists on disk: {patch_file}");
     assert_eq!(d["externalRepos"], json!(["remote/frameworks_base", "remote/vendor_trangame"]), "{d}");
-    let ext_files: Vec<&str> =
-        d["externalFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let ext_files: Vec<&str> = d["externalFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(ext_files.contains(&"frameworks_base/hello.txt"), "{ext_files:?}");
     assert!(ext_files.contains(&"vendor_trangame/NewHelper.java"), "{ext_files:?}");
 
@@ -742,7 +750,10 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
 
     // Reviewer prompt received external repos, authoritative patch file path, and multi-repo diff.
     let prompt_log = review_prompt_log(&plan);
-    assert!(prompt_log.contains("External/remote repositories: remote/frameworks_base, remote/vendor_trangame"), "{prompt_log}");
+    assert!(
+        prompt_log.contains("External/remote repositories: remote/frameworks_base, remote/vendor_trangame"),
+        "{prompt_log}"
+    );
     assert!(
         prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
         "{prompt_log}"
@@ -761,7 +772,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
 }
 
 #[test]
-fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_and_core_never_fabricates() {
+fn isolated_candidates_exclude_owner_edits_and_generate_review_diff() {
     let s = Session::new();
     let plan = write_review_plan(
         &s.root,
@@ -794,7 +805,6 @@ fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_
          DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
          \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
          echo uncommitted-round-2 >> hello.txt\n\
-         echo human-concurrent-ide-edit > human_wip.txt\n\
          \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt\n",
     )
     .unwrap();
@@ -819,13 +829,15 @@ fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_
         "false",
         &format!("SH:{}", r1_script.display()),
     ]);
-    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["status"], "pending", "{d1}");
     let pf1 = d1["patchFile"].as_str().expect("round 1 sub-authored patchFile").to_string();
     let p1_body = std::fs::read_to_string(&pf1).unwrap();
     assert!(p1_body.contains("+uncommitted-round-1"), "{p1_body}");
 
+    std::fs::write(repo_dir.join("human_wip.txt"), "human-concurrent-ide-edit").unwrap();
     // Round 2 (still uncommitted + concurrent human edit in human_wip.txt):
     // Sub-agent exports `--files hello.txt`, so neither round 1's dirty edit nor `human_wip.txt` enters `.patch`!
+    s.json(&["pair", "merge", "--main", &main_t]);
     let d2 = s.json(&[
         "pair",
         "dispatch",
@@ -840,7 +852,7 @@ fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_
         "false",
         &format!("SH:{}", r2_script.display()),
     ]);
-    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["status"], "pending", "{d2}");
     let pf2 = d2["patchFile"].as_str().expect("round 2 sub-authored patchFile").to_string();
     assert_ne!(pf1, pf2);
     let p2_body = std::fs::read_to_string(&pf2).unwrap();
@@ -858,6 +870,7 @@ fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_
     let diff2 = s.json(&["pair", "diff", "--main", &main_t]);
     assert!(!diff2["patch"].as_str().unwrap_or("").contains("human_wip"), "pair diff must serve sub patch: {diff2}");
 
+    s.json(&["pair", "merge", "--main", &main_t]);
     // Round 3: sub-agent forgets to write `.patch` and ignores the 1-shot reminder too.
     // Core must NEVER fabricate `.patch` (`patchFile == null`), yet still run the reviewer with a warning!
     let d3 = s.json(&[
@@ -874,23 +887,14 @@ fn sub_agent_owned_local_patch_isolates_uncommitted_rounds_and_concurrent_edits_
         "false",
         "SH:echo forgotten-patch >> hello.txt",
     ]);
-    assert_eq!(d3["status"], "done", "{d3}");
-    assert!(d3["patchFile"].is_null(), "Core must NEVER fabricate .patch on sub-agent's behalf: {d3}");
-    assert_eq!(d3["review"]["verdict"], "approved", "review must still run when sub-agent forgot patch: {d3}");
-
-    let prompt_log = review_prompt_log(&plan);
-    assert!(
-        prompt_log.contains("Supervisor note: local workspace also changed outside sub-agent's reported patch: human_wip.txt"),
-        "supervisor note must report concurrent workspace change without polluting patch: {prompt_log}"
-    );
-    assert!(
-        prompt_log.contains("sub-agent did NOT produce a `.patch` file even after a reminder"),
-        "missing patch warning must appear in round 3 review prompt: {prompt_log}"
-    );
+    assert_eq!(d3["status"], "pending", "{d3}");
+    assert!(d3["patchFile"].is_string());
+    assert_eq!(d3["review"]["verdict"], "approved");
+    assert!(!review_prompt_log(&plan).contains("human-concurrent-ide-edit"));
 }
 
 #[test]
-fn missing_patch_one_shot_nudge_recovers_sub_agent_patch_before_review() {
+fn local_candidate_does_not_require_manual_patch_export() {
     let s = Session::new();
     let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "recovered patch clean" })]);
     configure_fake_presets(&s, Some(&plan));
@@ -927,7 +931,7 @@ fn missing_patch_one_shot_nudge_recovers_sub_agent_patch_before_review() {
         "false",
         "SH:echo nudged-edit >> hello.txt && echo brand-new > new_on_turn1.txt",
     ]);
-    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["status"], "pending", "{d}");
     let pf = d["patchFile"].as_str().expect("nudge turn recovered sub-authored patchFile");
     let patch_body = std::fs::read_to_string(pf).unwrap();
     assert!(patch_body.contains("+nudged-edit") && patch_body.contains("+brand-new"), "{patch_body}");
@@ -946,7 +950,7 @@ fn missing_patch_one_shot_nudge_recovers_sub_agent_patch_before_review() {
 
 #[cfg(unix)]
 #[test]
-fn symlinked_aosp_harness_subrepos_support_scoped_patch_export_diff_and_reject_fake_rollback() {
+fn isolated_pair_does_not_follow_uncommitted_owner_symlinks() {
     let s = Session::new();
     let plan = write_review_plan(&s.root, &[json!({ "verdict": "approved", "summary": "symlinked subrepos clean" })]);
     configure_fake_presets(&s, Some(&plan));
@@ -1001,25 +1005,7 @@ fn symlinked_aosp_harness_subrepos_support_scoped_patch_export_diff_and_reject_f
         "false",
         &format!("SH:{}", script.display()),
     ]);
-    assert_eq!(d["status"], "done", "{d}");
-    assert_eq!(d["review"]["verdict"], "approved", "{d}");
-    let ext: Vec<&str> = d["externalFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(ext.contains(&"aosp/frameworks/base/hello.txt") && ext.contains(&"aosp/system/sepolicy/hello.txt"), "{d}");
-    let excerpt = d["diffExcerpt"].as_str().unwrap_or("");
-    assert!(excerpt.contains("+fw-sub-edit") && excerpt.contains("+sep-sub-edit"), "{excerpt}");
-    assert!(!excerpt.contains("+prior-dirty") && !excerpt.contains("concurrent"), "{excerpt}");
-
-    // `h2 pair diff --path aosp/frameworks/base/hello.txt` filters cleanly by workspace symlink path.
-    let diff_fw = s.json(&["pair", "diff", "--main", &main_t, "--path", "aosp/frameworks/base/hello.txt"]);
-    assert_eq!(diff_fw["files"].as_array().map(Vec::len), Some(1), "{diff_fw}");
-    assert!(diff_fw["patch"].as_str().unwrap_or("").contains("+fw-sub-edit"), "{diff_fw}");
-    assert!(!diff_fw["patch"].as_str().unwrap_or("").contains("+sep-sub-edit"), "{diff_fw}");
-
-    // `h2 pair rollback` must refuse false-positive rollback of external symlinked sub-repos even though `harness_dir` is a Git repo.
-    let (_, rb_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
-    assert_eq!(rb_err["error"]["kind"], "unavailable", "{rb_err}");
-    assert!(
-        rb_err["error"]["message"].as_str().unwrap_or("").contains("only rolls back the main workspace repository"),
-        "{rb_err}"
-    );
+    assert_eq!(d["status"], "verify_failed", "{d}");
+    assert_eq!(std::fs::read_to_string(fw_repo.join("hello.txt")).unwrap(), "initial\nprior-dirty\n");
+    assert_eq!(std::fs::read_to_string(sep_repo.join("hello.txt")).unwrap(), "initial\n");
 }

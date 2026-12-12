@@ -57,7 +57,8 @@ const PATHSPEC_CHUNK: usize = 200;
 
 /// A pinned worktree candidate: the complete diff of an isolated worker worktree against its
 /// immutable base, retained as a single child commit of that base.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct Candidate {
     /// Immutable base commit the worker worktree was created from.
     pub base_commit: String,
@@ -88,7 +89,8 @@ impl Candidate {
 }
 
 /// One changed file in a candidate.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     /// Repo-relative path (forward slashes).
     pub path: String,
@@ -97,7 +99,7 @@ pub struct ChangedFile {
 }
 
 /// Kind of change relative to the base commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FileChange {
     Added,
@@ -141,7 +143,8 @@ pub struct OwnedWorktree {
 }
 
 /// Live-tree drift report for a pinned candidate.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DriftReport {
     /// True when the live tree no longer matches the pinned candidate tree.
     pub drifted: bool,
@@ -156,7 +159,8 @@ pub struct DriftReport {
 }
 
 /// Registration record of a landed integration (auto-merged or manually merged).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct LandedRecord {
     /// Base the landed work started from.
     pub base_commit: String,
@@ -312,6 +316,11 @@ pub fn create_detached_worktree(owner: &Path, parent_dir: &Path) -> Result<Owned
     Ok(OwnedWorktree { dir, repo_root: norm.repo_root, base_commit: norm.head })
 }
 
+/// HEAD commit of a checkout (worktree or owner); fails when unreadable.
+pub fn git_head_of(dir: &Path) -> Result<String, String> {
+    git(dir, &["rev-parse", "HEAD"], &[])
+}
+
 /// Path of the ownership marker for a worktree (its private Git dir).
 fn ownership_marker_path(worktree_dir: &Path) -> Result<PathBuf, String> {
     let git_dir = git(worktree_dir, &["rev-parse", "--absolute-git-dir"], &[])
@@ -434,6 +443,23 @@ pub fn check_drift(worktree_dir: &Path, candidate: &Candidate) -> Result<DriftRe
         bucket.push(f.path);
     }
     Ok(report)
+}
+
+/// Recheck the approved tree, including a worker that originally reported no changes.
+pub fn check_workspace(dir: &Path, base: &str, candidate: Option<&Candidate>) -> Result<(), String> {
+    if let Some(c) = candidate {
+        let r = check_drift(dir, c)?;
+        if r.drifted {
+            return Err(format!("added {:?}, modified {:?}, deleted {:?}", r.added, r.modified, r.deleted));
+        }
+    } else {
+        let (tree, _) = pin_tree(dir, base)?;
+        let files = changed_files_between(dir, base, &tree)?;
+        if !files.is_empty() {
+            return Err(format!("unexpected changes: {files:?}"));
+        }
+    }
+    Ok(())
 }
 
 /// Human-readable diffstat of the candidate against its base, for review.

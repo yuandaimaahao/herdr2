@@ -453,7 +453,7 @@ pub(crate) fn restore_paths_from_pre_ref(
     ];
     diff_args.extend(paths.iter().map(String::as_str));
     let mut diff_cmd = crate::platform::bg_command("git");
-    diff_cmd.args(&diff_args).current_dir(&repo.toplevel);
+    diff_cmd.env("GIT_LITERAL_PATHSPECS", "1").args(&diff_args).current_dir(&repo.toplevel);
     let diff_out = diff_cmd.output().map_err(|e| format!("git diff failed: {e}"))?;
     if !diff_out.status.success() {
         return Err(format!("git diff failed: {}", String::from_utf8_lossy(&diff_out.stderr).trim()));
@@ -586,6 +586,16 @@ pub(crate) fn build_dispatch_summary(
                 parts.push(format!("{} local + {} external file(s) changed", files.len(), external_files.len()));
             } else {
                 parts.push(format!("{} file(s) changed", files.len()));
+            }
+        }
+        "pending" => {
+            if files.is_empty() && external_files.is_empty() {
+                parts.push("candidate pending owner integration".into());
+            } else {
+                parts.push(format!(
+                    "candidate pending owner integration ({} file(s); run `h2 pair merge` or `h2 pair merged --commit <sha>`)",
+                    files.len() + external_files.len()
+                ));
             }
         }
         "blocked" => parts.push("sub-agent blocked awaiting approval/answer".into()),
