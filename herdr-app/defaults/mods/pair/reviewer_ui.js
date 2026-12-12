@@ -554,6 +554,13 @@ export function renderHistorySection(d, t) {
                             d.doRollbackDispatch(cx, rec.id, true);
                           }, "#ef4444"),
                         ),
+                      )
+                      .when(d.rollbackForceConfirmId === rec.id, (f) =>
+                        f.child(
+                          d.pill(`pair-hist-rbc-${i}`, tr("Confirm Force", "确认强制回滚"), true, (_e, cx) => {
+                            d.executeRollback(cx, rec.id, true);
+                          }, "#ef4444"),
+                        ),
                       ),
                   ),
                 ),

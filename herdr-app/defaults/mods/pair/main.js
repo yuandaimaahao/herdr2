@@ -81,6 +81,9 @@ export default class PairDialog extends View {
     this.expandedDispatchId = null;
     this.diffCache = {};
     this.rollbackConflictId = null;
+    this.rollbackPreview = null;
+    this.rollbackForceConfirmId = null;
+    this.rollbackErrorHint = null;
     this.catalog = {};
     this.probingModels = false;
 
@@ -223,8 +226,14 @@ export default class PairDialog extends View {
       parsed = res?.stdout ? JSON.parse(res.stdout) : null;
     } catch {}
     if (res?.code !== 0) {
-      const errMsg = parsed?.error?.message || String(res?.stderr || res?.stdout || "").trim() || tr("Command failed", "命令执行失败");
-      throw new Error(errMsg);
+      // h2 --json writes errors to stderr. Some bridges return them on stdout.
+      let detail = parsed?.error;
+      if (!detail && res?.stderr) {
+        try { detail = JSON.parse(res.stderr)?.error; } catch {}
+      }
+      const err = new Error(detail?.message || String(res?.stderr || res?.stdout || "").trim() || tr("Command failed", "命令执行失败"));
+      err.hint = String(detail?.hint || detail?.data?.hint || "");
+      throw err;
     }
     return parsed ?? {};
   }
@@ -454,37 +463,125 @@ export default class PairDialog extends View {
     }
   }
 
+  // Rollback flow: ALWAYS stop at the dry-run preview first (`pair rollback --dry-run`) and show
+  // the affected files with Confirm / Dismiss — there is NO automatic fall-through to a real
+  // rollback. Every follow-up binds to the dispatch id the preview reported (so state cannot
+  // shift between preview and action); a preview without an id is refused outright. Force
+  // (full snapshot overwrite) additionally requires an explicit second confirmation, and is
+  // only offered when the core error/hint says `--force` is available (external-only
+  // dispatches stay refused with no force path).
   async doRollbackDispatch(cx, dispatchId = null, force = false) {
     if (this.busy) return;
     this.busy = "rollback";
     this.error = null;
     this.notice = null;
+    this.rollbackPreview = null;
+    this.rollbackForceConfirmId = null;
+    this.rollbackConflictId = null;
+    this.rollbackErrorHint = null;
     cx.notify();
     try {
-      const args = ["rollback", "--main", this.mainLocal];
+      const args = ["rollback", "--main", this.mainLocal, "--dry-run"];
       if (dispatchId) args.push("--dispatch-id", dispatchId);
       if (force) args.push("--force");
-      const res = await this.callPair(args);
-      this.rollbackConflictId = null;
-      const msg = tr(
-        `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (surgical)" : ""}.`,
-        `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（增量保留其它修改）" : ""}。`,
-      );
-      this.notice = msg;
-      if (typeof notify === "function") {
-        notify({ title: tr("Pair Mode", "主从协同"), body: msg, level: "info" });
+      const pv = await this.callPair(args);
+      const boundId = String(pv?.dispatchId || "").trim();
+      if (!boundId) {
+        this.rollbackPreview = null;
+        this.error = tr(
+          "Rollback preview returned no dispatch id; refusing to act.",
+          "回滚预览未返回派发 ID，拒绝执行。",
+        );
+        cx.notify();
+        return;
       }
-      await this.refresh(cx);
+      this.rollbackPreview = {
+        dispatchId: boundId,
+        mode: String(pv?.mode || (force ? "force" : "patch")),
+        affectedFiles: Array.isArray(pv?.affectedFiles) ? pv.affectedFiles.map(String) : [],
+        conflicts: Array.isArray(pv?.conflicts) ? pv.conflicts.map(String) : [],
+        warnings: Array.isArray(pv?.warnings) ? pv.warnings.map(String) : [],
+        force: Boolean(force),
+      };
+      if (this.rollbackPreview.conflicts.length > 0) {
+        // Conflict preview: rendered WITH Force & Dismiss, bound to the preview dispatch id
+        // (even when the rollback targeted "latest"). Force re-previews and then requires
+        // its own second confirmation.
+        this.error = tr(
+          `Rollback preview found conflicts for ${boundId}: ${this.rollbackPreview.conflicts.join("; ")}`,
+          `派发 ${boundId} 的回滚预览发现冲突：${this.rollbackPreview.conflicts.join("；")}`,
+        );
+        this.rollbackConflictId = boundId;
+        cx.notify();
+        return;
+      }
+      if (force) {
+        // Explicit second confirmation: the force preview is shown, nothing is rolled back yet.
+        this.rollbackForceConfirmId = boundId;
+        cx.notify();
+        return;
+      }
+      // Ordinary clean preview: affectedFiles + Confirm / Dismiss stay on screen until the
+      // user confirms; no automatic execution.
+      cx.notify();
     } catch (e) {
       const msg = String(e?.message || e);
-      this.error = msg;
-      if (msg.toLowerCase().includes("conflict") || msg.includes("--force")) {
+      const hint = String(e?.hint || "");
+      this.rollbackErrorHint = hint;
+      this.error = hint ? `${msg}\n${hint}` : msg;
+      // Offer the force path only when the error/hint says --force is available (external-only
+      // refusals carry no force suggestion and must stay final).
+      if ((hint + msg).includes("--force")) {
         this.rollbackConflictId = dispatchId || "__latest__";
       }
     } finally {
       this.busy = null;
       cx.notify();
     }
+  }
+
+  // Unguarded core of the real rollback call (also used by doRollbackDispatch after its preview).
+  async runRollback(cx, dispatchId = null, force = false) {
+    const args = ["rollback", "--main", this.mainLocal];
+    if (dispatchId) args.push("--dispatch-id", dispatchId);
+    if (force) args.push("--force");
+    const res = await this.callPair(args);
+    this.rollbackConflictId = null;
+    this.rollbackPreview = null;
+    this.rollbackForceConfirmId = null;
+    const msg = tr(
+      `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (sub-authored patch reversed)" : " (full snapshot)"}.`,
+      `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（仅反转副手补丁）" : "（完整快照恢复）"}。`,
+    );
+    this.notice = msg;
+    if (typeof notify === "function") {
+      notify({ title: tr("Pair Mode", "主从协同"), body: msg, level: "info" });
+    }
+    await this.refresh(cx);
+  }
+
+  async executeRollback(cx, dispatchId = null, force = false) {
+    if (this.busy) return;
+    this.busy = "rollback";
+    this.error = null;
+    this.notice = null;
+    cx.notify();
+    try {
+      await this.runRollback(cx, dispatchId, force);
+    } catch (e) {
+      this.error = String(e?.message || e);
+    } finally {
+      this.busy = null;
+      cx.notify();
+    }
+  }
+
+  dismissRollbackPreview(cx) {
+    this.rollbackPreview = null;
+    this.rollbackForceConfirmId = null;
+    this.rollbackConflictId = null;
+    this.rollbackErrorHint = null;
+    cx.notify();
   }
 
   async doSimpleAction(cx, action, args, successMsg, closeAfter = false) {
@@ -838,6 +935,99 @@ export default class PairDialog extends View {
                 .text_size(12)
                 .text_color("#22c55e")
                 .child(this.notice),
+            ),
+          )
+          .when(Boolean(this.rollbackPreview?.dispatchId), (el) =>
+            el.child(
+              v_flex()
+                .id("pair-rollback-preview")
+                .px(10)
+                .py(7)
+                .rounded(7)
+                .bg("#f59e0b14")
+                .border_1()
+                .border_color("#f59e0b55")
+                .gap(3)
+                .child(
+                  div()
+                    .text_size(12)
+                    .font_semibold()
+                    .text_color("#f59e0b")
+                    .child(
+                      (() => {
+                        const pv = this.rollbackPreview;
+                        if (pv?.conflicts?.length) {
+                          return tr("Rollback preview — conflicts found", "回滚预览 —— 发现冲突");
+                        }
+                        if (pv?.force) {
+                          return tr(
+                            "Force rollback preview — confirm to overwrite the full pre-dispatch snapshot",
+                            "强制回滚预览 —— 再次确认才会覆盖完整快照",
+                          );
+                        }
+                        return tr("Rollback preview — sub-authored patch", "回滚预览 —— 副手补丁反转");
+                      })(),
+                    ),
+                )
+                .child(
+                  div()
+                    .text_size(11.5)
+                    .text_color(t.muted)
+                    .child(
+                      tr(
+                        `Dispatch ${this.rollbackPreview?.dispatchId || "?"} (${this.rollbackPreview?.mode || "?"}) · ${this.rollbackPreview?.affectedFiles?.length || 0} file(s)${this.rollbackPreview?.affectedFiles?.length ? `: ${this.rollbackPreview.affectedFiles.join(", ")}` : ""}`,
+                        `派发 ${this.rollbackPreview?.dispatchId || "?"}（${this.rollbackPreview?.mode || "?"}）· ${this.rollbackPreview?.affectedFiles?.length || 0} 个文件${this.rollbackPreview?.affectedFiles?.length ? `：${this.rollbackPreview.affectedFiles.join("、")}` : ""}`,
+                      ),
+                    ),
+                )
+                .children(
+                  (this.rollbackPreview?.conflicts || [])
+                    .slice(0, 3)
+                    .map((c) => div().text_size(11).text_color("#ef4444").child(`✗ ${c}`)),
+                )
+                .children(
+                  (this.rollbackPreview?.warnings || [])
+                    .slice(0, 3)
+                    .map((w) => div().text_size(11).text_color(t.dim).child(`⚠ ${w}`)),
+                )
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .pt(2)
+                    .when(Boolean(this.rollbackPreview?.conflicts?.length), (row) =>
+                      // Conflict preview: Force & Dismiss, bound to the preview dispatch id.
+                      row.child(
+                        this.pill("pair-act-rb-force", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {
+                          this.doRollbackDispatch(cx, this.rollbackPreview?.dispatchId || null, true);
+                        }, "#ef4444"),
+                      ),
+                    )
+                    .when(
+                      !this.rollbackPreview?.conflicts?.length && this.rollbackForceConfirmId === this.rollbackPreview?.dispatchId,
+                      (row) =>
+                        // Force preview awaiting its explicit second confirmation.
+                        row.child(
+                          this.pill("pair-act-rb-confirm", tr("Confirm Force Rollback", "确认强制回滚"), true, (_e, cx) => {
+                            this.executeRollback(cx, this.rollbackPreview?.dispatchId || null, true);
+                          }, "#ef4444"),
+                        ),
+                    )
+                    .when(
+                      !this.rollbackPreview?.conflicts?.length && this.rollbackForceConfirmId !== this.rollbackPreview?.dispatchId,
+                      (row) =>
+                        // Ordinary clean preview: Confirm writes, and only on click.
+                        row.child(
+                          this.pill("pair-act-rb-confirm", tr("Confirm Rollback", "确认回滚"), true, (_e, cx) => {
+                            this.executeRollback(cx, this.rollbackPreview?.dispatchId || null, false);
+                          }),
+                        ),
+                    )
+                    .child(
+                      this.pill("pair-act-rb-cancel", tr("Dismiss", "取消"), false, (_e, cx) => {
+                        this.dismissRollbackPreview(cx);
+                      }),
+                    ),
+                ),
             ),
           )
       )

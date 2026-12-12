@@ -723,7 +723,9 @@ features:
       Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless
       ACP (`a*`) with eager/lazy bind, WarmPool claim, idle TTL hibernation, per-turn invisible `<h2-pair>`
       injection, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints with GC,
-      independent `verify_failed` & 2-round circuit-breaker guardrails, surgical rollback, and token telemetry.
+      independent `verify_failed` & 2-round circuit-breaker guardrails, sub-authored `.patch`
+      rollback (disposable-index verified, hash-bound, dry-run preview via `pair.rollback.preview`,
+      explicit `--force` full-snapshot restore), and token telemetry.
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
@@ -743,6 +745,7 @@ features:
         - pair.steer
         - pair.diff
         - pair.rollback
+        - pair.rollback.preview
         - pair.reset
       app_commands: []
       mods:

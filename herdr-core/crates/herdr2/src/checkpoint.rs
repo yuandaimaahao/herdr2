@@ -204,7 +204,7 @@ fn apply_safe_git_flags(cmd: &mut Command) {
     cmd.args(["-c", "core.longpaths=true"]);
 }
 
-fn run_git_bytes(
+pub(crate) fn run_git_bytes(
     cwd: &Path,
     args: &[&str],
     env: &[(&str, &str)],

@@ -13,6 +13,7 @@ pub(crate) mod mcp_tool;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
 pub(crate) mod reviewer;
+pub(crate) mod rollback;
 pub mod store;
 pub(crate) mod telemetry;
 pub mod types;
@@ -1410,8 +1411,7 @@ impl PairRuntime {
         };
         let path_filter = p.path.clone();
         if let Some(ref pf) = rec.patch_file
-            && let Some((saved_patch, patch_truncated)) =
-                patch_file::read_patch_file_bounded_with_status(Path::new(pf))
+            && let Some((saved_patch, patch_truncated)) = patch_file::read_patch_file_bounded_with_status(Path::new(pf))
         {
             let all_files = patch_file::parse_unified_diff_stats(&saved_patch);
             let (files, patch) = if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1451,16 +1451,15 @@ impl PairRuntime {
         .map_err(|e| RpcError::internal(format!("diff task failed: {e}")))?
         .map_err(|e| RpcError::internal(format!("diff failed: {e}")))?;
 
-        let (files, patch, truncated) = if let Some(filter) =
-            path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        {
-            let filtered_files: Vec<CheckpointFileStat> =
-                diff.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
-            let filtered_patch = filter_patch_for_path(&diff.patch, filter);
-            (filtered_files, filtered_patch, diff.truncated)
-        } else {
-            (diff.files, diff.patch, diff.truncated)
-        };
+        let (files, patch, truncated) =
+            if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let filtered_files: Vec<CheckpointFileStat> =
+                    diff.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
+                let filtered_patch = filter_patch_for_path(&diff.patch, filter);
+                (filtered_files, filtered_patch, diff.truncated)
+            } else {
+                (diff.files, diff.patch, diff.truncated)
+            };
 
         Ok(PairDiffResult {
             dispatch_id: rec.id,
@@ -1485,7 +1484,19 @@ impl PairRuntime {
             )
         })?;
 
-        let (cwd, dispatch_id, task_title, touched_paths, pre_ref, post_ref) = {
+        let (
+            cwd,
+            dispatch_id,
+            task_title,
+            touched_paths,
+            pre_ref,
+            post_ref,
+            patch_file,
+            patch_truncated,
+            patch_hash,
+            external_files,
+            external_repos,
+        ) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
                 RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
@@ -1493,13 +1504,16 @@ impl PairRuntime {
             let rec = if let Some(id) = p.dispatch_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 b.history.iter().rev().find(|r| r.id == id)
             } else {
-                b.history.iter().rev().find(|r| {
-                    r.pre_ref.is_some() || !r.external_files.is_empty() || !r.external_repos.is_empty()
-                })
+                b.history
+                    .iter()
+                    .rev()
+                    .find(|r| r.pre_ref.is_some() || !r.external_files.is_empty() || !r.external_repos.is_empty())
             }
             .ok_or_else(|| RpcError::new("not_found", "no rollback checkpoint available for this pair", ""))?;
+            // External-only dispatches (nothing in the main workspace repo) can never be rolled
+            // back, not even with --force: there is no main-repo snapshot to restore.
             let has_external = !rec.external_files.is_empty() || !rec.external_repos.is_empty();
-            if has_external && (rec.files.is_empty() || !p.force) {
+            if has_external && rec.files.is_empty() {
                 let patch_hint = rec
                     .patch_file
                     .as_deref()
@@ -1511,42 +1525,63 @@ impl PairRuntime {
                         "dispatch {} modified external/remote repositories outside the main workspace Git repo; `h2 pair rollback` only rolls back the main workspace repository",
                         rec.id
                     ),
-                    if rec.files.is_empty() {
-                        patch_hint
-                    } else {
-                        format!("{patch_hint}, or pass `--force` to roll back only the main workspace repo")
-                    },
+                    patch_hint,
                 ));
             }
             let pre_ref = rec.pre_ref.clone().ok_or_else(|| {
                 RpcError::new("unavailable", format!("dispatch {} has no pre-dispatch checkpoint", rec.id), "")
             })?;
             let paths: Vec<String> = rec.files.iter().map(|f| f.path.clone()).collect();
-            (b.cwd.clone(), rec.id.clone(), rec.task_title.clone(), paths, pre_ref, rec.post_ref.clone())
+            (
+                b.cwd.clone(),
+                rec.id.clone(),
+                rec.task_title.clone(),
+                paths,
+                pre_ref,
+                rec.post_ref.clone(),
+                rec.patch_file.clone(),
+                rec.patch_truncated,
+                rec.patch_hash.clone(),
+                rec.external_files.clone(),
+                rec.external_repos.clone(),
+            )
         };
 
-        let cwd_bg = cwd.clone();
-        let pre_bg = pre_ref.clone();
-        let post_bg = post_ref.clone();
-        let force = p.force;
-        let surgical = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-            let repo = checkpoint::probe_repo(Path::new(&cwd_bg))
-                .ok_or_else(|| format!("workspace {cwd_bg} is not a Git repository"))?;
-            checkpoint::restore_pair_checkpoint(&repo, &pre_bg, post_bg.as_deref(), Some(Path::new(&cwd_bg)), force)
-        })
-        .await
-        .map_err(|e| RpcError::internal(format!("rollback task failed: {e}")))?
-        .map_err(|e| {
-            if let Some(msg) = e.strip_prefix("CONFLICT:") {
-                RpcError::new(
-                    "conflict",
-                    msg.trim().to_string(),
-                    "re-run `h2 pair rollback --force` to overwrite post-dispatch edits",
-                )
-            } else {
-                RpcError::internal(format!("rollback failed: {e}"))
-            }
-        })?;
+        let outcome = {
+            let req = rollback::RollbackRequest {
+                cwd,
+                dispatch_id: dispatch_id.clone(),
+                pre_ref: pre_ref.clone(),
+                post_ref,
+                patch_file,
+                patch_truncated,
+                patch_hash,
+                external_files,
+                external_repos,
+                force: p.force,
+                dry_run: p.dry_run,
+            };
+            tokio::task::spawn_blocking(move || rollback::execute(&req))
+                .await
+                .map_err(|e| RpcError::internal(format!("rollback task failed: {e}")))?
+                .map_err(|r| RpcError::new(r.kind, r.message, r.hint))?
+        };
+
+        // Dry runs preview only: no workspace mutation, no record/binding state change.
+        if p.dry_run {
+            return Ok(PairRollbackResult {
+                dispatch_id,
+                main_addr,
+                restored_ref: pre_ref,
+                restored_files: false,
+                surgical: outcome.surgical,
+                status: "dry_run".into(),
+                mode: outcome.mode.into(),
+                affected_files: outcome.affected_files,
+                conflicts: outcome.conflicts,
+                warnings: outcome.warnings,
+            });
+        }
 
         let updated = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -1594,8 +1629,12 @@ impl PairRuntime {
             main_addr,
             restored_ref: pre_ref,
             restored_files: true,
-            surgical,
+            surgical: outcome.surgical,
             status: "rolled_back".into(),
+            mode: outcome.mode.into(),
+            affected_files: outcome.affected_files,
+            conflicts: outcome.conflicts,
+            warnings: outcome.warnings,
         })
     }
 
@@ -2030,6 +2069,7 @@ impl PairRuntime {
                 files: Vec::new(),
                 patch_file: None,
                 patch_truncated: false,
+                patch_hash: None,
                 external_repos: Vec::new(),
                 external_files: Vec::new(),
                 unhinted_files: Vec::new(),
@@ -3243,7 +3283,8 @@ async fn finalize_dispatch(
     let mut reverted_unhinted_files: Vec<String> = Vec::new();
 
     // Run optional independent verification when the turn completed without block/timeout/cancelled/error:
-    // revert collateral files, deduplicate a cleanly self-verified turn, then allow ONE auto-fix retry round.
+    // revert collateral files, then allow ONE auto-fix retry round. Core always executes the verify
+    // command itself — a sub-agent transcript run is never trusted as a substitute.
     let verify = if !is_blocked && !is_timeout && !is_error && !is_cancelled {
         if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             revert_collateral(
@@ -3257,71 +3298,48 @@ async fn finalize_dispatch(
                 &mut reverted_unhinted_files,
             )
             .await;
-            let created_floor = ctx.created_ms.saturating_sub(2_000);
-            if let Some((dedup_output, dedup_truncated)) =
-                find_clean_sub_verify_output(&turn_entries, cmd, created_floor)
-            {
-                Some(PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: Some(0),
-                    ok: true,
-                    output: dedup_output,
-                    truncated: dedup_truncated,
-                    duration_ms: 0,
-                    auto_retried: false,
-                    skipped_duplicate: true,
-                    digest: None,
-                })
-            } else {
-                let mut v = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
-                if !v.ok {
-                    v.digest = distill_verify_failure(&ctx.core.ai, cmd, &v.output).await;
-                    if ctx.auto_fix
-                        && sub_live
-                        && should_auto_retry_verify(&v)
-                        && let Some(new_after_turn) = send_self_fix_prompt(&ctx, cmd, &v).await
+            let mut v = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
+            if !v.ok {
+                v.digest = distill_verify_failure(&ctx.core.ai, cmd, &v.output).await;
+                if ctx.auto_fix
+                    && sub_live
+                    && should_auto_retry_verify(&v)
+                    && let Some(new_after_turn) = send_self_fix_prompt(&ctx, cmd, &v).await
+                {
+                    ctx.after_turn = new_after_turn;
+                    let _ = wait_while_sub_working(&ctx).await;
+                    merge_fix_reply_and_usage(&ctx, &mut sub_reply, &mut fix_usage, &mut sub_live, &mut turn_entries)
+                        .await;
+                    if let Some(ref pre) = ctx.pre_ref
+                        && let Some((post, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
                     {
-                        ctx.after_turn = new_after_turn;
-                        let _ = wait_while_sub_working(&ctx).await;
-                        merge_fix_reply_and_usage(
-                            &ctx,
-                            &mut sub_reply,
-                            &mut fix_usage,
-                            &mut sub_live,
-                            &mut turn_entries,
-                        )
-                        .await;
-                        if let Some(ref pre) = ctx.pre_ref
-                            && let Some((post, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
-                        {
-                            post_ref = Some(post);
-                            files = fl;
-                            raw_local_patch = raw_patch;
-                            diff_excerpt = excerpt;
-                            diff_truncated = trunc;
-                            unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
-                        }
-                        revert_collateral(
-                            &ctx,
-                            &mut post_ref,
-                            &mut files,
-                            &mut raw_local_patch,
-                            &mut diff_excerpt,
-                            &mut diff_truncated,
-                            &mut unhinted_files,
-                            &mut reverted_unhinted_files,
-                        )
-                        .await;
-                        let mut v2 = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
-                        v2.auto_retried = true;
-                        if !v2.ok {
-                            v2.digest = distill_verify_failure(&ctx.core.ai, cmd, &v2.output).await;
-                        }
-                        v = v2;
+                        post_ref = Some(post);
+                        files = fl;
+                        raw_local_patch = raw_patch;
+                        diff_excerpt = excerpt;
+                        diff_truncated = trunc;
+                        unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
                     }
+                    revert_collateral(
+                        &ctx,
+                        &mut post_ref,
+                        &mut files,
+                        &mut raw_local_patch,
+                        &mut diff_excerpt,
+                        &mut diff_truncated,
+                        &mut unhinted_files,
+                        &mut reverted_unhinted_files,
+                    )
+                    .await;
+                    let mut v2 = run_verify_command_with_timeout(&ctx.cwd, cmd, ctx.verify_timeout_secs).await;
+                    v2.auto_retried = true;
+                    if !v2.ok {
+                        v2.digest = distill_verify_failure(&ctx.core.ai, cmd, &v2.output).await;
+                    }
+                    v = v2;
                 }
-                Some(v)
             }
+            Some(v)
         } else {
             None
         }
@@ -3403,7 +3421,8 @@ async fn finalize_dispatch(
 
     // Sub-agent owns `.patch` generation (Core never fabricates `.patch`). If mutations occurred
     // and a review is active, nudge the sub-agent once in-session to export its `.patch`.
-    if review_applicable && review_skipped_reason.is_none() && mutation_detected && sub_patch_raw.is_none() && sub_live {
+    if review_applicable && review_skipped_reason.is_none() && mutation_detected && sub_patch_raw.is_none() && sub_live
+    {
         let nudge = patch_file::build_missing_patch_nudge_prompt(&ctx.dispatch_id, &patch_slot);
         if let Some(new_turn) = verify::send_sub_followup_prompt(&ctx, &nudge).await {
             ctx.after_turn = new_turn;
@@ -3462,6 +3481,9 @@ async fn finalize_dispatch(
             external_files.push(t);
         }
     }
+    // Bind the sub-authored patch content hash now (after any auto-fix/nudge re-export) so
+    // rollback can refuse a `.patch` that was replaced or truncated after this dispatch.
+    let sub_patch_hash = sub_patch_raw.as_deref().map(|p| crate::drove::crypto::sha256_hex(p.as_bytes()));
 
     let review_eligible = review_applicable && review_skipped_reason.is_none();
     let mut review: Option<PairReviewResult> = None;
@@ -3615,6 +3637,7 @@ async fn finalize_dispatch(
             files: files.clone(),
             patch_file: patch_file.clone(),
             patch_truncated,
+            patch_hash: sub_patch_hash.clone(),
             external_repos: external_repos.clone(),
             external_files: external_files.clone(),
             unhinted_files: unhinted_files.clone(),
@@ -3921,7 +3944,7 @@ Quick safety check: Is this a project you created or one you trust?
     }
 
     #[test]
-    fn build_dispatch_summary_reports_dedupe_autofix_and_reverts() {
+    fn build_dispatch_summary_reports_autofix_and_reverts() {
         let passed = PairVerifyResult {
             cmd: "cargo test".into(),
             exit_code: Some(0),
@@ -3930,13 +3953,14 @@ Quick safety check: Is this a project you created or one you trust?
             truncated: false,
             duration_ms: 0,
             auto_retried: false,
-            skipped_duplicate: true,
+            skipped_duplicate: false,
             digest: None,
         };
         let summary = build_dispatch_summary("done", &[], &[], &[], Some(&passed), false, None, &[]);
-        assert!(summary.contains("verify passed (deduped)"), "summary: {summary}");
+        assert!(summary.contains("verify passed"), "summary: {summary}");
+        assert!(!summary.contains("deduped"), "summary: {summary}");
 
-        let fixed = PairVerifyResult { auto_retried: true, skipped_duplicate: false, ..passed };
+        let fixed = PairVerifyResult { auto_retried: true, ..passed };
         let summary = build_dispatch_summary("done", &[], &[], &[], Some(&fixed), false, None, &[]);
         assert!(summary.contains("verify passed (after 1 auto-fix)"), "summary: {summary}");
 

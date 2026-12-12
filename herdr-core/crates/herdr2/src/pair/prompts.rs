@@ -300,13 +300,12 @@ pub(crate) fn build_dispatch_prompt(
     if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!(
             "\n\nIndependent verification: `{vcmd}`\n\
-             (Focus files are starting hints, not a hard boundary. The harness runs `verify_cmd` independently after your turn and deduplicates it if you already ran it cleanly. When finished, reply concisely with what changed, files touched, and any caveats.)"
+             (The harness always runs `verify_cmd` itself after your turn; your own run is never a substitute.)"
         ));
-    } else {
-        body.push_str(
-            "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
-        );
     }
+    body.push_str(
+        "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
+    );
     body.push_str(
         "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );

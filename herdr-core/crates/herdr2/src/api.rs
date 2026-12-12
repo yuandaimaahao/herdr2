@@ -492,8 +492,11 @@ methods! { Ctx<'_>;
         "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
         errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];
     "pair.rollback" => pair_rollback, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
-        "Restore the workspace back to the pre-dispatch hidden Git Ref checkpoint.",
-        errors ["not_found", "busy", "invalid_params", "unavailable", "machine_unknown"];
+        "Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserving unrelated edits and the staged index), or with force restore the full pre-dispatch snapshot.",
+        errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];
+    "pair.rollback.preview" => pair_rollback_preview, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
+        "Preview a pair rollback (mode, affectedFiles, conflicts, warnings) with zero side effects; forces dry-run.",
+        errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];
     "pair.reset" => pair_reset, crate::pair::types::PairResetParams => crate::pair::types::PairResetResult,
         "Terminate the current paired sub-agent process and clear its context while keeping the binding.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];

@@ -6388,6 +6388,13 @@
               "null"
             ]
           },
+          "patchHash": {
+            "description": "SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses\nto reverse a patch whose on-disk content no longer matches this hash.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "patchTruncated": {
             "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
             "type": "boolean"
@@ -6913,10 +6920,29 @@
       },
       "PairRollbackResult": {
         "properties": {
+          "affectedFiles": {
+            "description": "Files the rollback touches (patch-touched paths, or the pre→post footprint for force).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "conflicts": {
+            "description": "Preview-only: blockers that would make the real rollback refuse (working-tree conflicts etc.).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "dispatchId": {
             "type": "string"
           },
           "mainAddr": {
+            "type": "string"
+          },
+          "mode": {
+            "default": "",
+            "description": "`\"patch\"` (reverse the verified sub-authored `.patch`) or `\"force\"` (full pre snapshot overwrite).",
             "type": "string"
           },
           "restoredFiles": {
@@ -6932,6 +6958,13 @@
             "default": false,
             "description": "`true` when reverted via non-destructive reverse diff (preserving unrelated edits & staged index).",
             "type": "boolean"
+          },
+          "warnings": {
+            "description": "Non-fatal notes (force overwrite warning, working-tree drift since the post snapshot, …).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -7210,7 +7243,7 @@
             "type": "string"
           },
           "skippedDuplicate": {
-            "description": "`true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.",
+            "description": "Legacy wire-compat field: `true` only on historical records where verification was skipped\nbecause the sub-agent had already run this exact command cleanly. Core now always executes\nthe verify command itself, so new results always carry `false`.",
             "type": "boolean"
           },
           "truncated": {
@@ -22658,7 +22691,7 @@
       }
     },
     {
-      "description": "Restore the workspace back to the pre-dispatch hidden Git Ref checkpoint.",
+      "description": "Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserving unrelated edits and the staged index), or with force restore the full pre-dispatch snapshot.",
       "errors": [
         {
           "code": -32000,
@@ -22691,6 +22724,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
@@ -22719,6 +22759,135 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+          "name": "dryRun",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRollbackResult"
+        }
+      }
+    },
+    {
+      "description": "Preview a pair rollback (mode, affectedFiles, conflicts, warnings) with zero side effects; forces dry-run.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.rollback.preview",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+          "name": "dryRun",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+            "type": "boolean"
           }
         },
         {

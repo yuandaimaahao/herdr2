@@ -2846,7 +2846,7 @@ Commands:
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
   diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
-  rollback    Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+  rollback    Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves unrelated edits & the staged index; refuses missing/unsafe/ambiguous data)
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
   patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help        Print this message or the help of the given subcommand(s)
@@ -3315,7 +3315,7 @@ Options:
 ## h2 pair rollback
 
 ```text
-Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves unrelated edits & the staged index; refuses missing/unsafe/ambiguous data)
 
 Usage: h2 pair rollback [OPTIONS]
 
@@ -3323,7 +3323,8 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
-      --force                      Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts
+      --force                      Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
+      --dry-run                    Preview mode/affectedFiles/conflicts/warnings without touching the workspace
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
 ```

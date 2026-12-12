@@ -1,6 +1,6 @@
 ---
 name: pair
-description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP or background CLI sub-agent with automatic checkpoints, incremental diff review, and one-click rollback.
+description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP or background CLI sub-agent with automatic checkpoints, incremental diff review, and one-click rollback (reverses only the verified sub-authored `.patch`; `--dry-run` previews, `--force` restores the full pre-dispatch snapshot).
 ---
 
 # `/pair`: Master/Sub-Agent 1-to-1 Collaboration
@@ -37,7 +37,9 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   EOF
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair steer 'Use token bucket instead of fixed window'
-  h2 pair rollback                                 # Restore workspace to pre-dispatch checkpoint
+  h2 pair rollback                                 # Reverse the verified sub-authored .patch of the last dispatch (working tree only)
+  h2 pair rollback --dry-run                        # Preview mode/affectedFiles/conflicts/warnings without touching anything
+  h2 pair rollback --force                          # Explicitly restore the FULL pre-dispatch snapshot (overwrites post-dispatch edits)
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
   ```
 

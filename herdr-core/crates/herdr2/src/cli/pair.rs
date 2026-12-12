@@ -336,7 +336,8 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch.
+    /// Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserves
+    /// unrelated edits & the staged index; refuses missing/unsafe/ambiguous data).
     Rollback {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
@@ -344,9 +345,12 @@ pub enum PairSub {
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
         #[arg(long)]
         dispatch_id: Option<String>,
-        /// Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts.
+        /// Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
         #[arg(long)]
         force: bool,
+        /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace.
+        #[arg(long)]
+        dry_run: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -1033,8 +1037,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Rollback { main, dispatch_id, force, on } => {
-            let mut params = json!({ "force": force });
+        PairSub::Rollback { main, dispatch_id, force, dry_run, on } => {
+            let mut params = json!({ "force": force, "dryRun": dry_run });
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -1047,15 +1051,52 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.rollback", params)?;
-            let mode_tag =
-                if r["surgical"].as_bool() == Some(true) { "surgical reverse diff" } else { "full snapshot" };
-            let human = format!(
-                "Rolled back {} ({mode_tag}) for dispatch {} ({})",
-                r["mainAddr"].as_str().unwrap_or("?"),
-                r["dispatchId"].as_str().unwrap_or("?"),
-                r["restoredRef"].as_str().unwrap_or("?"),
-            );
+            // Previews go through the dedicated RPC method so a legacy remote core can never
+            // misread `--dry-run` as a real rollback.
+            let r = rpc_call(paths, if dry_run { "pair.rollback.preview" } else { "pair.rollback" }, params)?;
+            let human = if r["status"].as_str() == Some("dry_run") {
+                let affected: Vec<&str> = r["affectedFiles"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let conflicts: Vec<&str> =
+                    r["conflicts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let warnings: Vec<&str> =
+                    r["warnings"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let mut out = format!(
+                    "Dry-run rollback ({}) for dispatch {} — would touch {} file(s)",
+                    r["mode"].as_str().unwrap_or("?"),
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    affected.len(),
+                );
+                if !affected.is_empty() {
+                    out.push_str(&format!(": {}", affected.join(", ")));
+                }
+                for c in conflicts {
+                    out.push_str(&format!("\n  CONFLICT: {c}"));
+                }
+                for w in warnings {
+                    out.push_str(&format!("\n  warning: {w}"));
+                }
+                out
+            } else {
+                let mode_tag =
+                    if r["surgical"].as_bool() == Some(true) { "sub-authored patch reverse" } else { "full snapshot" };
+                let mut out = format!(
+                    "Rolled back {} ({mode_tag}) for dispatch {} ({})",
+                    r["mainAddr"].as_str().unwrap_or("?"),
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["restoredRef"].as_str().unwrap_or("?"),
+                );
+                for w in r["warnings"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default()
+                {
+                    out.push_str(&format!("\n  warning: {w}"));
+                }
+                out
+            };
             Ok(Out { json: r, human })
         }
         PairSub::Reset { main, on } => {
@@ -1129,18 +1170,18 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
 fn format_compact_ctx(used: u64, size: u64) -> String {
     fn compact(n: u64) -> String {
         if n >= 1_000_000 && n.is_multiple_of(100_000) {
-            if n.is_multiple_of(1_000_000) { format!("{}m", n / 1_000_000) } else { format!("{:.1}m", n as f64 / 1_000_000.0) }
+            if n.is_multiple_of(1_000_000) {
+                format!("{}m", n / 1_000_000)
+            } else {
+                format!("{:.1}m", n as f64 / 1_000_000.0)
+            }
         } else if n >= 1_000 {
             if n.is_multiple_of(1_000) { format!("{}k", n / 1_000) } else { format!("{:.1}k", n as f64 / 1_000.0) }
         } else {
             n.to_string()
         }
     }
-    if size > 0 {
-        format!(", ctx={}/{}", compact(used), compact(size))
-    } else {
-        format!(", ctx={used}")
-    }
+    if size > 0 { format!(", ctx={}/{}", compact(used), compact(size)) } else { format!(", ctx={used}") }
 }
 
 fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {

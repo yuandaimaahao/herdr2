@@ -1,10 +1,9 @@
 //! Pair Mode verification & dispatch bookkeeping: independent verify execution, output truncation,
-//! AI digests, collateral-file reverts, verify dedupe/auto-retry policy, and summary formatting.
+//! AI digests, collateral-file reverts, verify auto-retry policy, and summary formatting.
 
 use super::types::*;
 use super::{
-    DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES, MAX_VERIFY_OUTPUT_BYTES,
-    dispatch_elapsed_ms,
+    DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES, MAX_VERIFY_OUTPUT_BYTES, dispatch_elapsed_ms,
 };
 use crate::checkpoint::{self, CheckpointFileStat};
 use serde_json::json;
@@ -188,11 +187,7 @@ fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
     }
 }
 
-pub(crate) async fn run_verify_command_with_timeout(
-    cwd: &str,
-    cmd: &str,
-    timeout_secs: u64,
-) -> PairVerifyResult {
+pub(crate) async fn run_verify_command_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> PairVerifyResult {
     let effective_timeout_secs = if timeout_secs == 0 { 86_400 } else { timeout_secs };
     let started = Instant::now();
     let started_ms = crate::runtime::now_ms();
@@ -485,103 +480,6 @@ pub(crate) fn restore_paths_from_pre_ref(
     Ok(())
 }
 
-/// True when a tool call executed *after* `verify_cmd` is strictly non-mutating wrt workspace
-/// source files (read/search tools, `h2 pair patch` export/record, writing the temporary
-/// `herdr2-pair-diffs/*.patch` artifact, or `buildlink` read-only MCP queries), so it must NOT
-/// invalidate self-verify deduplication.
-fn is_non_mutating_post_verify_tool(title: &str, detail: &str, tool_kind: Option<&str>) -> bool {
-    if matches!(tool_kind.map(str::trim), Some("read" | "search")) {
-        return true;
-    }
-    let lower_title = title.to_ascii_lowercase();
-    let lower_blob = format!("{lower_title}\n{}", detail.to_ascii_lowercase());
-    const READONLY_BUILDLINK_TOOLS: &[&str] = &[
-        "server_read",
-        "server_read_many",
-        "server_stat",
-        "server_search",
-        "server_find",
-        "server_ls",
-        "server_locks",
-        "server_context",
-    ];
-    if READONLY_BUILDLINK_TOOLS.iter().any(|t| {
-        lower_title == *t || lower_title.ends_with(&format!("__{t}")) || lower_title.ends_with(&format!(":{t}"))
-    }) {
-        return true;
-    }
-    if lower_blob.contains("pair patch export") || lower_blob.contains("pair patch record") {
-        return true;
-    }
-    if lower_blob.contains("herdr2-pair-diffs")
-        && !lower_blob.contains("server_edit")
-        && !lower_blob.contains("server_write")
-        && !lower_blob.contains("server_patch")
-    {
-        return true;
-    }
-    false
-}
-
-/// Returns the truncated output (possibly empty) of the sub-agent's most recent clean run of
-/// `verify_cmd` this turn when no later mutation forces re-verification; `None` if re-verification
-/// is required.
-pub(crate) fn find_clean_sub_verify_output(
-    entries: &[crate::transcript::Entry],
-    verify_cmd: &str,
-    created_floor_ms: u64,
-) -> Option<(String, bool)> {
-    let needle = verify_cmd.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    let mut last_terminal_run: Option<(bool, String)> = None;
-    for e in entries {
-        let crate::transcript::Entry::ToolCall { title, detail, status, tool_kind, ts_ms, .. } = e else {
-            continue;
-        };
-        if *ts_ms != 0 && *ts_ms < created_floor_ms {
-            continue;
-        }
-        let detail_str = detail.as_deref().unwrap_or("");
-        let blob = format!("{title}\n{detail_str}");
-        if blob.contains(needle) {
-            let s = status.to_ascii_lowercase();
-            if matches!(s.as_str(), "completed" | "done" | "ok" | "success") {
-                let raw = detail_str.trim();
-                let cleaned =
-                    raw.strip_prefix(title.trim()).map(str::trim).filter(|rest| !rest.is_empty()).unwrap_or(raw);
-                last_terminal_run = Some((true, cleaned.to_string()));
-            } else if matches!(s.as_str(), "failed" | "error" | "cancelled" | "rejected" | "denied") {
-                last_terminal_run = Some((false, String::new()));
-            }
-        } else if last_terminal_run.is_some()
-            && !is_non_mutating_post_verify_tool(title, detail_str, tool_kind.as_deref())
-        {
-            // The sub kept mutating the workspace after its verify run: force re-verification.
-            last_terminal_run = None;
-        }
-    }
-    match last_terminal_run {
-        // A cached sub-agent run that matched 0 tests must never bypass the zero-test guard
-        // via deduplication: reject it on the full untruncated output so Core re-verifies.
-        Some((true, out)) if detect_zero_tests_filtered(&out) => None,
-        Some((true, out)) => Some(head_and_tail_truncate_utf8(&out, MAX_VERIFY_OUTPUT_BYTES)),
-        _ => None,
-    }
-}
-
-/// True when the sub-agent's most recent terminal run of this exact `verify_cmd` this turn
-/// completed cleanly (and no later mutation forces re-verification) — verify can be deduplicated.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn sub_already_verified_cleanly(
-    entries: &[crate::transcript::Entry],
-    verify_cmd: &str,
-    created_floor_ms: u64,
-) -> bool {
-    find_clean_sub_verify_output(entries, verify_cmd, created_floor_ms).is_some()
-}
-
 /// Whether a self-fix retry can plausibly help: never for passing/empty output, exit 127,
 /// verify timeouts, zero-tests filter mismatches (a code edit cannot fix a bad test filter),
 /// or verify-command misuse errors no code edit can fix.
@@ -685,11 +583,7 @@ pub(crate) fn build_dispatch_summary(
             if files.is_empty() && !external_files.is_empty() {
                 parts.push(format!("0 local, {} external file(s) changed", external_files.len()));
             } else if !files.is_empty() && !external_files.is_empty() {
-                parts.push(format!(
-                    "{} local + {} external file(s) changed",
-                    files.len(),
-                    external_files.len()
-                ));
+                parts.push(format!("{} local + {} external file(s) changed", files.len(), external_files.len()));
             } else {
                 parts.push(format!("{} file(s) changed", files.len()));
             }
@@ -706,9 +600,7 @@ pub(crate) fn build_dispatch_summary(
         parts.push(format!("reverted {} collateral file(s)", reverted_unhinted_files.len()));
     }
     if let Some(v) = verify {
-        parts.push(if v.skipped_duplicate {
-            "verify passed (deduped)".into()
-        } else if v.ok && v.auto_retried {
+        parts.push(if v.ok && v.auto_retried {
             "verify passed (after 1 auto-fix)".into()
         } else if v.ok {
             "verify passed".into()
@@ -748,10 +640,7 @@ pub(crate) async fn capture_post_checkpoint(
 }
 
 /// Sends a follow-up prompt to the live paired sub-agent (ACP or CLI) and returns its `after_turn` marker.
-pub(crate) async fn send_sub_followup_prompt(
-    ctx: &super::DispatchFinalizeCtx,
-    prompt: &str,
-) -> Option<u64> {
+pub(crate) async fn send_sub_followup_prompt(ctx: &super::DispatchFinalizeCtx, prompt: &str) -> Option<u64> {
     match ctx.sub_target {
         crate::runtime::TargetKey::Agent(sub_id) => {
             ctx.core.send(sub_id, prompt, false, None, Some(&ctx.main_addr)).await.ok().map(|s| s.after_turn)
@@ -891,66 +780,8 @@ pub(crate) async fn revert_collateral(
 mod tests {
     use super::*;
 
-    fn mk_tc(title: &str, kind: Option<&str>, ts: u64) -> crate::transcript::Entry {
-        crate::transcript::Entry::ToolCall {
-            turn: 1,
-            id: "t".into(),
-            title: title.into(),
-            tool_kind: kind.map(str::to_string),
-            status: "completed".into(),
-            detail: None,
-            attachments: Vec::new(),
-            ts_ms: ts,
-        }
-    }
-
     #[test]
-    fn sub_already_cleanly_resets_after_post_verify_edit() {
-        let clean = vec![mk_tc("pytest -q", Some("execute"), 10)];
-        assert!(sub_already_verified_cleanly(&clean, "pytest -q", 0));
-        let edited = vec![
-            mk_tc("pytest -q", Some("execute"), 10),
-            mk_tc("read src/app.py", Some("read"), 11),
-            mk_tc("edit src/app.py", Some("edit"), 12),
-        ];
-        assert!(!sub_already_verified_cleanly(&edited, "pytest -q", 0));
-        let reverified = vec![
-            mk_tc("pytest -q", Some("execute"), 10),
-            mk_tc("edit src/app.py", Some("edit"), 12),
-            mk_tc("pytest -q", Some("execute"), 13),
-        ];
-        assert!(sub_already_verified_cleanly(&reverified, "pytest -q", 0));
-
-        let with_out = vec![crate::transcript::Entry::ToolCall {
-            turn: 1,
-            id: "t".into(),
-            title: "pytest -q".into(),
-            tool_kind: Some("execute".into()),
-            status: "completed".into(),
-            detail: Some("pytest -q\n\n33 passed in 0.1s".into()),
-            attachments: Vec::new(),
-            ts_ms: 15,
-        }];
-        let (out, trunc) = find_clean_sub_verify_output(&with_out, "pytest -q", 0).unwrap();
-        assert_eq!(out, "33 passed in 0.1s");
-        assert!(!trunc);
-
-        // Post-verify `.patch` export and read-only `buildlink` tools must NOT wipe deduplication.
-        let with_patch_export = vec![
-            mk_tc("./bin/harness check", Some("execute"), 10),
-            mk_tc("mcp__buildlink__server_read", Some("other"), 11),
-            mk_tc("h2 pair patch export --id dp_1 --files aosp/frameworks/base/Foo.java", Some("execute"), 12),
-            mk_tc("Write /tmp/herdr2-pair-diffs/dp_1.patch", Some("edit"), 13),
-        ];
-        assert!(sub_already_verified_cleanly(&with_patch_export, "./bin/harness check", 0));
-
-        // Real post-verify remote mutation (`server_edit`) MUST invalidate deduplication.
-        let with_remote_edit = vec![
-            mk_tc("./bin/harness check", Some("execute"), 10),
-            mk_tc("mcp__buildlink__server_edit", Some("other"), 11),
-        ];
-        assert!(!sub_already_verified_cleanly(&with_remote_edit, "./bin/harness check", 0));
-
+    fn compute_unhinted_files_matches_aosp_prefixed_hints() {
         // Leading `aosp/` prefix equivalence in `compute_unhinted_files`.
         let stat = vec![CheckpointFileStat {
             path: "aosp/frameworks/base/services/Foo.java".into(),
@@ -974,33 +805,6 @@ mod tests {
         let summary = build_dispatch_summary("changes_requested", &files, &[], &[], None, false, None, &[]);
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(!summary.contains("encountered an error"), "{summary}");
-    }
-
-    #[test]
-    fn build_dispatch_summary_reports_deduped_verify_on_done() {
-        let files = vec![CheckpointFileStat {
-            path: "src/b.rs".into(),
-            status: Some("M".into()),
-            added: 2,
-            deleted: 0,
-            binary: false,
-        }];
-        let verify = PairVerifyResult {
-            cmd: "cargo test -p herdr2".into(),
-            exit_code: Some(0),
-            ok: true,
-            output: String::new(),
-            truncated: false,
-            duration_ms: 5,
-            auto_retried: false,
-            skipped_duplicate: true,
-            digest: None,
-        };
-        let summary = build_dispatch_summary("done", &files, &[], &[], Some(&verify), false, None, &[]);
-        assert!(summary.contains("1 file(s) changed"), "{summary}");
-        assert!(summary.contains("verify passed (deduped)"), "{summary}");
-        assert!(!summary.contains("verify passed (after 1 auto-fix)"), "{summary}");
-        assert!(!summary.contains("CIRCUIT BREAKER"), "{summary}");
     }
 
     #[test]
@@ -1094,42 +898,5 @@ mod tests {
             digest: None,
         };
         assert!(!should_auto_retry_verify(&v), "bad test filter must not waste an auto-fix round");
-    }
-
-    #[test]
-    fn sub_verify_dedup_rejects_zero_tests_cached_output() {
-        // The sub-agent's clean run of the exact verify command matched 0 tests: deduplication
-        // must NOT trust it (otherwise the cached run would bypass the zero-test guard).
-        let entries = vec![crate::transcript::Entry::ToolCall {
-            turn: 1,
-            id: "t".into(),
-            title: "cargo test nothing_matches".into(),
-            tool_kind: Some("execute".into()),
-            status: "completed".into(),
-            detail: Some(
-                "cargo test nothing_matches\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s".into(),
-            ),
-            attachments: Vec::new(),
-            ts_ms: 10,
-        }];
-        assert!(find_clean_sub_verify_output(&entries, "cargo test nothing_matches", 0).is_none());
-
-        // A genuinely passing cached run is still deduplicated.
-        let ok_entries = vec![crate::transcript::Entry::ToolCall {
-            turn: 1,
-            id: "t".into(),
-            title: "cargo test real_filter".into(),
-            tool_kind: Some("execute".into()),
-            status: "completed".into(),
-            detail: Some(
-                "cargo test real_filter\n\nrunning 2 tests\n\ntest result: ok. 2 passed; 0 failed; 0 filtered out"
-                    .into(),
-            ),
-            attachments: Vec::new(),
-            ts_ms: 10,
-        }];
-        let (out, trunc) = find_clean_sub_verify_output(&ok_entries, "cargo test real_filter", 0).unwrap();
-        assert!(out.contains("2 passed"), "{out}");
-        assert!(!trunc);
     }
 }

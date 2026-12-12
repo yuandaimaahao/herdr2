@@ -385,7 +385,9 @@ pub struct PairVerifyResult {
     /// `true` when Core sent one automatic self-fix prompt and re-ran verification after it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_retried: bool,
-    /// `true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.
+    /// Legacy wire-compat field: `true` only on historical records where verification was skipped
+    /// because the sub-agent had already run this exact command cleanly. Core now always executes
+    /// the verify command itself, so new results always carry `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skipped_duplicate: bool,
     /// Optional AI-distilled 1-2 sentence root cause of a failed verification.
@@ -414,6 +416,10 @@ pub struct PairDispatchRecord {
     /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub patch_truncated: bool,
+    /// SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses
+    /// to reverse a patch whose on-disk content no longer matches this hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_hash: Option<String>,
     /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_repos: Vec<String>,
@@ -918,6 +924,9 @@ pub struct PairRollbackParams {
     /// Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.
     #[serde(default)]
     pub force: bool,
+    /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.
+    #[serde(default)]
+    pub dry_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -933,6 +942,18 @@ pub struct PairRollbackResult {
     #[serde(default)]
     pub surgical: bool,
     pub status: String,
+    /// `"patch"` (reverse the verified sub-authored `.patch`) or `"force"` (full pre snapshot overwrite).
+    #[serde(default)]
+    pub mode: String,
+    /// Files the rollback touches (patch-touched paths, or the pre→post footprint for force).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_files: Vec<String>,
+    /// Preview-only: blockers that would make the real rollback refuse (working-tree conflicts etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// Non-fatal notes (force overwrite warning, working-tree drift since the post snapshot, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

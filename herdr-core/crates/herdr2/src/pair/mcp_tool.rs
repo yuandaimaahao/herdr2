@@ -42,6 +42,7 @@ pub(crate) fn route_with_role(
         ("auto_fix", "autoFix"),
         ("dispatch_id", "dispatchId"),
         ("kill_sub", "killSub"),
+        ("dry_run", "dryRun"),
         ("auto_checkpoint", "autoCheckpoint"),
         ("auto_sync_context", "autoSyncContext"),
         ("dispatch_timeout_sec", "dispatchTimeoutSec"),
@@ -73,7 +74,17 @@ pub(crate) fn route_with_role(
         "dispatch" => "pair.dispatch",
         "steer" => "pair.steer",
         "diff" => "pair.diff",
-        "rollback" => "pair.rollback",
+        "rollback" => {
+            // Previews route through the dedicated RPC method so a legacy remote core can never
+            // ignore `dry_run` and roll back for real.
+            if obj.get("dryRun").and_then(Value::as_bool) == Some(true)
+                || obj.get("dry_run").and_then(Value::as_bool) == Some(true)
+            {
+                "pair.rollback.preview"
+            } else {
+                "pair.rollback"
+            }
+        }
         "reset" => "pair.reset",
         "config" => "pair.config.get",
         other => {
@@ -129,6 +140,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dispatch_id": { "type": "string" },
         "path": { "type": "string" },
         "force": { "type": "boolean", "description": "Force full snapshot overwrite on rollback conflict" },
+        "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
     json!({

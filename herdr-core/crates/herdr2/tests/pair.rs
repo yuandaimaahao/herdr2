@@ -31,6 +31,31 @@ fn configure_fake_preset(s: &Session) {
     std::fs::write(conf_dir.join("config.toml"), format!("[agents]\nfake = [{}]\n", parts.join(", "))).unwrap();
 }
 
+/// Writes a shell script the fake ACP sub-agent runs via `SH:`: snapshots the dispatch pre-edit
+/// tree (`h2 pair patch record`), applies `edits`, then exports the scoped `.patch` so
+/// `h2 pair rollback` has a real sub-authored patch to reverse.
+fn write_sub_patch_script(s: &Session, name: &str, edits: &str, export_files: &str) -> std::path::PathBuf {
+    let script = s.root.join(name);
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+             \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
+             {edits}\n\
+             \"$H2_BIN\" pair patch export --id \"$DID\" --files {export_files}\n",
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    script
+}
+
 fn rpc_raw(s: &Session, method: &str, params: Value) -> Value {
     if !s.connect_ok() {
         let _ = s.json(&["ls"]);
@@ -157,19 +182,32 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
         );
     }
 
-    // 5. Second dispatch reuses the SAME warm sub-agent session.
-    let d2 =
-        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "SH:echo second-pass >> hello.txt"]);
+    // 5. Second dispatch reuses the SAME warm sub-agent session and exports a real
+    //    sub-authored `.patch` (scoped to hello.txt) so rollback can reverse exactly it.
+    let sub_patch = write_sub_patch_script(&s, "sub-second-pass.sh", "echo second-pass >> hello.txt", "hello.txt");
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        &format!("SH:{}", sub_patch.display()),
+    ]);
     assert_eq!(d2["status"], "done", "{d2}");
     assert_eq!(d2["subAddr"], sub_a, "second dispatch must reuse warm sub-agent: {d2}");
     assert!(d2["diffExcerpt"].as_str().unwrap_or("").contains("+second-pass"), "{d2}");
+    assert!(d2["patchFile"].as_str().unwrap_or("").ends_with(".patch"), "{d2}");
 
-    // 6. Inspect filtered diff & rollback the second dispatch.
+    // 6. Inspect filtered diff & rollback the second dispatch (patch-mode: reverses only
+    //    `second-pass`, keeping dispatch #1's `from-sub` edit intact).
     let diff = s.json(&["pair", "diff", "--main", &main_t, "--path", "hello.txt"]);
     assert!(diff["patch"].as_str().unwrap_or("").contains("+second-pass"), "{diff}");
 
     let rb = s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(rb["restoredFiles"], true, "{rb}");
+    assert_eq!(rb["surgical"], true, "{rb}");
+    assert_eq!(rb["mode"], "patch", "{rb}");
     let content = std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap();
     assert!(
         content.contains("from-sub") && !content.contains("second-pass"),
@@ -849,7 +887,13 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     let git_add = Command::new("git").args(["add", "staged.txt"]).current_dir(&repo_dir).output().unwrap();
     assert!(git_add.status.success());
 
-    // Sub-agent mutates `hello.txt` and creates `sub_only.txt`.
+    // Sub-agent mutates `hello.txt` and creates `sub_only.txt`, exporting a real scoped patch.
+    let sub_patch_1 = write_sub_patch_script(
+        &s,
+        "sub-surgical-1.sh",
+        "printf 'sub-line\\n' >> hello.txt && printf 'temp\\n' > sub_only.txt",
+        "hello.txt,sub_only.txt",
+    );
     let d1 = s.json(&[
         "pair",
         "dispatch",
@@ -857,17 +901,28 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
         &main_t,
         "--sync-context",
         "false",
-        "SH:printf 'sub-line\\n' >> hello.txt && printf 'temp\\n' > sub_only.txt",
+        &format!("SH:{}", sub_patch_1.display()),
     ]);
     assert_eq!(d1["status"], "done", "{d1}");
 
     // User creates an unrelated `user_after.txt` AFTER the dispatch completed.
     std::fs::write(repo_dir.join("user_after.txt"), "precious-user-work\n").unwrap();
 
-    // 1. Surgical rollback reverts `hello.txt` and removes `sub_only.txt`, while preserving
+    // 1. Dry-run preview reports patch mode + the patch-touched files and mutates NOTHING.
+    let rb_preview = s.json(&["pair", "rollback", "--main", &main_t, "--dry-run"]);
+    assert_eq!(rb_preview["status"], "dry_run", "{rb_preview}");
+    assert_eq!(rb_preview["mode"], "patch", "{rb_preview}");
+    assert_eq!(rb_preview["restoredFiles"], false, "{rb_preview}");
+    let affected: Vec<&str> =
+        rb_preview["affectedFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(affected.contains(&"hello.txt") && affected.contains(&"sub_only.txt"), "{rb_preview}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\nsub-line\n");
+
+    // 2. Surgical rollback reverts `hello.txt` and removes `sub_only.txt`, while preserving
     //    BOTH `staged.txt` in `.git/index` AND `user_after.txt` on disk!
     let rb = s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(rb["surgical"], true, "{rb}");
+    assert_eq!(rb["mode"], "patch", "{rb}");
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
     assert!(!repo_dir.join("sub_only.txt").exists(), "sub_only.txt should be removed by surgical rollback");
     assert_eq!(
@@ -880,7 +935,9 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     let cached_files = String::from_utf8_lossy(&cached_out.stdout);
     assert!(cached_files.contains("staged.txt"), "staged index must remain intact after rollback: {cached_files}");
 
-    // 2. Next dispatch to the warm sub-agent automatically receives `[Workspace Rollback Notice]`.
+    // 3. Next dispatch to the warm sub-agent automatically receives `[Workspace Rollback Notice]`
+    //    (and exports its own patch so the later conflict-guard rollback targets real patch data).
+    let sub_patch_2 = write_sub_patch_script(&s, "sub-surgical-2.sh", "printf 'replaced\\n' > hello.txt", "hello.txt");
     let d2 = s.json(&[
         "pair",
         "dispatch",
@@ -888,14 +945,14 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
         &main_t,
         "--sync-context",
         "false",
-        "SH:printf 'replaced\\n' > hello.txt",
+        &format!("SH:{}", sub_patch_2.display()),
     ]);
     assert!(
         d2["subReply"].as_str().unwrap_or("").contains("[Workspace Rollback Notice]"),
         "expected rollback memory sync notice on warm sub-agent: {d2}"
     );
 
-    // 3. Conflicting post-dispatch edit on `hello.txt` is protected unless `--force` is passed.
+    // 4. Conflicting post-dispatch edit on `hello.txt` is protected unless `--force` is passed.
     std::fs::write(repo_dir.join("hello.txt"), "conflicting-manual-edit\n").unwrap();
     let (_, conflict_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
     assert_eq!(conflict_err["error"]["kind"], "conflict", "{conflict_err}");
@@ -910,7 +967,7 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     assert_eq!(rb_force["surgical"], false, "{rb_force}");
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
 
-    // 4. `unbind` garbage-collects hidden `refs/herdr2/pair/...` refs asynchronously.
+    // 5. `unbind` garbage-collects hidden `refs/herdr2/pair/...` refs asynchronously.
     s.json(&["pair", "unbind", "--main", &main_t]);
     wait_until("refs/herdr2/pair GC'd after unbind", || {
         let refs_out = Command::new("git")
@@ -920,6 +977,206 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
             .unwrap();
         String::from_utf8_lossy(&refs_out.stdout).trim().is_empty()
     });
+}
+
+#[test]
+fn pair_patch_rollback_leaves_concurrent_edits_guards_missing_or_tampered_patch_and_previews_force() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-patch-rb");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // Dispatch 1: the sub edits `hello.txt` (exported to the patch) AND `human_concurrent.txt`
+    // (NOT exported — simulating a concurrent human edit inside the dispatch window). Rollback
+    // must succeed, reverse only the patch, and LEAVE the concurrent edit alone.
+    let sub_1 = write_sub_patch_script(
+        &s,
+        "sub-concurrent.sh",
+        "echo sub-edit >> hello.txt && printf 'human-parallel\\n' > human_concurrent.txt",
+        "hello.txt",
+    );
+    let d1 =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", &format!("SH:{}", sub_1.display())]);
+    assert_eq!(d1["status"], "done", "{d1}");
+
+    // 1. Dry-run preview (dedicated preview RPC): patch mode, ONLY the patch-touched file, no mutation.
+    let pv = s.json(&["pair", "rollback", "--main", &main_t, "--dry-run"]);
+    assert_eq!(pv["status"], "dry_run", "{pv}");
+    assert_eq!(pv["mode"], "patch", "{pv}");
+    assert_eq!(pv["restoredFiles"], false, "{pv}");
+    let affected: Vec<&str> = pv["affectedFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(affected, vec!["hello.txt"], "{pv}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\nsub-edit\n");
+
+    // 2. Real rollback succeeds despite the unexported concurrent edit; that file is untouched.
+    let rb = s.json(&["pair", "rollback", "--main", &main_t]);
+    assert_eq!(rb["mode"], "patch", "{rb}");
+    assert_eq!(rb["surgical"], true, "{rb}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("human_concurrent.txt")).unwrap(),
+        "human-parallel\n",
+        "concurrent unexported edit must be left alone: {rb}"
+    );
+
+    // 3. Missing patch file refuses (no fallback), then --dry-run --force previews the full
+    //    snapshot restore against the CURRENT worktree without mutating.
+    let sub_2 = write_sub_patch_script(&s, "sub-missing.sh", "echo gone-soon >> hello.txt", "hello.txt");
+    let d2 =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", &format!("SH:{}", sub_2.display())]);
+    assert_eq!(d2["status"], "done", "{d2}");
+    std::fs::remove_file(d2["patchFile"].as_str().unwrap()).unwrap();
+    let (_, missing_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(missing_err["error"]["kind"], "unavailable", "{missing_err}");
+    assert!(
+        missing_err["error"]["message"].as_str().unwrap_or("").contains("no intact sub-authored `.patch`"),
+        "{missing_err}"
+    );
+
+    let pvf = s.json(&["pair", "rollback", "--main", &main_t, "--dry-run", "--force"]);
+    assert_eq!(pvf["status"], "dry_run", "{pvf}");
+    assert_eq!(pvf["mode"], "force", "{pvf}");
+    let affected_f: Vec<&str> = pvf["affectedFiles"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(affected_f.contains(&"hello.txt"), "{pvf}");
+    assert!(affected_f.contains(&"human_concurrent.txt"), "force preview must include post-dispatch new files: {pvf}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\ngone-soon\n");
+
+    // 4. Tampered patch (hash mismatch) refuses; the explicit force then restores the snapshot.
+    let sub_3 = write_sub_patch_script(&s, "sub-tampered.sh", "echo tampered >> hello.txt", "hello.txt");
+    let d3 =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", &format!("SH:{}", sub_3.display())]);
+    assert_eq!(d3["status"], "done", "{d3}");
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().append(true).open(d3["patchFile"].as_str().unwrap()).unwrap();
+        f.write_all(b"\n# tampered after dispatch\n").unwrap();
+    }
+    let (_, tamper_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(tamper_err["error"]["kind"], "unavailable", "{tamper_err}");
+    assert!(tamper_err["error"]["message"].as_str().unwrap_or("").contains("sha256 mismatch"), "{tamper_err}");
+
+    let rbf = s.json(&["pair", "rollback", "--main", &main_t, "--force"]);
+    assert_eq!(rbf["mode"], "force", "{rbf}");
+    assert_eq!(rbf["surgical"], false, "{rbf}");
+    // Force restores d3's pre snapshot: that state still contains d2's unrolled-back edit and
+    // the concurrent file as it was when d3 started.
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\ngone-soon\n");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("human_concurrent.txt")).unwrap(),
+        "human-parallel\n",
+        "force restores the file to its d3-start content: {rbf}"
+    );
+}
+
+#[test]
+fn pair_patch_rollback_refuses_truncated_patch_without_edits() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-truncated-rb");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // The sub creates a >2 MiB file and exports it: the saved `.patch` is capped at the 2 MiB
+    // safety limit, so the dispatch record marks it truncated and rollback must refuse.
+    let sub_big = write_sub_patch_script(
+        &s,
+        "sub-big.sh",
+        "head -c 3145728 /dev/zero | tr '\\0' 'x' > big.txt",
+        "big.txt",
+    );
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        &format!("SH:{}", sub_big.display()),
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+    assert_eq!(d["patchTruncated"], true, "oversized patch must be flagged truncated: {d}");
+
+    let (_, err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(err["error"]["kind"], "unavailable", "{err}");
+    assert!(
+        err["error"]["message"].as_str().unwrap_or("").contains("truncated"),
+        "truncated patch must refuse: {err}"
+    );
+    assert!(
+        repo_dir.join("big.txt").is_file()
+            && std::fs::metadata(repo_dir.join("big.txt")).unwrap().len() == 3_145_728,
+        "refused rollback must leave the workspace untouched: {err}"
+    );
+}
+
+#[test]
+fn pair_patch_rollback_refuses_ambiguous_same_file_edit_after_export() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-ambiguous-rb");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // The sub exports its scoped patch, THEN another edit lands on the SAME file before Core
+    // captures the post snapshot (simulating a user edit inside the dispatch window). The patch
+    // no longer reproduces the post state of a touched file: ambiguous -> refuse, no edits.
+    let script = s.root.join("sub-ambiguous.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+             \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
+             echo sub-edit >> hello.txt\n\
+             \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt\n\
+             echo user-extra >> hello.txt\n",
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        &format!("SH:{}", script.display()),
+    ]);
+    assert_eq!(d["status"], "done", "{d}");
+
+    // Even the dry-run preview refuses: the touched file's post entry disagrees with pre+patch.
+    let (_, pv_err) = s.err(&["--json", "pair", "rollback", "--main", &main_t, "--dry-run"]);
+    assert_eq!(pv_err["error"]["kind"], "unavailable", "{pv_err}");
+    assert!(
+        pv_err["error"]["message"].as_str().unwrap_or("").contains("ambiguous same-file changes"),
+        "{pv_err}"
+    );
+
+    let (_, err) = s.err(&["--json", "pair", "rollback", "--main", &main_t]);
+    assert_eq!(err["error"]["kind"], "unavailable", "{err}");
+    assert!(
+        err["error"]["message"].as_str().unwrap_or("").contains("ambiguous same-file changes"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(),
+        "initial\nsub-edit\nuser-extra\n",
+        "refused rollback must leave the ambiguous edit untouched: {err}"
+    );
 }
 
 #[test]
@@ -979,7 +1236,10 @@ EOF
           printf '\033]7501;state=idle:app=claude\033\\'
           ;;
         *"CLI_CMD:append-1"*)
+          DID=$(printf '%s\n' "$line" | sed -n 's/.*\[Pair Dispatch \(dp_[^]]*\)\].*/\1/p' | head -n1)
+          "$H2_BIN" pair patch record --id "$DID" .
           printf 'cli-sub-line-1\n' >> hello.txt
+          "$H2_BIN" pair patch export --id "$DID" --files hello.txt
           printf '{{"type":"user","message":{{"role":"user","content":"CLI_CMD:append-1"}}}}\n' >> "$TR_FILE"
           printf '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Structured JSONL reply: wrote cli-sub-line-1 (role=%s)"}}],"usage":{{"input_tokens":1400,"output_tokens":95}}}}}}\n' "$H2_PAIR_ROLE" >> "$TR_FILE"
           "$H2_BIN" checkpoint hook --source claude --phase post <<EOF >/dev/null 2>&1 || true
