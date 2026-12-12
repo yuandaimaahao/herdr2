@@ -327,7 +327,7 @@ features:
       Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
       `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
-      stagnant output hash tracking, serialized Git/AOSP worktree merge-back, multi-round
+      stagnant output hash tracking, coordinator-approved Git/AOSP worktree integration, multi-round
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
       `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
@@ -716,19 +716,18 @@ features:
 
   - id: F20
     subsystem: cross-cutting
-    name: 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副）
+    name: 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话）
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
-      Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless
-      ACP (`a*`) with eager/lazy bind, WarmPool claim, idle TTL hibernation, per-turn invisible `<h2-pair>`
-      injection, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints with GC,
-      independent `verify_failed` & 2-round circuit-breaker guardrails, sub-authored `.patch`
-      rollback (disposable-index verified, hash-bound, dry-run preview via `pair.rollback.preview`,
-      explicit `--force` full-snapshot restore), and token telemetry.
+      Main and worker sessions support CLI and ACP. Workers use isolated Git worktrees.
+      Verify runs independently before optional review. Pending candidates require owner
+      integration or rework. Rollback previews discard or revert. Legacy records support
+      hash-bound patch reversal and explicit full-snapshot restoration.
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
+      - "herdr-core/crates/herdr2/src/worktree/**/*.rs"
       - "herdr-core/crates/herdr2/src/api/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair.rs"
       - "herdr-app/defaults/mods/pair/**/*"
@@ -744,6 +743,9 @@ features:
         - pair.dispatch
         - pair.steer
         - pair.diff
+        - pair.merge
+        - pair.merged
+        - pair.reject
         - pair.rollback
         - pair.rollback.preview
         - pair.reset

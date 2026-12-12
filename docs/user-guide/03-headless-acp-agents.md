@@ -176,10 +176,10 @@ h2 answer a2 --cancel
 ### 6.2 Pair 模式的五大工程机制
 
 - **热备秒开与空闲自动休眠**：默认绑定时立即拉起副手进程并分配 `a*` 地址（优先复用 `WarmPool` 热备池；传 `--lazy` 可延迟到首次派单再启动）；每轮自动向主会话注入隐式 `<h2-pair>` 状态与调用协议提示。副手空闲满 **`1800s`（30 分钟）** 自动休眠释放内存，下次 `dispatch` 无感唤醒；关闭主会话时副手自动联动回收。
-- **派单前后自动隐藏 Git Ref 快照**：每次 `dispatch` 执行前后自动捕获无污染隐藏快照，并向主 Agent 返回改动文件列表、Diff 摘要与副手回复。
+- **副手在独立 worktree 中工作**。起点为主 Agent 所在分支的 HEAD，主目录的未提交改动不会复制给副手。Core 在 Verify 前固定候选提交，执行独立验证和可选审查。收到 `pending` 后，主 Agent 检查差异并决定是否合入。
 - **独立 `--verify` 验收门禁**：支持在 `dispatch` 时指定独立验收命令（如 `--verify "cargo test rate_limit"`），守护进程在副手交单后自动实跑校验，未通过时明确标记 `verify_failed` 连同报错输出一并返回给主 Agent。
 - **2 轮返工自动熔断（Circuit Breaker）**：同一子任务若连续委派 **2 轮** 仍未通过验收，自动触发熔断并升级回主 Agent 亲自接管修复（或回滚重拆方案），杜绝主从之间无效拉锯死循环。
-- **外科手术式 `rollback`**：不满意副手本轮修改时，一条 `h2 pair rollback` 即可精确恢复到本次 `dispatch` 前的工作区快照。
+- **回滚副手改动**。合入前丢弃独立工作区，合入后通过 `git revert` 撤销独立提交。手动混合提交需要主 Agent 自行撤销。仅旧派单支持 `--force` 恢复完整快照。
 
 ### 6.3 常用 `h2 pair` CLI 命令参考
 
@@ -196,9 +196,12 @@ h2 pair dispatch "实现令牌桶限流中间件并补齐边界单测" \
   --acceptance "全部限流单测通过，不破坏现有中间件签名" \
   --verify "cargo test rate_limit"
 
-# 查看副手最近一次派单的完整 Diff、中途纠偏或一键回滚到派单前快照
+# 查看候选差异，再根据实际情况选一条操作
 h2 pair diff
-h2 pair steer "改用单调时钟 Instant 计算令牌补充间隔"
+h2 pair merge --candidate <候选提交SHA>  # 确认合入，保留无关的本地改动
+h2 pair reject                           # 保留工作区，下轮继续修改
+h2 pair merged --commit <实际提交SHA>    # 主 Agent 手动解决冲突并验证后登记
+h2 pair rollback --dry-run               # 先预览丢弃或撤销范围
 h2 pair rollback
 
 # 清空副手上下文（保留绑定关系，下次派单全新拉起）或解除绑定

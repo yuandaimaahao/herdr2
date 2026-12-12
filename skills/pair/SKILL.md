@@ -23,7 +23,7 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
 - **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status                                   # Check current binding
@@ -37,15 +37,18 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   EOF
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair steer 'Use token bucket instead of fixed window'
-  h2 pair rollback                                 # Reverse the verified sub-authored .patch of the last dispatch (working tree only)
+  h2 pair merge --id <dispatch_id> --candidate <sha>    # Confirm the reviewed candidate
+  h2 pair merged --commit <landed_sha>                  # After manual conflict resolution
+  h2 pair reject                                        # Keep this checkout for rework
+  h2 pair rollback                                      # Discard pending work or revert an isolated commit
   h2 pair rollback --dry-run                        # Preview mode/affectedFiles/conflicts/warnings without touching anything
-  h2 pair rollback --force                          # Explicitly restore the FULL pre-dispatch snapshot (overwrites post-dispatch edits)
+  h2 pair rollback --force                              # Legacy records only, restores the entire snapshot
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
   ```
 
 ## 3. Mandatory Review & 2-Round Circuit-Breaker
 
-1. Every `dispatch` automatically captures a hidden Git Ref checkpoint before and after execution and returns `files`, `diffExcerpt`, `verify`, and `subReply`.
+1. The worker uses an isolated worktree from committed HEAD. Inspect `files`, `diffExcerpt`, `verify` and the optional review verdict. A changed delivery stays `pending` until you decide. Choose `merge` only after inspecting owner edits. Git preserves unrelated changes. If paths overlap or HEAD moved, reconcile in the owner checkout yourself, verify the result and record the real commit with `merged`. Mixed commits require manual reversal.
 2. **Always review the returned diff and verification result** before reporting completion to the user.
 3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
 4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.
@@ -54,9 +57,9 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 
 When the user enables a reviewer (`h2 pair bind --reviewer <AGENT>`, rounds via `--review-rounds 1..=5`, default 2; remove with `--no-reviewer`), Core automatically runs an **independent reviewer** (full local/remote read & diagnostic tool access governed by strict prompt-only read-only discipline plus a post-turn local git snapshot guard) after every dispatch whose `--verify` passes:
 
-0. **Per-dispatch review policy & sub-agent-owned `.patch`** — `--review auto|force|skip` (MCP: `review_mode`) and optional `--verify-timeout <SECS>` (default `200s`, `0` = no hard cap; MCP: `verify_timeout_sec`) on `h2 pair dispatch`: the **sub-agent owns `<temp>/herdr2-pair-diffs/<dispatch_id>.patch`** for all edits (local single/multi-repo/symlinked sub-repos via `h2 pair patch record|export --files ...`, or remote multi-repo via `git write-tree` ledger piped to `h2 pair patch export --stdin`) so prior uncommitted dirty files and concurrent human/IDE edits are never mixed in; Core never fabricates `.patch` on the sub-agent's behalf (only nudging once in-session if forgotten, while keeping hidden Git refs for main-workspace `rollback`). `auto` (default) reviews both local and remote/multi-repo code edits; `force` also audits zero-change verification-only dispatches; `skip` skips review for low-risk mechanical slices (`reviewSkippedReason`).
+0. Choose `--review auto|force|skip` and optionally `--verify-timeout <seconds>`. Core captures the entire isolated Git candidate before Verify. Verify runs independently even if the worker already ran the command. Changes after pinning invalidate approval. Clean or refresh the candidate and rerun the checks.
 
 1. The reviewer audits requirement completeness, logic/concurrency/edge-case bugs, and caller contract regressions (never style nitpicks) against the task spec and checkpoint diff, returning `review.verdict` + `findings` on the dispatch result.
 2. `status == "changes_requested"` with `review.handoffToMain == false`: **audit the findings first** — drop false positives — then dispatch ONLY the valid issues as rework to the same sub-agent (the reviewer verifies resolution next round, so don't delegate brand-new unrelated work in the same round).
 3. `review.handoffToMain == true` (max rounds reached): **stop dispatching this subtask**. Fix the remaining valid findings directly in the main session in one pass, then report to the user. Further re-dispatches of the same subtask return a `review_handoff` error until `--new-task` (unrelated subtask) or a new user turn.
-4. Reviewer failures never destroy the sub-agent's verified work (`review.verdict == "error"` keeps `status == "done"`); killing the reviewer disables it while the paired sub-agent stays bound and warm.
+4. Reviewer failures keep the isolated checkout available for rework. A failed review cannot authorize a merge.

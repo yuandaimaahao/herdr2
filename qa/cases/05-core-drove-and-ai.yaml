@@ -167,10 +167,14 @@ cases:
       - "Temp Git repo with clean commit."
     steps:
       - "Run a task with failing `verify` command twice producing identical output -> confirm stagnant output hash detection."
-      - "Run two parallel `worktree: true` coder tasks touching disjoint files (`a.txt` and `b.txt`) and completing near-simultaneously."
+      - "Run two writers without requesting isolation. Confirm both worktrees differ from each other and the coordinator checkout."
+      - "Inspect the pending candidates, merge one and register the other after resolving the stale base manually."
+      - "Generate an unexpected file during verification. Repeat done without cleaning or exporting and then retry after cleaning."
     oracles:
       - "Failing `verify` blocks completion and writes `verify-*.log` under `<state>/drove/artifacts/`; identical consecutive failure hashes are flagged stagnant."
-      - "Parallel worktrees merge back sequentially under per-run async mutex with both `a.txt` and `b.txt` landed cleanly and worker worktrees reset clean."
+      - "The target remains unchanged until coordinator approval and dependencies wait. A changed base returns manual_required."
+      - "Verify drift blocks repeated submission and reports changed paths. Cache-only changes are ignored."
+      - "Cancellation before the write prevents integration. During integration it returns merge_in_progress and the caller waits."
     ai_probe_hints:
       - "Test merge conflict during worktree integration to verify clean failure escalation."
 

@@ -22,7 +22,7 @@ h2 drove add \
   --verify "cargo clippy --all-targets"
 ```
 
-Pass `--worktree` to isolate the task in a detached Git / AOSP harness worktree merged back automatically on completion, `--fork-from <coordinator|task_key>` to warm-fork conversation context, and `--channels <c1,c2>` to subscribe the task to shared `#contract:<seq>` entries. If Drove returns `worktree_not_ready`, report the blocker reason and fix hint to the user before retrying.
+Writers and exec tasks always use isolated worktrees. At `awaiting_approval` inspect `h2 drove diff TASK` and choose `merge`, `reject` or `merged TASK --commit SHA` after manual integration. Use `--fork-from <coordinator|task_key>` to warm-fork conversation context, and `--channels <c1,c2>` to subscribe the task to shared `#contract:<seq>` entries. If Drove returns `worktree_not_ready`, report the blocker reason and fix hint to the user before retrying.
 
 ## Batch Tasks (YAML/JSON)
 
