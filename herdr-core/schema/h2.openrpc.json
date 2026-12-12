@@ -2745,6 +2745,13 @@
               "null"
             ]
           },
+          "machine": {
+            "description": "Execution device/machine that owns and schedules this task (`None` = local machine).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mode": {
             "description": "Optional ACP session mode override.",
             "type": [
@@ -2945,6 +2952,13 @@
             },
             "type": "array"
           },
+          "machines": {
+            "description": "Per-device scheduler status summary when listing across multiple devices.",
+            "items": {
+              "$ref": "#/components/schemas/CronMachineStatus"
+            },
+            "type": "array"
+          },
           "running_count": {
             "format": "uint",
             "minimum": 0,
@@ -2958,6 +2972,47 @@
           "jobs",
           "running_count",
           "scheduler_running"
+        ],
+        "type": "object"
+      },
+      "CronMachineStatus": {
+        "description": "Per-device scheduler summary returned when `cron.list` aggregates across machines.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Machine name (`None` for the local device).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "running_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scheduler_running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "online",
+          "scheduler_running",
+          "job_count",
+          "running_count"
         ],
         "type": "object"
       },
@@ -3180,6 +3235,13 @@
           },
           "kind": {
             "$ref": "#/components/schemas/CronAgentKind"
+          },
+          "machine": {
+            "description": "Execution device/machine where this run executed (`None` = local machine).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "output_path": {
             "type": [
@@ -3422,6 +3484,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Execution device/machine for this scheduler status (`None` = local machine).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -17923,11 +17992,21 @@
           }
         },
         {
-          "description": "Target remote machine (`h2 machine ls`).",
+          "description": "Only list tasks on this machine without aggregating connected remote machines.",
+          "name": "here_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Only list tasks on this machine without aggregating connected remote machines.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target remote machine (`h2 machine ls`, or `\"local\"` for this machine only).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "Target remote machine (`h2 machine ls`).",
+            "description": "Target remote machine (`h2 machine ls`, or `\"local\"` for this machine only).",
             "type": [
               "string",
               "null"
@@ -19300,6 +19379,16 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Only list runs on this machine without aggregating connected remote machines.",
+          "name": "here_only",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Only list runs on this machine without aggregating connected remote machines.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Optional job ID, unique prefix, or name filter.",
           "name": "job",
           "required": false,
@@ -19326,11 +19415,11 @@
           }
         },
         {
-          "description": "Target remote machine (`h2 machine ls`).",
+          "description": "Target remote machine (`h2 machine ls`, or `\"local\"` for this machine only).",
           "name": "on",
           "required": false,
           "schema": {
-            "description": "Target remote machine (`h2 machine ls`).",
+            "description": "Target remote machine (`h2 machine ls`, or `\"local\"` for this machine only).",
             "type": [
               "string",
               "null"

@@ -115,6 +115,7 @@ impl CronRuntime {
             jobs,
             running_count: inner.active.len(),
             scheduler_running: self.running.load(Ordering::Relaxed),
+            machines: Vec::new(),
         }
     }
 
@@ -152,6 +153,7 @@ impl CronRuntime {
             next_due_at_ms,
             next_due_at,
             next_due_job,
+            machine: None,
         }
     }
 
@@ -279,6 +281,7 @@ impl CronRuntime {
             running: false,
             active_run_id: None,
             active_target: None,
+            machine: None,
         };
 
         {
@@ -1139,6 +1142,7 @@ impl CronRuntime {
                     trashed_at: None,
                     im_notified: None,
                     im_notify_error: None,
+                    machine: None,
                 };
                 inner.store.runs.push(rec.clone());
                 if let Some(j) = inner.store.jobs.get_mut(idx) {
@@ -1436,6 +1440,7 @@ impl CronRuntime {
             trashed_at: None,
             im_notified: None,
             im_notify_error: None,
+            machine: None,
         };
 
         let (cancel_tx, cancel_rx) = watch::channel(None);
@@ -1617,6 +1622,7 @@ fn make_missed_record(job: &CronJob, scheduled_ms: u64, now: u64, tz: &TimeZone,
         trashed_at: None,
         im_notified: None,
         im_notify_error: None,
+        machine: None,
     }
 }
 
@@ -1868,6 +1874,7 @@ mod notify_tests {
             running: false,
             active_run_id: None,
             active_target: None,
+            machine: None,
         }
     }
 
@@ -1927,6 +1934,7 @@ mod notify_tests {
             trashed_at: None,
             im_notified: None,
             im_notify_error: None,
+            machine: None,
         };
         let msg = format_cron_im_notification(&job, &rec, "Sync finished: 3 repos updated.");
         assert!(msg.contains("任务 #4 Daily Sync"));

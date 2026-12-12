@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as runTarget from "../defaults/mods/cron/run_target.js";
+import * as machinesMod from "../defaults/mods/cron/machines.js";
+import * as runsPaneMod from "../defaults/mods/cron/runs_pane.js";
 
 const {
   splitMachineAddress,
@@ -97,6 +99,7 @@ async function loadPanel(opts: {
     terminals: opts.terminals ? () => opts.terminals! : undefined,
     panes: opts.panes ? () => opts.panes! : undefined,
     spaces: () => opts.spaces ?? [{ id: "s1", active: true, folder: "/tmp/demo-repo", machine: null }],
+    machines: () => [{ name: null, layout: "ready" }],
     focused: () => opts.focused ?? { space: "s1" },
     theme: () => ({
       background: "#111", raised: "#1a1a1a", border: "#333", foreground: "#eee",
@@ -114,10 +117,12 @@ async function loadPanel(opts: {
   const names = [
     "View", ...Object.keys(ui), ...Object.keys(host),
     ...Object.keys(model), ...Object.keys(groups), ...Object.keys(runTarget),
+    ...Object.keys(machinesMod), ...Object.keys(runsPaneMod),
   ];
   const args = [
     View, ...Object.values(ui), ...Object.values(host),
     ...Object.values(model), ...Object.values(groups), ...Object.values(runTarget),
+    ...Object.values(machinesMod), ...Object.values(runsPaneMod),
   ];
   const CronPanel = new Function(...names, `${stripped}\nreturn CronPanel;`)(...args);
   const panel = new CronPanel();
@@ -289,7 +294,7 @@ describe("cron run history jumps to existing agent", () => {
     });
     panel.selectedJobId = "c1";
     panel.runs = [
-      { run_id: "r10", job_id: "c1", status: "completed", trigger: "manual", target: "t10n", started_at: "2026-12-03T09:00:00+08:00" },
+      { run_id: "r10", job_id: "c1", machine: "ubuntu-wsl", status: "completed", trigger: "manual", target: "t10n", started_at: "2026-12-03T09:00:00+08:00" },
     ];
     const tree = panel.render(cx);
     const badge = findById(tree, "cron-run-target-r10");

@@ -148,6 +148,7 @@ impl CronStore {
                 j.running = false;
                 j.active_run_id = None;
                 j.active_target = None;
+                j.machine = None;
                 j
             })
             .collect();
@@ -209,7 +210,17 @@ impl CronStore {
                 self.remove_run_output_file(Some(&p));
             }
         }
-        let payload = RunsFile { runs: self.runs.clone() };
+        let payload = RunsFile {
+            runs: self
+                .runs
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.machine = None;
+                    r
+                })
+                .collect(),
+        };
         let bytes = serde_json::to_vec_pretty(&payload).map_err(io::Error::other)?;
         write_atomic(&self.runs_path, &bytes)
     }

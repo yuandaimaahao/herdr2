@@ -39,16 +39,19 @@ pub enum CronSub {
         /// Include paused, completed, and errored jobs.
         #[arg(long)]
         all: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Only list tasks on this machine without aggregating remote devices.
+        #[arg(long)]
+        here: bool,
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Show one scheduled job's full definition and live status.
     Get {
-        /// Job ID, unique ID prefix, or exact name.
+        /// Job ID, unique ID prefix, task number (`#1`, `<machine>/#1`), or exact name.
         job: String,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Create a scheduled job targeting an ACP agent (`--kind acp`) or CLI agent (`--kind cli`).
@@ -142,8 +145,8 @@ pub enum CronSub {
         /// Audit reason recorded when creating with `--paused`.
         #[arg(long)]
         paused_reason: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
         /// Explicit command argv after `--` overriding preset defaults.
         #[arg(last = true)]
@@ -209,8 +212,8 @@ pub enum CronSub {
         /// Set IM notification policy: `always`, `failure`, or `off` (pass `""` to clear).
         #[arg(long = "notify-im-on", value_name = "always|failure|off")]
         notify_im_on: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
         /// Replace command argv after `--`.
         #[arg(last = true)]
@@ -223,8 +226,8 @@ pub enum CronSub {
         /// Optional audit reason.
         #[arg(long)]
         reason: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Resume a paused or completed job.
@@ -237,8 +240,8 @@ pub enum CronSub {
         /// Re-arm to fire immediately on the next tick.
         #[arg(long)]
         run_now: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Trigger a task immediately (by task number `#1`/`1`, job ID, prefix, or exact name).
@@ -260,8 +263,8 @@ pub enum CronSub {
         /// Wait synchronously for this run to complete and print its output.
         #[arg(long)]
         wait: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Cancel a job's live in-flight run without modifying its schedule.
@@ -271,8 +274,8 @@ pub enum CronSub {
         /// Optional cancellation note.
         #[arg(long)]
         reason: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Remove a scheduled job and its archived outputs.
@@ -280,14 +283,14 @@ pub enum CronSub {
     Rm {
         /// Job ID, unique ID prefix, or exact name.
         job: String,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Show durable execution history across all jobs or for one job (use `--trash` for recycle bin).
     #[command(visible_alias = "history")]
     Runs {
-        /// Optional job ID, prefix, or name filter.
+        /// Optional job ID, prefix, task number (`#1`, `<machine>/#1`), or name filter.
         job: Option<String>,
         /// Maximum rows to display (1..=500, default 20).
         #[arg(long, default_value_t = 20)]
@@ -295,8 +298,11 @@ pub enum CronSub {
         /// Show trashed runs in the recycle bin instead of active history.
         #[arg(long)]
         trash: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Only list runs on this machine without aggregating remote devices.
+        #[arg(long)]
+        here: bool,
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Move one finished run, all finished runs of a job, or all finished runs into the recycle bin.
@@ -309,8 +315,8 @@ pub enum CronSub {
         /// Move all finished runs across all jobs to the recycle bin.
         #[arg(long)]
         all: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Restore one trashed run, all trashed runs of a job, or all trashed runs from the recycle bin.
@@ -323,8 +329,8 @@ pub enum CronSub {
         /// Restore all trashed runs across all jobs.
         #[arg(long)]
         all: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Permanently delete a trashed run record and its archived Markdown output file.
@@ -334,8 +340,8 @@ pub enum CronSub {
         /// Allow deleting an active (non-trashed) finished run directly without moving it to the recycle bin first.
         #[arg(long)]
         force: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Permanently delete all trashed runs (or one job's trashed runs) and their archived output files.
@@ -343,8 +349,8 @@ pub enum CronSub {
         /// Optional job ID, prefix, or name filter (omit to empty the entire recycle bin).
         #[arg(long)]
         job: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Print the full archived Markdown output of a run (or a job's latest run).
@@ -354,14 +360,14 @@ pub enum CronSub {
         /// Treat `id` explicitly as a job reference and read its latest output.
         #[arg(long)]
         job: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Check scheduler status, active runs, and next due job.
     Status {
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Evaluate due jobs once right now (optionally waiting for dispatched runs to finish).
@@ -369,8 +375,8 @@ pub enum CronSub {
         /// Wait for all jobs dispatched by this tick to finish.
         #[arg(long)]
         wait: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
     /// Parse and optimize a natural-language or cron schedule description via Core AI.
@@ -383,8 +389,8 @@ pub enum CronSub {
         /// Preferred language (`zh-CN` / `en`).
         #[arg(long)]
         lang: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
+        /// Target execution device (`h2 machine ls`, or `local`).
+        #[arg(long, visible_alias = "device", value_name = "MACHINE")]
         on: Option<String>,
     },
 }
@@ -395,8 +401,8 @@ fn pairs_to_map(pairs: Vec<Label>) -> BTreeMap<String, String> {
 
 pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
     match cli.sub {
-        CronSub::Ls { all, on } => {
-            let mut params = json!({ "all": all });
+        CronSub::Ls { all, here, on } => {
+            let mut params = json!({ "all": all, "here_only": here });
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
@@ -472,7 +478,7 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
             }
             if let Some(v) = cwd {
                 params["cwd"] = json!(v);
-            } else if on.is_none()
+            } else if on.as_deref().is_none_or(|m| m.trim().eq_ignore_ascii_case("local"))
                 && let Ok(cur) = std::env::current_dir()
             {
                 params["cwd"] = json!(cur.to_string_lossy());
@@ -755,8 +761,8 @@ pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
                 format!("removed {} ({})", r["removed"].as_str().unwrap_or("?"), r["name"].as_str().unwrap_or("?"));
             Ok(Out { json: r, human })
         }
-        CronSub::Runs { job, limit, trash, on } => {
-            let mut params = json!({ "limit": limit, "trash": trash });
+        CronSub::Runs { job, limit, trash, here, on } => {
+            let mut params = json!({ "limit": limit, "trash": trash, "here_only": here });
             if let Some(j) = job {
                 params["job"] = json!(j);
             }
@@ -885,21 +891,51 @@ fn render_job_one_line(j: &Value) -> String {
     let agent = j["agent"].as_str().or_else(|| j["argv"][0].as_str()).or_else(|| j["target"].as_str()).unwrap_or("-");
     let sched = j["schedule"]["display"].as_str().unwrap_or("?");
     let next = j["next_run_at"].as_str().unwrap_or("-");
-    format!("{seq}{id} ({name}) [{kind}:{agent}] {sched}  next={next}")
+    let dev = j["machine"].as_str().filter(|s| !s.is_empty()).map(|m| format!("@{m} ")).unwrap_or_default();
+    format!("{dev}{seq}{id} ({name}) [{kind}:{agent}] {sched}  next={next}")
 }
 
 fn render_list(r: &Value) -> String {
     let Some(jobs) = r["jobs"].as_array() else {
         return "no tasks".into();
     };
+    let machines = r["machines"].as_array();
+    let offline: Vec<String> = machines
+        .map(|ms| {
+            ms.iter()
+                .filter(|m| m["online"] == false)
+                .filter_map(|m| {
+                    let name = m["name"].as_str()?;
+                    let err = m["error"].as_str().filter(|s| !s.is_empty());
+                    Some(match err {
+                        Some(e) => format!("{name} ({e})"),
+                        None => name.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     if jobs.is_empty() {
-        return "no tasks (use `h2 cron create` or `--all`)".into();
+        let mut msg = "no tasks (use `h2 cron create` or `--all`)".to_string();
+        if !offline.is_empty() {
+            msg.push_str(&format!("\noffline devices: {}", offline.join(", ")));
+        }
+        return msg;
     }
-    let mut lines = Vec::with_capacity(jobs.len() + 1);
-    lines.push(format!(
-        "{:<6} {:<10} {:<10} {:<14} {:<18} {:<24} {}",
-        "NO", "ID", "STATE", "PLANE/AGENT", "SCHEDULE", "NEXT RUN", "NAME"
-    ));
+    let show_device = jobs.iter().any(|j| j["machine"].as_str().is_some_and(|s| !s.is_empty()))
+        || machines.is_some_and(|ms| ms.len() > 1);
+    let mut lines = Vec::with_capacity(jobs.len() + 2);
+    if show_device {
+        lines.push(format!(
+            "{:<14} {:<6} {:<10} {:<10} {:<14} {:<18} {:<24} {}",
+            "DEVICE", "NO", "ID", "STATE", "PLANE/AGENT", "SCHEDULE", "NEXT RUN", "NAME"
+        ));
+    } else {
+        lines.push(format!(
+            "{:<6} {:<10} {:<10} {:<14} {:<18} {:<24} {}",
+            "NO", "ID", "STATE", "PLANE/AGENT", "SCHEDULE", "NEXT RUN", "NAME"
+        ));
+    }
     for j in jobs {
         let no = j["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n}")).unwrap_or_else(|| "-".into());
         let id = j["id"].as_str().unwrap_or("?");
@@ -922,15 +958,25 @@ fn render_list(r: &Value) -> String {
         let sched = j["schedule"]["display"].as_str().unwrap_or("?");
         let next = j["next_run_at"].as_str().unwrap_or("-");
         let name = j["name"].as_str().unwrap_or("?");
-        lines.push(format!("{no:<6} {id:<10} {state:<10} {plane:<14} {sched:<18} {next:<24} {name}"));
+        if show_device {
+            let dev = j["machine"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
+            lines.push(format!("{dev:<14} {no:<6} {id:<10} {state:<10} {plane:<14} {sched:<18} {next:<24} {name}"));
+        } else {
+            lines.push(format!("{no:<6} {id:<10} {state:<10} {plane:<14} {sched:<18} {next:<24} {name}"));
+        }
+    }
+    if !offline.is_empty() {
+        lines.push(format!("offline devices: {}", offline.join(", ")));
     }
     lines.join("\n")
 }
 
 fn render_job_detail(j: &Value) -> String {
     let seq = j["seq"].as_u64().filter(|&n| n > 0).map(|n| format!("#{n} ")).unwrap_or_default();
+    let device = j["machine"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
     let mut lines = vec![
         format!("Task:     {seq}{} ({})", j["name"].as_str().unwrap_or("?"), j["id"].as_str().unwrap_or("?")),
+        format!("Device:   {device}"),
         format!(
             "State:    {}{}",
             j["state"].as_str().unwrap_or("?"),
@@ -994,17 +1040,32 @@ fn render_runs(r: &Value, trash: bool) -> String {
     if runs.is_empty() {
         return if trash { "recycle bin is empty".into() } else { "no run history".into() };
     }
+    let show_device = runs.iter().any(|run| run["machine"].as_str().is_some_and(|s| !s.is_empty()));
     let mut lines = Vec::with_capacity(runs.len() + 1);
-    lines.push(format!(
-        "{:<10} {:<10} {:<10} {:<10} {:<8} {:<24} {}",
-        "RUN",
-        "JOB",
-        "STATUS",
-        "TRIGGER",
-        "TARGET",
-        if trash { "TRASHED" } else { "STARTED" },
-        "DETAIL"
-    ));
+    if show_device {
+        lines.push(format!(
+            "{:<14} {:<10} {:<10} {:<10} {:<10} {:<8} {:<24} {}",
+            "DEVICE",
+            "RUN",
+            "JOB",
+            "STATUS",
+            "TRIGGER",
+            "TARGET",
+            if trash { "TRASHED" } else { "STARTED" },
+            "DETAIL"
+        ));
+    } else {
+        lines.push(format!(
+            "{:<10} {:<10} {:<10} {:<10} {:<8} {:<24} {}",
+            "RUN",
+            "JOB",
+            "STATUS",
+            "TRIGGER",
+            "TARGET",
+            if trash { "TRASHED" } else { "STARTED" },
+            "DETAIL"
+        ));
+    }
     for run in runs {
         let rid = run["run_id"].as_str().unwrap_or("?");
         let jid = run["job_id"].as_str().unwrap_or("?");
@@ -1026,14 +1087,23 @@ fn render_runs(r: &Value, trash: bool) -> String {
             .chars()
             .take(56)
             .collect::<String>();
-        lines.push(format!("{rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
+        if show_device {
+            let dev = run["machine"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
+            lines.push(format!("{dev:<14} {rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
+        } else {
+            lines.push(format!("{rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
+        }
     }
     lines.join("\n")
 }
 
 fn render_status(r: &Value) -> String {
     let running = r["scheduler_running"].as_bool() == Some(true);
-    let mut lines = vec![
+    let mut lines = Vec::with_capacity(5);
+    if let Some(dev) = r["machine"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("Device:    {dev}"));
+    }
+    lines.extend([
         format!("Scheduler: {}", if running { "running" } else { "stopped" }),
         format!(
             "Jobs:      {} total ({} scheduled, {} paused, {} running now; max parallel {})",
@@ -1044,9 +1114,40 @@ fn render_status(r: &Value) -> String {
             r["max_parallel_jobs"].as_u64().unwrap_or(0),
         ),
         format!("Last tick: {}", r["last_tick_at"].as_str().unwrap_or("-")),
-    ];
+    ]);
     if let Some(next) = r["next_due_at"].as_str() {
         lines.push(format!("Next due:  {next} ({})", r["next_due_job"].as_str().unwrap_or("?")));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_list_and_detail_include_device_column_and_offline_note() {
+        let multi = json!({
+            "jobs": [
+                { "id": "c1", "seq": 1, "name": "local-job", "kind": "acp", "agent": "claude", "state": "scheduled", "schedule": { "kind": "manual", "display": "manual" } },
+                { "id": "c2", "seq": 1, "name": "remote-job", "machine": "rohan", "kind": "cli", "agent": "codex", "state": "scheduled", "schedule": { "kind": "cron", "display": "0 9 * * *" } }
+            ],
+            "machines": [
+                { "online": true, "scheduler_running": true, "job_count": 1, "running_count": 0 },
+                { "name": "rohan", "online": true, "scheduler_running": true, "job_count": 1, "running_count": 0 },
+                { "name": "devbox", "online": false, "scheduler_running": false, "job_count": 0, "running_count": 0, "error": "unreachable" }
+            ]
+        });
+        let table = render_list(&multi);
+        assert!(table.contains("DEVICE"), "{table}");
+        assert!(table.contains("local"), "{table}");
+        assert!(table.contains("rohan"), "{table}");
+        assert!(table.contains("offline devices: devbox (unreachable)"), "{table}");
+
+        let detail_local = render_job_detail(&multi["jobs"][0]);
+        assert!(detail_local.contains("Device:   local"), "{detail_local}");
+        let detail_remote = render_job_detail(&multi["jobs"][1]);
+        assert!(detail_remote.contains("Device:   rohan"), "{detail_remote}");
+        assert!(render_job_one_line(&multi["jobs"][1]).starts_with("@rohan #1 c2"));
+    }
 }

@@ -115,7 +115,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     if let Some(grant) = grant {
         grant.answered(&result);
     }
-    let reply = result.map_err(|e| match e.kind.as_str() {
+    let mut reply = result.map_err(|e| match e.kind.as_str() {
         "unknown_method" => RpcError::new(
             "needs_update",
             format!("{}'s h2 is older and has no {method}", m.name),
@@ -125,5 +125,10 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     })?;
     // Document, Drove, AI, and Cron payloads are opaque: address-shaped keys (e.g. `CronJob.agent`
     // preset names or `CronRemoveResult.removed` job IDs) belong to the client/subsystem.
-    Ok(if is_opaque_remote_reply(method) { reply } else { localize(core, &m.name, &[], reply) })
+    Ok(if is_opaque_remote_reply(method) {
+        super::cron::annotate_cron_reply(method, &m.name, &mut reply);
+        reply
+    } else {
+        localize(core, &m.name, &[], reply)
+    })
 }

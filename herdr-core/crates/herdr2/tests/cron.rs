@@ -746,3 +746,109 @@ fn cron_create_and_edit_normalize_machine_prefixed_agent_preset() {
     let edited_path = s.json(&["cron", "edit", &job_id, "--kind", "cli", "--agent", "/usr/local/bin/claude"]);
     assert_eq!(edited_path["agent"], "/usr/local/bin/claude");
 }
+
+#[test]
+fn cron_supports_explicit_local_device_alias_here_flag_and_local_prefixed_refs() {
+    let s = Session::new();
+
+    let created = s.json(&[
+        "cron",
+        "create",
+        "manual",
+        "Check local status",
+        "--name",
+        "local-check",
+        "--kind",
+        "acp",
+        "--agent",
+        "claude",
+        "--device",
+        "local",
+    ]);
+    let job_id = created["id"].as_str().unwrap().to_string();
+    assert!(created.get("machine").is_none());
+
+    let listed = s.json(&["cron", "ls", "--all", "--here"]);
+    assert_eq!(listed["jobs"].as_array().unwrap().len(), 1);
+
+    let listed_local = s.json(&["cron", "ls", "--all", "--on", "local"]);
+    assert_eq!(listed_local["jobs"].as_array().unwrap().len(), 1);
+
+    let got_prefixed = s.json(&["cron", "get", "local/#1"]);
+    assert_eq!(got_prefixed["id"], job_id);
+
+    let removed = s.json(&["cron", "rm", "local/#1"]);
+    assert_eq!(removed["removed"], job_id);
+}
+
+#[cfg(unix)]
+#[test]
+fn cron_multi_device_create_list_fanout_and_prefixed_routing() {
+    let rohan = Session::new();
+    let mut local = Session::new();
+    local.env.push(common::fake_ssh(&local, &[("rohan", &rohan)]));
+    local.env.push(("H2_RECONNECT_MS".into(), "200".into()));
+    local.json(&["machine", "add", "rohan"]);
+
+    let local_job = local.json(&[
+        "cron",
+        "create",
+        "manual",
+        "Run on local",
+        "--name",
+        "local-task",
+        "--kind",
+        "acp",
+        "--agent",
+        "claude",
+        "--on",
+        "local",
+    ]);
+    assert!(local_job.get("machine").is_none());
+
+    let remote_job = local.json(&[
+        "cron",
+        "create",
+        "manual",
+        "Run on rohan",
+        "--name",
+        "remote-task",
+        "--kind",
+        "acp",
+        "--agent",
+        "codex",
+        "--device",
+        "rohan",
+    ]);
+    assert_eq!(remote_job["machine"], "rohan");
+    assert_eq!(remote_job["agent"], "codex", "remote cron reply must not prefix agent preset");
+    let remote_id = remote_job["id"].as_str().unwrap().to_string();
+
+    // Aggregated `h2 cron ls --all` returns both local and remote jobs + per-device status summary.
+    let agg = local.json(&["cron", "ls", "--all"]);
+    let jobs = agg["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "expected jobs from both local and rohan: {agg}");
+    assert!(jobs.iter().any(|j| j["name"] == "local-task" && j.get("machine").is_none()));
+    assert!(jobs.iter().any(|j| j["name"] == "remote-task" && j["machine"] == "rohan"));
+    let machines = agg["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 2, "expected 2 device statuses: {agg}");
+    assert!(machines.iter().any(|m| m.get("name").is_none() && m["online"] == true && m["job_count"] == 1));
+    assert!(machines.iter().any(|m| m["name"] == "rohan" && m["online"] == true && m["job_count"] == 1));
+
+    // `--here` lists only local tasks.
+    let here = local.json(&["cron", "ls", "--all", "--here"]);
+    assert_eq!(here["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(here["jobs"][0]["name"], "local-task");
+
+    // Machine-qualified task ref `rohan/#1` routes to rohan directly without `--on`.
+    let got_remote = local.json(&["cron", "get", "rohan/#1"]);
+    assert_eq!(got_remote["id"], remote_id);
+    assert_eq!(got_remote["machine"], "rohan");
+
+    // Remove remote task via `rohan/#1` and verify local task stays intact.
+    let rm_remote = local.json(&["cron", "rm", "rohan/#1"]);
+    assert_eq!(rm_remote["removed"], remote_id);
+    let after = local.json(&["cron", "ls", "--all"]);
+    assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(after["jobs"][0]["name"], "local-task");
+}

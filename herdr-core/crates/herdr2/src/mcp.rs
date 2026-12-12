@@ -742,7 +742,7 @@ fn tool_definitions() -> Value {
                     "to_turn": { "type": "integer", "minimum": 1 },
                     "prompt": { "type": "string" },
                     "note": { "type": "string" },
-                    "cwd": { "type": "string" },
+                    "cwd": { "type": "string", "description": "Working dir path on the target device (`on`)" },
                     "name": { "type": "string" },
                     "model": { "type": "string" },
                     "keep": { "type": "boolean" },
@@ -817,7 +817,7 @@ fn cron_tool_definition() -> Value {
             "type": "string",
             "enum": ["list", "get", "create", "edit", "pause", "resume", "run", "cancel", "remove", "runs", "run_trash", "run_restore", "run_purge", "runs_empty_trash", "output", "status", "optimize_schedule"]
         },
-        "job": { "type": "string", "description": "Task number ('#1'/'1'), ID, unique prefix, or exact name" },
+        "job": { "type": "string", "description": "Task ref ('#1', '<machine>/#1', ID, prefix, or name)" },
         "schedule": { "type": "string", "description": "Schedule: 'manual'/'手动执行' (manual trigger only), natural language ('每天早上9点', '工作日 9:30', 'every monday 9am', 'every 2h', 'in 15m'), 5-field cron ('0 9 * * *'), or ISO-8601 timestamp" },
         "prompt": { "type": "string", "description": "Task prompt (or optional extra note when action='run')" },
         "name": { "type": "string" },
@@ -825,7 +825,7 @@ fn cron_tool_definition() -> Value {
         "agent": { "type": "string", "description": "Preset (claude, codex, agy, hermes, zcode, ...) or template name" },
         "argv": { "type": "array", "items": { "type": "string" } },
         "line": { "type": "string", "description": "Shell command line for kind=cli" },
-        "cwd": { "type": "string" },
+        "cwd": { "type": "string", "description": "Working dir path on the target device (`on`)" },
         "model": { "type": "string" },
         "effort": { "type": "string" },
         "mode": { "type": "string", "description": "For action='run': 'current' (default, execute inline in the current Agent session) or 'new' (spawn a fresh Agent session for multi-task orchestration). For create/edit: optional ACP session mode override." },
@@ -846,16 +846,17 @@ fn cron_tool_definition() -> Value {
         "run_now": { "type": "boolean" },
         "wait": { "type": "boolean" },
         "all": { "type": "boolean" },
+        "here_only": { "type": "boolean", "description": "Only list local tasks/runs without aggregating remote devices" },
         "trash": { "type": "boolean" },
         "force": { "type": "boolean" },
         "run_id": { "type": "string" },
         "limit": { "type": "integer" },
         "reason": { "type": "string" },
-        "on": { "type": "string" }
+        "on": { "type": "string", "description": "Target device (`local` or remote machine from `h2 machine ls`)" }
     });
     json!({
         "name": "h2_cron",
-        "description": "Manage manual, recurring, or one-shot tasks for ACP (`acp`) or CLI (`cli`) agents: list, get, create, edit, pause, resume, run, cancel, remove, runs, output, status. Every task has a unique number (`#1`, `#2`, ...) accepted by `job`. When calling `action: \"run\"`, `mode` defaults to `\"current\"` (returns the assembled task prompt/context to execute inline in your current Agent session) or set `mode: \"new\"` to spawn a separate Agent session for parallel/isolated multi-task orchestration.",
+        "description": "Manage manual, recurring, or one-shot ACP/CLI tasks across local and remote devices (`on`: 'local' or machine name; `job` also accepts '<machine>/#1'). `list`/`runs` aggregate all connected devices unless `on` or `here_only` is set. For `run`, `mode` defaults to 'current' (inline) or 'new' (spawn fresh Agent).",
         "inputSchema": {
             "type": "object",
             "required": ["action"],

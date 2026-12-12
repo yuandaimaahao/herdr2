@@ -48,36 +48,51 @@ const basename = (p) => {
 
 const FAILED_STATES = ["failed", "error", "timeout"];
 
-// Groups jobs by workspace: open spaces in `spaces()` order first (with their
+// Groups jobs by (device, workspace): open spaces in `spaces()` order first (with their
 // color), then standalone cwd groups in first-seen order, unassigned last.
-// Job order inside each group follows the input order.
+// Matching requires both device (`machine`) and normalized folder path so identical paths
+// on different machines never collide. Job order inside each group follows the input order.
+function normMachine(raw) {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  return t && t.toLowerCase() !== "local" ? t : null;
+}
+
 export function groupJobsByWorkspace(jobs, spaceList, spaceColors, isZh) {
-  const byFolder = new Map();
+  const byMachineFolder = new Map();
   (Array.isArray(spaceList) ? spaceList : []).forEach((space, idx) => {
     const norm = normalizeWorkspacePath(typeof space?.folder === "string" ? space.folder : "");
-    if (norm && norm !== "/" && !byFolder.has(norm)) byFolder.set(norm, { space, spaceIndex: idx });
+    const m = normMachine(space?.machine);
+    const mKey = `${m ?? ""}::${norm}`;
+    if (norm && norm !== "/" && !byMachineFolder.has(mKey)) {
+      byMachineFolder.set(mKey, { space, spaceIndex: idx, machine: m });
+    }
   });
 
   const groups = new Map();
   const nonSpaceOrder = [];
-  const ensure = (key, make) => {
+  const unassignedOrder = [];
+  const ensure = (key, make, isUnassigned = false) => {
     let g = groups.get(key);
     if (!g) {
       g = make();
       groups.set(key, g);
-      if (key !== "unassigned") nonSpaceOrder.push(key);
+      if (isUnassigned) unassignedOrder.push(key);
+      else nonSpaceOrder.push(key);
     }
     return g;
   };
 
   for (const job of Array.isArray(jobs) ? jobs : []) {
+    const m = normMachine(job?.machine);
     const cwd = typeof job?.cwd === "string" ? job.cwd.trim() : "";
     const normCwd = normalizeWorkspacePath(cwd);
-    const hit = normCwd ? byFolder.get(normCwd) : null;
+    const hit = normCwd ? byMachineFolder.get(`${m ?? ""}::${normCwd}`) : null;
     if (hit) {
       ensure(`sp:${hit.space.id}`, () => ({
         key: `sp:${hit.space.id}`,
         spaceId: hit.space.id,
+        machine: m,
         label: hit.space.name || basename(cwd) || cwd,
         path: cwd,
         color: spaceColors?.[hit.space.id] ?? null,
@@ -85,41 +100,52 @@ export function groupJobsByWorkspace(jobs, spaceList, spaceColors, isZh) {
         jobs: [],
       })).jobs.push(job);
     } else if (normCwd) {
-      ensure(`cwd:${normCwd}`, () => ({
-        key: `cwd:${normCwd}`,
+      const cwdKey = m ? `cwd:${m}:${normCwd}` : `cwd:${normCwd}`;
+      ensure(cwdKey, () => ({
+        key: cwdKey,
         spaceId: null,
+        machine: m,
         label: basename(cwd) || cwd,
         path: cwd,
+        normCwd,
         color: null,
         rank: Infinity,
         jobs: [],
       })).jobs.push(job);
     } else {
-      ensure("unassigned", () => ({
-        key: "unassigned",
-        spaceId: null,
-        label: isZh ? "未指定工作区" : "No workspace",
-        path: "",
-        color: null,
-        rank: Infinity,
-        unassigned: true,
-        jobs: [],
-      })).jobs.push(job);
+      const unKey = m ? `unassigned:${m}` : "unassigned";
+      ensure(
+        unKey,
+        () => ({
+          key: unKey,
+          spaceId: null,
+          machine: m,
+          label: isZh ? "未指定工作区" : "No workspace",
+          path: "",
+          color: null,
+          rank: Infinity,
+          unassigned: true,
+          jobs: [],
+        }),
+        true,
+      ).jobs.push(job);
     }
   }
 
-  // Disambiguate duplicate labels among cwd groups by growing the path suffix (e.g. /a/app vs /b/app).
+  // Disambiguate duplicate labels among cwd groups on the same device by growing the path suffix (e.g. /a/app vs /b/app).
   const cwdGroups = [...groups.values()].filter((g) => g.key.startsWith("cwd:"));
   const byLabel = new Map();
   for (const g of cwdGroups) {
-    if (!byLabel.has(g.label)) byLabel.set(g.label, []);
-    byLabel.get(g.label).push(g);
+    const lk = `${g.machine ?? ""}::${g.label}`;
+    if (!byLabel.has(lk)) byLabel.set(lk, []);
+    byLabel.get(lk).push(g);
   }
   for (const dup of [...byLabel.values()].filter((gs) => gs.length > 1)) {
-    const others = new Set(cwdGroups.filter((g) => !dup.includes(g)).map((g) => g.label));
+    const sameDevice = cwdGroups.filter((g) => g.machine === dup[0].machine && !dup.includes(g));
+    const others = new Set(sameDevice.map((g) => g.label));
     for (let depth = 2; depth <= 12; depth++) {
       const labels = dup.map((g) => {
-        const parts = g.key.slice(4).replace(/\/+$/, "").split("/").filter(Boolean);
+        const parts = String(g.normCwd ?? g.path ?? "").replace(/\/+$/, "").split("/").filter(Boolean);
         return parts.slice(Math.max(0, parts.length - depth)).join("/") || g.label;
       });
       if (new Set(labels).size === labels.length && !labels.some((l) => others.has(l))) {
@@ -131,13 +157,18 @@ export function groupJobsByWorkspace(jobs, spaceList, spaceColors, isZh) {
 
   const ordered = [...groups.values()].filter((g) => g.key.startsWith("sp:")).sort((a, b) => a.rank - b.rank);
   for (const key of nonSpaceOrder) if (key.startsWith("cwd:")) ordered.push(groups.get(key));
-  if (groups.has("unassigned")) ordered.push(groups.get("unassigned"));
+  for (const key of unassignedOrder) ordered.push(groups.get(key));
 
   const slugSeen = new Set();
   const sanitize = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "g";
   return ordered.map((g) => {
-    let slug = g.spaceId ? sanitize(g.spaceId) : g.unassigned ? "unassigned" : sanitize(g.path || g.label);
-    for (let n = 2; slugSeen.has(slug); n++) slug = `${sanitize(g.spaceId ?? g.path ?? g.label)}-${n}`;
+    const baseSlug = g.spaceId
+      ? sanitize(g.spaceId)
+      : g.unassigned
+        ? (g.machine ? sanitize(`unassigned-${g.machine}`) : "unassigned")
+        : sanitize(g.machine ? `${g.machine}-${g.path || g.label}` : (g.path || g.label));
+    let slug = baseSlug;
+    for (let n = 2; slugSeen.has(slug); n++) slug = `${baseSlug}-${n}`;
     slugSeen.add(slug);
     return {
       ...g,
@@ -164,11 +195,14 @@ export function renderGroupedJobsList(ui, opts) {
         ? rawColor
         : (SPACE_MARK[rawColor] ?? t[rawColor] ?? t.dim ?? null)
       : null;
+    const devLabel = g.machine ?? (opts.isZh ? "本机" : "Local");
     const tip = [
+      ...(opts.showDeviceBadge ? [devLabel] : []),
       ...(g.path ? [g.path] : []),
       T(`${g.jobs.length} task(s)`, `${g.jobs.length} 个任务`),
       ...(g.runningCount > 0 ? [T(`${g.runningCount} running`, `${g.runningCount} 个运行中`)] : []),
     ].join(" · ");
+    const devTone = g.machine ? (t.accent ?? "#5b8def") : (t.dim ?? t.muted);
     const header = h_flex()
       .id(`cron-ws-group-${g.slug}`)
       .w_full()
@@ -189,6 +223,29 @@ export function renderGroupedJobsList(ui, opts) {
       .when(Boolean(dotColor), (el) => el.child(div().size(7).rounded(2).flex_none().bg(dotColor)))
       .when(!dotColor, (el) => el.child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none().text_color(t.dim)))
       .child(div().truncate().text_color(t.dim).child(g.label))
+      .when(Boolean(opts.showDeviceBadge), (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .px(4)
+            .py(0.5)
+            .gap(3)
+            .items_center()
+            .rounded(4)
+            .bg(g.machine ? (withAlpha(devTone, "14") ?? t.background) : t.background)
+            .border_1()
+            .border_color(g.machine ? (withAlpha(devTone, "40") ?? t.border) : t.border)
+            .text_size(9.5)
+            .text_color(g.machine ? devTone : (t.dim ?? t.muted))
+            .child(
+              svg(g.machine ? "mods/workspace-chrome/server.svg" : "mods/workspace-chrome/monitor.svg")
+                .size(9)
+                .flex_none()
+                .text_color(devTone),
+            )
+            .child(div().max_w(96).truncate().child(devLabel)),
+        ),
+      )
       .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(g.jobs.length)))
       .child(div().flex_1())
       .when(!open && g.runningCount > 0, (el) =>

@@ -23,6 +23,7 @@ type Sink = (Arc<Conn>, u32);
 /// A pending reply, its stream sink and whether resize support is required, or Drove SSE channel sender.
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>, Option<mpsc::UnboundedSender<Vec<u8>>>);
 
+pub(crate) mod cron;
 mod run;
 mod viewers;
 use run::forward_once;
@@ -1091,7 +1092,9 @@ fn named(core: &Core, st: &State, prefix: &str) -> Result<Option<To>, RpcError> 
 pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Value)>, RpcError> {
     let st = core.lock();
     let mut params = params.clone();
-    let to = if matches!(
+    let to = if method.starts_with("cron.") {
+        cron::route_cron(core, &st, method, &mut params)?
+    } else if matches!(
         method,
         "agent.run"
             | "terminal.run"
@@ -1126,24 +1129,6 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "ai.predict_prompt"
             | "session.list"
             | "session.read"
-            | "cron.list"
-            | "cron.get"
-            | "cron.create"
-            | "cron.edit"
-            | "cron.pause"
-            | "cron.resume"
-            | "cron.run"
-            | "cron.cancel"
-            | "cron.rm"
-            | "cron.runs"
-            | "cron.run_trash"
-            | "cron.run_restore"
-            | "cron.run_purge"
-            | "cron.runs_empty_trash"
-            | "cron.output"
-            | "cron.status"
-            | "cron.tick"
-            | "cron.optimize_schedule"
             | "im.status"
             | "im.account.add"
             | "im.account.update"
@@ -1423,8 +1408,13 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
                 .ok_or_else(|| RpcError::new("unavailable", format!("{name} is not connected"), "try again later"))?;
             let calls_me = core.lock().peers.get(id).map(|p| p.calls_me.clone()).unwrap_or_default();
             let deadline = deadline_for(core, method, &params);
-            let reply = line.call(name, method, params, deadline).await?;
-            Ok(if is_opaque_remote_reply(method) { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
+            let mut reply = line.call(name, method, params, deadline).await?;
+            Ok(if is_opaque_remote_reply(method) {
+                cron::annotate_cron_reply(method, name, &mut reply);
+                reply
+            } else {
+                localize(core, name, &[calls_me.as_str()], reply)
+            })
         }
     }
 }

@@ -10,6 +10,8 @@ import {
   withAlpha,
 } from "../defaults/mods/cron/groups.js";
 import * as runTarget from "../defaults/mods/cron/run_target.js";
+import * as machinesMod from "../defaults/mods/cron/machines.js";
+import * as runsPaneMod from "../defaults/mods/cron/runs_pane.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -94,6 +96,7 @@ async function loadPanel(opts: {
     terminals: () => [],
     panes: () => [],
     spaces: () => opts.spaces ?? [],
+    machines: () => [{ name: null, layout: "ready" }],
     focused: () => ({ space: opts.spaces?.[0]?.id ?? null }),
     theme: () => ({
       background: "#111", raised: "#1a1a1a", border: "#333", foreground: "#eee",
@@ -112,8 +115,10 @@ async function loadPanel(opts: {
     "View", ...Object.keys(ui), ...Object.keys(host),
     ...Object.keys(model), "renderGroupedJobsList", "statusColor", "withAlpha",
     ...Object.keys(runTarget),
+    ...Object.keys(machinesMod),
+    ...Object.keys(runsPaneMod),
   ];
-  const args = [View, ...Object.values(ui), ...Object.values(host), ...Object.values(model), renderGroupedJobsList, statusColor, withAlpha, ...Object.values(runTarget)];
+  const args = [View, ...Object.values(ui), ...Object.values(host), ...Object.values(model), renderGroupedJobsList, statusColor, withAlpha, ...Object.values(runTarget), ...Object.values(machinesMod), ...Object.values(runsPaneMod)];
   const CronPanel = new Function(...names, `${stripped}\nreturn CronPanel;`)(...args);
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };

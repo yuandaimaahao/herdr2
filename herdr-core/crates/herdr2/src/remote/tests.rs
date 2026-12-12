@@ -302,6 +302,41 @@ fn remote_handoff_localizes_from_address_and_routes_into() {
         assert!(!is_opaque_remote_reply(m), "{m} must continue localizing remote addresses");
     }
 
+    // 6. Multi-device cron routing: `on: "local"` stays local, `<machine>/<job>` routes and strips,
+    //    unknown `<prefix>/...` stays local, and `annotate_cron_reply` stamps `machine` without touching `agent`.
+    assert!(route(&core, "cron.list", &json!({ "all": true, "on": "local" })).unwrap().is_none());
+    let cron_on = route(&core, "cron.create", &json!({ "schedule": "manual", "agent": "claude", "on": "wsl" }))
+        .unwrap()
+        .expect("cron.create routed to wsl");
+    assert!(cron_on.1.get("on").is_none());
+    assert_eq!(cron_on.1["agent"], "claude");
+
+    let cron_ref = route(&core, "cron.run", &json!({ "job": "wsl/#2", "target": "wsl/a4" }))
+        .unwrap()
+        .expect("cron.run with machine prefix routed to wsl");
+    assert_eq!(cron_ref.1["job"], "#2");
+    assert_eq!(cron_ref.1["target"], "a4");
+
+    assert!(route(&core, "cron.get", &json!({ "job": "team/nightly-sync" })).unwrap().is_none());
+
+    let mut list_reply = json!({
+        "jobs": [{ "id": "c1", "agent": "claude", "name": "nightly" }],
+        "running_count": 0,
+        "scheduler_running": true
+    });
+    super::cron::annotate_cron_reply("cron.list", "wsl", &mut list_reply);
+    assert_eq!(list_reply["jobs"][0]["machine"], "wsl");
+    assert_eq!(list_reply["jobs"][0]["agent"], "claude");
+
+    let mut run_reply = json!({
+        "job": { "id": "c1", "agent": "codex" },
+        "run": { "run_id": "r1", "job_id": "c1" }
+    });
+    super::cron::annotate_cron_reply("cron.run", "wsl", &mut run_reply);
+    assert_eq!(run_reply["job"]["machine"], "wsl");
+    assert_eq!(run_reply["job"]["agent"], "codex");
+    assert_eq!(run_reply["run"]["machine"], "wsl");
+
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

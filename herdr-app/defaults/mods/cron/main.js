@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, v_resizable, resizable_panel, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
-import { agents, terminals, panes, spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared } from "herdr";
+import { agents, terminals, panes, spaces, machines, focused, theme, settings, h2, checking, run, notify, shared, setShared } from "herdr";
 import {
   AGENT_CATALOG_KEY,
   CRON_DRAFT_KEY,
@@ -24,7 +24,26 @@ import {
   sanitizeCronPreviewText,
 } from "./model.js";
 import { renderGroupedJobsList, statusColor, withAlpha } from "./groups.js";
-import { splitMachineAddress, runTargetOf, resolveExistingRunTarget, focusResolvedTarget, renderRunTargetBadge, runRowTooltip, outputFocusBtn, pickFocusedAgent } from "./run_target.js";
+import { splitMachineAddress, runTargetOf, resolveExistingRunTarget, focusResolvedTarget, pickFocusedAgent } from "./run_target.js";
+import { renderRunsPaneView } from "./runs_pane.js";
+import {
+  ALL_DEVICES_KEY,
+  normalizeMachineName,
+  jobMachineOf,
+  deviceKeyOf,
+  deviceFromKey,
+  deviceLabel,
+  jobIdentityKey,
+  formatCopyTaskCode,
+  collectCronDevices,
+  filterJobsByDevice,
+  defaultFolderForDevice,
+  renderDeviceBadge,
+  renderDeviceFilterBar,
+  renderFormDevicePicker,
+  buildCronCreateArgs,
+  buildCronEditArgs,
+} from "./machines.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -61,12 +80,12 @@ function activeFocusedAgent() {
   );
 }
 
-function qualifyTargetAddress(target) {
+function qualifyTargetAddress(target, machine = null) {
   const raw = typeof target === "string" ? target.trim() : "";
   if (!raw) return null;
   if (raw.includes("/")) return raw;
-  const { machine } = activeSpaceContext();
-  return machine ? `${machine}/${raw}` : raw;
+  const m = normalizeMachineName(machine);
+  return m ? `${m}/${raw}` : raw;
 }
 
 function isTargetPresentInUi(addr) {
@@ -169,7 +188,10 @@ export default class CronPanel extends View {
     this.confirmEmptyTrash = false;
     this.confirmPurgeRunId = null;
     this.status = null;
+    this.machineStatuses = [];
+    this.deviceFilter = ALL_DEVICES_KEY;
     this.selectedJobId = null;
+    this.selectedJobKey = null;
     this.selectedRunId = null;
     this.foldedGroups = new Set();
     this.outputContent = "";
@@ -192,6 +214,8 @@ export default class CronPanel extends View {
     this.editingInitialSchedule = "";
     this.scheduleForceDirty = false;
     this.formKind = "acp";
+    this.formMachine = activeSpaceContext().machine;
+    this.formInitialMachine = this.formMachine;
     this.formAgent = "claude";
     this.formModel = "";
     this.formEffort = "";
@@ -199,6 +223,7 @@ export default class CronPanel extends View {
     this.formSessionMode = "ephemeral"; // "ephemeral" | "keep" | "reuse"
     this.formContinuity = false;
     this.agentCatalog = (typeof shared === "function" ? shared(AGENT_CATALOG_KEY) : null) ?? {};
+    this.agentCatalogsByMachine = {};
 
     // AI optimization states for schedule description and task prompt.
     this.optimizingSchedule = false;
@@ -306,19 +331,94 @@ export default class CronPanel extends View {
     }
   }
 
-  loadAgentCatalog(cx) {
+  allDevices() {
+    return collectCronDevices({
+      machinesList: hostList(machines) ?? [],
+      spacesList: hostList(spaces) ?? [],
+      jobs: this.jobs,
+      machineStatuses: this.machineStatuses,
+      isZh: isZh(),
+    });
+  }
+
+  visibleJobs() {
+    return filterJobsByDevice(this.jobs, this.deviceFilter);
+  }
+
+  selectedJob() {
+    if (this.selectedJobKey) {
+      const hit = this.jobs.find((j) => jobIdentityKey(j) === this.selectedJobKey);
+      if (hit) return hit;
+    }
+    if (this.selectedJobId) {
+      return this.visibleJobs().find((j) => j.id === this.selectedJobId) ?? this.jobs.find((j) => j.id === this.selectedJobId) ?? null;
+    }
+    return null;
+  }
+
+  setSelectedJob(job) {
+    this.selectedJobId = job?.id ?? null;
+    this.selectedJobKey = job ? jobIdentityKey(job) : null;
+  }
+
+  runMachineOf(rec) {
+    if (rec && typeof rec === "object" && "machine" in rec) return jobMachineOf(rec);
+    const sel = this.selectedJob();
+    if (sel) return jobMachineOf(sel);
+    if (this.deviceFilter !== ALL_DEVICES_KEY) return deviceFromKey(this.deviceFilter);
+    return null;
+  }
+
+  setDeviceFilter(key, cx) {
+    const next = key || ALL_DEVICES_KEY;
+    if (this.deviceFilter === next) return;
+    this.deviceFilter = next;
+    const vis = this.visibleJobs();
+    const cur = this.selectedJob();
+    if (!cur || !vis.some((j) => jobIdentityKey(j) === jobIdentityKey(cur))) {
+      this.setSelectedJob(vis[0] ?? null);
+    }
+    this.collapseRunOutput(null);
+    this.confirmEmptyTrash = false;
+    this.confirmPurgeRunId = null;
+    cx?.notify?.();
+    this.loadRuns(cx, false);
+  }
+
+  selectFormDevice(machine, cx) {
+    const prev = normalizeMachineName(this.formMachine);
+    const next = normalizeMachineName(machine);
+    if (prev === next) return;
+    const sp = hostList(spaces) ?? [];
+    const foc = hostList(focused);
+    const curCwd = String(this.cwdInput?.value?.() ?? "").trim();
+    const prevDefault = defaultFolderForDevice(prev, sp, foc);
+    this.formMachine = next;
+    if (!curCwd || curCwd === prevDefault) {
+      this.cwdInput.set_value(defaultFolderForDevice(next, sp, foc));
+    }
+    const cached = this.agentCatalogsByMachine[deviceKeyOf(next)];
+    if (cached) this.agentCatalog = cached;
+    this.loadAgentCatalog(cx, next);
+    cx?.notify?.();
+  }
+
+  loadAgentCatalog(cx, targetMachine = undefined) {
     if (typeof checking === "function" && checking()) return;
+    const machine = targetMachine !== undefined ? normalizeMachineName(targetMachine) : normalizeMachineName(this.formMachine);
     const work = async (acx) => {
       try {
-        const { machine } = activeSpaceContext();
         const args = ["drove", "settings", "--json", ...(machine ? ["--on", machine] : [])];
         const res = await h2(args, { timeout: 5000 });
         if (res?.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
           const catalog = normalizeAgentCatalog(parsed?.agents?.agents);
           if (Object.keys(catalog).length > 0) {
-            this.agentCatalog = catalog;
-            if (typeof setShared === "function") setShared(AGENT_CATALOG_KEY, catalog);
+            this.agentCatalogsByMachine[deviceKeyOf(machine)] = catalog;
+            if (normalizeMachineName(this.formMachine) === machine) {
+              this.agentCatalog = catalog;
+            }
+            if (!machine && typeof setShared === "function") setShared(AGENT_CATALOG_KEY, catalog);
             acx?.notify?.();
           }
         }
@@ -328,13 +428,20 @@ export default class CronPanel extends View {
     return work(cx);
   }
 
-  async runCron(args, timeout = 30000) {
-    const { machine } = activeSpaceContext();
+  async runCron(args, optsOrTimeout = 30000) {
+    const opts = typeof optsOrTimeout === "number" ? { timeout: optsOrTimeout } : (optsOrTimeout ?? {});
+    const timeout = opts.timeout ?? 30000;
+    const hasMachine = "machine" in opts && opts.machine !== undefined;
+    const machine = hasMachine ? normalizeMachineName(opts.machine) : undefined;
     const sep = args.indexOf("--");
     const head = sep >= 0 ? args.slice(0, sep) : args;
     const tail = sep >= 0 ? args.slice(sep) : [];
     const full = ["cron", ...head];
-    if (machine) full.push("--on", machine);
+    if (machine) {
+      full.push("--on", machine);
+    } else if (machine === null && (head[0] === "ls" || head[0] === "runs") && !head.includes("--here")) {
+      full.push("--here");
+    }
     full.push("--json", ...tail);
     const res = await h2(full, { timeout });
     return parseJsonResult(res);
@@ -355,7 +462,7 @@ export default class CronPanel extends View {
 
   resolveRunTarget(rec) {
     return resolveExistingRunTarget(runTargetOf(rec, this.jobs), {
-      machine: activeSpaceContext().machine,
+      machine: this.runMachineOf(rec),
       agents: hostList(agents),
       terminals: hostList(terminals),
       panes: hostList(panes),
@@ -383,7 +490,7 @@ export default class CronPanel extends View {
       this.confirmPurgeRunId = null;
     }
     if (runRecord.output_path) {
-      this.loadOutput(runRecord.run_id, cx);
+      this.loadOutput(runRecord.run_id, cx, this.runMachineOf(runRecord));
     } else {
       this.outputSeq += 1;
       const fallback = sanitizeCronOutputText(runRecord.error || runRecord.output_preview || "");
@@ -431,13 +538,21 @@ export default class CronPanel extends View {
   async fetchRunsData(silent = false) {
     const seq = ++this.runsSeq;
     const isTrash = this.runsViewMode === "trash";
+    const sel = this.selectedJob();
+    const targetMachine = sel
+      ? jobMachineOf(sel)
+      : this.deviceFilter !== ALL_DEVICES_KEY
+        ? deviceFromKey(this.deviceFilter)
+        : undefined;
     const args = ["runs", "--limit", "30"];
     if (isTrash) args.push("--trash");
-    if (this.selectedJobId) args.push(this.selectedJobId);
+    if (sel?.id || this.selectedJobId) args.push(sel?.id ?? this.selectedJobId);
     try {
-      const res = await this.runCron(args);
+      const res = await this.runCron(args, { machine: targetMachine });
       if (seq !== this.runsSeq) return;
-      const list = Array.isArray(res?.runs) ? res.runs : [];
+      const list = (Array.isArray(res?.runs) ? res.runs : []).map((r) =>
+        targetMachine && !r?.machine ? { ...r, machine: targetMachine } : r,
+      );
       if (isTrash) {
         this.trashedRuns = list;
         this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : list.length;
@@ -463,7 +578,7 @@ export default class CronPanel extends View {
       if (this.selectedRunId) {
         const curRun = list.find((r) => r.run_id === this.selectedRunId);
         if (curRun?.output_path && (!silent || !this.outputContent)) {
-          await this.fetchOutputData(this.selectedRunId);
+          await this.fetchOutputData(this.selectedRunId, this.runMachineOf(curRun));
         } else if (!curRun?.output_path) {
           this.outputContent = sanitizeCronOutputText(curRun?.error || curRun?.output_preview || "");
         }
@@ -475,12 +590,14 @@ export default class CronPanel extends View {
     }
   }
 
-  async fetchOutputData(runId) {
+  async fetchOutputData(runId, targetMachine = undefined) {
     if (!runId) return;
     const seq = ++this.outputSeq;
+    const rec = this.visibleRuns().find((r) => r.run_id === runId);
+    const machine = targetMachine !== undefined ? normalizeMachineName(targetMachine) : this.runMachineOf(rec);
     this.loadingOutput = true;
     try {
-      const res = await this.runCron(["output", runId]);
+      const res = await this.runCron(["output", runId], { machine });
       if (seq !== this.outputSeq) return;
       const raw = sanitizeCronOutputText(String(res?.content || ""));
       this.outputContent = raw.length > MAX_OUTPUT_CHARS ? `${raw.slice(0, MAX_OUTPUT_CHARS)}\n…` : raw;
@@ -503,16 +620,19 @@ export default class CronPanel extends View {
         const listArgs = this.showAll ? ["ls", "--all"] : ["ls"];
         const [listRes, statusRes] = await Promise.all([
           this.runCron(listArgs),
-          this.runCron(["status"]).catch(() => null),
+          this.runCron(["status"], { machine: null }).catch(() => null),
         ]);
         if (seq !== this.refreshSeq) return;
         this.jobs = Array.isArray(listRes?.jobs) ? listRes.jobs : [];
+        this.machineStatuses = Array.isArray(listRes?.machines) ? listRes.machines : [];
         this.status = statusRes;
         this.error = null;
-        if (this.selectedJobId && !this.jobs.some((j) => j.id === this.selectedJobId)) {
-          this.selectedJobId = this.jobs[0]?.id ?? null;
-        } else if (!this.selectedJobId && this.jobs.length > 0) {
-          this.selectedJobId = this.jobs[0].id;
+        const vis = this.visibleJobs();
+        const cur = this.selectedJob();
+        if (!cur || !vis.some((j) => jobIdentityKey(j) === jobIdentityKey(cur))) {
+          this.setSelectedJob(vis[0] ?? null);
+        } else {
+          this.setSelectedJob(cur);
         }
         await this.fetchRunsData(true);
       } catch (err) {
@@ -536,12 +656,12 @@ export default class CronPanel extends View {
     return work(cx);
   }
 
-  loadOutput(runId, cx) {
+  loadOutput(runId, cx, targetMachine = undefined) {
     if (!runId || (typeof checking === "function" && checking())) return;
     this.loadingOutput = true;
     cx?.notify?.();
     const work = async (acx) => {
-      await this.fetchOutputData(runId);
+      await this.fetchOutputData(runId, targetMachine);
       acx?.notify?.();
     };
     if (typeof cx?.spawn === "function") return cx.spawn(work);
@@ -574,17 +694,24 @@ export default class CronPanel extends View {
   }
 
   openCreateForm(cx, draft = null) {
-    const { folder, machine } = activeSpaceContext();
     const isDraft = Boolean(draft && typeof draft === "object");
+    const sp = hostList(spaces) ?? [];
+    const foc = hostList(focused);
+    const targetMachine = isDraft && "machine" in draft
+      ? normalizeMachineName(draft.machine)
+      : this.deviceFilter !== ALL_DEVICES_KEY
+        ? deviceFromKey(this.deviceFilter)
+        : activeSpaceContext().machine;
+    const defaultFolder = defaultFolderForDevice(targetMachine, sp, foc);
     const draftKind = isDraft && draft.kind === "cli" ? "cli" : "acp";
     const draftAgent = isDraft && typeof draft.agent === "string" && draft.agent.trim()
-      ? stripMachineAgentPreset(draft.agent, machine)
+      ? stripMachineAgentPreset(draft.agent, targetMachine)
       : "claude";
     const draftModel = isDraft && typeof draft.model === "string" ? draft.model.trim() : "";
     const draftEffort = isDraft && typeof draft.effort === "string" ? draft.effort.trim().toLowerCase() : "";
     const draftName = isDraft && typeof draft.name === "string" ? draft.name.trim() : "";
     const draftPrompt = isDraft && typeof draft.prompt === "string" ? draft.prompt : "";
-    const draftCwd = isDraft && typeof draft.cwd === "string" && draft.cwd.trim() ? draft.cwd.trim() : (folder || "");
+    const draftCwd = isDraft && typeof draft.cwd === "string" && draft.cwd.trim() ? draft.cwd.trim() : defaultFolder;
     const defaultSchedule = isDraft
       ? (typeof draft.schedule === "string" && draft.schedule.trim()
           ? draft.schedule.trim()
@@ -596,6 +723,8 @@ export default class CronPanel extends View {
     this.editingJob = null;
     this.editingInitialSchedule = "";
     this.scheduleForceDirty = false;
+    this.formMachine = targetMachine;
+    this.formInitialMachine = targetMachine;
     this.formKind = draftKind;
     this.formAgent = draftAgent;
     this.formModel = draftModel;
@@ -611,18 +740,20 @@ export default class CronPanel extends View {
     this.cwdInput.set_value(draftCwd);
     this.promptInput.set_value(draftPrompt);
     this.error = null;
-    this.loadAgentCatalog(cx);
+    this.loadAgentCatalog(cx, targetMachine);
     cx?.notify?.();
   }
 
   openEditForm(job, cx) {
-    const { machine } = activeSpaceContext();
-    const cleanAgent = job.agent ? stripMachineAgentPreset(job.agent, machine) : "";
+    const jobMachine = jobMachineOf(job);
+    const cleanAgent = job.agent ? stripMachineAgentPreset(job.agent, jobMachine) : "";
     const agentDisplay = cleanAgent || (Array.isArray(job.argv) ? job.argv.join(" ") : "");
     this.formOpen = true;
     this.editingJobId = job.id;
     this.editingJob = job;
     this.scheduleForceDirty = false;
+    this.formMachine = jobMachine;
+    this.formInitialMachine = jobMachine;
     this.formKind = job.kind || "acp";
     this.formAgent = cleanAgent;
     this.formModel = job.model || "";
@@ -640,7 +771,7 @@ export default class CronPanel extends View {
     this.cwdInput.set_value(job.cwd || "");
     this.promptInput.set_value(job.prompt || "");
     this.error = null;
-    this.loadAgentCatalog(cx);
+    this.loadAgentCatalog(cx, jobMachine);
     cx?.notify?.();
   }
 
@@ -699,7 +830,7 @@ export default class CronPanel extends View {
     try {
       const parsed = await this.runCron(
         ["optimize-schedule", "--lang", isZh() ? "zh-CN" : "en", "--", raw],
-        24000,
+        { machine: this.formMachine, timeout: 24000 },
       );
       const optDesc = String(parsed?.optimizedDescription ?? "").trim();
       const canonical = String(parsed?.schedule ?? "").trim();
@@ -745,7 +876,7 @@ export default class CronPanel extends View {
     this.error = null;
     cx?.notify?.();
     try {
-      const { machine } = activeSpaceContext();
+      const machine = normalizeMachineName(this.formMachine);
       const ctx = buildCronPromptContext({
         kind: this.formKind,
         agent: this.currentAgentKey(),
@@ -790,11 +921,12 @@ export default class CronPanel extends View {
   }
 
   async performSubmit() {
-    const { machine } = activeSpaceContext();
+    const targetMachine = normalizeMachineName(this.formMachine);
+    const initialMachine = normalizeMachineName(this.formInitialMachine);
     const schedule = String(this.scheduleInput.value?.() ?? "").trim();
     const prompt = String(this.promptInput.value?.() ?? "").trim();
     const name = String(this.nameInput.value?.() ?? "").trim();
-    const agent = stripMachineAgentPreset(this.currentAgentKey(), machine);
+    const agent = stripMachineAgentPreset(this.currentAgentKey(), targetMachine);
     const cwd = String(this.cwdInput.value?.() ?? "").trim();
     const model = String(this.formModel ?? "").trim();
     const effort = String(this.formEffort ?? "").trim();
@@ -810,49 +942,49 @@ export default class CronPanel extends View {
     this.busyAction = "save";
     this.error = null;
     try {
-      if (this.editingJobId) {
-        const args = [
-          "edit",
-          this.editingJobId,
-          "--prompt", prompt,
-          "--kind", this.formKind,
-          "--agent", agent,
-          "--model", model,
-          "--effort", effort,
-          "--keep-session", String(this.formSessionMode === "keep"),
-          "--reuse-session", String(this.formSessionMode === "reuse"),
-          "--continuity", String(this.formContinuity),
-        ];
+      const targetLabel = deviceLabel(targetMachine, isZh());
+      const common = {
+        schedule: schedule || extractInitialScheduleInput(this.editingJob) || "manual",
+        prompt,
+        kind: this.formKind,
+        agent,
+        name,
+        cwd,
+        model,
+        effort,
+        sessionMode: this.formSessionMode,
+        continuity: this.formContinuity,
+      };
+      if (this.editingJobId && deviceKeyOf(targetMachine) !== deviceKeyOf(initialMachine)) {
+        const paused = this.editingJob?.state === "paused" || this.editingJob?.enabled === false;
+        const created = await this.runCron(
+          buildCronCreateArgs({ ...common, paused, pausedReason: this.editingJob?.paused_reason || "" }),
+          { machine: targetMachine },
+        );
+        await this.runCron(["rm", this.editingJobId], { machine: initialMachine });
+        if (created?.id) this.setSelectedJob({ ...created, machine: targetMachine });
+        toastInfo(
+          tr(`Task migrated to ${targetLabel}`, `任务已迁移至 ${targetLabel}`),
+          [formatTaskCode(created), created?.name || name || common.schedule].filter(Boolean).join(" "),
+        );
+      } else if (this.editingJobId) {
         const scheduleChanged = Boolean(schedule) && (
           !hasExistingSchedule ||
           this.scheduleForceDirty ||
           Boolean(this.scheduleAiResult) ||
           schedule !== this.editingInitialSchedule
         );
-        if (scheduleChanged) {
-          args.push("--schedule", schedule);
-        }
-        if (name) args.push("--name", name);
-        if (cwd) args.push("--cwd", cwd);
-        await this.runCron(args);
-        toastInfo(tr("Task updated", "任务已更新"), name || this.editingJobId);
+        await this.runCron(
+          buildCronEditArgs({ ...common, jobId: this.editingJobId, schedule, scheduleChanged }),
+          { machine: targetMachine },
+        );
+        toastInfo(tr("Task updated", "任务已更新"), `${name || this.editingJobId} · ${targetLabel}`);
       } else {
-        const args = ["create", schedule];
-        if (prompt) args.push(prompt);
-        args.push("--kind", this.formKind, "--agent", agent);
-        if (name) args.push("--name", name);
-        if (cwd) args.push("--cwd", cwd);
-        if (model) args.push("--model", model);
-        if (effort) args.push("--effort", effort);
-        if (this.formSessionMode === "keep") args.push("--keep-session");
-        if (this.formSessionMode === "reuse") args.push("--reuse-session");
-        if (this.formContinuity) args.push("--continuity");
-        const created = await this.runCron(args);
-        if (created?.id) this.selectedJobId = created.id;
-        const createdCode = formatTaskCode(created);
+        const created = await this.runCron(buildCronCreateArgs(common), { machine: targetMachine });
+        if (created?.id) this.setSelectedJob({ ...created, machine: targetMachine });
         toastInfo(
           tr("Task created", "已创建任务"),
-          [createdCode, created?.name || name || schedule].filter(Boolean).join(" "),
+          [formatTaskCode(created), created?.name || name || schedule, targetLabel].filter(Boolean).join(" · "),
         );
       }
       this.formOpen = false;
@@ -886,6 +1018,8 @@ export default class CronPanel extends View {
 
   actOnJob(action, job, cx) {
     if (this.busyAction) return;
+    const jobMachine = jobMachineOf(job);
+    const devLbl = deviceLabel(jobMachine, isZh());
     this.busyAction = `${action}:${job.id}`;
     this.error = null;
     cx?.notify?.();
@@ -894,40 +1028,40 @@ export default class CronPanel extends View {
     const work = async (acx) => {
       try {
         if (action === "run") {
-          await this.runCron(["run", job.id]);
-          toastInfo(tr(`Triggered ${label}`, `已触发 ${label}`));
+          await this.runCron(["run", job.id], { machine: jobMachine });
+          toastInfo(tr(`Triggered ${label} on ${devLbl}`, `已在 ${devLbl} 触发 ${label}`));
         } else if (action === "run-current") {
           const curTarget = activeFocusedAgent();
           if (!curTarget) {
             throw new Error(tr("No active Agent focused", "当前未聚焦可用 Agent"));
           }
-          const { machine: spaceMachine } = activeSpaceContext();
           const parsedTarget = splitMachineAddress(curTarget);
-          if ((parsedTarget.machine || null) !== (spaceMachine || null)) {
+          const agentMachine = normalizeMachineName(parsedTarget.machine);
+          if (agentMachine !== jobMachine) {
             throw new Error(
               tr(
-                `Selected Agent (${curTarget}) belongs to another machine`,
-                `当前选中的 Agent (${curTarget}) 属于其他主机，无法直接执行当前主机上的任务`,
+                `Selected Agent (${curTarget}) is on ${deviceLabel(agentMachine, false)}, but task runs on ${deviceLabel(jobMachine, false)}`,
+                `当前选中的 Agent (${curTarget}) 位于「${deviceLabel(agentMachine, true)}」，与任务运行设备「${devLbl}」不一致`,
               ),
             );
           }
-          await this.runCron(["run", job.id, "--mode", "current", "--target", parsedTarget.local]);
+          await this.runCron(["run", job.id, "--mode", "current", "--target", parsedTarget.local], { machine: jobMachine });
           toastInfo(
             tr(`Running ${label} in ${curTarget}`, `已在当前 Agent (${curTarget}) 中执行 ${label}`),
           );
         } else if (action === "run-new") {
-          await this.runCron(["run", job.id, "--mode", "new"]);
-          toastInfo(tr(`Started ${label} in new Agent`, `已新开 Agent 执行 ${label}`));
+          await this.runCron(["run", job.id, "--mode", "new"], { machine: jobMachine });
+          toastInfo(tr(`Started ${label} in new Agent (${devLbl})`, `已在 ${devLbl} 新开 Agent 执行 ${label}`));
         } else if (action === "pause") {
-          await this.runCron(["pause", job.id]);
+          await this.runCron(["pause", job.id], { machine: jobMachine });
         } else if (action === "resume") {
-          await this.runCron(["resume", job.id]);
+          await this.runCron(["resume", job.id], { machine: jobMachine });
         } else if (action === "cancel") {
-          await this.runCron(["cancel", job.id]);
+          await this.runCron(["cancel", job.id], { machine: jobMachine });
         } else if (action === "rm") {
-          await this.runCron(["rm", job.id]);
-          if (this.selectedJobId === job.id) {
-            this.selectedJobId = null;
+          await this.runCron(["rm", job.id], { machine: jobMachine });
+          if (this.selectedJobKey === jobIdentityKey(job) || this.selectedJobId === job.id) {
+            this.setSelectedJob(null);
             this.selectedRunId = null;
             this.outputContent = "";
           }
@@ -944,17 +1078,17 @@ export default class CronPanel extends View {
     return work(cx);
   }
 
-  closeAssociatedAgents(rawTargets) {
+  closeAssociatedAgents(rawTargets, machine = null) {
     if (!Array.isArray(rawTargets) || rawTargets.length === 0) return [];
     const activeTargets = new Set(
       this.runs
         .filter((r) => r?.status === "running" && typeof r?.target === "string" && r.target.trim())
-        .map((r) => qualifyTargetAddress(r.target)),
+        .map((r) => qualifyTargetAddress(r.target, this.runMachineOf(r))),
     );
     const seen = new Set();
     const closed = [];
     for (const raw of rawTargets) {
-      const qualified = qualifyTargetAddress(raw);
+      const qualified = qualifyTargetAddress(raw, machine);
       if (!qualified || seen.has(qualified) || activeTargets.has(qualified)) continue;
       seen.add(qualified);
       if (isTargetPresentInUi(qualified) && typeof run === "function") {
@@ -969,32 +1103,23 @@ export default class CronPanel extends View {
 
   async performTrashRun(runRecord, cx) {
     if (!runRecord?.run_id || runRecord.status === "running" || this.busyAction) return false;
+    const machine = this.runMachineOf(runRecord);
     this.busyAction = `run-trash:${runRecord.run_id}`;
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(["run-trash", runRecord.run_id]);
+      const res = await this.runCron(["run-trash", runRecord.run_id], { machine });
       this.runs = this.runs.filter((r) => r.run_id !== runRecord.run_id);
       this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : this.trashedCount + 1;
-      if (this.selectedRunId === runRecord.run_id) {
-        this.outputSeq += 1;
-        this.selectedRunId = null;
-        this.outputContent = "";
-        this.loadingOutput = false;
-        this.runOutputCollapsed = true;
-      }
-      const targets = [
-        ...(runRecord.target ? [runRecord.target] : []),
-        ...(Array.isArray(res?.closed_targets) ? res.closed_targets : []),
-      ];
-      this.closeAssociatedAgents(targets);
+      if (this.selectedRunId === runRecord.run_id) this.collapseRunOutput(null);
+      this.closeAssociatedAgents(
+        [...(runRecord.target ? [runRecord.target] : []), ...(Array.isArray(res?.closed_targets) ? res.closed_targets : [])],
+        machine,
+      );
       toastInfo(tr("Moved run to recycle bin", "已移入执行历史回收站"), runRecord.run_id);
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1013,34 +1138,26 @@ export default class CronPanel extends View {
 
   async performClearJobRuns(cx) {
     if (this.busyAction) return false;
+    const sel = this.selectedJob();
+    const machine = sel ? jobMachineOf(sel) : (this.deviceFilter !== ALL_DEVICES_KEY ? deviceFromKey(this.deviceFilter) : null);
     const args = this.selectedJobId ? ["run-trash", "--job", this.selectedJobId] : ["run-trash", "--all"];
     const clearingTargets = this.runs
       .filter((r) => r.status !== "running" && (!this.selectedJobId || r.job_id === this.selectedJobId))
-      .map((r) => r.target)
+      .map((r) => qualifyTargetAddress(r.target, this.runMachineOf(r)))
       .filter(Boolean);
     this.busyAction = "run-trash:batch";
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(args);
+      const res = await this.runCron(args, { machine });
       const count = Number(res?.count ?? 0);
       this.runs = this.runs.filter((r) => r.status === "running");
-      if (typeof res?.trashed_count === "number") {
-        this.trashedCount = res.trashed_count;
-      } else {
-        this.trashedCount += count;
-      }
-      if (this.selectedRunId && !this.runs.some((r) => r.run_id === this.selectedRunId)) {
-        this.outputSeq += 1;
-        this.selectedRunId = null;
-        this.outputContent = "";
-        this.loadingOutput = false;
-        this.runOutputCollapsed = true;
-      }
-      this.closeAssociatedAgents([
-        ...clearingTargets,
-        ...(Array.isArray(res?.closed_targets) ? res.closed_targets : []),
-      ]);
+      this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : this.trashedCount + count;
+      if (this.selectedRunId && !this.runs.some((r) => r.run_id === this.selectedRunId)) this.collapseRunOutput(null);
+      this.closeAssociatedAgents(
+        [...clearingTargets, ...(Array.isArray(res?.closed_targets) ? res.closed_targets : [])],
+        machine,
+      );
       if (count > 0) {
         toastInfo(
           tr(`Moved ${count} run(s) to recycle bin`, `已将 ${count} 条执行历史移入回收站`),
@@ -1048,11 +1165,8 @@ export default class CronPanel extends View {
         );
       }
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1071,29 +1185,21 @@ export default class CronPanel extends View {
 
   async performRestoreRun(runRecord, cx) {
     if (!runRecord?.run_id || this.busyAction) return false;
+    const machine = this.runMachineOf(runRecord);
     this.busyAction = `run-restore:${runRecord.run_id}`;
     this.confirmPurgeRunId = null;
     this.confirmEmptyTrash = false;
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(["run-restore", runRecord.run_id]);
+      const res = await this.runCron(["run-restore", runRecord.run_id], { machine });
       this.trashedRuns = this.trashedRuns.filter((r) => r.run_id !== runRecord.run_id);
       this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : Math.max(0, this.trashedCount - 1);
-      if (this.selectedRunId === runRecord.run_id) {
-        this.outputSeq += 1;
-        this.selectedRunId = null;
-        this.outputContent = "";
-        this.loadingOutput = false;
-        this.runOutputCollapsed = true;
-      }
+      if (this.selectedRunId === runRecord.run_id) this.collapseRunOutput(null);
       toastInfo(tr("Run restored", "已恢复执行记录"), runRecord.run_id);
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1112,6 +1218,8 @@ export default class CronPanel extends View {
 
   async performRestoreAllTrashedRuns(cx) {
     if (this.busyAction) return false;
+    const sel = this.selectedJob();
+    const machine = sel ? jobMachineOf(sel) : (this.deviceFilter !== ALL_DEVICES_KEY ? deviceFromKey(this.deviceFilter) : null);
     const args = this.selectedJobId ? ["run-restore", "--job", this.selectedJobId] : ["run-restore", "--all"];
     this.busyAction = "run-restore:batch";
     this.confirmPurgeRunId = null;
@@ -1119,24 +1227,17 @@ export default class CronPanel extends View {
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(args);
+      const res = await this.runCron(args, { machine });
       const count = Number(res?.count ?? 0);
       this.trashedRuns = [];
       this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : 0;
       this.selectedRunId = null;
       this.outputContent = "";
-      if (this.trashedCount === 0) {
-        this.runsViewMode = "active";
-      }
-      if (count > 0) {
-        toastInfo(tr(`Restored ${count} run(s)`, `已恢复 ${count} 条执行记录`));
-      }
+      if (this.trashedCount === 0) this.runsViewMode = "active";
+      if (count > 0) toastInfo(tr(`Restored ${count} run(s)`, `已恢复 ${count} 条执行记录`));
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1155,33 +1256,25 @@ export default class CronPanel extends View {
 
   async performPurgeRun(runRecord, cx) {
     if (!runRecord?.run_id || this.busyAction) return false;
+    const machine = this.runMachineOf(runRecord);
     this.busyAction = `run-purge:${runRecord.run_id}`;
     this.confirmPurgeRunId = null;
     this.confirmEmptyTrash = false;
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(["run-purge", runRecord.run_id]);
+      const res = await this.runCron(["run-purge", runRecord.run_id], { machine });
       this.trashedRuns = this.trashedRuns.filter((r) => r.run_id !== runRecord.run_id);
       this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : Math.max(0, this.trashedCount - 1);
-      if (this.selectedRunId === runRecord.run_id) {
-        this.outputSeq += 1;
-        this.selectedRunId = null;
-        this.outputContent = "";
-        this.loadingOutput = false;
-        this.runOutputCollapsed = true;
-      }
-      this.closeAssociatedAgents([
-        ...(runRecord.target ? [runRecord.target] : []),
-        ...(Array.isArray(res?.closed_targets) ? res.closed_targets : []),
-      ]);
+      if (this.selectedRunId === runRecord.run_id) this.collapseRunOutput(null);
+      this.closeAssociatedAgents(
+        [...(runRecord.target ? [runRecord.target] : []), ...(Array.isArray(res?.closed_targets) ? res.closed_targets : [])],
+        machine,
+      );
       toastInfo(tr("Permanently deleted run & output", "已彻底删除执行记录与输出"), runRecord.run_id);
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1200,10 +1293,12 @@ export default class CronPanel extends View {
 
   async performEmptyRunsTrash(cx) {
     if (this.busyAction) return false;
+    const sel = this.selectedJob();
+    const machine = sel ? jobMachineOf(sel) : (this.deviceFilter !== ALL_DEVICES_KEY ? deviceFromKey(this.deviceFilter) : null);
     const args = this.selectedJobId ? ["runs-empty-trash", "--job", this.selectedJobId] : ["runs-empty-trash"];
     const emptyingTargets = this.trashedRuns
       .filter((r) => !this.selectedJobId || r.job_id === this.selectedJobId)
-      .map((r) => r.target)
+      .map((r) => qualifyTargetAddress(r.target, this.runMachineOf(r)))
       .filter(Boolean);
     this.busyAction = "runs-empty-trash";
     this.confirmEmptyTrash = false;
@@ -1211,26 +1306,23 @@ export default class CronPanel extends View {
     this.error = null;
     cx?.notify?.();
     try {
-      const res = await this.runCron(args);
+      const res = await this.runCron(args, { machine });
       const count = Number(res?.count ?? 0);
       this.trashedRuns = [];
       this.trashedCount = typeof res?.trashed_count === "number" ? res.trashed_count : 0;
       this.selectedRunId = null;
       this.outputContent = "";
-      this.closeAssociatedAgents([
-        ...emptyingTargets,
-        ...(Array.isArray(res?.closed_targets) ? res.closed_targets : []),
-      ]);
+      this.closeAssociatedAgents(
+        [...emptyingTargets, ...(Array.isArray(res?.closed_targets) ? res.closed_targets : [])],
+        machine,
+      );
       toastInfo(
         tr("Recycle bin emptied", "已清空执行历史回收站"),
         count > 0 ? tr(`Permanently deleted ${count} run(s)`, `已彻底删除 ${count} 条执行记录与归档输出`) : "",
       );
       this.busyAction = null;
-      if (typeof checking !== "function" || !checking()) {
-        this.refresh(cx, true);
-      } else {
-        cx?.notify?.();
-      }
+      if (typeof checking !== "function" || !checking()) this.refresh(cx, true);
+      else cx?.notify?.();
       return true;
     } catch (err) {
       this.error = String(err?.message || err);
@@ -1395,6 +1487,23 @@ export default class CronPanel extends View {
               })
               .child(tr("Close", "关闭")),
           ),
+      )
+      .child(
+        renderFormDevicePicker(
+          { div, svg, h_flex, v_flex },
+          {
+            devices: this.allDevices(),
+            selectedMachine: this.formMachine,
+            initialMachine: this.formInitialMachine,
+            editing: Boolean(this.editingJobId),
+            theme: t,
+            accent,
+            isZh: zh,
+            tr,
+            withAlpha,
+            onSelect: (m, cx) => this.selectFormDevice(m, cx),
+          },
+        ),
       )
       .child(
         h_flex()
@@ -2154,7 +2263,9 @@ export default class CronPanel extends View {
   renderJobRow(job, t) {
     const zh = isZh();
     const accent = t.accent ?? "#5b8def";
-    const selected = this.selectedJobId === job.id;
+    const selected = this.selectedJobKey
+      ? this.selectedJobKey === jobIdentityKey(job)
+      : this.selectedJobId === job.id;
     const isManual = job.schedule?.kind === "manual";
     const effectiveState = job.running
       ? "running"
@@ -2163,9 +2274,11 @@ export default class CronPanel extends View {
         : job.state;
     const dotColor = statusColor(effectiveState, t);
     const taskCode = formatTaskCode(job);
+    const copyCode = formatCopyTaskCode(job) || taskCode;
     const curAgentTarget = activeFocusedAgent();
-    const { machine } = activeSpaceContext();
-    const agentLabel = (job.agent ? stripMachineAgentPreset(job.agent, machine) : "")
+    const jobMachine = jobMachineOf(job);
+    const multiDevice = this.allDevices().length > 1;
+    const agentLabel = (job.agent ? stripMachineAgentPreset(job.agent, jobMachine) : "")
       || (Array.isArray(job.argv) && job.argv[0])
       || job.target
       || "shell";
@@ -2230,12 +2343,8 @@ export default class CronPanel extends View {
       .cursor_pointer()
       .hover((s) => s.bg(selected ? (t.selection ?? t.hover) : t.hover))
       .on_click((_e, cx) => {
-        this.selectedJobId = job.id;
-        this.outputSeq += 1;
-        this.selectedRunId = null;
-        this.outputContent = "";
-        this.loadingOutput = false;
-        this.runOutputCollapsed = true;
+        this.setSelectedJob(job);
+        this.collapseRunOutput(null);
         this.confirmEmptyTrash = false;
         this.confirmPurgeRunId = null;
         this.loadRuns(cx, false);
@@ -2265,23 +2374,26 @@ export default class CronPanel extends View {
                 .hover((s) => s.bg(withAlpha(accent, "2c") ?? t.hover))
                 .tooltip(
                   tr(
-                    `Click to copy ${taskCode} (invoke in any Agent via /task ${taskCode} or mention ${taskCode})`,
-                    `点击复制任务编号 ${taskCode}（可在 Agent 中输入 /task ${taskCode} 或直接提及 ${taskCode} 执行）`,
+                    `Click to copy ${copyCode} (invoke in any Agent via /task ${copyCode} or mention ${copyCode})`,
+                    `点击复制任务编号 ${copyCode}（可在 Agent 中输入 /task ${copyCode} 或直接提及 ${copyCode} 执行）`,
                   ),
                 )
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
                   cx.stop_propagation();
-                  try { cx?.write_to_clipboard?.(taskCode); } catch {}
+                  try { cx?.write_to_clipboard?.(copyCode); } catch {}
                   toastInfo(
-                    tr(`Copied ${taskCode}`, `已复制任务编号 ${taskCode}`),
-                    tr(`Use /task ${taskCode} or mention ${taskCode} in any Agent`, `可在 Agent 中输入 /task ${taskCode} 或直接提及 ${taskCode}`),
+                    tr(`Copied ${copyCode}`, `已复制任务编号 ${copyCode}`),
+                    tr(`Use /task ${copyCode} or mention ${copyCode} in any Agent`, `可在 Agent 中输入 /task ${copyCode} 或直接提及 ${copyCode}`),
                   );
                 })
                 .child(taskCode),
             ),
           )
           .child(div().flex_1().min_w(0).truncate().font_medium().text_size(12.5).text_color(t.foreground).child(job.name || job.id))
+          .when(multiDevice, (el) =>
+            el.child(renderDeviceBadge({ div, svg, h_flex }, { machine: jobMachine, isZh: zh, theme: t, withAlpha })),
+          )
           .child(
             div()
               .flex_none()
@@ -2401,7 +2513,7 @@ export default class CronPanel extends View {
           .child(actionBtn(`cron-rm-${job.id}`, tr("Delete", "删除"), (cx) => this.actOnJob("rm", job, cx), true))
           .when(Boolean(job.active_target || job.warm_target), (el) => {
             const targetAddr = job.active_target || job.warm_target;
-            const qualifiedTarget = qualifyTargetAddress(targetAddr) || targetAddr;
+            const qualifiedTarget = qualifyTargetAddress(targetAddr, jobMachine) || targetAddr;
             return el.child(
               actionBtn(`cron-focus-${job.id}`, `${tr("Inspect", "查看")} ${targetAddr}`, () => {
                 run("agent.focus", { terminal: qualifiedTarget });
@@ -2412,597 +2524,21 @@ export default class CronPanel extends View {
   }
 
   renderRunsPane(t) {
-    const accent = t.accent ?? "#5b8def";
-    const danger = t.danger ?? "#e5534b";
-    const zh = isZh();
-    const isTrashView = this.runsViewMode === "trash";
-    const list = isTrashView ? this.trashedRuns : this.runs;
-    const trashedBadgeCount = isTrashView ? this.trashedRuns.length : this.trashedCount;
-    const hasClearableRuns = !isTrashView && this.runs.some((r) => r.status !== "running");
-    const selectedRun = this.selectedRunId ? list.find((r) => r.run_id === this.selectedRunId) ?? null : null;
-    const now = Date.now();
-
-    const miniBtn = (id, label, onClick, opts = {}) => {
-      const toneDanger = Boolean(opts.danger);
-      const toneAccent = Boolean(opts.accent);
-      return div()
-        .id(id)
-        .h(20)
-        .px(6)
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(4)
-        .text_size(10.5)
-        .font_medium()
-        .border_1()
-        .border_color(toneDanger ? (withAlpha(danger, "66") ?? danger) : toneAccent ? accent : t.border)
-        .bg(
-          toneDanger
-            ? (withAlpha(danger, "18") ?? t.background)
-            : toneAccent
-              ? (withAlpha(accent, "18") ?? t.selection ?? t.hover)
-              : t.background,
-        )
-        .text_color(toneDanger ? danger : toneAccent ? t.foreground : t.muted)
-        .cursor_pointer()
-        .hover((s) =>
-          s
-            .bg(toneDanger ? (withAlpha(danger, "28") ?? t.hover) : t.hover)
-            .text_color(toneDanger ? danger : t.foreground),
-        )
-        .when(Boolean(opts.tooltip), (b) => b.tooltip(opts.tooltip))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          return onClick(cx);
-        })
-        .child(label);
-    };
-
-    const header = h_flex()
-      .id("cron-runs-header")
-      .flex_none()
-      .h(28)
-      .px(10)
-      .gap(6)
-      .items_center()
-      .justify_between()
-      .bg(t.raised)
-      .border_b(1)
-      .border_color(t.border)
-      .child(
-        h_flex()
-          .gap(6)
-          .items_center()
-          .min_w(0)
-          .when(isTrashView, (el) =>
-            el
-              .child(
-                div()
-                  .id("cron-runs-back")
-                  .h(20)
-                  .px(6)
-                  .flex_none()
-                  .flex()
-                  .items_center()
-                  .rounded(4)
-                  .text_size(10.5)
-                  .text_color(t.muted)
-                  .bg(t.background)
-                  .border_1()
-                  .border_color(t.border)
-                  .cursor_pointer()
-                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                  .on_click((_e, cx) => this.setRunsViewMode("active", cx))
-                  .child(tr("← Back", "← 返回")),
-              )
-              .child(svg("mods/workspace-chrome/archive.svg").size(12).flex_none().text_color(t.muted))
-              .child(
-                div()
-                  .text_size(11.5)
-                  .font_medium()
-                  .text_color(t.foreground)
-                  .truncate()
-                  .child(tr(`Recycle Bin (${trashedBadgeCount})`, `回收站 (${trashedBadgeCount})`)),
-              ),
-          )
-          .when(!isTrashView, (el) =>
-            el
-              .child(div().text_size(11.5).font_medium().text_color(t.muted).child(tr("Run History & Output", "执行历史与输出")))
-              .child(div().text_size(11).text_color(t.dim ?? t.muted).child(`${this.runs.length}`)),
-          ),
-      )
-      .child(
-        h_flex()
-          .gap(4)
-          .flex_none()
-          .items_center()
-          .when(!isTrashView && hasClearableRuns, (el) =>
-            el.child(
-              miniBtn(
-                "cron-runs-clear",
-                tr("Clear", "清空"),
-                (cx) => this.clearJobRuns(cx),
-                { tooltip: tr("Move finished runs to recycle bin", "将已结束的执行历史移入回收站") },
-              ),
-            ),
-          )
-          .when(!isTrashView, (el) =>
-            el.child(
-              h_flex()
-                .id("cron-runs-recycle")
-                .h(20)
-                .px(trashedBadgeCount > 0 ? 5 : 4)
-                .gap(3)
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(5)
-                .text_size(10.5)
-                .text_color(trashedBadgeCount > 0 ? t.muted : (t.dim ?? t.muted))
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip(
-                  trashedBadgeCount > 0
-                    ? tr(`Run recycle bin (${trashedBadgeCount})`, `执行历史回收站 (${trashedBadgeCount})`)
-                    : tr("Run recycle bin", "执行历史回收站"),
-                )
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => this.setRunsViewMode("trash", cx))
-                .child(svg("mods/workspace-chrome/archive.svg").size(13))
-                .when(trashedBadgeCount > 0, (b) =>
-                  b.child(div().font_semibold().text_color(t.foreground).child(String(trashedBadgeCount))),
-                ),
-            ),
-          )
-          .when(isTrashView && list.length > 0, (el) =>
-            el
-              .child(
-                miniBtn(
-                  "cron-trash-restore-all",
-                  tr("Restore All", "全部恢复"),
-                  (cx) => this.restoreAllTrashedRuns(cx),
-                  { accent: true, tooltip: tr("Restore all runs in recycle bin", "恢复回收站中的全部执行记录") },
-                ),
-              )
-              .when(!this.confirmEmptyTrash, (e2) =>
-                e2.child(
-                  miniBtn(
-                    "cron-trash-empty",
-                    tr("Empty", "清空回收站"),
-                    (cx) => {
-                      this.confirmEmptyTrash = true;
-                      this.confirmPurgeRunId = null;
-                      cx.notify();
-                    },
-                    { danger: true, tooltip: tr("Permanently delete all trashed runs & outputs", "彻底清空回收站并删除归档输出文件") },
-                  ),
-                ),
-              )
-              .when(this.confirmEmptyTrash, (e2) =>
-                e2
-                  .child(
-                    miniBtn(
-                      "cron-trash-empty-confirm",
-                      tr("Confirm Empty", "确认清空"),
-                      (cx) => this.emptyRunsTrash(cx),
-                      { danger: true },
-                    ),
-                  )
-                  .child(
-                    miniBtn(
-                      "cron-trash-empty-cancel",
-                      tr("Cancel", "取消"),
-                      (cx) => {
-                        this.confirmEmptyTrash = false;
-                        cx.notify();
-                      },
-                    ),
-                  ),
-              ),
-          ),
-      );
-
-    const hasOutputOpen = Boolean(
-      this.outputContent || this.loadingOutput || (selectedRun && !this.runOutputCollapsed),
+    return renderRunsPaneView(
+      { div, svg, v_flex, h_flex, TextView },
+      { panel: this, theme: t, isZh: isZh(), tr, badgeLabel, formatDuration },
     );
-    const cleanedOutputContent = this.outputContent ? sanitizeCronOutputText(this.outputContent) : "";
-
-    const renderOutputViewer = (runRec) => {
-      const isSelConfirmingPurge = Boolean(
-        isTrashView && runRec && this.confirmPurgeRunId === runRec.run_id,
-      );
-      const outputKey = runRec?.run_id || this.selectedRunId || "current";
-      const runTargetRaw = runTargetOf(runRec, this.jobs);
-      const liveTarget = this.resolveRunTarget(runRec);
-      return v_flex()
-        .id("cron-output-viewer")
-        .flex_none()
-        .w_full()
-        .min_w(0)
-        .p(10)
-        .gap(6)
-        .bg(t.raised)
-        .border_b(1)
-        .border_color(t.border)
-        .overflow_hidden()
-        .child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .items_center()
-            .justify_between()
-            .gap(6)
-            .child(
-              h_flex()
-                .items_center()
-                .gap(6)
-                .min_w(0)
-                .child(div().flex_none().text_size(11).font_medium().text_color(t.muted).child(tr("Archived Output", "归档输出")))
-                .when(Boolean(runRec?.run_id), (b) =>
-                  b.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim ?? t.muted).child(runRec.run_id)),
-                )
-                .when(isTrashView, (b) =>
-                  b.child(
-                    div()
-                      .flex_none()
-                      .px(5)
-                      .py(1)
-                      .rounded(4)
-                      .bg(t.background)
-                      .border_1()
-                      .border_color(t.border)
-                      .text_size(10)
-                      .text_color(t.dim ?? t.muted)
-                      .child(tr("In Recycle Bin", "回收站")),
-                  ),
-                ),
-            )
-            .child(
-              h_flex()
-                .gap(4)
-                .flex_none()
-                .items_center()
-                .when(Boolean(liveTarget), (b) => b.child(outputFocusBtn(miniBtn, runTargetRaw, liveTarget, tr, () => this.focusRunTarget(runRec))))
-                .child(
-                  miniBtn(
-                    "cron-output-collapse",
-                    tr("Collapse", "收起"),
-                    (cx) => this.collapseRunOutput(cx),
-                    { tooltip: tr("Collapse run output", "收起执行输出") },
-                  ),
-                )
-                .when(Boolean(runRec) && !isTrashView && runRec.status !== "running", (b) =>
-                  b.child(
-                    miniBtn(
-                      "cron-output-trash",
-                      tr("Move to Bin", "移入回收站"),
-                      (cx) => this.trashRun(runRec, cx),
-                      { danger: true },
-                    ),
-                  ),
-                )
-                .when(Boolean(runRec) && isTrashView, (b) =>
-                  b
-                    .child(
-                      miniBtn(
-                        "cron-output-restore",
-                        tr("Restore", "恢复"),
-                        (cx) => this.restoreRun(runRec, cx),
-                        { accent: true },
-                      ),
-                    )
-                    .when(!isSelConfirmingPurge, (b2) =>
-                      b2.child(
-                        miniBtn(
-                          "cron-output-purge",
-                          tr("Delete Permanently", "彻底删除"),
-                          (cx) => {
-                            this.confirmPurgeRunId = runRec.run_id;
-                            this.confirmEmptyTrash = false;
-                            cx.notify();
-                          },
-                          { danger: true },
-                        ),
-                      ),
-                    )
-                    .when(isSelConfirmingPurge, (b2) =>
-                      b2
-                        .child(
-                          miniBtn(
-                            "cron-output-purge-confirm",
-                            tr("Confirm Delete", "确认删除"),
-                            (cx) => this.purgeRun(runRec, cx),
-                            { danger: true },
-                          ),
-                        )
-                        .child(
-                          miniBtn(
-                            "cron-output-purge-cancel",
-                            tr("Cancel", "取消"),
-                            (cx) => {
-                              this.confirmPurgeRunId = null;
-                              cx.notify();
-                            },
-                          ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        .child(
-          div()
-            .id("cron-output-body")
-            .w_full()
-            .min_w(0)
-            .overflow_hidden()
-            .text_size(12)
-            .line_height("19px")
-            .text_color(this.loadingOutput || !cleanedOutputContent ? t.muted : t.foreground)
-            .child(
-              this.loadingOutput
-                ? div().w_full().min_w(0).whitespace_normal().child(tr("Loading output…", "正在加载输出…"))
-                : cleanedOutputContent
-                  ? typeof TextView?.markdown === "function"
-                    ? TextView.markdown(`cron-output-md-${outputKey}`, cleanedOutputContent, this.mdOptions(t))
-                        .w_full()
-                        .min_w(0)
-                        .selectable(true)
-                        .scrollable(false)
-                    : div().w_full().min_w(0).whitespace_normal().child(cleanedOutputContent)
-                  : div().w_full().min_w(0).whitespace_normal().child(tr("No readable output recorded", "暂无可读输出内容")),
-            ),
-        );
-    };
-
-    const renderRow = (r) => {
-      const isSel = this.selectedRunId === r.run_id;
-      const isExpanded = Boolean(isSel && hasOutputOpen);
-      const c = statusColor(r.status, t);
-      const isConfirmingPurge = isTrashView && this.confirmPurgeRunId === r.run_id;
-      const trashAge = isTrashView && r.trashed_at_ms ? formatTrashAge(r.trashed_at_ms, now, zh) : "";
-      const previewText = sanitizeCronPreviewText(r.error || r.output_preview || "");
-      const hasExpandable = Boolean(r.output_path || previewText || isExpanded);
-      const runTargetRaw = runTargetOf(r, this.jobs);
-      const liveTarget = this.resolveRunTarget(r);
-
-      return v_flex()
-        .flex_none()
-        .w_full()
-        .min_w(0)
-        .child(
-          v_flex()
-            .id(isTrashView ? `cron-trash-row-${r.run_id}` : `cron-run-row-${r.run_id}`)
-            .flex_none()
-            .w_full()
-            .min_w(0)
-            .px(10)
-            .py(6)
-            .gap(2)
-            .border_b(1)
-            .border_color(t.border)
-            .bg(isExpanded ? (t.selection ?? t.hover) : t.background)
-            .cursor_pointer()
-            .hover((s) => s.bg(isExpanded ? (t.selection ?? t.hover) : t.hover))
-            .tooltip(
-              isExpanded
-                ? tr("Click to collapse run output", "点击收起执行输出")
-                : runRowTooltip(isTrashView, liveTarget, tr),
-            )
-            .on_click((_e, cx) => this.toggleRunOutput(r, cx))
-            .child(
-              h_flex()
-                .w_full()
-                .min_w(0)
-                .items_center()
-                .gap(6)
-                .text_size(11.5)
-                .child(
-                  div()
-                    .flex_none()
-                    .w(10)
-                    .text_size(10)
-                    .text_color(isExpanded ? t.foreground : (t.dim ?? t.muted))
-                    .child(hasExpandable ? (isExpanded ? "▾" : "▸") : "·"),
-                )
-                .child(div().size(6).rounded_full().flex_none().bg(c))
-                .child(div().flex_none().font_medium().text_color(c).child(badgeLabel(r.status)))
-                .child(div().flex_none().text_color(t.muted).child(r.trigger || ""))
-                .when(Boolean(runTargetRaw), (el) => el.child(renderRunTargetBadge({ div, h_flex }, { runId: r.run_id, rawTarget: runTargetRaw, liveTarget, isTrashView, accent, theme: t, tr, withAlpha, onFocus: () => this.focusRunTarget(r) })))
-                .child(div().flex_1().min_w(0).truncate().text_color(t.dim ?? t.muted).child(formatDateTime(r.started_at, r.started_at_ms)))
-                .when(typeof r.duration_ms === "number", (el) =>
-                  el.child(div().flex_none().text_color(t.dim ?? t.muted).child(formatDuration(r.duration_ms))),
-                )
-                .when(Boolean(trashAge), (el) =>
-                  el.child(
-                    div()
-                      .flex_none()
-                      .text_size(10)
-                      .text_color(t.dim ?? t.muted)
-                      .child(zh ? `删除于 ${trashAge}` : `deleted ${trashAge}`),
-                  ),
-                )
-                .when(!isTrashView && r.status !== "running", (el) =>
-                  el.child(
-                    div()
-                      .id(`cron-run-trash-${r.run_id}`)
-                      .size(20)
-                      .flex_none()
-                      .flex()
-                      .items_center()
-                      .justify_center()
-                      .rounded(4)
-                      .text_color(t.dim ?? t.muted)
-                      .cursor_pointer()
-                      .hover((s) => s.bg(t.hover).text_color(danger))
-                      .tooltip(tr("Move to recycle bin", "移入回收站"))
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_click((_e, cx) => {
-                        cx.stop_propagation();
-                        return this.trashRun(r, cx);
-                      })
-                      .child(svg("mods/workspace-chrome/x.svg").size(11)),
-                  ),
-                )
-                .when(isTrashView, (el) =>
-                  el
-                    .child(
-                      miniBtn(
-                        `cron-trash-restore-${r.run_id}`,
-                        tr("Restore", "恢复"),
-                        (cx) => this.restoreRun(r, cx),
-                        { accent: true, tooltip: tr("Restore run to history", "恢复到执行历史") },
-                      ),
-                    )
-                    .when(!isConfirmingPurge, (e2) =>
-                      e2.child(
-                        div()
-                          .id(`cron-trash-purge-${r.run_id}`)
-                          .size(20)
-                          .flex_none()
-                          .flex()
-                          .items_center()
-                          .justify_center()
-                          .rounded(4)
-                          .text_color(t.dim ?? t.muted)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(t.hover).text_color(danger))
-                          .tooltip(tr("Delete permanently (removes archived output)", "彻底删除（同时删除归档输出文件）"))
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click((_e, cx) => {
-                            cx.stop_propagation();
-                            this.confirmPurgeRunId = r.run_id;
-                            this.confirmEmptyTrash = false;
-                            cx.notify();
-                          })
-                          .child(svg("mods/workspace-chrome/x.svg").size(11)),
-                      ),
-                    )
-                    .when(isConfirmingPurge, (e2) =>
-                      e2
-                        .child(
-                          miniBtn(
-                            `cron-trash-purge-confirm-${r.run_id}`,
-                            tr("Confirm", "确认删除"),
-                            (cx) => this.purgeRun(r, cx),
-                            { danger: true },
-                          ),
-                        )
-                        .child(
-                          miniBtn(
-                            `cron-trash-purge-cancel-${r.run_id}`,
-                            tr("Cancel", "取消"),
-                            (cx) => {
-                              this.confirmPurgeRunId = null;
-                              cx.notify();
-                            },
-                          ),
-                        ),
-                    ),
-                ),
-            )
-            .when(Boolean(previewText), (el) =>
-              el.child(
-                div()
-                  .w_full()
-                  .min_w(0)
-                  .pl(16)
-                  .truncate()
-                  .text_size(11)
-                  .text_color(r.error ? danger : t.muted)
-                  .child(previewText),
-              ),
-            ),
-        )
-        .when(isExpanded, (el) => el.child(renderOutputViewer(r)));
-    };
-
-    const renderedInlineOutput = Boolean(selectedRun && hasOutputOpen);
-
-    return v_flex()
-      .id("cron-runs-pane")
-      .size_full()
-      .min_w(0)
-      .min_h(0)
-      .bg(t.background)
-      .child(header)
-      .child(
-        div()
-          .relative()
-          .flex_1()
-          .w_full()
-          .min_w(0)
-          .min_h(0)
-          .overflow_hidden()
-          .child(
-            v_flex()
-              .id("cron-runs-scroll")
-              .size_full()
-              .min_w(0)
-              .overflow_y_scrollbar()
-              .children(list.map(renderRow))
-              .when(hasOutputOpen && !renderedInlineOutput, (el) => el.child(renderOutputViewer(selectedRun)))
-              .when(list.length === 0, (el) =>
-                el.child(
-                  v_flex()
-                    .flex_none()
-                    .w_full()
-                    .min_w(0)
-                    .p(14)
-                    .gap(8)
-                    .child(
-                      div()
-                        .text_size(12)
-                        .text_color(t.dim ?? t.muted)
-                        .whitespace_normal()
-                        .child(
-                          isTrashView
-                            ? tr(
-                                "Recycle bin is empty. Deleted run history and archived outputs can be inspected, restored, or permanently deleted here.",
-                                "回收站为空，删除的执行历史与归档输出可在这里查看、恢复或彻底删除。",
-                              )
-                            : tr("No runs recorded yet", "暂无执行记录"),
-                        ),
-                    )
-                    .when(!isTrashView && this.trashedCount > 0, (el2) =>
-                      el2.child(
-                        h_flex()
-                          .id("cron-runs-recycle-empty-btn")
-                          .px(8)
-                          .h(26)
-                          .gap(6)
-                          .items_center()
-                          .rounded(6)
-                          .bg(t.raised)
-                          .border_1()
-                          .border_color(t.border)
-                          .text_size(11.5)
-                          .text_color(t.foreground)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(t.hover))
-                          .on_click((_e, cx) => this.setRunsViewMode("trash", cx))
-                          .child(svg("mods/workspace-chrome/archive.svg").size(13).text_color(t.muted))
-                          .child(
-                            tr(
-                              `Recycle bin (${this.trashedCount} recoverable)`,
-                              `打开回收站（${this.trashedCount} 条可恢复）`,
-                            ),
-                          ),
-                      ),
-                    ),
-                ),
-              ),
-          ),
-      );
   }
 
   render(cx) {
     this.consumePendingDraft(cx);
     const t = theme();
     const accent = t.accent ?? "#5b8def";
-    const runningCount = this.status?.running_jobs ?? this.jobs.filter((j) => j.running).length;
+    const zh = isZh();
+    const devices = this.allDevices();
+    const multiDevice = devices.length > 1;
+    const visJobs = this.visibleJobs();
+    const runningCount = visJobs.filter((j) => j.running).length || (this.deviceFilter === ALL_DEVICES_KEY ? (this.status?.running_jobs ?? 0) : 0);
     const schedOk = this.status?.scheduler_running !== false;
 
     const jobsPane = div()
@@ -3019,17 +2555,18 @@ export default class CronPanel extends View {
           .min_w(0)
           .overflow_y_scrollbar()
           .children(renderGroupedJobsList({ div, svg, v_flex, h_flex }, {
-            jobs: this.jobs,
+            jobs: visJobs,
             spaces: spaces(),
             spaceColors: shared("space.colors") ?? {},
             foldedGroups: this.foldedGroups,
             onToggleGroup: this.toggleWorkspaceGroup.bind(this),
             renderJobRow: this.renderJobRow.bind(this),
+            showDeviceBadge: multiDevice,
             theme: t,
-            isZh: isZh(),
+            isZh: zh,
             tr,
           }))
-          .when(this.jobs.length === 0, (el) =>
+          .when(visJobs.length === 0, (el) =>
             el.child(
               div()
                 .p(16)
@@ -3039,7 +2576,12 @@ export default class CronPanel extends View {
                 .child(
                   this.loading
                     ? tr("Loading tasks…", "正在加载任务…")
-                    : tr("No tasks yet. Click '+ New' to create a manual or scheduled ACP/CLI agent task.", "暂无任务。点击「+ 新建」为 ACP 或 CLI Agent 创建手动或定时执行的任务。"),
+                    : this.deviceFilter !== ALL_DEVICES_KEY
+                      ? tr(
+                          `No tasks on ${deviceLabel(deviceFromKey(this.deviceFilter), false)}. Click '+ New' to create one on this device.`,
+                          `「${deviceLabel(deviceFromKey(this.deviceFilter), true)}」上暂无任务。点击「+ 新建」在此设备上创建任务。`,
+                        )
+                      : tr("No tasks yet. Click '+ New' to create a manual or scheduled ACP/CLI agent task.", "暂无任务。点击「+ 新建」为 ACP 或 CLI Agent 创建手动或定时执行的任务。"),
                 ),
             ),
           ),
@@ -3084,7 +2626,7 @@ export default class CronPanel extends View {
                 runningCount > 0
                   ? tr(`${runningCount} running`, `${runningCount} 个运行中`)
                   : schedOk
-                    ? tr(`${this.jobs.length} tasks`, `${this.jobs.length} 个任务`)
+                    ? tr(`${visJobs.length} tasks`, `${visJobs.length} 个任务`)
                     : tr("scheduler stopped", "调度器未运行"),
               ),
           )
@@ -3123,6 +2665,24 @@ export default class CronPanel extends View {
               })
               .child(this.formOpen ? tr("Cancel", "取消") : tr("+ New", "+ 新建")),
           ),
+      )
+      .when(multiDevice, (el) =>
+        el.child(
+          renderDeviceFilterBar(
+            { div, svg, h_flex },
+            {
+              devices,
+              activeKey: this.deviceFilter,
+              totalCount: this.jobs.length,
+              theme: t,
+              accent,
+              isZh: zh,
+              tr,
+              withAlpha,
+              onSelect: (key, cx) => this.setDeviceFilter(key, cx),
+            },
+          ),
+        ),
       )
       .when(Boolean(this.error), (el) =>
         el.child(

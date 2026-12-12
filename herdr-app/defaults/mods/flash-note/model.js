@@ -766,6 +766,7 @@ export function buildTaskDraftFromFlashNote({
   model = "",
   effort = "",
   cwd = "",
+  machine = null,
   isZh = false,
   sourceNoteId = null,
   now = Date.now(),
@@ -789,6 +790,10 @@ export function buildTaskDraftFromFlashNote({
   const rawAgent = String(agent ?? "").trim() || "claude";
   const resolvedAgent = resolvedKind === "acp" ? (ACP_AGENT_KEY[rawAgent] ?? rawAgent) : rawAgent;
 
+  const cleanMachine = typeof machine === "string" && machine.trim() && machine.trim().toLowerCase() !== "local"
+    ? machine.trim()
+    : null;
+
   return {
     id: `fn-task-${now}-${Math.random().toString(36).slice(2, 7)}`,
     name: taskName,
@@ -799,6 +804,7 @@ export function buildTaskDraftFromFlashNote({
     model: String(model ?? "").trim(),
     effort: String(effort ?? "").trim().toLowerCase(),
     cwd: String(cwd ?? "").trim(),
+    machine: cleanMachine,
     sourceNoteId: sourceNoteId || null,
     createdAt: now,
   };

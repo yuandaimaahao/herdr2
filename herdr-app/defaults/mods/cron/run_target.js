@@ -20,9 +20,11 @@ export function runTargetOf(runRecord, jobs) {
   const raw = typeof runRecord?.target === "string" ? runRecord.target.trim() : "";
   if (raw) return raw;
   if (runRecord?.status === "running" && Array.isArray(jobs)) {
+    const runMachine = typeof runRecord?.machine === "string" && runRecord.machine.trim() ? runRecord.machine.trim() : null;
     const job = jobs.find(
       (j) =>
         j?.id === runRecord.job_id &&
+        ((typeof j?.machine === "string" && j.machine.trim() ? j.machine.trim() : null) === runMachine) &&
         j?.active_run_id === runRecord.run_id &&
         typeof j?.active_target === "string" &&
         j.active_target.trim(),

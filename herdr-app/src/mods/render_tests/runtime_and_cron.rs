@@ -872,6 +872,50 @@ fn cron_panel_run_history_jumps_to_existing_agent_only(cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn cron_panel_renders_multi_device_filter_bar_and_form_device_picker(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    let tree = describe(
+        cx,
+        &staged,
+        "mods/cron",
+        true,
+        props(),
+        updates("current", "current"),
+        Some(
+            "this.machineStatuses = [ \
+               { name: null, online: true, scheduler_running: true, job_count: 1, running_count: 0 }, \
+               { name: 'ubuntu-wsl', online: true, scheduler_running: true, job_count: 1, running_count: 0 }, \
+               { name: 'devbox', online: false, scheduler_running: false, job_count: 0, running_count: 0, error: 'offline' } \
+             ]; \
+             this.jobs = [ \
+               { id: 'c_loc', seq: 1, name: 'Local Check', kind: 'acp', agent: 'claude', state: 'scheduled', enabled: true, running: false, \
+                 cwd: '/fixture/project', schedule: { kind: 'manual', display: '手动执行' } }, \
+               { id: 'c_wsl', seq: 1, name: 'WSL Build', machine: 'ubuntu-wsl', kind: 'cli', agent: 'codex', state: 'scheduled', enabled: true, running: false, \
+                 cwd: '/fixture/project', schedule: { kind: 'cron', display: '每天早上9点', expr: '0 9 * * *' } } \
+             ]; \
+             this.openEditForm(this.jobs[0], cx); \
+             this.selectFormDevice('ubuntu-wsl', cx);",
+        ),
+    )
+    .unwrap();
+
+    assert!(tree.contains("cron-device-filter-bar"), "{tree}");
+    assert!(tree.contains("cron-dev-filter-all"), "{tree}");
+    assert!(tree.contains("cron-dev-filter-local"), "{tree}");
+    assert!(tree.contains("cron-dev-filter-ubuntu-wsl"), "{tree}");
+    assert!(tree.contains("cron-dev-filter-devbox"), "{tree}");
+    assert!(tree.contains("cron-form-device-section"), "{tree}");
+    assert!(tree.contains("cron-form-dev-local"), "{tree}");
+    assert!(tree.contains("cron-form-dev-ubuntu-wsl"), "{tree}");
+    assert!(tree.contains("cron-form-migrate-notice"), "{tree}");
+    // Same cwd on local and ubuntu-wsl must split into two separate workspace groups.
+    assert!(tree.contains("cron-ws-group-s1"), "{tree}");
+    assert!(tree.contains("cron-ws-group-ubuntu-wsl-fixture-project"), "{tree}");
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

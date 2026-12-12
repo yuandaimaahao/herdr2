@@ -28,17 +28,9 @@ import {
   sanitizeCronPreviewText,
 } from "../defaults/mods/cron/model.js";
 import { renderGroupedJobsList, statusColor, withAlpha } from "../defaults/mods/cron/groups.js";
-import {
-  splitMachineAddress,
-  runTargetOf,
-  resolveExistingRunTarget,
-  focusResolvedTarget,
-  renderRunTargetBadge,
-  jumpToAgentTooltip,
-  runRowTooltip,
-  outputFocusBtn,
-  pickFocusedAgent,
-} from "../defaults/mods/cron/run_target.js";
+import * as runTargetMod from "../defaults/mods/cron/run_target.js";
+import * as machinesMod from "../defaults/mods/cron/machines.js";
+import * as runsPaneMod from "../defaults/mods/cron/runs_pane.js";
 
 const MOD_PATH = resolve(import.meta.dir, "../defaults/mods/cron/main.js");
 
@@ -88,6 +80,7 @@ async function loadCronPanel(opts: {
   lang?: string;
   focused?: Record<string, any>;
   spaces?: Array<Record<string, any>>;
+  machines?: Array<Record<string, any>>;
   agents?: Array<Record<string, any>>;
   terminals?: Array<Record<string, any>>;
   panes?: Array<Record<string, any>>;
@@ -149,6 +142,7 @@ async function loadCronPanel(opts: {
   const notify = () => {};
   const checking = () => true;
   const spaces = () => opts.spaces ?? [{ id: "s1", active: true, folder: "/tmp/demo-repo", machine: null }];
+  const machines = () => opts.machines ?? [{ name: null, layout: "ready" }];
   const focused = () => opts.focused ?? { space: "s1" };
   const agents = opts.agents ? () => opts.agents! : undefined;
   const terminals = opts.terminals ? () => opts.terminals! : undefined;
@@ -167,29 +161,31 @@ async function loadCronPanel(opts: {
   const factory = new Function(
     "View", "div", "svg", "v_flex", "h_flex", "v_resizable", "resizable_panel",
     "InputState", "Input", "TextareaState", "Textarea", "Scrollbar", "TextView",
-    "agents", "terminals", "panes", "spaces", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
+    "agents", "terminals", "panes", "spaces", "machines", "focused", "theme", "settings", "h2", "checking", "run", "notify", "shared", "setShared",
     "AGENT_CATALOG_KEY", "CRON_DRAFT_KEY", "CRON_AGENT_PRESETS", "SCHEDULE_PRESETS", "effortLabels",
     "normalizeAgentCatalog", "catalogForPreset", "previewScheduleInput", "buildCronPromptContext", "formatTrashAge",
     "formatDateTime", "formatScheduleRule", "formatJobNextRun",
     "extractInitialScheduleInput", "resolveFormScheduleRule", "isManualScheduleInput", "formatTaskCode", "stripMachineAgentPreset",
     "sanitizeCronOutputText", "sanitizeCronPreviewText",
     "renderGroupedJobsList", "statusColor", "withAlpha",
-    "splitMachineAddress", "runTargetOf", "resolveExistingRunTarget", "focusResolvedTarget",
-    "renderRunTargetBadge", "jumpToAgentTooltip", "runRowTooltip", "outputFocusBtn", "pickFocusedAgent",
+    ...Object.keys(runTargetMod),
+    ...Object.keys(machinesMod),
+    ...Object.keys(runsPaneMod),
     `${stripped}\nreturn CronPanel;`,
   );
   const CronPanel = factory(
     View, div, svg, v_flex, h_flex, v_resizable, resizable_panel,
     InputState, Input, TextareaState, Textarea, Scrollbar, TextView,
-    agents, terminals, panes, spaces, focused, theme, settings, h2, checking, run, notify, shared, setShared,
+    agents, terminals, panes, spaces, machines, focused, theme, settings, h2, checking, run, notify, shared, setShared,
     AGENT_CATALOG_KEY, CRON_DRAFT_KEY, CRON_AGENT_PRESETS, SCHEDULE_PRESETS, effortLabels,
     normalizeAgentCatalog, catalogForPreset, previewScheduleInput, buildCronPromptContext, formatTrashAge,
     formatDateTime, formatScheduleRule, formatJobNextRun,
     extractInitialScheduleInput, resolveFormScheduleRule, isManualScheduleInput, formatTaskCode, stripMachineAgentPreset,
     sanitizeCronOutputText, sanitizeCronPreviewText,
     renderGroupedJobsList, statusColor, withAlpha,
-    splitMachineAddress, runTargetOf, resolveExistingRunTarget, focusResolvedTarget,
-    renderRunTargetBadge, jumpToAgentTooltip, runRowTooltip, outputFocusBtn, pickFocusedAgent,
+    ...Object.values(runTargetMod),
+    ...Object.values(machinesMod),
+    ...Object.values(runsPaneMod),
   );
   const panel = new CronPanel();
   const cx = { focus_handle: () => ({}), notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} } };
@@ -695,7 +691,7 @@ describe("mods/cron panel", () => {
       focused: { space: "s_wsl", terminal: "ubuntu-wsl/t9j", agent: "ubuntu-wsl/t9j" },
       agents: [{ address: "ubuntu-wsl/t9j", status: "idle", focused: true }],
     });
-    wslPanel.panel.jobs = [job];
+    wslPanel.panel.jobs = [{ ...job, machine: "ubuntu-wsl" }];
     const wslTree = wslPanel.panel.render(wslPanel.cx);
     const enabledBtn = findById(wslTree, "cron-run-current-c_opt1");
     expect(enabledBtn).not.toBeNull();
@@ -721,8 +717,8 @@ describe("mods/cron panel", () => {
     });
     deleteSync.panel.selectedJobId = "c_opt1";
     deleteSync.panel.runs = [
-      { run_id: "r0", job_id: "c_opt1", status: "running", target: "a9", trigger: "manual", started_at: "2026-12-01T16:30:00+08:00" },
-      { run_id: "r1", job_id: "c_opt1", status: "completed", target: "t10n", trigger: "manual", started_at: "2026-12-01T16:31:00+08:00" },
+      { run_id: "r0", job_id: "c_opt1", machine: "ubuntu-wsl", status: "running", target: "a9", trigger: "manual", started_at: "2026-12-01T16:30:00+08:00" },
+      { run_id: "r1", job_id: "c_opt1", machine: "ubuntu-wsl", status: "completed", target: "t10n", trigger: "manual", started_at: "2026-12-01T16:31:00+08:00" },
     ];
     await deleteSync.panel.performTrashRun(deleteSync.panel.runs[1], deleteSync.cx);
     expect(deleteSync.runCalls).toContainEqual({
@@ -788,6 +784,7 @@ describe("mods/cron panel", () => {
       id: "c3a5e497e",
       seq: 4,
       name: "夜间巡检",
+      machine: "ubuntu-wsl",
       kind: "acp",
       agent: "ubuntu-wsl/claude",
       state: "scheduled",

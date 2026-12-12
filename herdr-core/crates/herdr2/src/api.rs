@@ -44,6 +44,7 @@ pub const IDENTITY_VARS: &[&str] = &[
 
 mod config;
 pub(crate) use config::agent_config;
+mod cron;
 mod doc;
 pub(crate) mod fs;
 pub(crate) mod handoff;
@@ -53,6 +54,7 @@ mod pty;
 mod review;
 pub(crate) mod run;
 mod types;
+use cron::*;
 use doc::*;
 pub use fs::*;
 use im::*;
@@ -2597,138 +2599,4 @@ async fn session_read(
     .await
     .map_err(|e| RpcError::internal(format!("session.read task panicked: {e}")))?
     .map_err(|msg| RpcError::new("not_found", msg, ""))
-}
-
-async fn cron_list(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronListParams,
-) -> Result<crate::cron::types::CronListResult, RpcError> {
-    Ok(core.cron.list(p.all))
-}
-
-async fn cron_get(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronGetParams,
-) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.get(&p.job)
-}
-
-async fn cron_create(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronCreateParams,
-) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.create(core, p).await
-}
-
-async fn cron_edit(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronEditParams,
-) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.edit(core, p).await
-}
-
-async fn cron_pause(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronPauseParams,
-) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.pause(core, p)
-}
-
-async fn cron_resume(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronResumeParams,
-) -> Result<crate::cron::types::CronJob, RpcError> {
-    core.cron.resume(core, p)
-}
-
-async fn cron_run(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunParams,
-) -> Result<crate::cron::types::CronRunResult, RpcError> {
-    core.cron.run_manual(core.core, p).await
-}
-
-async fn cron_cancel(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronCancelParams,
-) -> Result<crate::cron::types::CronCancelResult, RpcError> {
-    core.cron.cancel(core, p)
-}
-
-async fn cron_rm(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRemoveParams,
-) -> Result<crate::cron::types::CronRemoveResult, RpcError> {
-    core.cron.remove(core, p)
-}
-
-async fn cron_runs(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunsParams,
-) -> Result<crate::cron::types::CronRunsResult, RpcError> {
-    core.cron.runs(p)
-}
-
-async fn cron_run_trash(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunTrashParams,
-) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.trash_runs(core.core, p).await
-}
-
-async fn cron_run_restore(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunRestoreParams,
-) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.restore_runs(core, p)
-}
-
-async fn cron_run_purge(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunPurgeParams,
-) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.purge_run(core.core, p).await
-}
-
-async fn cron_runs_empty_trash(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronRunsEmptyTrashParams,
-) -> Result<crate::cron::types::CronRunMutationResult, RpcError> {
-    core.cron.empty_runs_trash(core.core, p).await
-}
-
-async fn cron_output(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronOutputParams,
-) -> Result<crate::cron::types::CronOutputResult, RpcError> {
-    core.cron.read_output(p)
-}
-
-async fn cron_status(
-    core: Ctx<'_>,
-    _: crate::cron::types::CronStatusParams,
-) -> Result<crate::cron::types::CronStatusResult, RpcError> {
-    Ok(core.cron.status())
-}
-
-async fn cron_tick(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronTickParams,
-) -> Result<crate::cron::types::CronTickResult, RpcError> {
-    core.cron.tick(core.core, p.wait).await
-}
-
-async fn cron_optimize_schedule(
-    core: Ctx<'_>,
-    p: crate::cron::types::CronOptimizeScheduleParams,
-) -> Result<crate::cron::types::CronOptimizeScheduleResult, RpcError> {
-    crate::ai::optimize_cron_schedule(
-        &core.ai,
-        &p.schedule,
-        p.timezone.as_deref(),
-        p.language.as_deref(),
-        crate::runtime::now_ms(),
-    )
-    .await
-    .map_err(RpcError::invalid_params)
 }

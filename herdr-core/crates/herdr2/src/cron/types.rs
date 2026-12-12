@@ -308,6 +308,9 @@ pub struct CronJob {
     /// Live runtime indicator: active agent (`a*`) or terminal (`t*`) while in flight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_target: Option<String>,
+    /// Execution device/machine that owns and schedules this task (`None` = local machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl CronJob {
@@ -371,6 +374,9 @@ pub struct CronRunRecord {
     /// Error detail if post-run IM notification failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub im_notify_error: Option<String>,
+    /// Execution device/machine where this run executed (`None` = local machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl CronRunRecord {
@@ -385,12 +391,29 @@ fn default_true() -> bool {
 
 // --- RPC Parameters & Results ------------------------------------------------
 
+/// Per-device scheduler summary returned when `cron.list` aggregates across machines.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CronMachineStatus {
+    /// Machine name (`None` for the local device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub online: bool,
+    pub scheduler_running: bool,
+    pub job_count: usize,
+    pub running_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct CronListParams {
     /// Include paused, completed, and errored jobs.
     #[serde(default)]
     pub all: bool,
-    /// Target remote machine (`h2 machine ls`).
+    /// Only list tasks on this machine without aggregating connected remote machines.
+    #[serde(default)]
+    pub here_only: bool,
+    /// Target remote machine (`h2 machine ls`, or `"local"` for this machine only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -400,6 +423,9 @@ pub struct CronListResult {
     pub jobs: Vec<CronJob>,
     pub running_count: usize,
     pub scheduler_running: bool,
+    /// Per-device scheduler status summary when listing across multiple devices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<CronMachineStatus>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -715,7 +741,10 @@ pub struct CronRunsParams {
     /// List trashed runs in the recycle bin instead of active history.
     #[serde(default)]
     pub trash: bool,
-    /// Target remote machine (`h2 machine ls`).
+    /// Only list runs on this machine without aggregating connected remote machines.
+    #[serde(default)]
+    pub here_only: bool,
+    /// Target remote machine (`h2 machine ls`, or `"local"` for this machine only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -846,6 +875,9 @@ pub struct CronStatusResult {
     pub next_due_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_due_job: Option<String>,
+    /// Execution device/machine for this scheduler status (`None` = local machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

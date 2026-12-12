@@ -74,11 +74,19 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
         .filter(|s| !s.is_empty())
         .map(String::from);
     if let Some(on) = on {
-        let qualify = on != "local";
+        let qualify = on != "local" && !method.starts_with("cron.");
         if let Some(obj) = p.as_object_mut() {
             obj.remove("on");
             if let Some(field) = address_field(method) {
                 strip_same_endpoint_field(obj, field, &on, endpoints);
+            }
+            if method.starts_with("cron.") {
+                strip_same_endpoint_field(obj, "job", &on, endpoints);
+                strip_same_endpoint_field(obj, "run_id", &on, endpoints);
+                strip_same_endpoint_field(obj, "target", &on, endpoints);
+                if on == "local" {
+                    obj.insert("here_only".to_string(), Value::Bool(true));
+                }
             }
             strip_same_endpoint_field(obj, "caller", &on, endpoints);
             if method == "agent.handoff" {
@@ -91,6 +99,30 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
             qualify,
             fan_out: false,
         };
+    }
+
+    if method.starts_with("cron.") {
+        for field in ["run_id", "job"] {
+            if let Some(raw) = p.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let raw = raw.to_string();
+                let (endpoint, local_ref) = {
+                    let (ep, lr) = split_qualified_address(&raw, endpoints);
+                    (ep.to_string(), lr.to_string())
+                };
+                if endpoint != "local" || raw.starts_with("local/") {
+                    if let Some(obj) = p.as_object_mut() {
+                        obj.insert(field.to_string(), Value::String(local_ref));
+                        strip_same_endpoint_field(obj, "target", &endpoint, endpoints);
+                    }
+                    return RoutePlan {
+                        endpoint,
+                        params: p,
+                        qualify: false,
+                        fan_out: false,
+                    };
+                }
+            }
+        }
     }
 
     let field = address_field(method);
@@ -320,5 +352,48 @@ mod tests {
         assert_eq!(plan.endpoint, "ubuntu-wsl");
         assert_eq!(plan.params["source"], json!("t1"));
         assert_eq!(plan.params["into"], json!("t2"));
+    }
+
+    #[test]
+    fn cron_routes_explicit_on_and_machine_qualified_refs_without_qualifying_presets() {
+        let eps = sample_endpoints();
+
+        let created = route(
+            "cron.create",
+            &json!({
+                "on": "ubuntu-wsl",
+                "schedule": "every 1h",
+                "agent": "claude",
+            }),
+            &eps,
+        );
+        assert_eq!(created.endpoint, "ubuntu-wsl");
+        assert!(!created.qualify, "cron responses must stay opaque so agent presets are not prefixed");
+        assert!(created.params.get("on").is_none());
+        assert_eq!(created.params["agent"], json!("claude"));
+
+        let local_list = route("cron.list", &json!({ "on": "local", "all": true }), &eps);
+        assert_eq!(local_list.endpoint, "local");
+        assert!(!local_list.qualify);
+        assert_eq!(local_list.params["here_only"], json!(true));
+
+        let run_ref = route(
+            "cron.run",
+            &json!({ "job": "ubuntu-wsl/#1", "target": "ubuntu-wsl/a4" }),
+            &eps,
+        );
+        assert_eq!(run_ref.endpoint, "ubuntu-wsl");
+        assert!(!run_ref.qualify);
+        assert_eq!(run_ref.params["job"], json!("#1"));
+        assert_eq!(run_ref.params["target"], json!("a4"));
+
+        let out_ref = route("cron.output", &json!({ "run_id": "devbox/r123" }), &eps);
+        assert_eq!(out_ref.endpoint, "devbox");
+        assert_eq!(out_ref.params["run_id"], json!("r123"));
+
+        // Slash inside a local job name stays local when prefix is not a configured endpoint.
+        let slash_name = route("cron.get", &json!({ "job": "team/nightly" }), &eps);
+        assert_eq!(slash_name.endpoint, "local");
+        assert_eq!(slash_name.params["job"], json!("team/nightly"));
     }
 }
