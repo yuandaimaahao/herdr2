@@ -56,6 +56,7 @@ pub mod transcript;
 pub mod viewers;
 pub mod wait;
 pub mod wire;
+pub mod worktree;
 mod zcode;
 
 /// The folder tests put their scratch data in: `H2_TEST_TMPDIR` if set, else

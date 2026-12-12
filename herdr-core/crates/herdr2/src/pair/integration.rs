@@ -1,0 +1,318 @@
+//! Pair v2 owner integration: explicit `pair.merge` / `pair.merged` / `pair.reject` calls that
+//! conclude a pinned pending candidate. These are owner-only operations — the paired sub-agent
+//! and the independent reviewer can never invoke them (`assert_not_sub_caller`), and stale,
+//! failed, rework-in-progress, concurrent or duplicate calls never write the owner repository.
+
+use super::PairRuntime;
+use super::isolation;
+use super::types::*;
+use crate::rpc::RpcError;
+use crate::worktree::{self, MergeOutcome};
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::runtime::Core;
+
+/// Locates the record a v2 owner operation applies to, enforcing the state machine.
+fn resolve_v2_record(
+    this: &PairRuntime,
+    _core: &Core,
+    main_addr: &str,
+    dispatch_id: Option<&str>,
+    require_pending: bool,
+) -> Result<(String, String, String, Option<worktree::Candidate>, String, Option<String>), RpcError> {
+    let inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
+    let b = inner.state.bindings.get(main_addr).ok_or_else(|| {
+        RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
+    })?;
+    let rec = if let Some(id) = dispatch_id.map(str::trim).filter(|s| !s.is_empty()) {
+        b.history.iter().rev().find(|r| r.id == id)
+    } else {
+        // Default: the latest record with a pinned candidate.
+        b.history.iter().rev().find(|r| r.candidate.is_some())
+    }
+    .ok_or_else(|| RpcError::new("not_found", "no dispatch with a pinned candidate found for this pair", ""))?;
+    if b.history.last().is_none_or(|r| r.id != rec.id) || b.active_worktree != rec.worktree {
+        return Err(RpcError::invalid_params("stale dispatch"));
+    }
+    if rec.candidate.is_none() {
+        return Err(RpcError::new(
+            "invalid_state",
+            format!("dispatch {} is a legacy record without a pinned candidate", rec.id),
+            "",
+        ));
+    }
+    if require_pending && rec.status != "pending" {
+        return Err(RpcError::new(
+            "invalid_state",
+            format!("dispatch {} is `{}`, not `pending`", rec.id, rec.status),
+            match rec.status.as_str() {
+                "verify_failed" => "re-dispatch so the sub-agent repairs the work, or run `h2 pair reject` to return it to the worker for edits".to_string(),
+                "changes_requested" => "re-dispatch the review findings, or run `h2 pair reject` to return the work to the worker".to_string(),
+                "merged" => "already integrated; see `h2 pair rollback` to undo it".to_string(),
+                "rejected" | "rolled_back" => "this dispatch's work is no longer pending".to_string(),
+                other => format!("current status is {other:?}; no owner write performed"),
+            },
+        ));
+    }
+    Ok((
+        b.cwd.clone(),
+        rec.id.clone(),
+        rec.worktree.clone().unwrap_or_default(),
+        rec.candidate.clone(),
+        rec.status.clone(),
+        rec.patch_file.clone(),
+    ))
+}
+
+/// Acquires the per-main dispatch lock so concurrent merge/reject/dispatch calls serialize.
+fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, RpcError> {
+    let lock = this.dispatch_lock_for(main_addr);
+    lock.try_lock_owned().map_err(|_| {
+        RpcError::new(
+            "busy",
+            format!("pair sub-agent for {main_addr} is executing a dispatch"),
+            "wait for it to finish before integrating",
+        )
+    })
+}
+
+impl PairRuntime {
+    /// `pair.merge` — owner-only fast-forward of a pinned pending candidate into the owner
+    /// branch. Rechecks drift (verify-generated or reviewer edits beyond the cache policy
+    /// invalidate the approval), validates base/target/identity via the shared worktree API,
+    /// and preserves unrelated dirty/staged/untracked owner work. Overlap or divergence returns
+    /// an actionable manual handoff instead of mutating anything.
+    pub async fn merge(&self, core: &Arc<Core>, p: PairMergeParams) -> Result<PairMergeResult, RpcError> {
+        self.assert_not_sub_caller(core, p.caller.as_deref())?;
+        let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if let Some(caller) = p.caller.as_deref()
+            && caller.rsplit('/').next() != Some(main_addr.as_str())
+        {
+            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
+        }
+        let _guard = lock_pair(self, &main_addr)?;
+
+        let (cwd, dispatch_id, worktree_dir, candidate, _status, _patch) =
+            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), true)?;
+        let candidate = candidate.expect("resolve_v2_record validated candidate presence");
+        if let Some(explicit) = p.candidate.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && explicit != candidate.commit
+        {
+            return Err(RpcError::new(
+                "invalid_params",
+                format!(
+                    "--candidate {explicit} does not match dispatch {dispatch_id}'s pinned candidate {}",
+                    candidate.commit
+                ),
+                "",
+            ));
+        }
+        let target_branch = candidate.target_branch.clone();
+
+        // Drift recheck: the approval applied to the pinned tree. If the live worktree moved
+        // after pinning (verify artifacts beyond the cache policy, reviewer edits, ...), the
+        // approval is stale and must be re-established before the owner is written.
+        if !worktree_dir.is_empty() {
+            let dir = worktree_dir.clone();
+            let cand = candidate.clone();
+            let drift = tokio::task::spawn_blocking(move || worktree::check_drift(Path::new(&dir), &cand))
+                .await
+                .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?
+                .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?;
+            if drift.drifted {
+                self.update_binding_state(core, &main_addr, |b| {
+                    if let Some(r) = b.history.last_mut() {
+                        r.status = "workspace_changed".into();
+                    }
+                });
+                let mut files = Vec::new();
+                files.extend(drift.added.iter().cloned());
+                files.extend(drift.modified.iter().cloned());
+                files.extend(drift.deleted.iter().cloned());
+                return Ok(PairMergeResult {
+                    dispatch_id,
+                    main_addr: main_addr.clone(),
+                    merged: false,
+                    status: "rejected_stale".into(),
+                    landed_commit: None,
+                    target_branch,
+                    reason: Some(format!(
+                        "worktree drifted after the candidate was approved ({}); the approval is stale",
+                        files.join(", ")
+                    )),
+                    files,
+                    hint: Some("re-dispatch the drift as a new round, or run `h2 pair reject`".into()),
+                });
+            }
+        }
+
+        let owner = cwd.clone();
+        let cand = candidate.clone();
+        let outcome = tokio::task::spawn_blocking(move || worktree::merge_candidate(Path::new(&owner), &cand))
+            .await
+            .map_err(|e| RpcError::internal(format!("merge task failed: {e}")))?
+            .map_err(|e| RpcError::internal(format!("merge failed: {e}")))?;
+
+        match outcome {
+            MergeOutcome::Merged { landed_commit, target_branch: landed_branch } => {
+                let landed = worktree::LandedRecord {
+                    base_commit: candidate.base_commit.clone(),
+                    landed_commit: landed_commit.clone(),
+                    target_branch: landed_branch.clone(),
+                    manual: false,
+                    auto_revert_safe: true,
+                    candidate: Some(candidate.clone()),
+                };
+                let wt = worktree_dir.clone();
+                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), Some(&wt), &candidate);
+                Ok(PairMergeResult {
+                    dispatch_id,
+                    main_addr: main_addr.clone(),
+                    merged: true,
+                    status: "merged".into(),
+                    landed_commit: Some(landed_commit),
+                    target_branch: landed_branch,
+                    reason: None,
+                    files: Vec::new(),
+                    hint: None,
+                })
+            }
+            MergeOutcome::ManualRequired { reason, files } => Ok(PairMergeResult {
+                dispatch_id: dispatch_id.clone(),
+                main_addr: main_addr.clone(),
+                merged: false,
+                status: "manual_required".into(),
+                landed_commit: None,
+                target_branch,
+                reason: Some(reason),
+                files,
+                hint: Some(format!(
+                    "integrate manually in the owner workspace, then run `h2 pair merged --id {dispatch_id} --commit <sha>`"
+                )),
+            }),
+        }
+    }
+
+    /// `pair.merged` — register the real commit a manual integration produced. Validates the
+    /// commit is genuinely new since the base and reachable on the target branch; a landing
+    /// whose content/parent does not exactly match the candidate is marked manual (mixed), which
+    /// disables automatic revert.
+    pub async fn merged(&self, core: &Arc<Core>, p: PairMergedParams) -> Result<PairMergedResult, RpcError> {
+        self.assert_not_sub_caller(core, p.caller.as_deref())?;
+        let commit = p.commit.trim().to_string();
+        if commit.is_empty() {
+            return Err(RpcError::invalid_params("`commit` (the real integrated commit SHA) is required"));
+        }
+        let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if let Some(caller) = p.caller.as_deref()
+            && caller.rsplit('/').next() != Some(main_addr.as_str())
+        {
+            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
+        }
+        let _guard = lock_pair(self, &main_addr)?;
+
+        let (cwd, dispatch_id, worktree_dir, candidate, _status, _patch) =
+            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), true)?;
+        let candidate = candidate.expect("resolve_v2_record validated candidate presence");
+
+        let owner = cwd.clone();
+        let base = candidate.base_commit.clone();
+        let branch = candidate.target_branch.clone();
+        let cand = candidate.clone();
+        let landed_commit = commit.clone();
+        let landed = tokio::task::spawn_blocking(move || {
+            worktree::record_manual_merge(Path::new(&owner), &base, &branch, &landed_commit, Some(&cand))
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("record task failed: {e}")))?
+        .map_err(|e| RpcError::new("invalid_state", e, "land the candidate on the target branch first, then re-run"))?;
+
+        let exact = !landed.manual;
+        let manual = landed.manual;
+        let result = PairMergedResult {
+            dispatch_id: dispatch_id.clone(),
+            main_addr: main_addr.clone(),
+            landed_commit: landed.landed_commit.clone(),
+            target_branch: landed.target_branch.clone(),
+            exact,
+            manual,
+        };
+        self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), Some(&worktree_dir), &candidate);
+        Ok(result)
+    }
+
+    /// `pair.reject` — return a pending candidate to the worker for edits: the isolated
+    /// worktree and the warm sub-agent context are KEPT for the next dispatch as a rework
+    /// round, and any prior approval is invalidated (the record leaves `pending`). Nothing is
+    /// discarded — only rollback discards. Never writes the owner repository.
+    pub async fn reject(&self, core: &Arc<Core>, p: PairRejectParams) -> Result<PairRejectResult, RpcError> {
+        self.assert_not_sub_caller(core, p.caller.as_deref())?;
+        let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if let Some(caller) = p.caller.as_deref()
+            && caller.rsplit('/').next() != Some(main_addr.as_str())
+        {
+            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
+        }
+        let _guard = lock_pair(self, &main_addr)?;
+
+        let (_cwd, dispatch_id, _worktree_dir, _candidate, status, patch_file) =
+            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), false)?;
+        if !matches!(
+            status.as_str(),
+            "workspace_changed" | "pending" | "verify_failed" | "changes_requested" | "blocked"
+        ) {
+            return Err(RpcError::new(
+                "invalid_state",
+                format!(
+                    "dispatch {} is `{}`; only pending or rework-in-progress dispatches can be returned to the worker",
+                    dispatch_id, status
+                ),
+                "",
+            ));
+        }
+        // Invalidate the approval and mark the rework request; the worktree, its pinned
+        // candidate reference, and the sub-agent stay in place for the next dispatch.
+        self.update_binding_state(core, &main_addr, |b| {
+            if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                rec.status = "rejected".to_string();
+                rec.landed = None;
+            }
+        });
+        Ok(PairRejectResult { dispatch_id, main_addr, status: "rejected".into(), patch_file })
+    }
+
+    /// Shared conclusion for owner writes (merge / merged): updates the record status and
+    /// landed info, then discards the concluded worktree and its candidate ref through the
+    /// lifecycle owner.
+    fn conclude_record(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        dispatch_id: &str,
+        new_status: &str,
+        landed: Option<worktree::LandedRecord>,
+        worktree_dir: Option<&str>,
+        candidate: &worktree::Candidate,
+    ) {
+        let mut repo_root: Option<std::path::PathBuf> = None;
+        self.update_binding_state(core, main_addr, |b| {
+            if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                rec.status = new_status.to_string();
+                rec.landed = landed.clone();
+            }
+            if let Some(dir) = worktree_dir
+                && b.active_worktree.as_deref() == Some(dir)
+            {
+                b.active_worktree = None;
+                b.active_worktree_base = None;
+                b.active_worktree_branch = None;
+                b.active_worktree_subdir = None;
+            }
+            repo_root = Some(std::path::PathBuf::from(&b.cwd));
+        });
+        if let (Some(root), Some(dir)) = (repo_root, worktree_dir) {
+            isolation::discard_with_candidate(&root, dir, candidate);
+        }
+    }
+}

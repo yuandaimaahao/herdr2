@@ -1139,6 +1139,11 @@ Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove sett
 Usage: h2 drove [OPTIONS] [COMMAND]
 
 Commands:
+  diff             Inspect the isolated task candidate
+  merge            Integrate the verified candidate on the coordinator branch
+  merged           Register a manually integrated commit
+  reject           Send the isolated checkout back for rework
+  rollback         Discard an unmerged task or revert its isolated landing
   status           Show Drove web server, configured roles, AI status, and active runs
   web              Print or open the Drove Web UI URL in the browser
   runs             List Drove runs (read-only) [alias: ls]
@@ -1271,6 +1276,23 @@ Options:
   -h, --help               Print help
 ```
 
+## h2 drove diff
+
+```text
+Inspect the isolated task candidate
+
+Usage: h2 drove diff [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json       JSON output even in a terminal
+      --run <RUN>  Run ID when using a task key
+      --on <ON>    Target remote machine
+  -h, --help       Print help
+```
+
 ## h2 drove edit
 
 ```text
@@ -1366,6 +1388,42 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 drove merge
+
+```text
+Integrate the verified candidate on the coordinator branch
+
+Usage: h2 drove merge [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --on <ON>                Target remote machine
+      --candidate <CANDIDATE>  Require this exact candidate commit or harness digest
+  -h, --help                   Print help
+```
+
+## h2 drove merged
+
+```text
+Register a manually integrated commit
+
+Usage: h2 drove merged [OPTIONS] --commit <COMMIT> <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json             JSON output even in a terminal
+      --run <RUN>        Run ID when using a task key
+      --on <ON>          Target remote machine
+      --commit <COMMIT>  Full SHA of the actual commit on the target branch
+  -h, --help             Print help
+```
+
 ## h2 drove pause
 
 ```text
@@ -1400,7 +1458,7 @@ Options:
       --objective <OBJECTIVE>
           Run objective (defaults to plan `objective` or directory name)
       --cwd <CWD>
-          Workspace root (defaults to current working directory)
+          Workspace root (defaults to plan cwd, then current working directory)
       --max-concurrency <MAX_CONCURRENCY>
           Maximum parallel workers (1..16)
       --verify <VERIFY>
@@ -1447,6 +1505,24 @@ Options:
       --wait                
       --on <MACHINE>        
   -h, --help                Print help
+```
+
+## h2 drove reject
+
+```text
+Send the isolated checkout back for rework
+
+Usage: h2 drove reject [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json             JSON output even in a terminal
+      --run <RUN>        Run ID when using a task key
+      --on <ON>          Target remote machine
+      --reason <REASON>  Changes the worker should make in the retained checkout
+  -h, --help             Print help
 ```
 
 ## h2 drove reply
@@ -1557,6 +1633,23 @@ Options:
       --on <MACHINE>               
       --consume                    Delete `--file` right after reading it
   -h, --help                       Print help
+```
+
+## h2 drove rollback
+
+```text
+Discard an unmerged task or revert its isolated landing
+
+Usage: h2 drove rollback [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json       JSON output even in a terminal
+      --run <RUN>  Run ID when using a task key
+      --on <ON>    Target remote machine
+  -h, --help       Print help
 ```
 
 ## h2 drove route
@@ -2845,8 +2938,11 @@ Commands:
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
-  diff        Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
-  rollback    Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+  diff        Inspect the pinned diff for the latest or specified dispatch
+  merge       Owner-only: fast-forward a pinned pending candidate into the owner branch
+  merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
+  reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+  rollback    Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
   patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help        Print this message or the help of the given subcommand(s)
@@ -2911,7 +3007,7 @@ Options:
           [possible values: true, false]
 
       --auto-checkpoint <AUTO_CHECKPOINT>
-          Capture hidden Git Ref checkpoints before/after each dispatch (default true)
+          Legacy checkpoint preference. Worktree isolation is always enabled
           
           [possible values: true, false]
 
@@ -3056,7 +3152,7 @@ Options:
           [possible values: true, false]
 
       --auto-checkpoint <AUTO_CHECKPOINT>
-          Enable or disable automatic hidden Git Ref checkpoints around dispatches
+          Legacy checkpoint preference. Worktree isolation is always enabled
           
           [possible values: true, false]
 
@@ -3141,14 +3237,14 @@ Options:
 ## h2 pair diff
 
 ```text
-Read the checkpoint unified diff produced by the latest (or specified) paired dispatch
+Inspect the pinned diff for the latest or specified dispatch
 
 Usage: h2 pair diff [OPTIONS]
 
 Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
       --path <PATH>                Filter unified diff to a specific relative file path
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
@@ -3246,6 +3342,38 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 pair merge
+
+```text
+Owner-only: fast-forward a pinned pending candidate into the owner branch
+
+Usage: h2 pair merge [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --candidate <CANDIDATE>      Explicit candidate commit SHA; must match the dispatch's pinned candidate
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
+## h2 pair merged
+
+```text
+Owner-only: record the real commit produced by a manual integration of a pending candidate
+
+Usage: h2 pair merged [OPTIONS] --commit <COMMIT>
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --commit <COMMIT>            Real commit now on the target branch representing the integrated work
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
 ## h2 pair patch
 
 ```text
@@ -3298,6 +3426,21 @@ Options:
   -h, --help     Print help
 ```
 
+## h2 pair reject
+
+```text
+Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+
+Usage: h2 pair reject [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
 ## h2 pair reset
 
 ```text
@@ -3315,7 +3458,7 @@ Options:
 ## h2 pair rollback
 
 ```text
-Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch
+Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
 
 Usage: h2 pair rollback [OPTIONS]
 
@@ -3323,7 +3466,8 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
-      --force                      Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts
+      --force                      Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
+      --dry-run                    Preview mode/affectedFiles/conflicts/warnings without touching the workspace
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
 ```

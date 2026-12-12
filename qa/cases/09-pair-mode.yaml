@@ -18,7 +18,11 @@ cases:
         - pair.dispatch
         - pair.steer
         - pair.diff
+        - pair.merge
+        - pair.merged
+        - pair.reject
         - pair.rollback
+        - pair.rollback.preview
         - pair.reset
       cli:
         - "h2 pair config"
@@ -30,6 +34,9 @@ cases:
         - "h2 pair dispatch"
         - "h2 pair steer"
         - "h2 pair diff"
+        - "h2 pair merge"
+        - "h2 pair merged"
+        - "h2 pair reject"
         - "h2 pair rollback"
         - "h2 pair reset"
       app_commands: []
@@ -42,11 +49,13 @@ cases:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
       - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
-      - "Run a second dispatch to confirm warm sub-agent reuse, stage an unrelated file in `.git/index`, then inspect `h2 pair diff` and run surgical `h2 pair rollback`."
+      - "Check the owner checkout is unchanged. Reject the candidate, dispatch a repair in the same checkout and inspect the new diff."
+      - "Stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
       - "Default `h2 pair bind` eagerly allocates a headless ACP sub-agent (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`), while `--lazy` defers spawn (`subAddr: null`) until first dispatch."
-      - "Surgical `rollback` reverts only the target dispatch diff while preserving pre-existing staged index entries and unrelated workspace edits, and queues a rollback memory notice for the warm sub-agent."
+      - "Rollback previews use v2-discard-preview or v2-revert-preview and leave both checkouts unchanged."
+      - "Only owner acceptance changes the target. Revert preserves unrelated commits. Mixed manual commits refuse automatic rollback."
       - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status`, and `refs/herdr2/pair/...` refs are garbage-collected on eviction/unbind/close."
 
   - id: TC-PAIR-002
@@ -129,11 +138,12 @@ cases:
       - "Run `h2 pair dispatch --no-wait` and verify background finalization settles `status`, `postRef`, `files`, and `verify`."
       - "Run a slow task with short `--timeout`, verifying `core.interrupt` stops the sub-agent before post-checkpoint."
       - "Trigger two consecutive failing `--verify` dispatches with `--files` hints while touching an out-of-scope file."
-      - "Modify the same lines touched by a dispatch, verify `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
+      - "For a legacy record, modify the same lines touched by a dispatch's sub-authored `.patch`, verify `h2 pair rollback --dry-run` reports the conflict and `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
+      - "For a legacy record, delete or tamper with a dispatch `.patch` file and verify rollback refuses (`unavailable`, no fallback), and that `--dry-run --force` previews the full-snapshot restore against the current worktree."
     oracles:
       - "Failed verification reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
       - "Async `--no-wait` dispatches hold the per-main lock until settled and transition binding status back to `ready`."
-      - "Conflicting post-dispatch edits are protected from silent loss unless `--force` is passed."
+      - "Legacy post-dispatch edits are protected from silent loss unless `--force` is passed; missing, truncated, hash-mismatched, or ambiguous patches refuse rollback outright (CLI/MCP previews go through `pair.rollback.preview`)."
 
   - id: TC-PAIR-005
     feature: F20

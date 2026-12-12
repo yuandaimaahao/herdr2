@@ -27,9 +27,7 @@ pub(crate) fn route_with_role(
                 .into(),
         );
     }
-    if let Some(caller) = me
-        && !obj.contains_key("caller")
-    {
+    if let Some(caller) = me {
         obj.insert("caller".into(), json!(caller));
     }
     // Accept snake_case aliases for ergonomics in LLM tool calls.
@@ -42,6 +40,7 @@ pub(crate) fn route_with_role(
         ("auto_fix", "autoFix"),
         ("dispatch_id", "dispatchId"),
         ("kill_sub", "killSub"),
+        ("dry_run", "dryRun"),
         ("auto_checkpoint", "autoCheckpoint"),
         ("auto_sync_context", "autoSyncContext"),
         ("dispatch_timeout_sec", "dispatchTimeoutSec"),
@@ -73,12 +72,25 @@ pub(crate) fn route_with_role(
         "dispatch" => "pair.dispatch",
         "steer" => "pair.steer",
         "diff" => "pair.diff",
-        "rollback" => "pair.rollback",
+        "rollback" => {
+            // Previews route through the dedicated RPC method so a legacy remote core can never
+            // ignore `dry_run` and roll back for real.
+            if obj.get("dryRun").and_then(Value::as_bool) == Some(true)
+                || obj.get("dry_run").and_then(Value::as_bool) == Some(true)
+            {
+                "pair.rollback.preview"
+            } else {
+                "pair.rollback"
+            }
+        }
+        "merge" => "pair.merge",
+        "merged" => "pair.merged",
+        "reject" => "pair.reject",
         "reset" => "pair.reset",
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, list, bind, unbind, dispatch, steer, diff, merge, merged, reject, rollback, reset, config)"
             ));
         }
     };
@@ -87,10 +99,10 @@ pub(crate) fn route_with_role(
 
 /// The `h2_pair` tool definition (omitted entirely for Pair child sessions).
 pub(crate) fn pair_tool_definition() -> Value {
-    let props = json!({
+    let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "rollback", "reset", "config"]
+            "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "merge", "merged", "reject", "rollback", "reset", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -128,12 +140,15 @@ pub(crate) fn pair_tool_definition() -> Value {
         "interrupt": { "type": "boolean" },
         "dispatch_id": { "type": "string" },
         "path": { "type": "string" },
-        "force": { "type": "boolean", "description": "Force full snapshot overwrite on rollback conflict" },
+        "force": { "type": "boolean", "description": "Legacy records only. Force a full snapshot restore." },
+        "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["candidate"] = json!({"type":"string","description":"Expected isolated candidate commit"});
+    props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "1-to-1 paired sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, rollback, reset, config). Sub-agents are headless ACP agents by default or background PTY CLI sessions (kind='cli'). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt`, `verify`, and the independent reviewer `review` verdict when a reviewer is bound.",
+        "description": "1-to-1 paired sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, merge, merged, reject, rollback, reset, config). Sub-agents are headless ACP agents by default or background PTY CLI sessions (kind='cli'). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt`, `verify`, and the independent reviewer `review` verdict when a reviewer is bound.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],

@@ -292,7 +292,7 @@ JSON\n\
     assert!(diff.patch.contains("+ok"));
 
     // 5. `merge_worktree_stage_one` parses changed_files & base_diverged from harness JSON
-    let (outcome, _, _) = merge_worktree_stage_one(cwd, wt_dir.to_str().unwrap()).unwrap();
+    let outcome = merge_worktree_stage_one(cwd, wt_dir.to_str().unwrap()).unwrap();
     assert_eq!(outcome.changed_files, vec!["frameworks/base/Foo.java"]);
     assert!(outcome.base_diverged);
 

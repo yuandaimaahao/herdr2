@@ -1802,6 +1802,60 @@
         ],
         "type": "object"
       },
+      "Candidate": {
+        "description": "A pinned worktree candidate: the complete diff of an isolated worker worktree against its\nimmutable base, retained as a single child commit of that base.",
+        "properties": {
+          "baseCommit": {
+            "description": "Immutable base commit the worker worktree was created from.",
+            "type": "string"
+          },
+          "changedFiles": {
+            "description": "Repo-relative changed files relative to the base.",
+            "items": {
+              "$ref": "#/components/schemas/ChangedFile"
+            },
+            "type": "array"
+          },
+          "commit": {
+            "description": "Candidate commit SHA (exactly one parent: the base).",
+            "type": "string"
+          },
+          "targetBranch": {
+            "description": "Target branch the candidate is intended to fast-forward (e.g. `main`).",
+            "type": "string"
+          },
+          "tree": {
+            "description": "Tree SHA of the candidate commit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "commit",
+          "tree",
+          "targetBranch",
+          "changedFiles"
+        ],
+        "type": "object"
+      },
+      "ChangedFile": {
+        "description": "One changed file in a candidate.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/FileChange",
+            "description": "Kind of change relative to the base."
+          },
+          "path": {
+            "description": "Repo-relative path (forward slashes).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "change"
+        ],
+        "type": "object"
+      },
       "CheckpointBisectResult": {
         "properties": {
           "alternatives": {
@@ -4663,6 +4717,15 @@
         ],
         "type": "object"
       },
+      "FileChange": {
+        "description": "Kind of change relative to the base commit.",
+        "enum": [
+          "added",
+          "modified",
+          "deleted"
+        ],
+        "type": "string"
+      },
       "FileReadResult": {
         "properties": {
           "first": {
@@ -5609,6 +5672,50 @@
         ],
         "type": "object"
       },
+      "LandedRecord": {
+        "description": "Registration record of a landed integration (auto-merged or manually merged).",
+        "properties": {
+          "autoRevertSafe": {
+            "description": "True only for a known isolated landed commit that is safe to `git revert` automatically.",
+            "type": "boolean"
+          },
+          "baseCommit": {
+            "description": "Base the landed work started from.",
+            "type": "string"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Candidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The pinned candidate this record was matched against, when one existed."
+          },
+          "landedCommit": {
+            "description": "Commit now on the target branch representing the integrated work.",
+            "type": "string"
+          },
+          "manual": {
+            "description": "True when the landing was not an exact fast-forward of the pinned candidate.",
+            "type": "boolean"
+          },
+          "targetBranch": {
+            "description": "Target branch the work landed on.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "landedCommit",
+          "targetBranch",
+          "manual",
+          "autoRevertSafe"
+        ],
+        "type": "object"
+      },
       "Lineage": {
         "description": "Lightweight parent pointer stored on `Agent`, `Terminal`, and handoff results.",
         "properties": {
@@ -6031,6 +6138,34 @@
               "null"
             ]
           },
+          "activeWorktree": {
+            "description": "Daemon-owned isolated worktree the active subtask executes in (v2 isolation). The\nsub-agent spawns with this cwd while `cwd` above stays the owner checkout.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activeWorktreeBase": {
+            "description": "Immutable base commit `active_worktree` was detached at (pin base for the subtask).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activeWorktreeBranch": {
+            "description": "Target branch recorded at worktree creation; repairs keep it even if the owner later\nchecks out a different branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activeWorktreeSubdir": {
+            "description": "Owner sub-directory (repo-relative) mirrored into the worktree for the sub-agent cwd.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "bindingEpoch": {
             "default": 1,
             "description": "Monotonic configuration revision incremented on initial bind and whenever `spec` changes.",
@@ -6241,6 +6376,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "subCwd": {
+            "description": "cwd the live sub-agent process was spawned in (warm reuse must match the active worktree).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "subLive": {
             "type": "boolean"
           },
@@ -6348,6 +6490,17 @@
       "PairDispatchRecord": {
         "description": "Historical record of one delegated task execution.",
         "properties": {
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Candidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pinned candidate commit snapshot of the full isolated tree (v2 isolation). Present from\nfirst successful pin until the dispatch concludes (`merged` / `rejected` / `rolled_back`)."
+          },
           "createdMs": {
             "format": "uint64",
             "minimum": 0,
@@ -6381,8 +6534,26 @@
           "id": {
             "type": "string"
           },
+          "landed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LandedRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
+          },
           "patchFile": {
             "description": "Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patchHash": {
+            "description": "SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses\nto reverse a patch whose on-disk content no longer matches this hash.",
             "type": [
               "string",
               "null"
@@ -6430,7 +6601,7 @@
             ]
           },
           "status": {
-            "description": "`\"dispatching\" | \"done\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "description": "`\"dispatching\" | \"done\" | \"pending\" | \"workspace_changed\" | \"merged\" | \"rejected\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6474,6 +6645,13 @@
                 "type": "null"
               }
             ]
+          },
+          "worktree": {
+            "description": "Daemon-owned isolated worktree this dispatch executed in (v2 isolation).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -6489,6 +6667,17 @@
       },
       "PairDispatchResult": {
         "properties": {
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Candidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pinned candidate awaiting owner integration when `status == \"pending\"`."
+          },
           "checkpointSkipped": {
             "default": false,
             "type": "boolean"
@@ -6612,7 +6801,7 @@
             ]
           },
           "status": {
-            "description": "`\"done\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
+            "description": "`\"done\" | \"pending\" | \"workspace_changed\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6650,6 +6839,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "worktree": {
+            "description": "Isolated worktree this dispatch executed in (v2 isolation).",
+            "type": [
+              "string",
+              "null"
             ]
           }
         },
@@ -6713,6 +6909,120 @@
         "required": [
           "bindings",
           "config"
+        ],
+        "type": "object"
+      },
+      "PairMergeResult": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hint": {
+            "description": "Suggested next command for the manual path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "landedCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "merged": {
+            "description": "`true` when the owner branch fast-forwarded to the candidate commit.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Actionable reason when `manual_required` (overlap/divergence/drift).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"merged\" | \"manual_required\" | \"rejected_stale\"`.",
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "merged",
+          "status",
+          "targetBranch"
+        ],
+        "type": "object"
+      },
+      "PairMergedResult": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "exact": {
+            "description": "`true` when the recorded landing exactly matches the pinned candidate (auto-revert safe).",
+            "type": "boolean"
+          },
+          "landedCommit": {
+            "type": "string"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "manual": {
+            "default": false,
+            "description": "`true` when the landing mixed the candidate with other changes (auto-revert disallowed).",
+            "type": "boolean"
+          },
+          "targetBranch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "landedCommit",
+          "targetBranch",
+          "exact"
+        ],
+        "type": "object"
+      },
+      "PairRejectResult": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "patchFile": {
+            "description": "Sub-authored patch file preserved for reference after rejection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "mainAddr",
+          "status"
         ],
         "type": "object"
       },
@@ -6913,10 +7223,29 @@
       },
       "PairRollbackResult": {
         "properties": {
+          "affectedFiles": {
+            "description": "Files the rollback touches (patch-touched paths, or the pre→post footprint for force).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "conflicts": {
+            "description": "Preview-only: blockers that would make the real rollback refuse (working-tree conflicts etc.).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "dispatchId": {
             "type": "string"
           },
           "mainAddr": {
+            "type": "string"
+          },
+          "mode": {
+            "default": "",
+            "description": "Isolated discard or revert, including preview variants. Legacy modes are patch and force.",
             "type": "string"
           },
           "restoredFiles": {
@@ -6932,6 +7261,13 @@
             "default": false,
             "description": "`true` when reverted via non-destructive reverse diff (preserving unrelated edits & staged index).",
             "type": "boolean"
+          },
+          "warnings": {
+            "description": "Non-fatal notes (force overwrite warning, working-tree drift since the post snapshot, …).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -7008,7 +7344,7 @@
           },
           "autoCheckpoint": {
             "default": true,
-            "description": "Automatically capture hidden Git Ref checkpoints before/after each dispatch (default true).",
+            "description": "Legacy checkpoint setting. New dispatches always isolate Git writes.",
             "type": "boolean"
           },
           "autoSyncContext": {
@@ -7210,7 +7546,7 @@
             "type": "string"
           },
           "skippedDuplicate": {
-            "description": "`true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.",
+            "description": "Legacy wire-compat field: `true` only on historical records where verification was skipped\nbecause the sub-agent had already run this exact command cleanly. Core now always executes\nthe verify command itself, so new results always carry `false`.",
             "type": "boolean"
           },
           "truncated": {
@@ -22212,7 +22548,7 @@
       }
     },
     {
-      "description": "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, independent reviewer audit, and diff summary.",
+      "description": "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
       "errors": [
         {
           "code": -32000,
@@ -22255,6 +22591,13 @@
             "kind": "review_handoff"
           },
           "message": "review_handoff"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "pending_candidate"
+          },
+          "message": "pending_candidate"
         },
         {
           "code": -32000,
@@ -22561,7 +22904,7 @@
       }
     },
     {
-      "description": "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
+      "description": "Read the pinned unified diff produced by a paired dispatch (optionally filtered by file path).",
       "errors": [
         {
           "code": -32000,
@@ -22606,11 +22949,11 @@
           }
         },
         {
-          "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+          "description": "Dispatch ID to inspect (defaults to latest dispatch).",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+            "description": "Dispatch ID to inspect (defaults to latest dispatch).",
             "type": [
               "string",
               "null"
@@ -22658,7 +23001,321 @@
       }
     },
     {
-      "description": "Restore the workspace back to the pre-dispatch hidden Git Ref checkpoint.",
+      "description": "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.merge",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Explicit candidate commit SHA; must match the pinned candidate of the resolved dispatch.",
+          "name": "candidate",
+          "required": false,
+          "schema": {
+            "description": "Explicit candidate commit SHA; must match the pinned candidate of the resolved dispatch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID whose pending candidate should merge (defaults to the latest pending).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID whose pending candidate should merge (defaults to the latest pending).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMergeResult"
+        }
+      }
+    },
+    {
+      "description": "Owner-only: register the real commit a manual integration of a pending candidate produced.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.merged",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Real commit now on the target branch representing the integrated work.",
+          "name": "commit",
+          "required": true,
+          "schema": {
+            "description": "Real commit now on the target branch representing the integrated work.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMergedResult"
+        }
+      }
+    },
+    {
+      "description": "Owner-only: return a pending candidate to the worker for edits (keeps the isolated worktree, invalidates approval).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.reject",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRejectResult"
+        }
+      }
+    },
+    {
+      "description": "Discard isolated edits or revert a safe landed commit. Legacy rollback reverses a verified patch and requires explicit force to restore a snapshot.",
       "errors": [
         {
           "code": -32000,
@@ -22691,6 +23348,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
@@ -22710,11 +23374,11 @@
           }
         },
         {
-          "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+          "description": "Dispatch ID to roll back (defaults to latest dispatch).",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+            "description": "Dispatch ID to roll back (defaults to latest dispatch).",
             "type": [
               "string",
               "null"
@@ -22722,12 +23386,141 @@
           }
         },
         {
-          "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+          "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+          "name": "dryRun",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
           "name": "force",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+            "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRollbackResult"
+        }
+      }
+    },
+    {
+      "description": "Preview a pair rollback (mode, affectedFiles, conflicts, warnings) with zero side effects; forces dry-run.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.rollback.preview",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID to roll back (defaults to latest dispatch).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID to roll back (defaults to latest dispatch).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+          "name": "dryRun",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
             "type": "boolean"
           }
         },

@@ -52,7 +52,7 @@
 发出这句话后，**主 Agent 会自动接管整个编排流程，你无需手动写 `plan.yaml` 或敲任何调度命令**：
 1. 主 Agent 自动将方案拆成带依赖关系的任务有向无环图（DAG），并按需通过 **`forkFrom`** 将刚才主会话探索出的热上下文直接继承给下游 Worker，避免冷启动重复读仓；
 2. Drove 为每个 Worker 自动注入极简强 Schema 的 **3 工具 `drove-worker` MCP**（`drove_finish`、`drove_ask`、`drove_context`），消除 Shell 转义错误与漏交单问题；
-3. 并发修改代码的任务默认按 `conflictPolicy: "auto_worktree"` 自动分配独立 **Git Worktree** 隔离防踩踏，完成后自动过 Verify 验收门禁与异构模型审查（支持 `static | breaker | hybrid` 三种审查模式），再合并回主分支；
+3. 所有可写角色、按路径授权的角色和 `exec` 任务都会进入独立 worktree。任务有改动时，`h2 drove wait` 返回 `awaiting_approval`，依赖它的任务继续等待。
 4. 遇到子 Worker 提问卡点时，控制面默认按 `questionMode: "draft"` 先拟定答复草案并由主 Agent 优先代答推进；遇到真正需要你拍板的业务取舍，主 Agent 会在当前对话里汇总上下文直接问你。
 
 > [!NOTE]
@@ -211,7 +211,12 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 2. **双层事前权限守卫 + OS 级进程沙盒**：`readonly` 与 `scoped_write` 角色在 ACP 权限层与 CLI `PreToolUse` 钩子中毫秒级拦截越界写路径，叠加 OS 沙盒（Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token）与交单基线树校验形成纵深防御。
 3. **`forkFrom` 热上下文继承与原地切模型兜底**：支持从主控或上游任务克隆会话上下文并自动改写 Worktree 路径；遇到 429 限流时支持同适配器 `h2 drove route --in-place` 原地切模型保进度续跑，跨适配器自动携带前序轨迹降级重试。
 4. **`#ref` 指针优先上下文与 `#contract` 共享契约槽**：大体积上游结果自动折叠为 `@task:<key>#data` 指针按 `jsonPath` 切片读取，并发任务通过有序 `#contract:<seq>` 契约槽实时对齐接口定义。
-5. **Git Worktree 并发隔离与合并**：多个并行写任务默认自动分配独立 Worktree 分支（`conflictPolicy: "auto_worktree"`），启动前做仓库健康预检，通过门禁与审查后串行安全合回。
+5. **架构师确认合入**。先执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
+   - 确认接受后执行 `h2 drove merge TASK --candidate SHA`。与候选无关的暂存、未暂存和未跟踪文件会保留。
+   - 路径重叠或分支已前进时，架构师决定如何整合，解决冲突并验证，最后用 `h2 drove merged TASK --commit SHA` 登记实际提交。
+   - `h2 drove reject TASK --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK` 丢弃待确认候选或撤销已合入的独立 Git 提交。混合提交需要手动撤销。
+   - Verify 或 Review 产生额外改动会阻止合入。清理或重新导出后再验证。合入开始后，取消会返回 `merge_in_progress`，请等待合入结果。
+   - Git worktree 隔离工作目录。涉及外部仓库时，需为每个写入目标单独提供隔离环境。AOSP Harness 的合入由其自身工具执行。
 6. **`static | breaker | hybrid` 异构审查与三段式熔断**：用异构只读审查与破坏性测试证伪双重把关质量，同时用三段式硬熔断兜底预算安全。
 
 ---

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- Pair 副手和 Drove 写任务在独立工作区执行。主 Agent 或架构师确认后，Git 候选以独立提交合入。若本地改动重叠，可手动处理并登记提交。回滚支持丢弃候选和撤销独立提交。
+- Verify 每轮独立执行。验证或审查后的额外改动会阻止合入。Drove 等待确认期间暂停依赖任务，写回开始后拒绝取消。
+
+### English
+
+- Pair and Drove isolate writers in worktrees. Owners can approve a Git candidate, request rework, or record a manual landing. Rollback discards pending edits or reverts a safe, independent commit.
+- Verify runs independently. Changes after verification or review block integration. Drove holds dependent tasks until approval and refuses cancellation once integration starts.
+
 ## v2.0.43
 
 ### 中文

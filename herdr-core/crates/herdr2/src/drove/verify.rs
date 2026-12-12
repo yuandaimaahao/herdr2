@@ -1,5 +1,6 @@
 //! Task `spec.verify` and Run-level `run.verify` gates with artifact logs and stagnant-failure caps.
 
+use super::child::run_controlled;
 use super::crypto::sha256_hex;
 use super::http::ApiErr;
 use super::notify::notify_coordinator;
@@ -7,21 +8,31 @@ use super::pool::mark_worker_idle;
 use super::store::NewDaemonEvent;
 use super::types::*;
 use crate::runtime::Core;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 #[derive(Debug)]
 pub struct CommandRunOutput {
     pub success: bool,
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// `true` when the command was ended by a task/run cancellation signal: no exit code,
+    /// and the output never claims the process terminated by itself.
+    pub cancelled: bool,
     pub combined_output: String,
     pub output_hash: String,
 }
 
-/// Executes a shell verification command with timeout and returns combined output + SHA-256 hash.
-pub async fn run_verify_command(cwd: &str, cmd_str: &str, timeout_sec: u64) -> CommandRunOutput {
+/// Executes a shell verification command with timeout and cancellation, returning combined
+/// output + SHA-256 hash. The command's whole process group is ended and reaped on timeout
+/// or cancellation, so nothing it started keeps writing to the workspace afterwards.
+pub async fn run_verify_command(
+    cwd: &str,
+    cmd_str: &str,
+    timeout_sec: u64,
+    cancel: watch::Receiver<bool>,
+) -> CommandRunOutput {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = super::bg_tokio_command("cmd");
@@ -34,37 +45,36 @@ pub async fn run_verify_command(cwd: &str, cmd_str: &str, timeout_sec: u64) -> C
         c.args(["-c", cmd_str]);
         c
     };
-    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-
-    match tokio::time::timeout(Duration::from_secs(timeout_sec.clamp(1, 3600)), cmd.output()).await {
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let combined = match (stdout.trim(), stderr.trim()) {
-                ("", "") => String::new(),
-                (o, "") => o.to_string(),
-                ("", e) => e.to_string(),
-                (o, e) => format!("{o}\n{e}"),
-            };
-            let output_hash = sha256_hex(combined.as_bytes());
-            CommandRunOutput {
-                success: out.status.success(),
-                exit_code: out.status.code(),
+    cmd.current_dir(cwd).env("H2_DROVE_WORKER_ID", "verify");
+    let res = match run_controlled(cmd, Duration::from_secs(timeout_sec.clamp(1, 3600)), cancel).await {
+        Ok(out) => out,
+        Err(msg) => {
+            let output_hash = sha256_hex(msg.as_bytes());
+            return CommandRunOutput {
+                success: false,
+                exit_code: None,
                 timed_out: false,
-                combined_output: combined,
+                cancelled: false,
+                combined_output: msg,
                 output_hash,
-            }
+            };
         }
-        Ok(Err(e)) => {
-            let msg = format!("failed to spawn verify command: {e}");
-            let output_hash = sha256_hex(msg.as_bytes());
-            CommandRunOutput { success: false, exit_code: None, timed_out: false, combined_output: msg, output_hash }
-        }
-        Err(_) => {
-            let msg = format!("verify command timed out after {timeout_sec}s");
-            let output_hash = sha256_hex(msg.as_bytes());
-            CommandRunOutput { success: false, exit_code: None, timed_out: true, combined_output: msg, output_hash }
-        }
+    };
+    let combined = res.combined();
+    let msg_override = if res.cancelled {
+        Some(format!("verify command cancelled (task or run cancelled mid-verify); `{cmd_str}` did not finish"))
+    } else {
+        None
+    };
+    let combined = msg_override.unwrap_or(combined);
+    let output_hash = sha256_hex(combined.as_bytes());
+    CommandRunOutput {
+        success: res.success,
+        exit_code: res.exit_code,
+        timed_out: res.timed_out,
+        cancelled: res.cancelled,
+        combined_output: combined,
+        output_hash,
     }
 }
 
@@ -80,6 +90,8 @@ fn tail_lines(text: &str, max_chars: usize) -> String {
 }
 
 /// Runs task-level `spec.verify` inside `work_cwd`, writing full output to artifacts.
+/// Aborts (recording nothing) the moment `cancel` fires so a cancelled task never collects
+/// verify rejections and its verify child processes are ended immediately.
 pub(super) async fn run_task_verify_gate(
     core: &Arc<Core>,
     run: &Run,
@@ -87,6 +99,7 @@ pub(super) async fn run_task_verify_gate(
     worker: &Worker,
     attempt: &Attempt,
     work_cwd: &str,
+    cancel: watch::Receiver<bool>,
 ) -> Result<Option<String>, ApiErr> {
     let Some(vspec) = &task.spec.verify else {
         return Ok(None);
@@ -107,7 +120,12 @@ pub(super) async fn run_task_verify_gate(
     let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Verifying));
     let next_n = attempt.verify_rejections.unwrap_or(0) + 1;
     let artifact_id = format!("verify-{}-{next_n}", attempt.id);
-    let res = run_verify_command(work_cwd, cmd_str, timeout_sec).await;
+    let res = run_verify_command(work_cwd, cmd_str, timeout_sec, cancel).await;
+    if res.cancelled {
+        // Cancellation wins: no rejection bookkeeping, no rework phase flip — the task is
+        // already Cancelled (or about to be) and its verify children are already ended.
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled while verification was running"));
+    }
     let log_body = format!(
         "$ {cmd_str}\ncwd: {work_cwd}\nexit: {:?} timedOut: {}\n\n{}\n",
         res.exit_code, res.timed_out, res.combined_output
@@ -181,10 +199,13 @@ pub(super) async fn run_task_verify_gate(
 }
 
 /// Runs Run-level `run.verify` during `complete_run_http`. Returns `Ok(None)` when skipped/passed,
-/// `Ok(Some(repair_task))` when `goal.autoRepair` spawned a repair task, or `Err(ApiErr)` on hard failure.
+/// `Ok(Some(repair_task))` when `goal.autoRepair` spawned a repair task, or `Err(ApiErr)` on hard
+/// failure. A run cancellation signal aborts the verify command (ending its process group) and
+/// fails with `run_cancelled` so the completion never finalizes over a cancelled run.
 pub(super) async fn run_level_verify_gate(
     core: &Arc<Core>,
     run: &Run,
+    cancel: watch::Receiver<bool>,
 ) -> Result<(Option<String>, Option<Task>), ApiErr> {
     let Some(vspec) = &run.verify else {
         return Ok((None, None));
@@ -199,12 +220,16 @@ pub(super) async fn run_level_verify_gate(
 
     let generation = run.finalization.as_ref().map(|f| f.generation + 1).unwrap_or(1);
     let artifact_id = format!("verify-run-{}-{generation}", run.id);
-    let res = run_verify_command(&run.cwd, cmd_str, timeout_sec).await;
+    let res = run_verify_command(&run.cwd, cmd_str, timeout_sec, cancel.clone()).await;
     let log_body = format!(
         "$ {cmd_str}\ncwd: {}\nexit: {:?} timedOut: {}\n\n{}\n",
         run.cwd, res.exit_code, res.timed_out, res.combined_output
     );
     let _ = core.drove.store.write_artifact(&run.id, &artifact_id, log_body.as_bytes());
+
+    if res.cancelled {
+        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled while run-level verification was running"));
+    }
 
     if res.success {
         return Ok((Some(artifact_id), None));
@@ -216,6 +241,10 @@ pub(super) async fn run_level_verify_gate(
     let max_repairs = run.goal.as_ref().and_then(|g| g.max_rounds).unwrap_or(2);
 
     if auto && used < max_repairs {
+        // A run cancelled right after its verify finished never spawns a repair task.
+        if *cancel.borrow() {
+            return Err(ApiErr::new(409, "run_cancelled", "run was cancelled during completion"));
+        }
         let next_repairs = used + 1;
         let repair_task = core.drove.store.create_task(super::store::CreateTaskInput {
             run_id: run.id.clone(),

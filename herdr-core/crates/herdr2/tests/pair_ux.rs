@@ -1,5 +1,6 @@
 //! Pair Mode UX integration tests: PreInvocation intra-turn dedup, strict-files & vendor collateral
-//! reverts, one-round verify auto-fix, and sibling-session workspace conflict warnings.
+//! reverts, one-round verify auto-fix, independent verify always-executes regressions, and
+//! sibling-session workspace conflict warnings.
 
 mod common;
 
@@ -163,7 +164,8 @@ fn strict_files_and_vendor_collateral_protection_revert_unhinted_edits() {
         "false",
         "SH:printf 'ok\\n' > hello.txt && printf 'bad\\n' > vendor/dep.rs && printf 'extra\\n' > note.txt",
     ]);
-    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["status"], "pending", "{d1}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(read_file(&repo_dir.join("hello.txt")), "ok\n", "{d1}");
     assert_eq!(read_file(&repo_dir.join("vendor/dep.rs")), "orig\n", "vendor must be auto-reverted: {d1}");
     let reverted: Vec<&str> =
@@ -188,7 +190,8 @@ fn strict_files_and_vendor_collateral_protection_revert_unhinted_edits() {
         "false",
         "SH:printf 'ok2\\n' > hello.txt && printf 'rogue\\n' > rogue.txt",
     ]);
-    assert_eq!(d2["status"], "done", "{d2}");
+    assert_eq!(d2["status"], "pending", "{d2}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert!(!repo_dir.join("rogue.txt").exists(), "rogue.txt must be reverted: {d2}");
     assert_eq!(read_file(&repo_dir.join("hello.txt")), "ok2\n", "{d2}");
     let reverted2: Vec<&str> =
@@ -287,7 +290,8 @@ done
         verify_cmd,
         "write the token",
     ]);
-    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["status"], "pending", "{d1}");
+    s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(d1["verify"]["ok"], true, "{d1}");
     assert_eq!(d1["verify"]["autoRetried"], true, "{d1}");
     assert!(d1["summary"].as_str().unwrap_or("").contains("after 1 auto-fix"), "{d1}");
@@ -310,6 +314,116 @@ done
     ]);
     assert_eq!(d2["status"], "verify_failed", "{d2}");
     assert!(d2["verify"]["autoRetried"].is_null() || d2["verify"]["autoRetried"] == false, "{d2}");
+}
+
+/// `skippedDuplicate` is `#[serde(skip_serializing_if = "is_false")]`: absent or literal false.
+fn not_deduped(v: &Value) -> bool {
+    v["skippedDuplicate"].is_null() || v["skippedDuplicate"].as_bool() == Some(false)
+}
+
+#[test]
+fn verify_executes_even_when_sub_echoes_the_failing_command() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-echo-fail");
+    init_git_repo(&repo_dir);
+    let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // The sub-agent merely echoes the verify command text (its tool-call title contains the exact
+    // command, completed cleanly). That transcript echo must never substitute for verification:
+    // Core executes the failing command itself and reports the real failure.
+    let verify_cmd = "grep -q sentinel hello.txt";
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--verify",
+        verify_cmd,
+        "--auto-fix",
+        "false",
+        "--sync-context",
+        "false",
+        "SH:echo grep -q sentinel hello.txt",
+    ]);
+    assert_eq!(d["status"], "verify_failed", "{d}");
+    assert_eq!(d["verify"]["ok"], false, "{d}");
+    assert_eq!(d["verify"]["exitCode"], 1, "{d}");
+    assert!(not_deduped(&d["verify"]), "verify must be Core-executed, not deduped: {d}");
+}
+
+#[test]
+fn verify_runs_exactly_once_despite_sub_executing_same_command_twice() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-twice");
+    init_git_repo(&repo_dir);
+    let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // The verify command appends to a counter file. The sub-agent executes the exact command
+    // twice (2 appends), then Core must execute it exactly once more (3rd append) instead of
+    // trusting the sub's clean runs.
+    let verify_cmd = "printf 'run\\n' >> verify-runs.txt";
+    let task = format!("SH:{verify_cmd}\nSH:{verify_cmd}");
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "verify-runs.txt",
+        "--verify",
+        verify_cmd,
+        "--sync-context",
+        "false",
+        task.as_str(),
+    ]);
+    assert_eq!(d["status"], "workspace_changed", "{d}");
+    assert_eq!(d["verify"]["ok"], true, "{d}");
+    assert!(not_deduped(&d["verify"]), "verify must be Core-executed, not deduped: {d}");
+    let runs = read_file(&std::path::Path::new(d["worktree"].as_str().unwrap()).join("verify-runs.txt"));
+    assert_eq!(runs.lines().count(), 3, "2 sub runs + exactly 1 Core run expected: {runs}{d}");
+}
+
+#[test]
+fn strict_files_cleanup_invalidates_sub_verify_run() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-strict-verify");
+    init_git_repo(&repo_dir);
+    let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+
+    // The sub writes an out-of-hint rogue file and then runs the exact verify command cleanly
+    // (it passes while rogue.txt exists). Core's strict-files revert deletes rogue.txt BEFORE
+    // verifying, so Core's own run must fail — the sub's clean transcript run must not be
+    // trusted over Core's post-cleanup workspace state.
+    let task = "SH:printf 'rogue\\n' > rogue.txt\nSH:test -f rogue.txt";
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "hello.txt",
+        "--strict-files",
+        "--verify",
+        "test -f rogue.txt",
+        "--auto-fix",
+        "false",
+        "--sync-context",
+        "false",
+        task,
+    ]);
+    assert_eq!(d["status"], "verify_failed", "{d}");
+    assert_eq!(d["verify"]["ok"], false, "{d}");
+    assert_eq!(d["verify"]["exitCode"], 1, "{d}");
+    assert!(!repo_dir.join("rogue.txt").exists(), "strict revert must remove rogue.txt: {d}");
+    assert!(not_deduped(&d["verify"]), "verify must be Core-executed, not deduped: {d}");
 }
 
 #[test]

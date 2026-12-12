@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/delivery.rs"]
+mod delivery;
 
 use common::*;
 use serde_json::{Value, json};
@@ -173,7 +175,7 @@ fn drove_reviewer_prompt_readonly_allows_mcp_and_exec_reads_round1_review_patch_
 
     let planned = s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     assert_eq!(waited["tasks"][0]["status"], "succeeded", "task: {waited}");
 
@@ -360,7 +362,7 @@ subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done",
     let planned =
         s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", local_cwd.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     assert_eq!(waited["tasks"][0]["status"], "succeeded");
 
@@ -542,7 +544,7 @@ fn drove_core_ai_salvages_free_form_prose_review_and_guard_hook_allows_out_of_sc
 
     let planned = s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
 
     stop.store(true, Ordering::Relaxed);
     let _ = srv.join();
@@ -640,7 +642,7 @@ fn drove_standalone_reviewer_receives_upstream_remote_patch_and_researcher_reado
 
     let planned = s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "25"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     for t in waited["tasks"].as_array().unwrap() {
         assert_eq!(t["status"], "succeeded", "task failed: {t}");
@@ -839,7 +841,7 @@ subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done",
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
     // `--compact` compatibility flag works on both `wait` and `show`.
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25", "--compact"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "25", "--compact"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     assert_eq!(
         waited["needsAttention"], true,

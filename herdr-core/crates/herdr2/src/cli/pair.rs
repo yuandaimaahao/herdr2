@@ -59,7 +59,7 @@ pub enum PairSub {
         /// Enable or disable OS process sandboxing for paired sub-agents.
         #[arg(long)]
         sandbox: Option<bool>,
-        /// Enable or disable automatic hidden Git Ref checkpoints around dispatches.
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
         #[arg(long)]
         auto_checkpoint: Option<bool>,
         /// Enable or disable first-turn distilled context sync from main -> sub.
@@ -158,7 +158,7 @@ pub enum PairSub {
         /// Run the sub-agent under Herdr2's OS sandbox (default true).
         #[arg(long)]
         sandbox: Option<bool>,
-        /// Capture hidden Git Ref checkpoints before/after each dispatch (default true).
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
         #[arg(long)]
         auto_checkpoint: Option<bool>,
         /// Sync recent main-session context to the sub-agent on first dispatch (default true).
@@ -321,13 +321,13 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Read the checkpoint unified diff produced by the latest (or specified) paired dispatch.
+    /// Inspect the pinned diff for the latest or specified dispatch.
     Diff {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints.
-        #[arg(long)]
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
+        #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
         /// Filter unified diff to a specific relative file path.
         #[arg(long)]
@@ -336,17 +336,62 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Roll back workspace files to the hidden Git Ref checkpoint captured before a dispatch.
+    /// Owner-only: fast-forward a pinned pending candidate into the owner branch.
+    Merge {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
+        #[arg(long)]
+        candidate: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: record the real commit produced by a manual integration of a pending candidate.
+    Merged {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Real commit now on the target branch representing the integrated work.
+        #[arg(long)]
+        commit: String,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded).
+    Reject {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches.
     Rollback {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
-        #[arg(long)]
+        #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
-        /// Overwrite post-dispatch workspace changes if a surgical reverse diff conflicts.
+        /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
         #[arg(long)]
         force: bool,
+        /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace.
+        #[arg(long)]
+        dry_run: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -1033,8 +1078,47 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Rollback { main, dispatch_id, force, on } => {
-            let mut params = json!({ "force": force });
+        PairSub::Merge { main, dispatch_id, candidate, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(c) = candidate {
+                params["candidate"] = json!(c);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.merge", params)?;
+            let human = if r["merged"].as_bool() == Some(true) {
+                format!(
+                    "Merged dispatch {} into {} (landed {})",
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["targetBranch"].as_str().unwrap_or("?"),
+                    r["landedCommit"].as_str().unwrap_or("?"),
+                )
+            } else {
+                let mut out = format!(
+                    "Manual integration required for dispatch {} ({}): {}",
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["status"].as_str().unwrap_or("?"),
+                    r["reason"].as_str().unwrap_or("owner branch diverged"),
+                );
+                if let Some(h) = r["hint"].as_str() {
+                    out.push_str(&format!("\n  hint: {h}"));
+                }
+                out
+            };
+            Ok(Out { json: r, human })
+        }
+        PairSub::Merged { main, dispatch_id, commit, on } => {
+            let mut params = json!({ "commit": commit });
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -1047,15 +1131,103 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.rollback", params)?;
-            let mode_tag =
-                if r["surgical"].as_bool() == Some(true) { "surgical reverse diff" } else { "full snapshot" };
+            let r = rpc_call(paths, "pair.merged", params)?;
+            let exact_tag = if r["exact"].as_bool() == Some(true) { "exact" } else { "manual/mixed" };
             let human = format!(
-                "Rolled back {} ({mode_tag}) for dispatch {} ({})",
-                r["mainAddr"].as_str().unwrap_or("?"),
+                "Recorded manual merge for dispatch {} on {} ({}; landed {})",
                 r["dispatchId"].as_str().unwrap_or("?"),
-                r["restoredRef"].as_str().unwrap_or("?"),
+                r["targetBranch"].as_str().unwrap_or("?"),
+                exact_tag,
+                r["landedCommit"].as_str().unwrap_or("?"),
             );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Reject { main, dispatch_id, on } => {
+            let mut params = json!({});
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.reject", params)?;
+            let human = format!(
+                "Returned dispatch {} to the worker for edits (worktree kept; re-dispatch to rework)",
+                r["dispatchId"].as_str().unwrap_or("?"),
+            );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Rollback { main, dispatch_id, force, dry_run, on } => {
+            let mut params = json!({ "force": force, "dryRun": dry_run });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            // Previews go through the dedicated RPC method so a legacy remote core can never
+            // misread `--dry-run` as a real rollback.
+            let r = rpc_call(paths, if dry_run { "pair.rollback.preview" } else { "pair.rollback" }, params)?;
+            let human = if r["status"].as_str() == Some("dry_run") {
+                let affected: Vec<&str> = r["affectedFiles"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let conflicts: Vec<&str> =
+                    r["conflicts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let warnings: Vec<&str> =
+                    r["warnings"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                let mut out = format!(
+                    "Dry-run rollback ({}) for dispatch {} — would touch {} file(s)",
+                    r["mode"].as_str().unwrap_or("?"),
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    affected.len(),
+                );
+                if !affected.is_empty() {
+                    out.push_str(&format!(": {}", affected.join(", ")));
+                }
+                for c in conflicts {
+                    out.push_str(&format!("\n  CONFLICT: {c}"));
+                }
+                for w in warnings {
+                    out.push_str(&format!("\n  warning: {w}"));
+                }
+                out
+            } else {
+                let mode_tag = match r["mode"].as_str() {
+                    Some("v2-revert") => "git revert",
+                    Some("v2-discard") => "discard isolated checkout",
+                    Some("already_rolled_back") => "already rolled back",
+                    _ if r["surgical"].as_bool() == Some(true) => "sub-authored patch reverse",
+                    _ => "full snapshot",
+                };
+                let mut out = format!(
+                    "Rolled back {} ({mode_tag}) for dispatch {} ({})",
+                    r["mainAddr"].as_str().unwrap_or("?"),
+                    r["dispatchId"].as_str().unwrap_or("?"),
+                    r["restoredRef"].as_str().unwrap_or("?"),
+                );
+                for w in r["warnings"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default()
+                {
+                    out.push_str(&format!("\n  warning: {w}"));
+                }
+                out
+            };
             Ok(Out { json: r, human })
         }
         PairSub::Reset { main, on } => {
@@ -1129,18 +1301,18 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
 fn format_compact_ctx(used: u64, size: u64) -> String {
     fn compact(n: u64) -> String {
         if n >= 1_000_000 && n.is_multiple_of(100_000) {
-            if n.is_multiple_of(1_000_000) { format!("{}m", n / 1_000_000) } else { format!("{:.1}m", n as f64 / 1_000_000.0) }
+            if n.is_multiple_of(1_000_000) {
+                format!("{}m", n / 1_000_000)
+            } else {
+                format!("{:.1}m", n as f64 / 1_000_000.0)
+            }
         } else if n >= 1_000 {
             if n.is_multiple_of(1_000) { format!("{}k", n / 1_000) } else { format!("{:.1}k", n as f64 / 1_000.0) }
         } else {
             n.to_string()
         }
     }
-    if size > 0 {
-        format!(", ctx={}/{}", compact(used), compact(size))
-    } else {
-        format!(", ctx={used}")
-    }
+    if size > 0 { format!(", ctx={}/{}", compact(used), compact(size)) } else { format!(", ctx={used}") }
 }
 
 fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {

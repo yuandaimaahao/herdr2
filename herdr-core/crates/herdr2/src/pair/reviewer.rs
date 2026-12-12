@@ -111,7 +111,7 @@ impl super::PairRuntime {
                     core,
                     PairSpawnSpec {
                         agent: rev.agent.clone(),
-                        cwd: binding.cwd.clone(),
+                        cwd: super::isolation::binding_exec_cwd(binding),
                         parent: binding.main_addr.clone(),
                         title: display_label,
                         labels,
@@ -134,7 +134,7 @@ impl super::PairRuntime {
                     PairCliSpawnSpec {
                         agent: rev.agent.clone(),
                         argv: rev.argv.clone(),
-                        cwd: binding.cwd.clone(),
+                        cwd: super::isolation::binding_exec_cwd(binding),
                         parent: binding.main_addr.clone(),
                         title: display_label,
                         labels,
@@ -539,7 +539,11 @@ fn parse_review_verdict_line(reply: &str) -> Option<PairReviewResult> {
 
 /// Assembles prior rework rounds' sub-agent-authored `.patch` files (`(paths, combined_excerpt)`)
 /// without ever synthesizing diffs from Core's workspace-wide checkpoints.
-fn collect_prior_sub_patches(binding: &PairBinding, round: u32, cur_patch: Option<&str>) -> (Vec<String>, Option<String>) {
+fn collect_prior_sub_patches(
+    binding: &PairBinding,
+    round: u32,
+    cur_patch: Option<&str>,
+) -> (Vec<String>, Option<String>) {
     if round <= 1 {
         return (Vec::new(), None);
     }
@@ -623,6 +627,7 @@ pub(crate) async fn run_reviewer_turn(
         prev_review_base_ref: None,
         main_turn: 0,
         review_mode: PairReviewMode::Auto,
+        isolation: None,
     };
     let send_res = match reviewer_target {
         TargetKey::Agent(id) => core.send(id, prompt, false, None, Some(&ctx.main_addr)).await.map(|s| s.after_turn),

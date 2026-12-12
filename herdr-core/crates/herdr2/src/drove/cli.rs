@@ -30,6 +30,71 @@ pub struct DroveCli {
 
 #[derive(Subcommand)]
 pub enum DroveAction {
+    /// Inspect the isolated task candidate.
+    Diff {
+        /// Task key or ID.
+        task: String,
+        /// Run ID when using a task key.
+        #[arg(long)]
+        run: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Integrate the verified candidate on the coordinator branch.
+    Merge {
+        /// Task key or ID.
+        task: String,
+        /// Run ID when using a task key.
+        #[arg(long)]
+        run: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+        /// Require this exact candidate commit or harness digest.
+        #[arg(long)]
+        candidate: Option<String>,
+    },
+    /// Register a manually integrated commit.
+    Merged {
+        /// Task key or ID.
+        task: String,
+        /// Run ID when using a task key.
+        #[arg(long)]
+        run: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+        /// Full SHA of the actual commit on the target branch.
+        #[arg(long)]
+        commit: String,
+    },
+    /// Send the isolated checkout back for rework.
+    Reject {
+        /// Task key or ID.
+        task: String,
+        /// Run ID when using a task key.
+        #[arg(long)]
+        run: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+        /// Changes the worker should make in the retained checkout.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Discard an unmerged task or revert its isolated landing.
+    Rollback {
+        /// Task key or ID.
+        task: String,
+        /// Run ID when using a task key.
+        #[arg(long)]
+        run: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
+
     /// Show Drove web server, configured roles, AI status, and active runs.
     Status {
         /// Target remote machine (`h2 machine ls`).
@@ -152,7 +217,7 @@ pub enum DroveAction {
         /// Run objective (defaults to plan `objective` or directory name).
         #[arg(long)]
         objective: Option<String>,
-        /// Workspace root (defaults to current working directory).
+        /// Workspace root (defaults to plan cwd, then current working directory).
         #[arg(long)]
         cwd: Option<String>,
         /// Maximum parallel workers (1..16).
@@ -650,6 +715,9 @@ fn proxy_call(
         "query": query,
         "headers": {},
     });
+    if let Some(session) = current_session_id() {
+        params["headers"]["x-drove-coordinator"] = json!(session);
+    }
     if let Some(m) = on {
         params["on"] = Value::String(m.to_string());
     }
@@ -1184,9 +1252,10 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         }
         DroveAction::Plan { file, stdin, objective, cwd, max_concurrency, verify, session, on } => {
             let parsed = read_plan_input(file, stdin)?;
-            let cwd_resolved = cwd.unwrap_or_else(|| {
-                std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| ".".into())
-            });
+            let cwd_resolved =
+                cwd.or_else(|| parsed.get("cwd").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| {
+                    std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| ".".into())
+                });
             let obj = objective
                 .or_else(|| parsed.get("objective").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| format!("Drove run in {cwd_resolved}"));
@@ -1431,6 +1500,60 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 Some(json!({ "text": text, "interrupt": interrupt })),
             )?;
             Ok((res, format!("sent message to {tid}")))
+        }
+        op @ (DroveAction::Diff { .. }
+        | DroveAction::Merge { .. }
+        | DroveAction::Merged { .. }
+        | DroveAction::Reject { .. }
+        | DroveAction::Rollback { .. }) => {
+            if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
+                return Err(RpcError::invalid_params("Only the coordinator can manage task deliveries"));
+            }
+            let (action, task, run, on, body) = match op {
+                DroveAction::Diff { task, run, on } => ("diff", task, run, on, json!({})),
+                DroveAction::Merge { task, run, on, candidate } => {
+                    ("merge", task, run, on, json!({"candidate":candidate}))
+                }
+                DroveAction::Merged { task, run, on, commit } => ("merged", task, run, on, json!({"commit":commit})),
+                DroveAction::Reject { task, run, on, reason } => ("reject", task, run, on, json!({"reason":reason})),
+                DroveAction::Rollback { task, run, on } => ("rollback", task, run, on, json!({})),
+                _ => unreachable!(),
+            };
+            let read = action == "diff";
+            let tid = resolve_task_id(
+                paths,
+                on.as_deref(),
+                run,
+                &task,
+                if read { ResolveMode::Read } else { ResolveMode::Write },
+            )?;
+            let res = proxy_call(
+                paths,
+                on.as_deref(),
+                if read { "GET" } else { "POST" },
+                &format!("/api/tasks/{tid}/{action}"),
+                "",
+                Some(body),
+            )?;
+            let human = if read {
+                let d = &res["delivery"];
+                format!(
+                    "{}  {}  {}\n{}",
+                    tid,
+                    d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap_or(""),
+                    d["worktree"].as_str().unwrap_or(""),
+                    res["patch"].as_str().unwrap_or("")
+                )
+            } else {
+                format!(
+                    "{action} {tid} {}",
+                    res["delivery"]["landed"]["landedCommit"]
+                        .as_str()
+                        .or_else(|| res["revertCommit"].as_str())
+                        .unwrap_or("")
+                )
+            };
+            Ok((res, human))
         }
         DroveAction::Inspect { target, run, tail, on } => {
             let tid = resolve_task_id(paths, on.as_deref(), run, &target, ResolveMode::Read)?;
@@ -1846,6 +1969,10 @@ fn format_wait_human(run_id: &str, res: &Value) -> String {
         format!("needsAttention={needs_attention}"),
         format!("messages={msgs}"),
     ];
+    for task in res["tasks"].as_array().into_iter().flatten().filter(|t| t["status"] == "awaiting_approval") {
+        let id = task["id"].as_str().unwrap_or("?");
+        parts.push(format!("awaiting_approval (h2 drove diff {id}, then merge, merged --commit <sha>, or reject)"));
+    }
     if let Some(newly) = res["newlyCompleted"].as_array().filter(|a| !a.is_empty()) {
         let keys: Vec<&str> = newly.iter().filter_map(Value::as_str).collect();
         parts.push(format!("newlyCompleted=[{}]", keys.join(",")));

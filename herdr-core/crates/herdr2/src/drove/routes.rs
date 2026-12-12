@@ -512,7 +512,32 @@ pub(super) async fn worker_done_http(
         return Err(ApiErr::new(400, "bad_request", "outcome must be done or failed"));
     }
 
+    // Cancellation contract: every state write below is guarded by the `execution_version` and
+    // live attempt observed here, so a task cancelled mid-gate can never be overwritten by a
+    // late success (or failure) callback, and the gates themselves abort on the cancel signal.
+    let exec_version = task.execution_version.unwrap_or(0);
+    let cancel_rx = core.drove.task_cancel_rx(&task.id);
+    if *cancel_rx.borrow() || task.status == TaskStatus::Cancelled {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before this completion was processed"));
+    }
+
     if outcome_raw == "failed" {
+        // Stale failure guard: the attempt must still be this task's open attempt at the
+        // observed generation (cancellation or a newer retry makes this callback stale).
+        let att_still_open =
+            core.drove.store.get_attempt(&att.id).is_some_and(|a| a.outcome.is_none() && a.ended_at.is_none());
+        let task_still_live = core
+            .drove
+            .store
+            .get_task(&task.id)
+            .is_some_and(|t| t.execution_version.unwrap_or(0) == exec_version && t.status != TaskStatus::Cancelled);
+        if !att_still_open || !task_still_live {
+            return Err(ApiErr::new(
+                409,
+                "stale_attempt",
+                "completion rejected: task was cancelled or moved to a new generation",
+            ));
+        }
         let reason = body["reason"]
             .as_str()
             .or_else(|| body["summary"].as_str())
@@ -522,7 +547,8 @@ pub(super) async fn worker_done_http(
             .to_string();
         settle_attempt_done_runtime(core, &worker.id, &att.id);
         let ended = now_iso();
-        let upd_att = core.drove.store.update_attempt(&att.id, |a| {
+        // Guarded failure settle: cancellation wins over a stale failure callback.
+        let upd_att = core.drove.store.settle_attempt_if_task_live(&task.id, &att.id, exec_version, |a| {
             a.outcome = Some(Outcome::Failed);
             a.ended_at = Some(ended);
             a.failure = Some(AttemptFailure { kind: FailureKind::WorkerReported, message: reason.clone() });
@@ -615,7 +641,7 @@ pub(super) async fn worker_done_http(
     let cfg = core.drove.config_snapshot();
     let role_cfg = super::config::resolve_role_config(&cfg, role_name)
         .unwrap_or_else(|| super::config::default_roles().remove("coder").unwrap());
-    let work_cwd = worker.worktree.as_deref().unwrap_or(&worker.cwd);
+    let work_cwd = worker.cwd.as_str();
     let baseline = core.drove.get_attempt_baseline(&att.id).unwrap_or_default();
     let sib = super::review_patch::concurrent_shared_cwd_sibling_files(&core.drove, &worker, &att);
     let touched: Vec<String> =
@@ -636,19 +662,45 @@ pub(super) async fn worker_done_http(
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
-    let patch_paths = super::review_patch::validate_and_reconcile_worker_patch(
-        core,
-        &role_cfg,
-        &task,
-        &worker,
-        &att,
-        work_cwd,
-        &touched,
-        &declared_files,
-        &summary,
-        body["noChanges"].as_bool() == Some(true),
-    )
-    .await?;
+    let mut delivery = task.delivery.clone();
+    if role_cfg.access != Some(RoleAccessMode::Readonly) && delivery.is_none() {
+        return Err(ApiErr::new(409, "isolation_required", "Retry this writer in a new isolated worktree"));
+    }
+    let mut candidate_guard = super::delivery::TemporaryRef::default();
+    let patch_paths = if let Some(d) = &mut delivery {
+        if d.attempt_id != att.id || d.worker_id != worker.id || worker.worktree.as_deref() != Some(d.worktree.as_str())
+        {
+            return Err(ApiErr::new(409, "stale_attempt", "Worker no longer owns this worktree"));
+        }
+        let paths = super::delivery::pin(&run, d)?;
+        candidate_guard.0 = d.candidate.clone().map(|c| (run.cwd.clone(), c));
+        // Remote/harness workers still need an explicit receipt for changes outside local Git.
+        if d.base.is_empty() || paths.is_empty() {
+            super::review_patch::validate_and_reconcile_worker_patch(
+                core,
+                &role_cfg,
+                &task,
+                &worker,
+                &att,
+                work_cwd,
+                &touched,
+                &declared_files,
+                &summary,
+                body["noChanges"].as_bool() == Some(true),
+            )
+            .await?;
+        }
+        if !paths.is_empty()
+            && !(task.review_circuit.as_ref().is_some_and(|r| r.handoff_to_coordinator) && touched.is_empty())
+            && body["noChanges"].as_bool() == Some(true)
+        {
+            return Err(ApiErr::new(422, "missing_patch", "--no-changes does not match the isolated worktree"));
+        }
+        paths
+    } else {
+        vec![]
+    };
+    let pending = !patch_paths.is_empty();
     let patch_violations = find_scope_violations(&role_cfg, &patch_paths);
     if !patch_violations.is_empty() {
         return Err(ApiErr::new(
@@ -678,33 +730,42 @@ pub(super) async fn worker_done_http(
         None
     };
 
-    // M3 Gate 1: Task `spec.verify`
-    let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd).await?;
+    // M3 Gate 1: Task `spec.verify` (aborts immediately on the task's cancellation signal).
+    let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd, cancel_rx.clone()).await?;
+    if core.drove.is_task_cancel_fired(&task.id) {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during verification"));
+    }
+    if let Some(d) = &delivery {
+        super::delivery::check_gate(core, &run, &task, d, "verify")?;
+    }
     core.drove.clear_attempt_verify_fail_gate(&att.id);
     let refreshed_att = core.drove.store.get_attempt(&att.id).unwrap_or(att);
     let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or(task);
 
-    // M3 Gate 2: Adversarial read-only Review loop
-    super::review::run_adversarial_review_gate(core, &run, &refreshed_task, &worker, &refreshed_att, work_cwd).await?;
-
-    // M3 Gate 3: Worktree serialized merge-back (+ post-merge verify on diverged base) & warm retention
-    let keep_wt = worker.worktree.is_some() && !super::integrate::is_aosp_harness(&run.cwd);
-    if worker.worktree.is_some() {
-        let _ = core.drove.store.update_task(&refreshed_task.id, |t| t.exec_phase = Some(TaskPhase::Integrating));
+    // M3 Gate 2: Adversarial read-only Review loop (round boundaries watch the cancel signal).
+    super::review::run_adversarial_review_gate(
+        core,
+        &run,
+        &refreshed_task,
+        &worker,
+        &refreshed_att,
+        work_cwd,
+        cancel_rx.clone(),
+    )
+    .await?;
+    if core.drove.is_task_cancel_fired(&refreshed_task.id) {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
     }
-    let merge_res =
-        super::integrate::merge_and_finalize_worktree(core, &run, &refreshed_task, worker.worktree.as_deref(), keep_wt)
-            .await;
-    let merge_out = match merge_res {
-        Ok(m) => m,
-        Err(err) => {
-            let _ = std::fs::remove_file(super::review_patch::attempt_ledger_path(&refreshed_att.id));
-            let _ = core.drove.store.update_task(&refreshed_task.id, |t| t.exec_phase = Some(TaskPhase::Rework));
-            return Err(err);
-        }
+    let refreshed_task = {
+        let rt_id = refreshed_task.id.clone();
+        core.drove.store.get_task(&rt_id).unwrap_or(refreshed_task)
     };
-    let mut merged_or_touched =
-        if !merge_out.changed_files.is_empty() { Some(merge_out.changed_files) } else { files_modified };
+
+    if let Some(d) = &delivery {
+        super::delivery::check_gate(core, &run, &refreshed_task, d, "review")?;
+    }
+    let keep_wt = worker.worktree.is_some() && !super::integrate::is_aosp_harness(&run.cwd);
+    let mut merged_or_touched = files_modified;
     let _ = super::review_patch::persist_unconsumed_external_patch(
         &core.drove,
         &run.id,
@@ -723,24 +784,51 @@ pub(super) async fn worker_done_http(
 
     settle_attempt_done_runtime(core, &worker.id, &refreshed_att.id);
     let ended = now_iso();
-    let upd_att = core.drove.store.update_attempt(&refreshed_att.id, |a| {
-        a.outcome = Some(Outcome::Succeeded);
-        a.ended_at = Some(ended);
-        a.result = Some(result.clone());
-    });
     let is_standalone_rev = super::review::is_standalone_reviewer_task(&refreshed_task);
-    let mut upd_task = core.drove.store.update_task(&refreshed_task.id, |t| {
-        t.status = TaskStatus::Succeeded;
-        t.exec_phase = None;
-        t.result = Some(result.clone());
-        if !is_standalone_rev
-            && let Some(rc) = t.review_circuit.as_mut()
-            && rc.stage != ReviewCircuitStage::Cleared
-        {
-            rc.stage = ReviewCircuitStage::Cleared;
-            rc.awaiting_user_decision = false;
-        }
-    });
+    // ONE critical section settles the attempt and the task together, guarded by the observed
+    // generation + live attempt: a cancellation mid-gate can never leave a split state.
+    let finalized = core.drove.store.finish_task_and_attempt_atomic(
+        &refreshed_task.id,
+        &refreshed_att.id,
+        exec_version,
+        |a| {
+            a.outcome = Some(Outcome::Succeeded);
+            a.ended_at = Some(ended);
+            a.result = Some(result.clone());
+        },
+        |t| {
+            t.status = if pending { TaskStatus::AwaitingApproval } else { TaskStatus::Succeeded };
+            t.delivery = delivery.clone().filter(|_| pending);
+            t.exec_phase = None;
+            t.result = Some(result.clone());
+            if !is_standalone_rev
+                && let Some(rc) = t.review_circuit.as_mut()
+                && rc.stage != ReviewCircuitStage::Cleared
+            {
+                rc.stage = ReviewCircuitStage::Cleared;
+                rc.awaiting_user_decision = false;
+            }
+        },
+    );
+    let (mut upd_task, upd_att) = match finalized {
+        Some((t, a)) => (Some(t), Some(a)),
+        None => (None, None),
+    };
+    if upd_task.is_none() {
+        // Cancellation (or a newer generation) won before the success write committed.
+        return Err(ApiErr::new(
+            409,
+            "task_cancelled",
+            "task was cancelled before its success could be recorded; the completion result was discarded",
+        ));
+    }
+    if pending && let Some(d) = &delivery {
+        candidate_guard.0 = None;
+        mark_worker_idle(core, &worker.id);
+        super::delivery::announce(core, &run, &refreshed_task, d).await;
+        core.drove.wake_scheduler();
+        return Ok(json!({"ok":true,"task":upd_task,"attempt":upd_att,"awaitingApproval":true}));
+    }
     let mut review_escalated = false;
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
         if let Some(verdict) = super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
@@ -793,6 +881,9 @@ pub(super) async fn worker_done_http(
     );
     super::ai::spawn_run_narrator(core.clone(), run.id.clone());
     if !keep_wt && worker.worktree.is_some() {
+        if let Some(wt) = worker.worktree.as_deref() {
+            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
+        }
         super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
     } else {
         mark_worker_idle(core, &worker.id);
@@ -948,106 +1039,19 @@ pub(super) async fn add_tasks_http(
     Ok(out)
 }
 
-/// Returns true when submitted tasks explicitly request `isolation: worktree`, or when
-/// `conflictPolicy == "auto_worktree"` and >= 2 writable tasks may execute concurrently.
+/// All writers require isolation, including a single sequential writer.
 pub(super) fn tasks_need_worktree_preflight(
     cfg: &DroveConfig,
-    existing_tasks: &[Task],
-    raw_incoming: &[Value],
-    max_concurrency: Option<u32>,
+    _existing: &[Task],
+    incoming: &[Value],
+    _max: Option<u32>,
 ) -> bool {
-    let is_writable_role = |role: Option<&str>| -> bool {
-        let (_, _, access, _) = super::config::role_spec_for(cfg, role);
-        access != RoleAccessMode::Readonly
-    };
-
-    let mut incoming_writers = 0usize;
-    let mut incoming_has_foreach_fanout = false;
-    for raw in raw_incoming {
-        let iso = raw["isolation"].as_str().map(|s| s.trim().to_ascii_lowercase());
-        if iso.as_deref() == Some("worktree") {
-            return true;
-        }
-        if raw["kind"].as_str() == Some("exec") {
-            continue;
-        }
+    incoming.iter().any(|raw| {
         let role = raw["role"].as_str().or_else(|| raw["assign"]["role"].as_str());
-        if is_writable_role(role) {
-            let count = raw.get("foreach").and_then(Value::as_array).map_or(1, |a| a.len().max(1));
-            if count >= 2 {
-                incoming_has_foreach_fanout = true;
-            }
-            incoming_writers += count;
-        }
-    }
-
-    if cfg.ai.conflict_policy != "auto_worktree" {
-        return false;
-    }
-
-    if max_concurrency.is_some_and(|m| m <= 1) {
-        return false;
-    }
-
-    let existing_live_writers: Vec<&Task> = existing_tasks
-        .iter()
-        .filter(|t| {
-            !super::scheduler::is_terminal_status(t.status)
-                && t.kind.as_deref() != Some("exec")
-                && t.template != Some(true)
-                && is_writable_role(t.assign.as_ref().and_then(|a| a.role.as_deref()))
-        })
-        .collect();
-
-    if existing_live_writers.len() + incoming_writers < 2 {
-        return false;
-    }
-
-    if incoming_has_foreach_fanout {
-        return true;
-    }
-
-    // If all live + incoming writable tasks form a strict linear chain (at most one root writer
-    // without deps, and no two writable tasks share a dep as fan-out), they won't overlap in parallel.
-    let mut root_writers = 0usize;
-    let mut by_dep: BTreeMap<String, usize> = BTreeMap::new();
-    for t in &existing_live_writers {
-        if t.deps.is_empty() {
-            root_writers += 1;
-        } else {
-            for d in &t.deps {
-                let norm = existing_tasks
-                    .iter()
-                    .find(|c| c.id == *d || c.key == *d)
-                    .map_or_else(|| d.clone(), |c| c.key.clone());
-                *by_dep.entry(norm).or_default() += 1;
-            }
-        }
-    }
-    for raw in raw_incoming {
-        if raw["kind"].as_str() == Some("exec")
-            || !is_writable_role(raw["role"].as_str().or_else(|| raw["assign"]["role"].as_str()))
-        {
-            continue;
-        }
-        let deps: Vec<&str> =
-            raw["deps"].as_array().map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        if deps.is_empty() {
-            root_writers += 1;
-        } else {
-            for d in deps {
-                let norm = existing_tasks
-                    .iter()
-                    .find(|c| c.id == d || c.key == d)
-                    .map_or_else(|| d.to_string(), |c| c.key.clone());
-                *by_dep.entry(norm).or_default() += 1;
-            }
-        }
-    }
-    if root_writers < 2 && !by_dep.values().any(|&c| c >= 2) {
-        return false;
-    }
-    true
+        raw["kind"] == "exec"
+            || raw["isolation"] == "worktree"
+            || super::config::role_spec_for(cfg, role).2 != RoleAccessMode::Readonly
+    })
 }
 
 fn normalize_run_task_deps(core: &Arc<Core>, run_id: &str) {
@@ -1146,6 +1150,9 @@ async fn reactivate_run_if_needed(
     let reactivate = run.status == RunStatus::Done
         || (run.status == RunStatus::Paused
             && matches!(run.pause_reason.as_deref(), Some("cancelled" | "coordinator_closed")));
+    if reactivate {
+        core.drove.clear_run_cancel(&run.id);
+    }
     if rebound_meta.is_some() || reactivate {
         let _ = core.drove.store.update_run(&run.id, |r| {
             if let Some((ref next_sess, ref agent, ref model, pid, bound)) = rebound_meta {
@@ -1157,6 +1164,13 @@ async fn reactivate_run_if_needed(
                 r.coordinator.session_bound = bound;
             }
             if reactivate {
+                r.verified_at = None;
+                if let Some(f) = &mut r.finalization {
+                    f.state = "active".into();
+                    f.verified_tree_sha = None;
+                    f.command_id = None;
+                    f.log_artifact_id = None;
+                }
                 r.status = RunStatus::Active;
                 r.pause_reason = None;
             }
@@ -1277,6 +1291,9 @@ pub(crate) fn compact_task_summary(t: &Task) -> Value {
     if let Some(p) = &t.phase {
         obj["phase"] = Value::String(p.clone());
     }
+    if let Some(d) = &t.delivery {
+        obj["delivery"] = json!(d);
+    }
     if let Some(ei) = t.effective_isolation {
         obj["effectiveIsolation"] = json!(ei);
     }
@@ -1373,12 +1390,14 @@ pub(super) async fn wait_run_http(
                     .and_then(|aid| core.drove.store.get_attempt(aid))
                     .is_some_and(|a| a.ended_at.is_some())
         });
-        let should_return = !settling_attempt
-            && (!pending.is_empty()
-                || cur_run.status != RunStatus::Active
-                || all_terminal
-                || has_unreported_failure
-                || !newly_completed.is_empty());
+        let awaiting = tasks.iter().any(|t| t.status == TaskStatus::AwaitingApproval);
+        let should_return = awaiting
+            || !settling_attempt
+                && (!pending.is_empty()
+                    || cur_run.status != RunStatus::Active
+                    || all_terminal
+                    || has_unreported_failure
+                    || !newly_completed.is_empty());
         let timed_out = !should_return && Instant::now() >= deadline;
 
         if should_return || timed_out {
@@ -1396,10 +1415,10 @@ pub(super) async fn wait_run_http(
                     })
             });
             let needs_attention =
-                !pending.is_empty() || any_failed || !review_verdicts.is_empty() || any_circuit_attention;
+                awaiting || !pending.is_empty() || any_failed || !review_verdicts.is_empty() || any_circuit_attention;
             let tasks_json: Value =
                 if compact { Value::Array(tasks.iter().map(compact_task_summary).collect()) } else { json!(tasks) };
-            let settled = if timed_out { false } else { all_terminal || cur_run.status != RunStatus::Active };
+            let settled = !timed_out && !awaiting && (all_terminal || cur_run.status != RunStatus::Active);
             let mut out = json!({
                 "settled": settled,
                 "timedOut": timed_out,
@@ -1451,8 +1470,25 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
         super::review_patch::validate_run_review_completion_guard(&tasks)?;
     }
 
+    if tasks.iter().any(|t| t.status == TaskStatus::AwaitingApproval || t.exec_phase == Some(TaskPhase::Integrating)) {
+        return Err(ApiErr::new(409, "awaiting_approval", "Resolve pending candidates before completion"));
+    }
+    if force {
+        let (cancelled, workers) = core
+            .drove
+            .store
+            .cancel_open_tasks(&run.id, false)
+            .map_err(|_| ApiErr::new(409, "merge_in_progress", "Wait for the merge result"))?;
+        for t in cancelled {
+            core.drove.fire_task_cancel(&t.id);
+        }
+        for worker in workers {
+            stop_worker(core, &worker).await;
+        }
+    }
     let verify_log_id = if !force {
-        let (log_id, repair_task) = super::verify::run_level_verify_gate(core, &run).await?;
+        let (log_id, repair_task) =
+            super::verify::run_level_verify_gate(core, &run, core.drove.run_cancel_rx(&run.id)).await?;
         if let Some(rt) = repair_task {
             return Ok(
                 json!({ "ok": false, "repairing": true, "repairTask": rt, "run": core.drove.store.get_run(&run.id) }),
@@ -1463,7 +1499,15 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
         None
     };
 
-    let updated = core.drove.store.update_run(&run.id, |r| {
+    // A run cancelled while its verification ran never finalizes.
+    if *core.drove.run_cancel_rx(&run.id).borrow() {
+        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled during completion"));
+    }
+
+    // Shares the store lock with `Integrating` flips and run cancellation: a run cancelled
+    // while its verify ran never finalizes (and vice versa, cancellation never splits a run
+    // that just completed).
+    let updated = core.drove.store.finalize_run_if_active(&run.id, |r| {
         r.status = RunStatus::Done;
         r.verified_at = verify_log_id.as_ref().map(|_| now_iso());
         r.finalization = Some(RunFinalization {
@@ -1477,8 +1521,10 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             log_artifact_id: verify_log_id,
         });
     });
-    stop_run_workers(core, &run.id).await;
-    core.drove.cleanup_run(&run.id);
+    let Some(updated) = updated else {
+        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled before completion could finalize"));
+    };
+    // Healthy idle workers and their tokens remain available for a later add/retry.
     let _ = core.drove.store.post_message(PostMessageInput {
         run_id: run.id.clone(),
         kind: MessageType::RunDone,
@@ -1505,13 +1551,35 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
 
 pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Value, ApiErr> {
     let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    let tasks = core.drove.store.list_tasks(&run.id);
-    for t in tasks {
-        if !super::scheduler::is_terminal_status(t.status) {
-            let _ = core.drove.store.update_task(&t.id, |x| x.status = TaskStatus::Cancelled);
+
+    // All-or-none in ONE store critical section (the same lock that flips tasks to
+    // `Integrating`): either every non-terminal task cancels together, or a task already in
+    // its merge window blocks the whole cancellation.
+    let (cancelled_tasks, workers_to_stop) = core.drove.store.cancel_run_atomic(&run.id).map_err(|blockers| {
+        ApiErr::new(
+            409,
+            "merge_in_progress",
+            format!(
+                "cannot cancel run while task(s) {} are merging results into the workspace; retry once they finish",
+                blockers.join(", ")
+            ),
+        )
+    })?;
+    core.drove.fire_run_cancel(&run.id);
+    for t in &cancelled_tasks {
+        core.drove.fire_task_cancel(&t.id);
+    }
+    for worker_id in &workers_to_stop {
+        let _ = stop_worker(core, worker_id).await;
+    }
+    let _ = stop_run_workers(core, &run.id).await;
+    for t in &cancelled_tasks {
+        if let Some(d) = &t.delivery
+            && (d.candidate.is_some() || d.harness_hash.is_some())
+        {
+            super::delivery::release(&run, d);
         }
     }
-    stop_run_workers(core, &run.id).await;
     core.drove.cleanup_run(&run.id);
     let updated = core.drove.store.update_run(&run.id, |r| {
         r.status = RunStatus::Done;
@@ -1541,6 +1609,9 @@ pub(super) async fn retry_task_http(
     body: &Value,
 ) -> Result<Value, ApiErr> {
     let mut task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+    if task.status == TaskStatus::AwaitingApproval || task.exec_phase == Some(TaskPhase::Integrating) {
+        return Err(ApiErr::new(409, "awaiting_approval", "Resolve the current candidate first"));
+    }
     if task.status == TaskStatus::Running && has_live_running_attempt(core, &task) {
         return Err(ApiErr::new(409, "invalid_state", "cannot retry a running task"));
     }
@@ -1700,7 +1771,11 @@ pub(super) async fn retry_task_http(
     let all_tasks_before = core.drove.store.list_tasks(&task.run_id);
     let initial_status = initial_retried_task_status(&all_tasks_before, &task);
     let no_review_req = body["noReview"].as_bool() == Some(true);
-    let updated = core.drove.store.update_task(&task.id, |t| {
+    // Explicit retry is the ONLY reactivation path: it opens a new `execution_version`
+    // generation (staling every in-flight callback of the previous one) and clears any
+    // lingering task cancellation signal.
+    core.drove.clear_task_cancel(&task.id);
+    let updated = core.drove.store.reactivate_task_new_generation(&task.id, |t| {
         t.status = initial_status;
         if t.template == Some(true) {
             t.expansion_state = Some("pending".into());
@@ -1947,6 +2022,9 @@ pub(super) async fn edit_task_http(
     body: &Value,
 ) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+    if task.status == TaskStatus::AwaitingApproval || task.exec_phase == Some(TaskPhase::Integrating) {
+        return Err(ApiErr::new(409, "awaiting_approval", "Resolve the current candidate first"));
+    }
     if task.status == TaskStatus::Running && has_live_running_attempt(core, &task) {
         return Err(ApiErr::new(409, "task_running", "cannot edit a task while an attempt is actively running"));
     }
@@ -2188,24 +2266,54 @@ fn has_dep_cycle(tasks: &[Task], edited_id: &str, new_deps: &[String]) -> bool {
 pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
     let skip_ok = body["skipOk"].as_bool() == Some(true);
-    let active_atts: Vec<Attempt> = core
-        .drove
-        .store
-        .list_attempts(None, Some(&task.id), None)
-        .into_iter()
-        .filter(|a| a.outcome.is_none())
-        .collect();
-    for att in active_atts {
-        if att.worker_id != "exec" {
-            let _ = stop_worker(core, &att.worker_id).await;
+
+    // Atomic, generation-guarded cancellation: settles active attempts (including reviewer
+    // attempts tied to the task) as Failed/Cancelled in ONE store transaction.
+    let cancel_res = core.drove.store.cancel_task_atomic(&task.id);
+    match cancel_res.status {
+        super::store::CancelStatus::RejectedSucceeded => {
+            return Err(ApiErr::new(
+                409,
+                "invalid_state",
+                format!("Task `{}` already succeeded and cannot be cancelled", task.key),
+            ));
         }
-        let _ = core.drove.store.update_attempt(&att.id, |a| {
-            a.outcome = Some(Outcome::Failed);
-            a.ended_at = Some(now_iso());
-            a.failure =
-                Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled by coordinator".into() });
-        });
+        super::store::CancelStatus::RejectedMerging => {
+            // Writeback already started under the run merge lock: acknowledge nothing. The
+            // in-flight merge is protected through post-merge verify and rollback.
+            return Err(ApiErr::new(
+                409,
+                "merge_in_progress",
+                format!(
+                    "Task `{}` is merging its results into the workspace (writeback in progress); cancellation is refused until the merge finishes",
+                    task.key
+                ),
+            ));
+        }
+        super::store::CancelStatus::Done => {
+            // Signal every in-flight gate (verify/review children, merge-lock waits, exec) to
+            // abort NOW, then stop the workers tied to the settled attempts (reviewers
+            // included). Worktree cleanup happens inside stop_worker, only after the worker
+            // and its agent are stopped, so nothing keeps writing into a cleaned tree.
+            core.drove.fire_task_cancel(&task.id);
+            if let Some(d) = &task.delivery
+                && let Some(run) = core.drove.store.get_run(&task.run_id)
+            {
+                if super::delivery::reserved(&task) && d.worker_id != "exec" {
+                    stop_worker(core, &d.worker_id).await;
+                    super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(&d.worktree));
+                }
+                if task.status != TaskStatus::Running {
+                    super::delivery::release(&run, d);
+                }
+            }
+            for worker_id in &cancel_res.workers_to_stop {
+                let _ = stop_worker(core, worker_id).await;
+            }
+        }
+        super::store::CancelStatus::AlreadyCancelled => {}
     }
+
     if skip_ok {
         // Detach this cancelled task from downstream `Pending` tasks' `deps` so replacing/dropping an
         // unneeded step does not cascade-skip the rest of the pipeline.
@@ -2224,7 +2332,7 @@ pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -
             }
         }
     }
-    let updated = core.drove.store.update_task(&task.id, |t| t.status = TaskStatus::Cancelled);
+    let updated = core.drove.store.get_task(&task.id).unwrap_or_else(|| cancel_res.task.clone().unwrap_or(task));
     core.drove.wake_scheduler();
     Ok(json!(updated))
 }

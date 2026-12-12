@@ -808,6 +808,7 @@ mod tests {
             updated_at: String::new(),
             kind: None,
             exec_phase: None,
+            delivery: None,
             execution_version: None,
             trigger_rule: None,
             context: None,

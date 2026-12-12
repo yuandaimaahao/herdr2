@@ -234,25 +234,23 @@ pub async fn prepare_task_worktree(
             return Err("git repository has no HEAD commit yet for worktree creation".into());
         }
 
-        let base_commit = snapshot_working_tree_commit(&run_cwd, &wt_parent)?;
+        let owner = crate::worktree::normalize_owner(Path::new(&run_cwd))?;
+        if owner.branch.is_none() {
+            return Err("Drove writers require a checked-out target branch".into());
+        }
+        let base_commit = owner.head;
         if let Some(existing) = reuse_wt.as_deref()
             && Path::new(existing).is_dir()
         {
+            crate::worktree::validate_owned_worktree(&owner.repo_root, Path::new(existing))?;
             let reset_ok = reset_worktree_to_commit(existing, &base_commit);
             if reset_ok {
                 return Ok((existing.to_string(), Some(existing.to_string())));
             }
             cleanup_worktree_dir(&run_cwd, Path::new(existing));
         }
-        let wt_str = wt_dir.display().to_string();
-        let _ = git_cmd(&run_cwd).args(["worktree", "prune"]).output();
-        let out = git_cmd(&run_cwd)
-            .args(["worktree", "add", "--detach", &wt_str, &base_commit])
-            .output()
-            .map_err(|e| format!("spawn git worktree add: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
+        let owned = crate::worktree::create_detached_worktree(Path::new(&run_cwd), &wt_parent)?;
+        let wt_str = owned.dir.to_string_lossy().into_owned();
         Ok((wt_str.clone(), Some(wt_str)))
     })
     .await
@@ -406,261 +404,14 @@ pub(super) struct MergeOutcome {
     pub base_diverged: bool,
 }
 
-#[derive(Clone)]
-struct FileBackup {
-    rel: String,
-    bytes: Option<Vec<u8>>,
-    executable: bool,
+pub(super) fn merge_harness(cwd: &str, wt: &str) -> Result<(), ApiErr> {
+    if !is_aosp_harness(cwd) {
+        return Err(ApiErr::new(409, "invalid_state", "expected harness workspace"));
+    }
+    merge_worktree_stage_one(cwd, wt).map(|_| ())
 }
 
-fn capture_file_backups(run_cwd: &str, files: &[String]) -> Vec<FileBackup> {
-    files
-        .iter()
-        .map(|rel| {
-            let p = Path::new(run_cwd).join(rel);
-            let bytes = std::fs::read(&p).ok();
-            let executable = bytes.is_some() && is_executable(&p);
-            FileBackup { rel: rel.clone(), bytes, executable }
-        })
-        .collect()
-}
-
-fn restore_file_backups(run_cwd: &str, backups: &[FileBackup]) {
-    for b in backups {
-        let p = Path::new(run_cwd).join(&b.rel);
-        match &b.bytes {
-            Some(bytes) => {
-                if let Some(parent) = p.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&p, bytes);
-                #[cfg(unix)]
-                if b.executable {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(meta) = std::fs::metadata(&p) {
-                        let mut perm = meta.permissions();
-                        perm.set_mode(perm.mode() | 0o111);
-                        let _ = std::fs::set_permissions(&p, perm);
-                    }
-                }
-            }
-            None => {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-}
-
-/// Serializes merging worktree changes back into `run.cwd` (and re-verifying on `run.cwd` when a
-/// concurrent sibling task merged after this worktree branched), optionally keeping the reset worktree for warm reuse.
-pub(super) async fn merge_and_finalize_worktree(
-    core: &Arc<Core>,
-    run: &Run,
-    task: &Task,
-    worktree_dir: Option<&str>,
-    keep_for_reuse: bool,
-) -> Result<MergeOutcome, ApiErr> {
-    let Some(wt) = worktree_dir.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(MergeOutcome::default());
-    };
-    let lock = core.drove.run_merge_lock(&run.id);
-    let _guard = lock.lock().await;
-    let run_cwd = run.cwd.clone();
-    let wt_str = wt.to_string();
-    let post_verify_cmd = task.spec.verify.as_ref().and_then(|v| {
-        let (cmd, timeout) = match v {
-            VerifySpec::Cmd(s) => (s.trim().to_string(), 300u64),
-            VerifySpec::Obj(o) => (o.cmd.trim().to_string(), o.timeout_sec.unwrap_or(300)),
-        };
-        (!cmd.is_empty()).then_some((cmd, timeout))
-    });
-
-    let (outcome, backups, wt_patch) = tokio::task::spawn_blocking({
-        let run_cwd = run_cwd.clone();
-        let wt_str = wt_str.clone();
-        move || merge_worktree_stage_one(&run_cwd, &wt_str)
-    })
-    .await
-    .map_err(|e| ApiErr::new(500, "internal", e.to_string()))??;
-
-    // When another concurrent worktree merged into `run_cwd` after this worktree branched (`base_diverged`),
-    // re-run `task.spec.verify` against the combined `run_cwd` before finalizing so cross-worktree
-    // signature/semantic breakages are caught immediately instead of silently corrupting `run_cwd`.
-    // Note: AOSP harness `worktree merge` commits directly into multi-repo feature branches and
-    // removes the repo worktrees, so single-repo file-backup rollback does not apply there.
-    if !is_aosp_harness(&run_cwd)
-        && outcome.base_diverged
-        && !outcome.changed_files.is_empty()
-        && let Some((cmd_str, timeout_sec)) = post_verify_cmd
-    {
-        let vres = super::verify::run_verify_command(&run_cwd, &cmd_str, timeout_sec).await;
-        if !vres.success {
-            let run_cwd_rb = run_cwd.clone();
-            let wt_rb = wt_str.clone();
-            let files_rb = outcome.changed_files.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                restore_file_backups(&run_cwd_rb, &backups);
-                refresh_worktree_with_latest_main(&run_cwd_rb, &wt_rb, &files_rb, &wt_patch);
-            })
-            .await;
-            let tail: String =
-                vres.combined_output.chars().rev().take(1600).collect::<String>().chars().rev().collect();
-            core.drove.store.append_daemon_event(super::store::NewDaemonEvent {
-                run_id: Some(run.id.clone()),
-                task_id: Some(task.id.clone()),
-                attempt_id: None,
-                worker_id: None,
-                message_id: None,
-                category: "verify".into(),
-                kind: "post_merge_verify".into(),
-                status: "failed".into(),
-                title: format!("Post-merge verify failed on `{}` after concurrent worktree updates", task.key),
-                detail: Some(tail.clone()),
-                duration_ms: None,
-                tokens: None,
-                cost: None,
-            });
-            return Err(ApiErr::new(
-                422,
-                "post_merge_verify_failed",
-                format!(
-                    "Post-merge verification failed after combining with concurrent workspace changes (`{cmd_str}`). \
-                     Your worktree has been refreshed onto the latest workspace state — fix the integration issue and re-run `drove worker done`:\n{tail}"
-                ),
-            ));
-        }
-    }
-
-    tokio::task::spawn_blocking(move || {
-        if !is_aosp_harness(&run_cwd) {
-            if keep_for_reuse {
-                reset_worktree_clean(&wt_str);
-            } else {
-                cleanup_worktree_dir(&run_cwd, Path::new(&wt_str));
-            }
-        }
-    })
-    .await
-    .map_err(|e| ApiErr::new(500, "internal", e.to_string()))?;
-
-    Ok(outcome)
-}
-
-/// Best-effort sync of candidate worktree changes into `run.cwd` when a review circuit trips into
-/// `HandoffToCoordinator` / `AwaitingUserDecision`, so the Coordinator immediately sees the author's
-/// candidate files in `run.cwd` and subsequent `retry` / worker reaping never wipes unmerged work.
-/// Returns `Ok(changed_files)` when synced (and for AOSP harness, the overlay worktree was merged
-/// and removed), or `Err(preserved_wt_path)` if AOSP merge conflicted and the isolated worktree was
-/// preserved for manual Coordinator inspection.
-pub(super) async fn sync_worktree_for_coordinator_handoff(
-    core: &Arc<Core>,
-    run: &Run,
-    worktree_dir: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let Some(wt) = worktree_dir.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(Vec::new());
-    };
-    if wt == run.cwd || !Path::new(wt).is_dir() {
-        return Ok(Vec::new());
-    }
-    let lock = core.drove.run_merge_lock(&run.id);
-    let _guard = lock.lock().await;
-    let run_cwd = run.cwd.clone();
-    let wt_str = wt.to_string();
-    let is_aosp = is_aosp_harness(&run_cwd);
-    match tokio::task::spawn_blocking(move || merge_worktree_stage_one(&run_cwd, &wt_str)).await {
-        Ok(Ok((outcome, _, _))) => Ok(outcome.changed_files),
-        Ok(Err(err)) if is_aosp => Err(format!("worktree preserved at `{wt}` ({})", err.message)),
-        _ => Ok(Vec::new()),
-    }
-}
-
-fn refresh_worktree_with_latest_main(run_cwd: &str, wt_dir: &str, changed_files: &[String], wt_patch: &[u8]) {
-    let wt_parent = Path::new(wt_dir).parent().unwrap_or_else(|| Path::new(run_cwd));
-    let Ok(new_base) = snapshot_working_tree_commit(run_cwd, wt_parent) else {
-        return;
-    };
-    let their_blobs: Vec<(String, Option<Vec<u8>>, bool)> = changed_files
-        .iter()
-        .map(|rel| {
-            let p = Path::new(wt_dir).join(rel);
-            let bytes = std::fs::read(&p).ok();
-            let exec = bytes.is_some() && is_executable(&p);
-            (rel.clone(), bytes, exec)
-        })
-        .collect();
-    let old_base_blobs: Vec<(String, Option<Vec<u8>>)> =
-        changed_files.iter().map(|rel| (rel.clone(), git_show_blob(wt_dir, &format!("HEAD:{rel}")))).collect();
-
-    if !reset_worktree_to_commit(wt_dir, &new_base) {
-        return;
-    }
-    if !wt_patch.is_empty() {
-        let mut child = match super::bg_std_command("git")
-            .args(["-C", wt_dir, "apply", "--whitespace=nowarn"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            let _ = stdin.write_all(wt_patch);
-        }
-        if child.wait().is_ok_and(|s| s.success()) {
-            return;
-        }
-    }
-    // Best-effort 3-way replay of author edits onto the refreshed worktree base.
-    let tmp_dir = std::env::temp_dir().join(format!("herdr2-wt-replay-{}", super::crypto::rand_id("r")));
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    for (idx, (rel, theirs_opt, exec)) in their_blobs.into_iter().enumerate() {
-        let dst = Path::new(wt_dir).join(&rel);
-        let ours_opt = std::fs::read(&dst).ok();
-        let base_opt = old_base_blobs.get(idx).and_then(|(_, b)| b.clone());
-        match (base_opt, ours_opt, theirs_opt) {
-            (_, _, None) => {
-                let _ = std::fs::remove_file(&dst);
-            }
-            (Some(base), Some(ours), Some(theirs))
-                if ours != base && !base.contains(&0) && !ours.contains(&0) && !theirs.contains(&0) =>
-            {
-                let f_o = tmp_dir.join(format!("o-{idx}"));
-                let f_b = tmp_dir.join(format!("b-{idx}"));
-                let f_t = tmp_dir.join(format!("t-{idx}"));
-                if std::fs::write(&f_o, &ours).is_ok()
-                    && std::fs::write(&f_b, &base).is_ok()
-                    && std::fs::write(&f_t, &theirs).is_ok()
-                    && let Ok(out) =
-                        super::bg_std_command("git").args(["merge-file", "-p"]).arg(&f_o).arg(&f_b).arg(&f_t).output()
-                {
-                    let _ = std::fs::write(&dst, out.stdout);
-                }
-            }
-            (_, _, Some(theirs)) => {
-                if let Some(parent) = dst.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&dst, theirs);
-                #[cfg(unix)]
-                if exec {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(meta) = std::fs::metadata(&dst) {
-                        let mut perm = meta.permissions();
-                        perm.set_mode(perm.mode() | 0o111);
-                        let _ = std::fs::set_permissions(&dst, perm);
-                    }
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-}
-
-fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome, Vec<FileBackup>, Vec<u8>), ApiErr> {
+fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<MergeOutcome, ApiErr> {
     if is_aosp_harness(run_cwd) {
         let bin = Path::new(run_cwd).join("bin/harness");
         let merge_out = super::bg_std_command(&bin)
@@ -691,7 +442,7 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
             outcome.base_diverged = val.get("base_diverged").and_then(serde_json::Value::as_bool).unwrap_or(false);
         }
         let _ = super::bg_std_command(bin).args(["worktree", "remove", wt_dir]).current_dir(run_cwd).output();
-        return Ok((outcome, Vec::new(), Vec::new()));
+        return Ok(outcome);
     }
 
     let wt_base_tree = git_stdout_trimmed(wt_dir, &["rev-parse", "--verify", "HEAD^{tree}"], None).ok();
@@ -729,11 +480,7 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
         .filter(|s| !s.is_empty())
         .collect();
 
-    let mut backups = Vec::new();
-    let mut patch_bytes = Vec::new();
-
     if !changed_files.is_empty() {
-        backups = capture_file_backups(run_cwd, &changed_files);
         let patch_out = super::bg_std_command("git")
             .args(["-C", wt_dir, "diff", "--cached", "--binary", "HEAD"])
             .output()
@@ -745,7 +492,6 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
                 format!("git diff failed: {}", String::from_utf8_lossy(&patch_out.stderr).trim()),
             ));
         }
-        patch_bytes = patch_out.stdout.clone();
 
         // Fast path: apply directly to the working tree (NO `--3way` / `--index`).
         // 1) Handles dirty pre-existing unstaged files whose working-tree blob still matches the
@@ -793,11 +539,11 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<(MergeOutcome
         }
     }
 
-    Ok((MergeOutcome { changed_files, base_diverged }, backups, patch_bytes))
+    Ok(MergeOutcome { changed_files, base_diverged })
 }
 
 fn merge_worktree_blocking(run_cwd: &str, wt_dir: &str, keep_for_reuse: bool) -> Result<Vec<String>, ApiErr> {
-    let (outcome, _, _) = merge_worktree_stage_one(run_cwd, wt_dir)?;
+    let outcome = merge_worktree_stage_one(run_cwd, wt_dir)?;
     if !is_aosp_harness(run_cwd) {
         if keep_for_reuse {
             reset_worktree_clean(wt_dir);
@@ -957,7 +703,6 @@ pub(super) fn reset_worktree_clean(wt_dir: &str) {
 }
 
 fn reset_worktree_to_commit(wt_dir: &str, commit: &str) -> bool {
-    reset_worktree_clean(wt_dir);
     super::bg_std_command("git")
         .args(["-C", wt_dir, "checkout", "-f", "--detach", commit])
         .output()
@@ -966,6 +711,13 @@ fn reset_worktree_to_commit(wt_dir: &str, commit: &str) -> bool {
 }
 
 pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
+    if !wt_dir.is_dir() || wt_dir.canonicalize().ok() == Path::new(run_cwd).canonicalize().ok() {
+        return;
+    }
+    if wt_dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("herdr2-wt-")) {
+        let _ = crate::worktree::discard_owned_worktree(Path::new(run_cwd), wt_dir);
+        return;
+    }
     if is_aosp_harness(run_cwd) {
         let bin = Path::new(run_cwd).join("bin/harness");
         let wt_str = wt_dir.display().to_string();
@@ -988,10 +740,6 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
     let _ = super::bg_std_command("git")
         .args(["-C", run_cwd, "worktree", "remove", "--force", &wt_dir.display().to_string()])
         .output();
-    if wt_dir.exists() {
-        let _ = std::fs::remove_dir_all(wt_dir);
-    }
-    let _ = super::bg_std_command("git").args(["-C", run_cwd, "worktree", "prune"]).output();
 }
 
 /// Creates a detached throwaway Git worktree cloned from `source_cwd`'s exact working tree
@@ -1303,7 +1051,7 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
                 cwd: origin_cwd.to_string(),
                 message: format!("当前目录不是 Git 仓库，无法创建并行 Worktree：{origin_cwd}"),
                 fix_hint: format!(
-                    "请先初始化 Git 仓库并完成首次提交：cd {origin_cwd} && git init && git add -A && git commit -m \"chore: initial commit\"（或取消 --worktree / 关闭 auto_worktree）"
+                    "请先初始化 Git 仓库并完成首次提交：cd {origin_cwd} && git init && git add -A && git commit -m \"chore: initial commit\""
                 ),
                 op: None,
                 files: Vec::new(),
@@ -1325,6 +1073,16 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
         });
     }
 
+    if git_stdout_trimmed(origin_cwd, &["symbolic-ref", "--quiet", "HEAD"], None).is_err() {
+        return Err(DroveWorktreeBlocker {
+            code: "detached_head".into(),
+            cwd: origin_cwd.into(),
+            message: "目标仓库当前未检出分支。".into(),
+            fix_hint: "请在架构师的目标分支上启动任务。".into(),
+            op: None,
+            files: Vec::new(),
+        });
+    }
     let git_dir_raw = git_stdout_trimmed(origin_cwd, &["rev-parse", "--git-dir"], None).unwrap_or_default();
     let common_dir_raw = git_stdout_trimmed(origin_cwd, &["rev-parse", "--git-common-dir"], None).unwrap_or_default();
     let resolve_dir = |raw: &str| {
@@ -1422,7 +1180,7 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
     let dirty_files: Vec<String> = dirty.into_iter().take(8).collect();
     let dirty_warning = (total_dirty > 0).then(|| {
         format!(
-            "提示：当前仓库有 {total_dirty} 处未提交修改（{}），Worktree 将基于临时快照继承这些改动，建议先 commit/stash 以降低合回冲突风险。",
+            "提示：当前仓库有 {total_dirty} 处未提交修改（{}），隔离工作区从 HEAD 创建，不包含这些改动。请架构师检查差异并决定如何合入。",
             dirty_files.join(", ")
         )
     });

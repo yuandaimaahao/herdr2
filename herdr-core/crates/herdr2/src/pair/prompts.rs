@@ -92,7 +92,7 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
          2. DELEGATION GATE (before editing files):\n\
             - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
             - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} Do NOT edit workspace files concurrently while a dispatch is running.\n\
+         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout from HEAD. For pending results inspect the candidate, then merge, record a manual landing with merged --commit, or reject for rework. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
         main = b.main_addr,
@@ -156,7 +156,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together; spec interfaces/invariants/files + the exact verify command, never full implementation code) via {call_hint}; always review `diffExcerpt` & `verify`, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
+         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together; spec interfaces/invariants/files + the exact verify command, never full implementation code) via {call_hint}; review `diffExcerpt` & `verify`, resolve pending work via merge, merged or reject, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
@@ -261,6 +261,7 @@ pub(crate) fn build_dispatch_prompt(
     workspace_notice: Option<&str>,
     inferred_files: &[String],
     inferred_acceptance: Option<&str>,
+    isolated: bool,
 ) -> String {
     let mut sections = Vec::new();
     if !context_prefix.trim().is_empty() {
@@ -300,29 +301,40 @@ pub(crate) fn build_dispatch_prompt(
     if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!(
             "\n\nIndependent verification: `{vcmd}`\n\
-             (Focus files are starting hints, not a hard boundary. The harness runs `verify_cmd` independently after your turn and deduplicates it if you already ran it cleanly. When finished, reply concisely with what changed, files touched, and any caveats.)"
+             (The harness always runs `verify_cmd` itself after your turn; your own run is never a substitute.)"
         ));
-    } else {
-        body.push_str(
-            "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
-        );
     }
+    body.push_str(
+        "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
+    );
     body.push_str(
         "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
-    body.push_str(&format!(
-        "\n\nSub-agent patch & completion receipt (YOU own LOCAL `{patch}` — Core never generates `.patch` on your behalf):\n\
-         - Local or symlinked Git repo(s) (single repo, submodules, `aosp/<repo>` trees, or sibling dirs):\n\
-           1) Before your FIRST edit in each repo, snapshot its pre-turn tree (idempotent): `h2 pair patch record --id {id} <repo_dirs...>` (defaults to `.`).\n\
-           2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
-         - Remote Git repo(s) without `h2` (e.g. `buildlink` / SSH):\n\
-           1) Before your first edit, record each target repo's pre-edit tree/commit so pre-existing dirty edits are excluded.\n\
-           2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
-         - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
-        id = dispatch_id,
-        patch = patch_path.display(),
-    ));
+    if isolated {
+        // v2: the sub-agent executes in a daemon-owned isolated Git worktree. Core pins the
+        // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
+        // (or prompted for). Only remote/external repos still require the patch protocol.
+        body.push_str(&format!(
+            "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository; work only in your assigned cwd. Never edit the owner checkout or switch branches. Core snapshots your full tree as one reviewed candidate — do NOT run `h2 pair patch record/export` for this repository.\n\
+             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --from-file <local_file>` (or `--stdin`; pass `--append` across batches).\n\
+             - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+            id = dispatch_id,
+        ));
+    } else {
+        body.push_str(&format!(
+            "\n\nSub-agent patch & completion receipt (YOU own LOCAL `{patch}` — Core never generates `.patch` on your behalf):\n\
+             - Local or symlinked Git repo(s) (single repo, submodules, `aosp/<repo>` trees, or sibling dirs):\n\
+               1) Before your FIRST edit in each repo, snapshot its pre-turn tree (idempotent): `h2 pair patch record --id {id} <repo_dirs...>` (defaults to `.`).\n\
+               2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
+             - Remote Git repo(s) without `h2` (e.g. `buildlink` / SSH):\n\
+               1) Before your first edit, record each target repo's pre-edit tree/commit so pre-existing dirty edits are excluded.\n\
+               2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
+             - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+            id = dispatch_id,
+            patch = patch_path.display(),
+        ));
+    }
     sections.push(body);
     sections.join("\n\n")
 }
@@ -452,7 +464,16 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None);
+        // v2 isolated prompt shape; legacy shape is asserted further below.
+        let iso_prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, true);
+        assert!(iso_prompt.contains("ISOLATED Git worktree"), "{iso_prompt}");
+        assert!(
+            !iso_prompt.contains("patch export --id dp_1 --files"),
+            "local export protocol must be gone: {iso_prompt}"
+        );
+        assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
+        assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
+        let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, false);
         assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
         assert!(prompt.contains("Independent verification: `npm test`"));
         assert!(prompt.contains("Focus files are starting hints, not a hard boundary."));
@@ -483,6 +504,7 @@ mod tests {
             None,
             &[],
             None,
+            true,
         );
         assert!(no_verify.contains("Run ONLY the provided check/verify commands"), "{no_verify}");
 

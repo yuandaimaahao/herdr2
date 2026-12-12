@@ -222,7 +222,7 @@ pub struct PairSubSpec {
     /// Run the sub-agent under Herdr2's OS process sandbox when available (default true).
     #[serde(default = "default_true")]
     pub sandbox: bool,
-    /// Automatically capture hidden Git Ref checkpoints before/after each dispatch (default true).
+    /// Legacy checkpoint setting. New dispatches always isolate Git writes.
     #[serde(default = "default_true")]
     pub auto_checkpoint: bool,
     /// Automatically distill recent main-session context into the sub-agent on first dispatch (default true).
@@ -385,7 +385,9 @@ pub struct PairVerifyResult {
     /// `true` when Core sent one automatic self-fix prompt and re-ran verification after it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_retried: bool,
-    /// `true` when verification was skipped because the sub-agent already ran this exact command cleanly this turn.
+    /// Legacy wire-compat field: `true` only on historical records where verification was skipped
+    /// because the sub-agent had already run this exact command cleanly. Core now always executes
+    /// the verify command itself, so new results always carry `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skipped_duplicate: bool,
     /// Optional AI-distilled 1-2 sentence root cause of a failed verification.
@@ -414,6 +416,10 @@ pub struct PairDispatchRecord {
     /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub patch_truncated: bool,
+    /// SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses
+    /// to reverse a patch whose on-disk content no longer matches this hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_hash: Option<String>,
     /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_repos: Vec<String>,
@@ -436,7 +442,17 @@ pub struct PairDispatchRecord {
     pub review_skipped_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<PairTokenUsage>,
-    /// `"dispatching" | "done" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
+    /// Daemon-owned isolated worktree this dispatch executed in (v2 isolation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// Pinned candidate commit snapshot of the full isolated tree (v2 isolation). Present from
+    /// first successful pin until the dispatch concludes (`merged` / `rejected` / `rolled_back`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<crate::worktree::Candidate>,
+    /// Landing registration once the candidate reached the owner branch (auto ff or manual).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<crate::worktree::LandedRecord>,
+    /// `"dispatching" | "done" | "pending" | "workspace_changed" | "merged" | "rejected" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
     pub status: String,
     pub summary: String,
     pub created_ms: u64,
@@ -510,6 +526,23 @@ pub struct PairBinding {
     /// Pending rollback notices to prepend on the next dispatch so a warm sub-agent refreshes its memory of reverted files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_rollback_notices: Vec<String>,
+    /// Daemon-owned isolated worktree the active subtask executes in (v2 isolation). The
+    /// sub-agent spawns with this cwd while `cwd` above stays the owner checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_worktree: Option<String>,
+    /// Immutable base commit `active_worktree` was detached at (pin base for the subtask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_worktree_base: Option<String>,
+    /// Target branch recorded at worktree creation; repairs keep it even if the owner later
+    /// checks out a different branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_worktree_branch: Option<String>,
+    /// Owner sub-directory (repo-relative) mirrored into the worktree for the sub-agent cwd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_worktree_subdir: Option<String>,
+    /// cwd the live sub-agent process was spawned in (warm reuse must match the active worktree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_cwd: Option<String>,
     pub bound_ms: u64,
     pub updated_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -794,8 +827,14 @@ pub struct PairDispatchResult {
     pub dispatch_id: String,
     pub main_addr: String,
     pub sub_addr: String,
-    /// `"done" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
+    /// `"done" | "pending" | "workspace_changed" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
     pub status: String,
+    /// Isolated worktree this dispatch executed in (v2 isolation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// Pinned candidate awaiting owner integration when `status == "pending"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<crate::worktree::Candidate>,
     pub summary: String,
     #[serde(default)]
     pub sub_reply: String,
@@ -883,7 +922,7 @@ pub struct PairDiffParams {
     pub main: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// Dispatch ID to inspect (defaults to latest dispatch with checkpoints).
+    /// Dispatch ID to inspect (defaults to latest dispatch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
     /// Optional relative file path filter.
@@ -912,12 +951,15 @@ pub struct PairRollbackParams {
     pub main: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).
+    /// Dispatch ID to roll back (defaults to latest dispatch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
-    /// Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.
+    /// Legacy records only. Restore the full pre-dispatch snapshot.
     #[serde(default)]
     pub force: bool,
+    /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.
+    #[serde(default)]
+    pub dry_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -933,9 +975,117 @@ pub struct PairRollbackResult {
     #[serde(default)]
     pub surgical: bool,
     pub status: String,
+    /// Isolated discard or revert, including preview variants. Legacy modes are patch and force.
+    #[serde(default)]
+    pub mode: String,
+    /// Files the rollback touches (patch-touched paths, or the pre→post footprint for force).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_files: Vec<String>,
+    /// Preview-only: blockers that would make the real rollback refuse (working-tree conflicts etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// Non-fatal notes (force overwrite warning, working-tree drift since the post snapshot, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
+/// `pair.merge` — owner-only fast-forward merge of a pinned pending candidate into the owner
+/// branch. Never invoked by the sub-agent or reviewer.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairMergeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// Dispatch ID whose pending candidate should merge (defaults to the latest pending).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    /// Explicit candidate commit SHA; must match the pinned candidate of the resolved dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairMergeResult {
+    pub dispatch_id: String,
+    pub main_addr: String,
+    /// `true` when the owner branch fast-forwarded to the candidate commit.
+    pub merged: bool,
+    /// `"merged" | "manual_required" | "rejected_stale"`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_commit: Option<String>,
+    pub target_branch: String,
+    /// Actionable reason when `manual_required` (overlap/divergence/drift).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Suggested next command for the manual path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// `pair.merged` — record a manually integrated commit for a pending candidate.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairMergedParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    /// Real commit now on the target branch representing the integrated work.
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairMergedResult {
+    pub dispatch_id: String,
+    pub main_addr: String,
+    pub landed_commit: String,
+    pub target_branch: String,
+    /// `true` when the recorded landing exactly matches the pinned candidate (auto-revert safe).
+    pub exact: bool,
+    /// `true` when the landing mixed the candidate with other changes (auto-revert disallowed).
+    #[serde(default)]
+    pub manual: bool,
+}
+
+/// `pair.reject` — return a candidate for further edits and keep the isolated worktree.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRejectParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRejectResult {
+    pub dispatch_id: String,
+    pub main_addr: String,
+    pub status: String,
+    /// Sub-authored patch file preserved for reference after rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_file: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairResetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]

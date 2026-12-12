@@ -522,7 +522,203 @@ test("PairDialog waits for in-flight unbind when opened with awaitUnbind so re-a
   expect(h2Calls.some((a) => a[0] === "pair" && a[1] === "bind" && a.includes("--main") && a.includes("t10"))).toBe(true);
 });
 
+// ---------------------------------------------------------------------------
+// PairDialog rollback: preview before action, force needs a second confirmation
+// ---------------------------------------------------------------------------
+
+test("PairDialog previews rollback before action, binds to the preview dispatch id, and confirms force twice", async () => {
+  const h2Calls: string[][] = [];
+  const notices: unknown[][] = [];
+  // `code: 1` replies simulate hard RPC failures (with hint) so the error path can be exercised.
+  let dryRunReply: Record<string, unknown> = {
+    code: 0,
+    stdout: JSON.stringify({
+      dispatchId: "dp_9", status: "dry_run", restoredFiles: false, surgical: true, mode: "patch",
+      affectedFiles: ["hello.txt"], conflicts: [], warnings: [],
+    }),
+  };
+  let realReply: Record<string, unknown> = {
+    code: 0,
+    stdout: JSON.stringify({ dispatchId: "dp_9", status: "rolled_back", restoredFiles: true, surgical: true, mode: "patch" }),
+  };
+  const dialogGlobals: Record<string, unknown> = {
+    ...reviewerUi,
+    ...agentCatalogGlobals,
+    div: element, v_flex: element, h_flex: element,
+    Input: { new: () => element() },
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    terminals: () => [{ address: "t10", name: "Main", cwd: "/work/herdr2", labels: {} }],
+    focused: () => ({ terminal: "t10" }),
+    run() {},
+    h2: async (args: string[]) => {
+      h2Calls.push(args);
+      if (args[1] === "diff") return { code: 0, stdout: JSON.stringify({ patch: "+isolated candidate" }) };
+      if (args[0] === "pair" && args[1] === "rollback" && args.includes("--dry-run")) {
+        return dryRunReply;
+      }
+      if (args[0] === "pair" && args[1] === "rollback") {
+        return realReply;
+      }
+      return { code: 0, stdout: "{}" };
+    },
+    props: () => ({ overlay: "ov-rb", main: "t10" }),
+    closeOverlay() {},
+    theme: () => ({
+      popover: "#101010", foreground: "#fff", muted: "#888", dim: "#777",
+      border: "#444", raised: "#1a1a1a", chrome: "#111", hover: "#222", accent: "#3b82f6",
+    }),
+    settings: () => ({ language: "en" }),
+    notify: (n: unknown) => { notices.push(n); },
+    appWindow: () => ({ platform: "linux", width: 1200, height: 900 }),
+  };
+  const PairDialog = new Function("View", ...Object.keys(dialogGlobals), `${pairDialogSource}; return PairDialog;`)(
+    class {}, ...Object.values(dialogGlobals),
+  );
+  const dialog = new PairDialog();
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    spawn(fn: (c: unknown) => Promise<void>) { fn(cx); },
+    notify() {},
+  };
+  dialog.init({ overlay: "ov-rb", main: "t10" }, cx);
+
+  // 1. Ordinary clean preview: the dry-run runs, the files render with Confirm / Dismiss, and
+  //    NOTHING is executed automatically (no fall-through).
+  await dialog.doRollbackDispatch(cx, null, false);
+  const previewCall = h2Calls.find((a) => a[1] === "rollback" && a.includes("--dry-run"));
+  expect(previewCall?.slice(0, 5)).toEqual(["pair", "rollback", "--main", "t10", "--dry-run"]);
+  expect(h2Calls.filter((a) => a[1] === "rollback" && !a.includes("--dry-run"))).toHaveLength(0);
+  expect(dialog.rollbackPreview?.dispatchId).toBe("dp_9");
+  expect(dialog.rollbackPreview?.affectedFiles).toEqual(["hello.txt"]);
+  const previewTree = dialog.render(cx).node;
+  expect(findById(previewTree, "pair-rollback-preview")).toBeTruthy();
+  expect(findById(previewTree, "pair-act-rb-confirm")).toBeTruthy();
+  expect(findById(previewTree, "pair-act-rb-cancel")).toBeTruthy();
+  expect(findById(previewTree, "pair-act-rb-force")).toBeNull();
+  expect(textOf(findById(previewTree, "pair-rollback-preview"))).toContain("hello.txt");
+
+  // Confirming executes exactly once, bound to the preview's dispatch id (never bare "latest").
+  h2Calls.length = 0;
+  await dialog.executeRollback(cx, dialog.rollbackPreview?.dispatchId ?? null, false);
+  const realCalls = h2Calls.filter((a) => a[1] === "rollback");
+  expect(realCalls).toHaveLength(1);
+  expect(realCalls[0]).toContain("--dispatch-id");
+  expect(realCalls[0][realCalls[0].indexOf("--dispatch-id") + 1]).toBe("dp_9");
+  expect(dialog.rollbackPreview).toBeNull();
+  expect(notices.length).toBe(1);
+
+  // 2. Force rollback: the preview runs with --force but NOTHING is executed until the
+  //    explicit second confirmation.
+  h2Calls.length = 0;
+  dryRunReply = {
+    code: 0,
+    stdout: JSON.stringify({
+      dispatchId: "dp_9", status: "dry_run", restoredFiles: false, surgical: false, mode: "force",
+      affectedFiles: ["hello.txt", "user.txt"], conflicts: [],
+      warnings: ["force rollback restores the FULL pre-dispatch snapshot"],
+    }),
+  };
+  await dialog.doRollbackDispatch(cx, null, true);
+  expect(h2Calls.filter((a) => a[1] === "rollback" && !a.includes("--dry-run"))).toHaveLength(0);
+  expect(dialog.rollbackForceConfirmId).toBe("dp_9");
+  expect(dialog.rollbackPreview?.mode).toBe("force");
+  const forceTree = dialog.render(cx).node;
+  expect(findById(forceTree, "pair-act-rb-confirm")).toBeTruthy();
+  expect(findById(forceTree, "pair-act-rb-force")).toBeNull();
+  expect(findById(forceTree, "pair-act-rb-cancel")).toBeTruthy();
+
+  h2Calls.length = 0;
+  await dialog.executeRollback(cx, dialog.rollbackPreview?.dispatchId ?? null, true);
+  const forceCalls = h2Calls.filter((a) => a[1] === "rollback");
+  expect(forceCalls).toHaveLength(1);
+  expect(forceCalls[0]).toContain("--force");
+  expect(forceCalls[0]).toContain("--dispatch-id");
+  expect(dialog.rollbackForceConfirmId).toBeNull();
+  expect(dialog.rollbackPreview).toBeNull();
+
+  // 3. Conflict preview: Force & Dismiss render bound to the preview dispatch id (even though
+  //    the rollback targeted "latest"), and nothing executes on its own.
+  h2Calls.length = 0;
+  dryRunReply = {
+    code: 0,
+    stdout: JSON.stringify({
+      dispatchId: "dp_9", status: "dry_run", restoredFiles: false, surgical: true, mode: "patch",
+      affectedFiles: ["hello.txt"], conflicts: ["workspace has uncommitted changes that conflict"], warnings: [],
+    }),
+  };
+  await dialog.doRollbackDispatch(cx, null, false);
+  expect(h2Calls.filter((a) => a[1] === "rollback" && !a.includes("--dry-run"))).toHaveLength(0);
+  expect(String(dialog.error)).toContain("conflicts");
+  expect(dialog.rollbackConflictId).toBe("dp_9");
+  expect(dialog.rollbackPreview?.dispatchId).toBe("dp_9");
+  const conflictTree = dialog.render(cx).node;
+  expect(findById(conflictTree, "pair-act-rb-force")).toBeTruthy();
+  expect(findById(conflictTree, "pair-act-rb-cancel")).toBeTruthy();
+  expect(findById(conflictTree, "pair-act-rb-confirm")).toBeNull();
+
+  // 4. Hard RPC failure with a `--force` hint: the hint is surfaced and the force path opens.
+  h2Calls.length = 0;
+  dryRunReply = {
+    code: 5,
+    stdout: JSON.stringify({
+      error: {
+        kind: "unavailable",
+        message: "dispatch dp_9 has no intact sub-authored `.patch` file",
+        hint: "re-dispatch the change, or pass `--force` to restore the full pre-dispatch snapshot",
+      },
+    }),
+  };
+  await dialog.doRollbackDispatch(cx, null, false);
+  expect(h2Calls.filter((a) => a[1] === "rollback" && !a.includes("--dry-run"))).toHaveLength(0);
+  expect(String(dialog.error)).toContain("no intact sub-authored");
+  expect(String(dialog.rollbackErrorHint)).toContain("--force");
+  expect(dialog.rollbackConflictId).toBe("__latest__");
+
+  // 5. External-only refusal (no `--force` anywhere): stays final, no force path offered.
+  h2Calls.length = 0;
+  dryRunReply = {
+    code: 5,
+    stdout: "",
+    stderr: '{"error":{"kind":"unavailable","message":"dispatch dp_9 modified external/remote repositories outside the main workspace Git repo","hint":"revert directly in the touched repos"}}',
+  };
+  await dialog.doRollbackDispatch(cx, null, false);
+  expect(dialog.error).toBe("dispatch dp_9 modified external/remote repositories outside the main workspace Git repo\nrevert directly in the touched repos");
+  expect(String(dialog.rollbackErrorHint)).toContain("revert directly");
+  expect(dialog.rollbackConflictId).toBeNull();
+
+  const rec = { id: "dp_reviewed", status: "pending", candidate: { commit: "abc", targetBranch: "feature" } };
+  dialog.binding = { history: [rec] };
+  await dialog.toggleHistoryExpand(cx, rec);
+  const awaiting = dialog.render(cx).node;
+  expect(textOf(awaiting)).toContain("+isolated candidate");
+  for (const id of ["pair-merge", "pair-merged", "pair-reject", "pair-manual-sha"]) {
+    expect(findById(awaiting, id)).toBeTruthy();
+  }
+  h2Calls.length = 0;
+  await dialog.decideCandidate(cx, rec, "merge");
+  expect(h2Calls[0]).toEqual(["pair", "merge", "--main", "t10", "--dispatch-id", rec.id, "--candidate", "abc", "--json"]);
+  for (const mode of ["v2-discard-preview", "v2-revert-preview"]) {
+    dryRunReply = { code: 0, stdout: JSON.stringify({ dispatchId: rec.id, mode, conflicts: ["busy"] }) };
+    await dialog.doRollbackDispatch(cx, rec.id, false);
+    const preview = dialog.render(cx).node;
+    expect(findById(preview, "pair-act-rb-force")).toBeNull();
+    expect(findById(preview, "pair-act-rb-confirm")).toBeNull();
+  }
+
+  // 6. Preview without a dispatch id is refused outright: no preview, no buttons.
+  h2Calls.length = 0;
+  dryRunReply = { code: 0, stdout: JSON.stringify({ status: "dry_run", mode: "patch", affectedFiles: [], conflicts: [] }) };
+  await dialog.doRollbackDispatch(cx, null, false);
+  expect(String(dialog.error)).toContain("no dispatch id");
+  expect(dialog.rollbackPreview).toBeNull();
+  const invalidTree = dialog.render(cx).node;
+  expect(findById(invalidTree, "pair-rollback-preview")).toBeNull();
+  expect(findById(invalidTree, "pair-act-rb-confirm")).toBeNull();
+  expect(findById(invalidTree, "pair-act-rb-force")).toBeNull();
+});
+
 test("PairDialog exposes full cursor/grok model catalog, filters live, and runs background refresh non-blocking", async () => {
+
   let filterVal = "";
   let spawnedBg: Array<() => Promise<void>> = [];
   const grokModels = [

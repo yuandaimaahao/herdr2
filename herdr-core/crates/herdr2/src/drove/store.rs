@@ -64,6 +64,12 @@ struct StoreInner {
 }
 
 impl StoreInner {
+    /// Marks state dirty then takes the flush snapshot, without re-borrowing through the guard.
+    fn dirty_then_snapshot(&mut self) -> io::Result<Option<(u64, PathBuf, Vec<u8>)>> {
+        self.dirty = true;
+        self.take_flush_snapshot()
+    }
+
     fn take_flush_snapshot(&mut self) -> io::Result<Option<(u64, PathBuf, Vec<u8>)>> {
         if !self.dirty {
             return Ok(None);
@@ -516,6 +522,7 @@ impl Store {
             updated_at: now,
             kind: input.kind,
             exec_phase: None,
+            delivery: None,
             execution_version: Some(1),
             trigger_rule: input.trigger_rule,
             context: input.context,
@@ -547,9 +554,16 @@ impl Store {
     }
 
     pub fn update_task(&self, id: &str, f: impl FnOnce(&mut Task)) -> Option<Task> {
+        self.change_task(id, |_| true, f)
+    }
+
+    pub fn change_task(&self, id: &str, check: impl FnOnce(&Task) -> bool, f: impl FnOnce(&mut Task)) -> Option<Task> {
         let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let task = g.data.tasks.get_mut(id)?;
+            if !check(task) {
+                return None;
+            }
             f(task);
             task.updated_at = now_iso();
             let cloned = task.clone();
@@ -1290,10 +1304,350 @@ impl Store {
             })
             .collect()
     }
+
+    // --- Cancellation-guarded atomic transitions (see drove::cancel) ------------------------
+
+    /// Atomically cancels `task_id` under the store lock: settles every open attempt of the
+    /// task as `Outcome::Failed`/`FailureKind::Cancelled`, flips the task to
+    /// `TaskStatus::Cancelled`, clears `exec_phase`, and bumps `execution_version`. The
+    /// snapshot is persisted first, then change events are emitted.
+    pub fn cancel_task_atomic(&self, task_id: &str) -> CancelTaskResult {
+        let ended = now_iso();
+        let (res, snapshot, attempt_ids) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // Decide under an immutable borrow first, then mutate attempts + task together.
+            let refusal = match g.data.tasks.get(task_id) {
+                None => Some(CancelStatus::AlreadyCancelled),
+                Some(t) => match t.status {
+                    TaskStatus::Succeeded => Some(CancelStatus::RejectedSucceeded),
+                    TaskStatus::Cancelled => Some(CancelStatus::AlreadyCancelled),
+                    _ if t.exec_phase == Some(TaskPhase::Integrating) => Some(CancelStatus::RejectedMerging),
+                    _ => None,
+                },
+            };
+            if let Some(status) = refusal {
+                return CancelTaskResult { status, task: None, workers_to_stop: Vec::new() };
+            }
+            let mut workers_to_stop = Vec::new();
+            let mut attempt_ids = Vec::new();
+            for att in g.data.attempts.values_mut() {
+                if att.task_id == task_id && att.outcome.is_none() && att.ended_at.is_none() {
+                    att.outcome = Some(Outcome::Failed);
+                    att.ended_at = Some(ended.clone());
+                    att.failure = Some(AttemptFailure {
+                        kind: FailureKind::Cancelled,
+                        message: "Cancelled by coordinator".into(),
+                    });
+                    if att.worker_id != "exec" && !workers_to_stop.contains(&att.worker_id) {
+                        workers_to_stop.push(att.worker_id.clone());
+                    }
+                    attempt_ids.push(att.id.clone());
+                }
+            }
+            let cloned = {
+                let task = g.data.tasks.get_mut(task_id).expect("checked above");
+                task.status = TaskStatus::Cancelled;
+                task.exec_phase = None;
+                task.execution_version = Some(task.execution_version.unwrap_or(0) + 1);
+                task.updated_at = now_iso();
+                task.clone()
+            };
+            g.dirty = true;
+            (
+                CancelTaskResult { status: CancelStatus::Done, task: Some(cloned), workers_to_stop },
+                g.take_flush_snapshot(),
+                attempt_ids,
+            )
+        };
+        let _ = self.write_snapshot(snapshot);
+        if let Some(task) = res.task.as_ref() {
+            self.emit_change("tasks", Value::String(task.id.clone()), Some(task.run_id.clone()));
+        }
+        for att_id in attempt_ids {
+            self.emit_change("attempts", Value::String(att_id), None);
+        }
+        res
+    }
+
+    /// Applies `f` to the task only while it is still `Running` at `execution_version ==
+    /// version` and (when given) `attempt_id` is still that task's open attempt — the guard
+    /// that keeps stale `worker done` / exec callbacks (success OR failure) from overwriting
+    /// a cancellation or a newer generation. Snapshot first, then emit.
+    pub fn transition_task_if_live(
+        &self,
+        task_id: &str,
+        attempt_id: Option<&str>,
+        version: u64,
+        f: impl FnOnce(&mut Task),
+    ) -> Option<Task> {
+        let (updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let attempt_live = attempt_id.map_or(true, |aid| {
+                g.data
+                    .attempts
+                    .get(aid)
+                    .is_some_and(|a| a.task_id == task_id && a.outcome.is_none() && a.ended_at.is_none())
+            });
+            let task = g.data.tasks.get_mut(task_id)?;
+            if !attempt_live || task.execution_version.unwrap_or(0) != version || task.status != TaskStatus::Running {
+                return None;
+            }
+            f(task);
+            task.updated_at = now_iso();
+            let cloned = task.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("tasks", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
+        Some(updated)
+    }
+
+    /// Applies `f` to an attempt only while it is still open (`outcome`/`ended_at` unset).
+    pub fn settle_attempt_if_open(&self, attempt_id: &str, f: impl FnOnce(&mut Attempt)) -> Option<Attempt> {
+        let (updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let att = g.data.attempts.get_mut(attempt_id)?;
+            if att.outcome.is_some() || att.ended_at.is_some() {
+                return None;
+            }
+            f(att);
+            let cloned = att.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("attempts", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
+        Some(updated)
+    }
+
+    /// Marks a task `Running`/`Author` only while it is still `Ready` or promoted `Pending` —
+    /// a task cancelled between the scheduler's snapshot and the attempt start never
+    /// resurrects. Returns the updated task or `None` when refused.
+    pub fn mark_task_running_if_ready(&self, task_id: &str, assign: impl FnOnce(&mut Task)) -> Option<Task> {
+        let (updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let task = g.data.tasks.get_mut(task_id)?;
+            if !matches!(task.status, TaskStatus::Ready | TaskStatus::Pending) {
+                return None;
+            }
+            task.status = TaskStatus::Running;
+            task.exec_phase = Some(TaskPhase::Author);
+            assign(task);
+            task.updated_at = now_iso();
+            let cloned = task.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("tasks", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
+        Some(updated)
+    }
+
+    /// Flips a live `Running` task to `Integrating` at `version`: called right AFTER the run
+    /// merge lock is acquired, so the irreversible merge window is entered atomically with
+    /// respect to cancellation (which refuses once it sees `Integrating`).
+    pub fn mark_task_integrating_guarded(&self, task_id: &str, version: u64) -> Option<Task> {
+        self.transition_task_if_live(task_id, None, version, |t| t.exec_phase = Some(TaskPhase::Integrating))
+    }
+
+    /// Settles the attempt AND the task together in ONE critical section, guarded by the
+    /// observed `execution_version`, the task still being `Running`, and the attempt still
+    /// being open — the success path of `worker done` and `exec` finalization must never
+    /// split (attempt Succeeded while the task stays Cancelled, or vice versa).
+    pub fn finish_task_and_attempt_atomic(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        version: u64,
+        attempt_f: impl FnOnce(&mut Attempt),
+        task_f: impl FnOnce(&mut Task),
+    ) -> Option<(Task, Attempt)> {
+        let (task_updated, att_updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let data = &mut g.data;
+            let task = data.tasks.get_mut(task_id)?;
+            if task.execution_version.unwrap_or(0) != version || task.status != TaskStatus::Running {
+                return None;
+            }
+            let att = data.attempts.get_mut(attempt_id)?;
+            if att.task_id != task_id || att.outcome.is_some() || att.ended_at.is_some() {
+                return None;
+            }
+            attempt_f(att);
+            task_f(task);
+            task.updated_at = now_iso();
+            (task.clone(), att.clone(), g.dirty_then_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("tasks", Value::String(task_updated.id.clone()), Some(task_updated.run_id.clone()));
+        self.emit_change("attempts", Value::String(att_updated.id.clone()), Some(att_updated.run_id.clone()));
+        Some((task_updated, att_updated))
+    }
+
+    /// Settles the attempt only while its task is still live at `version` (one lock) — the
+    /// stale-failure guard for `worker done --outcome failed` and exec failure finalization.
+    pub fn settle_attempt_if_task_live(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        version: u64,
+        attempt_f: impl FnOnce(&mut Attempt),
+    ) -> Option<Attempt> {
+        let (att_updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // Cancellation wins: a task already Cancelled (or on a newer generation) must not
+            // collect an attempt settle from a stale failure callback.
+            {
+                let task = g.data.tasks.get(task_id)?;
+                if task.execution_version.unwrap_or(0) != version || task.status == TaskStatus::Cancelled {
+                    return None;
+                }
+            }
+            let att = g.data.attempts.get_mut(attempt_id)?;
+            if att.task_id != task_id || att.outcome.is_some() || att.ended_at.is_some() {
+                return None;
+            }
+            attempt_f(att);
+            let cloned = att.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("attempts", Value::String(att_updated.id.clone()), Some(att_updated.run_id.clone()));
+        Some(att_updated)
+    }
+
+    /// All-or-none run cancellation in ONE critical section (the same store lock that flips
+    /// tasks to `Integrating`, so a task entering its merge window and a run cancellation can
+    /// never interleave): refuses with the blocking task keys when any non-terminal task is
+    /// already integrating, otherwise cancels every non-terminal task of the run together.
+    pub fn cancel_run_atomic(&self, run_id: &str) -> Result<(Vec<Task>, Vec<String>), Vec<String>> {
+        self.cancel_open_tasks(run_id, true)
+    }
+    pub fn cancel_open_tasks(&self, run_id: &str, cancel_run: bool) -> Result<(Vec<Task>, Vec<String>), Vec<String>> {
+        let ended = now_iso();
+        let (res, snapshot, touched) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let blockers: Vec<String> = g
+                .data
+                .tasks
+                .values()
+                .filter(|t| {
+                    t.run_id == run_id
+                        && (t.exec_phase == Some(TaskPhase::Integrating)
+                            || (!cancel_run && t.status == TaskStatus::AwaitingApproval))
+                })
+                .map(|t| t.key.clone())
+                .collect();
+            if !blockers.is_empty() {
+                return Err(blockers);
+            }
+            if cancel_run && let Some(run) = g.data.runs.get_mut(run_id) {
+                run.status = RunStatus::Done;
+                run.pause_reason = Some("cancelled".into());
+            }
+            let mut updated_tasks = Vec::new();
+            let mut workers_to_stop = Vec::new();
+            let mut touched_ids: Vec<(String, String)> = Vec::new();
+            let target_ids: Vec<String> = g
+                .data
+                .tasks
+                .values()
+                .filter(|t| {
+                    t.run_id == run_id
+                        && !matches!(
+                            t.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped
+                        )
+                })
+                .map(|t| t.id.clone())
+                .collect();
+            for att in g.data.attempts.values_mut() {
+                if target_ids.contains(&att.task_id) && att.outcome.is_none() && att.ended_at.is_none() {
+                    att.outcome = Some(Outcome::Failed);
+                    att.ended_at = Some(ended.clone());
+                    att.failure = Some(AttemptFailure {
+                        kind: FailureKind::Cancelled,
+                        message: "Cancelled by coordinator".into(),
+                    });
+                    if att.worker_id != "exec" && !workers_to_stop.contains(&att.worker_id) {
+                        workers_to_stop.push(att.worker_id.clone());
+                    }
+                    touched_ids.push((att.id.clone(), att.run_id.clone()));
+                }
+            }
+            for tid in &target_ids {
+                if let Some(task) = g.data.tasks.get_mut(tid) {
+                    task.status = TaskStatus::Cancelled;
+                    task.exec_phase = None;
+                    task.execution_version = Some(task.execution_version.unwrap_or(0) + 1);
+                    task.updated_at = now_iso();
+                    updated_tasks.push(task.clone());
+                }
+            }
+            g.dirty = true;
+            ((updated_tasks, workers_to_stop), g.take_flush_snapshot(), touched_ids)
+        };
+        let _ = self.write_snapshot(snapshot);
+        for t in &res.0 {
+            self.emit_change("tasks", Value::String(t.id.clone()), Some(t.run_id.clone()));
+        }
+        for (att_id, run) in touched {
+            self.emit_change("attempts", Value::String(att_id), Some(run));
+        }
+        Ok(res)
+    }
+
+    /// Finalizes a run only while it is still `Active` and not already cancelled — the same
+    /// store lock shared with `Integrating` flips and `cancel_run_atomic`, so `complete` and
+    /// `cancel run` can never both win.
+    pub fn finalize_run_if_active(&self, run_id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
+        let (updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if g.data.tasks.values().any(|t| {
+                t.run_id == run_id
+                    && t.template != Some(true)
+                    && (!super::scheduler::is_terminal_status(t.status) || t.exec_phase == Some(TaskPhase::Integrating))
+            }) {
+                return None;
+            }
+            let run = g.data.runs.get_mut(run_id)?;
+            if run.status != RunStatus::Active || run.pause_reason.as_deref() == Some("cancelled") {
+                return None;
+            }
+            f(run);
+            let cloned = run.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("runs", Value::String(updated.id.clone()), Some(updated.id.clone()));
+        Some(updated)
+    }
+
+    /// Explicit reactivation (the `retry` endpoint): bumps a fresh `execution_version`
+    /// generation so in-flight callbacks from the previous generation become stale.
+    pub fn reactivate_task_new_generation(&self, task_id: &str, f: impl FnOnce(&mut Task)) -> Option<Task> {
+        let (updated, snapshot) = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let task = g.data.tasks.get_mut(task_id)?;
+            f(task);
+            task.execution_version = Some(task.execution_version.unwrap_or(0) + 1);
+            task.exec_phase = None;
+            task.updated_at = now_iso();
+            let cloned = task.clone();
+            g.dirty = true;
+            (cloned, g.take_flush_snapshot())
+        };
+        let _ = self.write_snapshot(snapshot);
+        self.emit_change("tasks", Value::String(updated.id.clone()), Some(updated.run_id.clone()));
+        Some(updated)
+    }
 }
 
 pub fn empty_task_counts() -> BTreeMap<String, u32> {
-    ["pending", "ready", "running", "succeeded", "failed", "blocked", "cancelled", "skipped"]
+    ["pending", "ready", "running", "awaiting_approval", "succeeded", "failed", "blocked", "cancelled", "skipped"]
         .into_iter()
         .map(|k| (k.to_string(), 0))
         .collect()
@@ -1301,6 +1655,7 @@ pub fn empty_task_counts() -> BTreeMap<String, u32> {
 
 pub fn task_status_str(s: TaskStatus) -> &'static str {
     match s {
+        TaskStatus::AwaitingApproval => "awaiting_approval",
         TaskStatus::Pending => "pending",
         TaskStatus::Ready => "ready",
         TaskStatus::Running => "running",
@@ -1535,4 +1890,215 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
+        let run = store.create_run(CreateRunInput {
+            objective: "cancel test".into(),
+            cwd: "/tmp".into(),
+            host: "local".into(),
+            host_session: "a1".into(),
+            agent: None,
+            model: None,
+            host_pid: None,
+            session_bound: None,
+            max_concurrency: 2,
+            budget: None,
+            verify: None,
+            goal: None,
+        });
+        let task = store.create_task(CreateTaskInput {
+            run_id: run.id.clone(),
+            key: "t".into(),
+            title: "t".into(),
+            phase: None,
+            spec: Spec {
+                target: "t".into(),
+                change: "c".into(),
+                constraints: None,
+                ownership: None,
+                acceptance: "a".into(),
+                verify: None,
+            },
+            tags: vec![],
+            files: vec![],
+            deps: vec![],
+            output_schema: None,
+            isolation: Isolation::None,
+            timeout_sec: None,
+            stall_warn_sec: None,
+            stall_kill_sec: None,
+            when: None,
+            assign: None,
+            status: TaskStatus::Ready,
+            result: None,
+            kind: None,
+            trigger_rule: None,
+            context: None,
+            exec: None,
+            foreach_from: None,
+            template: None,
+            expanded_from: None,
+            review: None,
+            cache: None,
+            cached_from: None,
+            retry_on_worker_reported: None,
+            fork_from: None,
+            fork_mode: None,
+            channels: vec![],
+        });
+        let attempt = Attempt {
+            id: format!("att_{}", crypto::rand_id("x")),
+            task_id: task.id.clone(),
+            run_id: run.id.clone(),
+            worker_id: "w1".into(),
+            agent: "fake".into(),
+            model: None,
+            effort: None,
+            fast: None,
+            route_reason: "test".into(),
+            reused: false,
+            retry_of: None,
+            hint: None,
+            started_at: now_iso(),
+            ended_at: None,
+            awaiting_late_done: None,
+            tokens: TokenCounts::default(),
+            cost: None,
+            estimated: None,
+            outcome: None,
+            failure: None,
+            result: None,
+            kind: None,
+            review_round: None,
+            verifying: None,
+            verify_rejections: None,
+            stagnant_rejections: None,
+            last_verify_hash: None,
+            last_tree_sha: None,
+            verify_log_artifact_id: None,
+            verify_ai_digest: None,
+            ai_diagnosis: None,
+            spinning_detected_at: None,
+        };
+        store.insert_attempt(attempt.clone());
+        store.mark_task_running_if_ready(&task.id, |_| {}).expect("start");
+        (task, attempt)
+    }
+
+    #[test]
+    fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
+        let store = temp_store();
+        let (task, attempt) = cancel_test_fixture(&store);
+        let v0 = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
+
+        let res = store.cancel_task_atomic(&task.id);
+        assert_eq!(res.status, CancelStatus::Done);
+        assert_eq!(res.workers_to_stop, vec!["w1".to_string()]);
+        let t = store.get_task(&task.id).unwrap();
+        assert_eq!(t.status, TaskStatus::Cancelled);
+        assert_eq!(t.exec_phase, None);
+        assert_eq!(t.execution_version, Some(v0 + 1), "cancel must bump the generation");
+        let att = store.get_attempt(&attempt.id).unwrap();
+        assert_eq!(att.outcome, Some(Outcome::Failed));
+        assert_eq!(att.failure.unwrap().kind, FailureKind::Cancelled);
+
+        // Idempotent.
+        assert_eq!(store.cancel_task_atomic(&task.id).status, CancelStatus::AlreadyCancelled);
+        // Stale finish from the cancelled generation is refused (success and failure alike).
+        assert!(
+            store
+                .transition_task_if_live(&task.id, Some(&attempt.id), v0, |t| t.status = TaskStatus::Succeeded)
+                .is_none()
+        );
+
+        // Succeeded tasks are final.
+        let (ok_task, _) = cancel_test_fixture(&store);
+        store.transition_task_if_live(
+            &ok_task.id,
+            None,
+            store.get_task(&ok_task.id).unwrap().execution_version.unwrap_or(0),
+            |t| {
+                t.status = TaskStatus::Succeeded;
+            },
+        );
+        assert_eq!(store.cancel_task_atomic(&ok_task.id).status, CancelStatus::RejectedSucceeded);
+
+        // Integrating (merge writeback started) refuses cancellation — the merge lock contract.
+        let (merging, _) = cancel_test_fixture(&store);
+        let mv = store.get_task(&merging.id).unwrap().execution_version.unwrap_or(0);
+        store.mark_task_integrating_guarded(&merging.id, mv).expect("integrating");
+        assert_eq!(store.cancel_task_atomic(&merging.id).status, CancelStatus::RejectedMerging);
+        assert_eq!(store.get_task(&merging.id).unwrap().status, TaskStatus::Running, "merge refusal mutates nothing");
+    }
+
+    /// Bounded 100-iteration race at the store layer: a guarded success write racing an atomic
+    /// cancel. Invariant: the task ends in exactly ONE terminal state — Cancelled (cancel won,
+    /// guarded finish refused) or Succeeded (finish won, cancel then rejected) — never success
+    /// after cancellation, and `execution_version` never goes backwards.
+    #[test]
+    fn cancel_vs_guarded_finish_race_100_iterations() {
+        let store = temp_store();
+        for i in 0..100 {
+            let (task, attempt) = cancel_test_fixture(&store);
+            let version = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
+            let s = store.clone();
+            let (tid, aid) = (task.id.clone(), attempt.id.clone());
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let b2 = barrier.clone();
+            let finisher = std::thread::spawn(move || {
+                b2.wait();
+                s.finish_task_and_attempt_atomic(
+                    &tid,
+                    &aid,
+                    version,
+                    |a| {
+                        a.outcome = Some(Outcome::Succeeded);
+                        a.ended_at = Some(now_iso());
+                    },
+                    |t| t.status = TaskStatus::Succeeded,
+                )
+                .is_some()
+            });
+            barrier.wait();
+            let cancel_status = store.cancel_task_atomic(&task.id).status;
+            let finish_won = finisher.join().unwrap();
+            let t = store.get_task(&task.id).unwrap();
+            match cancel_status {
+                CancelStatus::Done | CancelStatus::AlreadyCancelled => {
+                    assert_eq!(t.status, TaskStatus::Cancelled, "iter {i}: cancel won but task is {:?}", t.status);
+                    assert!(!finish_won, "iter {i}: guarded finish must be refused once cancelled");
+                }
+                CancelStatus::RejectedSucceeded => {
+                    assert_eq!(t.status, TaskStatus::Succeeded, "iter {i}: finish won but task is {:?}", t.status);
+                    assert!(finish_won, "iter {i}: rejection must come from an actual success");
+                }
+                other => panic!("iter {i}: unexpected cancel status {other:?}"),
+            }
+            assert!(t.execution_version.unwrap_or(0) >= version, "iter {i}: version must be monotonic");
+            let att = store.get_attempt(&attempt.id).unwrap();
+            assert!(att.outcome.is_some(), "iter {i}: attempt must be settled exactly once");
+        }
+    }
+}
+
+/// Result of an atomic task cancellation attempt.
+#[derive(Clone, Debug)]
+pub struct CancelTaskResult {
+    pub status: CancelStatus,
+    pub task: Option<Task>,
+    /// Worker ids whose (now-settled) attempts were tied to the task, including reviewers.
+    pub workers_to_stop: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelStatus {
+    /// Task transitioned to `Cancelled` (attempts settled, version bumped).
+    Done,
+    /// Task was already cancelled — idempotent no-op.
+    AlreadyCancelled,
+    /// Succeeded tasks are final and cannot be cancelled.
+    RejectedSucceeded,
+    /// Merge writeback started (Integrating, after the run merge lock was taken):
+    /// refusing so the irreversible merge is never half-acknowledged.
+    RejectedMerging,
 }

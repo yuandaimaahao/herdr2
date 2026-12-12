@@ -75,19 +75,23 @@ Roles (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plu
 - Access guardrails are enforced in **two layers** (pre-tool ACP permission interception / `h2 drove worker guard-hook` before disk writes, plus post-turn baseline diff verification on completion):
   - `reviewer`: prompt-governed read-only discipline (`prompt-readonly` — unrestricted local/remote MCP reads & read-only diagnostics without tool prompts, auditing programmer-exported per-round `.patch` artifacts with post-turn local mutation revert/diff guards).
   - `readonly` (`researcher`): zero workspace edits permitted (ACP pre-tool auto-deny allowing external read-only MCPs + OS sandbox: Linux `bwrap --ro-bind` / macOS `sandbox-exec` / Windows `restricted-token` + diff check).
-  - `scoped_write` (`tester`, `writer`, `illustrator`) & `writable` (`coder`): programmer-owned single-track `.patch` protocol — workers MUST export their own unified diff into local `$H2_DROVE_PATCH_FILE` via `h2 drove worker patch-init` + `h2 drove worker patch-export [--files ...] [--append]` (or pipe remote `buildlink`/SSH `git diff` into `h2 drove worker patch-export --stdin [--append]`, or pass `no_changes: true` / `--no-changes` ONLY when zero local or remote files changed); `drove_finish` / `worker done` rejects missing, stale (post-verify), incomplete, or false-`no_changes` patches with `422 missing_patch`, salvages exported patches on failure/handoff, and surfaces `patchFile` + `diffExcerpt` on `h2 drove inspect <task>`.
+  - `scoped_write`, `writable` and `exec` tasks always run in separate worktrees. Local Git candidates come from the entire checkout at completion. Use `patch-init` and `patch-export` for an isolated external provider. Do not write to a shared remote checkout.
 - **Minimal Strong-Schema Worker MCP & `#ref` Pointers**:
   - Every spawned ACP worker automatically receives a lightweight `drove` MCP server (`h2 mcp --profile drove-worker`) exposing only 3 tools: `drove_finish` (with the task's `outputSchema` dynamically embedded into `data`), `drove_ask`, and `drove_context` (supporting `target: "@task:<key>#data"` + `json_path` slicing and `#contract:<seq>` reads/publishes). CLI `h2 drove worker` remains available as a 100% compatible fallback.
   - Upstream `result.data` payloads larger than `512 B` are collapsed into `@task:<key>#data` pointers with JSON shape summaries so fan-in tasks stay lean.
 - **In-Place Model Failover**:
   - On 429/rate-limit/quota errors, Drove automatically switches a healthy live worker session (`< 75%` context) to the next fallback model on the **same ACP adapter** in place without losing uncommitted worktree edits or session history. You can also switch a running worker's model manually via `h2 drove route <task> --model <model> --in-place`.
-- **Worktree Preflight Guard**: Before starting a Run that uses `--worktree` / `isolation: worktree` or concurrent writable tasks under `conflictPolicy=auto_worktree`, Drove verifies the workspace is ready for Git worktrees. If it returns `worktree_not_ready` (e.g., not a Git repo, no initial commit yet, in-progress merge/rebase, lock file, or nested unborn `.git`), immediately show the user the reported reason and fix command and wait for them to resolve it before retrying.
+- Writers require a named Git branch with a commit or a supported isolated AOSP harness checkout. A single writer still requires isolation. Resolve any preflight error before retrying.
 
 ---
 
 ## 3. Event Loop & Handling Worker Messages
 
-1. Run `h2 drove wait` to block efficiently until a worker asks a question, fails, or all tasks settle.
+1. Run `h2 drove wait`. At `awaiting_approval`, inspect `h2 drove diff TASK` and the coordinator branch. The task and its dependents remain unsettled. Choose one action and wait again.
+   - `h2 drove merge TASK --candidate SHA` accepts the reviewed Git candidate. Unrelated dirty edits and staged changes stay intact.
+   - On overlap or a changed base, resolve conflicts yourself and verify. Run `h2 drove merged TASK --commit SHA` with the real landed commit.
+   - `h2 drove reject TASK --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK` discards pending work or reverts a safe isolated Git landing. Mixed manual landings must be undone manually.
+   - Verify or Review drift blocks approval. Restore the verified tree or explicitly refresh the patch and verify again. Cancellation during integration returns `merge_in_progress`. Wait for the merge result.
 2. Check unread coordinator mail at any time:
    ```bash
    h2 drove inbox
@@ -113,6 +117,8 @@ Roles (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plu
 ## 4. Review 熔断与主 Agent 接管协议（强制规范 / Review Circuit-Breaker）
 
 为避免对抗式 Review 陷入无限打补丁与二阶故障注入的收益递减循环，Drove 对**所有 Review 流程**（含 `task.review` 对抗审查门禁与独立 `role: reviewer` 任务，覆盖自动修复与手动 `h2 drove retry`）强制执行三段式熔断状态机：
+
+接管修复时请使用通知中的隔离工作区，终审通过后再决定是否合入。
 
 1. **连续 2 轮 Review 未通过 → 熔断并转交主 Agent 亲自接管（`handoff_to_coordinator`）**：
    - 当某个审查任务或被审查节点连续 **2 轮** 未通过时，Drove 立即触发熔断并向 Coordinator 发送高优 `escalation` 通知，汇总前两轮的关键未通过项。

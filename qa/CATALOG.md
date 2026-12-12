@@ -33,7 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 12 / 1 / 5 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 16 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 
@@ -184,7 +184,7 @@ Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom
 
 ### F11: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
 
-Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, serialized Git/AOSP worktree merge-back, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
+Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, coordinator-approved Git/AOSP worktree integration, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
 
 **Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`
 
@@ -309,15 +309,15 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 | `TC-CONTRACT-002` | 跨仓类型与布局静态契约：Layouts <-> Mods 与 Drove Web Types <-> Rust Types (Layouts/Mods & TS/Rust type alignment) | `L0-static` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CONTRACT-003` | 双版本彻底隔离静态与运行时扫描 (Strict herdr2/H2_*/HERDR2_* vs legacy herdr/HC_*/HERDR_* isolation) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 
-### F20: 主从双 Agent 协同（Pair Mode：CLI/ACP 主 × ACP 副）
+### F20: 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话）
 
-1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main sessions can be CLI (`t*`) or ACP (`a*`), while paired sub-agents are strictly headless ACP (`a*`) with eager/lazy bind, WarmPool claim, idle TTL hibernation, per-turn invisible `<h2-pair>` injection, anti-recursion guardrails (`H2_PAIR_ROLE=sub`), hidden Git Ref checkpoints with GC, independent `verify_failed` & 2-round circuit-breaker guardrails, surgical rollback, and token telemetry.
+1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main and worker sessions support CLI and ACP. Workers use isolated Git worktrees. Verify runs independently before optional review. Pending candidates require owner integration or rework. Rollback previews discard or revert. Legacy records support hash-bound patch reversal and explicit full-snapshot restoration.
 
-**Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
+**Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/worktree/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:11, mods:1 |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:15, mods:1 |
 | `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |

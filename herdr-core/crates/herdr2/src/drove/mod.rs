@@ -1,9 +1,12 @@
 //! Drove: native Rust multi-agent orchestration inside `herdr2`.
 
 pub mod ai;
+pub(crate) mod cancel;
+pub(crate) mod child;
 pub mod cli;
 pub mod config;
 pub mod crypto;
+mod delivery;
 pub mod diagnose;
 pub mod http;
 pub mod integrate;
@@ -96,6 +99,7 @@ pub struct DroveRuntime {
     agent_models_cache: Mutex<BTreeMap<String, CachedAgentModels>>,
     subs: Mutex<Vec<FramedSub>>,
     pub(crate) tracking: Mutex<tracking::DroveTracking>,
+    pub(crate) cancel: Mutex<cancel::CancelRegistry>,
 }
 
 impl DroveRuntime {
@@ -178,6 +182,7 @@ impl DroveRuntime {
             agent_models_cache: Mutex::new(agent_models_cache),
             subs: Mutex::new(Vec::new()),
             tracking: Mutex::new(tracking::DroveTracking::with_worker_tokens(persisted_worker_tokens)),
+            cancel: Mutex::new(cancel::CancelRegistry::default()),
         }))
     }
 
@@ -776,7 +781,31 @@ pub async fn worktree_for_task(
     task: &Task,
     reuse_worktree: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
-    integrate::prepare_task_worktree(core, run, task, reuse_worktree).await
+    let root = if let Some(d) = &task.delivery
+        && delivery::reserved(task)
+    {
+        if !std::path::Path::new(&d.worktree).is_dir() {
+            return Err("Rework checkout missing".into());
+        }
+        d.worktree.clone()
+    } else {
+        let (cwd, wt) = integrate::prepare_task_worktree(core, run, task, reuse_worktree).await?;
+        let Some(wt) = wt else { return Ok((cwd, None)) };
+        wt
+    };
+    let cwd = if integrate::is_aosp_harness(&run.cwd) {
+        root.clone()
+    } else {
+        let owner = crate::worktree::normalize_owner(std::path::Path::new(&run.cwd))?;
+        let path = std::path::Path::new(&root).join(owner.subdir);
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        let actual = path.canonicalize().map_err(|e| e.to_string())?;
+        if !actual.starts_with(std::path::Path::new(&root).canonicalize().map_err(|e| e.to_string())?) {
+            return Err("Worker subdirectory escapes the isolated checkout".into());
+        }
+        actual.display().to_string()
+    };
+    Ok((cwd, Some(root)))
 }
 
 pub async fn fail_or_retry_task(

@@ -4,7 +4,7 @@
  */
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-export type TaskStatus = "pending" | "ready" | "running" | "succeeded" | "failed" | "blocked" | "cancelled" | "skipped";
+export type TaskStatus = "awaiting_approval" | "pending" | "ready" | "running" | "succeeded" | "failed" | "blocked" | "cancelled" | "skipped";
 export type WorkerState = "starting" | "idle" | "busy" | "dead" | "closed";
 export type Outcome = "succeeded" | "failed";
 export type FailureKind = "agent_error" | "no_done" | "timeout" | "schema" | "cancelled" | "merge_conflict" | "process_exited" | "worker_reported" | "quota_exhausted" | "verification_failed" | "review_rejected";
@@ -428,6 +428,11 @@ export interface Task {
   timeoutSec?: number; stallWarnSec?: number; stallKillSec?: number;
   when?: TaskWhen;
   assign?: Assign; status: TaskStatus;
+  delivery?: {
+    worktree: string;
+    candidate?: { commit: string; targetBranch: string } | null;
+    harnessHash?: string | null;
+  };
   result?: TaskResult;
   failures: number; createdAt: string; updatedAt: string;
   /** "exec" runs a deterministic command without an agent; default "agent". */
