@@ -607,7 +607,7 @@ Arguments:
 Options:
       --json             JSON output even in a terminal
       --reason <REASON>  Optional cancellation note
-      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+      --on <MACHINE>     Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help             Print help
 ```
 
@@ -727,7 +727,9 @@ Options:
           Audit reason recorded when creating with `--paused`
 
       --on <MACHINE>
-          Target remote machine (`h2 machine ls`)
+          Target execution device (`h2 machine ls`, or `local`)
+          
+          [alias: --device]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -832,7 +834,9 @@ Options:
           Set IM notification policy: `always`, `failure`, or `off` (pass `""` to clear)
 
       --on <MACHINE>
-          Target remote machine (`h2 machine ls`)
+          Target execution device (`h2 machine ls`, or `local`)
+          
+          [alias: --device]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -846,11 +850,11 @@ Show one scheduled job's full definition and live status
 Usage: h2 cron get [OPTIONS] <JOB>
 
 Arguments:
-  <JOB>  Job ID, unique ID prefix, or exact name
+  <JOB>  Job ID, unique ID prefix, task number (`#1`, `<machine>/#1`), or exact name
 
 Options:
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -864,7 +868,8 @@ Usage: h2 cron ls [OPTIONS]
 Options:
       --all           Include paused, completed, and errored jobs
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --here          Only list tasks on this machine without aggregating remote devices
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -882,7 +887,7 @@ Options:
       --json                 JSON output even in a terminal
       --timezone <TIMEZONE>  Optional timezone (`local`, `UTC`, `+08:00`, or IANA name like `Asia/Shanghai`)
       --lang <LANG>          Preferred language (`zh-CN` / `en`)
-      --on <MACHINE>         Target remote machine (`h2 machine ls`)
+      --on <MACHINE>         Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help                 Print help
 ```
 
@@ -899,7 +904,7 @@ Arguments:
 Options:
       --job           Treat `id` explicitly as a job reference and read its latest output
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -916,7 +921,7 @@ Arguments:
 Options:
       --json             JSON output even in a terminal
       --reason <REASON>  Optional audit reason
-      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+      --on <MACHINE>     Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help             Print help
 ```
 
@@ -934,7 +939,7 @@ Options:
       --at <AT>       Re-arm next run at an explicit ISO-8601 timestamp
       --json          JSON output even in a terminal
       --run-now       Re-arm to fire immediately on the next tick
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -950,7 +955,7 @@ Arguments:
 
 Options:
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -989,7 +994,9 @@ Options:
           Wait synchronously for this run to complete and print its output
 
       --on <MACHINE>
-          Target remote machine (`h2 machine ls`)
+          Target execution device (`h2 machine ls`, or `local`)
+          
+          [alias: --device]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1008,7 +1015,7 @@ Arguments:
 Options:
       --force         Allow deleting an active (non-trashed) finished run directly without moving it to the recycle bin first
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -1026,7 +1033,7 @@ Options:
       --job <JOB>     Restore all trashed runs belonging to this job ID, prefix, or name
       --json          JSON output even in a terminal
       --all           Restore all trashed runs across all jobs
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -1044,7 +1051,7 @@ Options:
       --job <JOB>     Move all finished runs of this job ID, prefix, or name to the recycle bin
       --json          JSON output even in a terminal
       --all           Move all finished runs across all jobs to the recycle bin
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -1056,13 +1063,14 @@ Show durable execution history across all jobs or for one job (use `--trash` for
 Usage: h2 cron runs [OPTIONS] [JOB]
 
 Arguments:
-  [JOB]  Optional job ID, prefix, or name filter
+  [JOB]  Optional job ID, prefix, task number (`#1`, `<machine>/#1`), or name filter
 
 Options:
       --json           JSON output even in a terminal
       --limit <LIMIT>  Maximum rows to display (1..=500, default 20) [default: 20]
       --trash          Show trashed runs in the recycle bin instead of active history
-      --on <MACHINE>   Target remote machine (`h2 machine ls`)
+      --here           Only list runs on this machine without aggregating remote devices
+      --on <MACHINE>   Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help           Print help
 ```
 
@@ -1076,7 +1084,7 @@ Usage: h2 cron runs-empty-trash [OPTIONS]
 Options:
       --job <JOB>     Optional job ID, prefix, or name filter (omit to empty the entire recycle bin)
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -1089,7 +1097,7 @@ Usage: h2 cron status [OPTIONS]
 
 Options:
       --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 
@@ -1103,7 +1111,7 @@ Usage: h2 cron tick [OPTIONS]
 Options:
       --json          JSON output even in a terminal
       --wait          Wait for all jobs dispatched by this tick to finish
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+      --on <MACHINE>  Target execution device (`h2 machine ls`, or `local`) [alias: --device]
   -h, --help          Print help
 ```
 

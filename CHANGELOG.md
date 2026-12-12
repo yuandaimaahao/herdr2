@@ -1,5 +1,39 @@
 # Changelog
 
+## v2.0.43
+
+### 中文
+
+**多机 Cron 聚合与跨端任务路由**
+- **多机定时任务聚合与定向派发**：支持桌面端 Cron 面板聚合展示多台主机任务（`machines.js`、`runs_pane.js`），并在 Core RPC / CLI / MCP 及 `crates/herdr-proto` Mux 路由层支持按目标主机路由任务与拉取执行记录；`flash-note` 同步支持目标主机关联。
+
+**Pair 与 Drove 统一补丁协议**
+- **可插拔 `PatchProvider` 与截断标记**：重构并统一 Pair 与 Drove 的补丁协议，抽象可插拔 `PatchProvider`（移除旧 `worker_patch_aosp.rs` 专用分支），在补丁体积超限时补充明确截断标记并完善审查员只读校验与单测覆盖。
+
+**IM 守护进程加固与 PTY 进度/问答解析**
+- **IM Daemon 启动与重连加固**：新增后台 20s 周期监督与连接唤醒（poke-on-connect）、Core 未就绪时的 Mux 连接重试、诊断日志持久化，以及避免 Core 重启期间重复拉起 `im-daemon` 的等待与环境变量清理逻辑。
+- **PTY 进度桥接与问答卡片解析**：增强 IM 桥接中的 PTY 进度推送与飞书卡片渲染，并在 `pty_transcript` 新增 `question` 模块解析终端交互式提问。
+
+**内置 Agent 与 VS Code 协同插件增强**
+- **新增 Qoder CN（`qoderclicn`）内置支持**：跨 `herdr-core`、`herdr-app` 与 `drove-web` 完整接入 Qoder CN 预设、模型目录、会话发现、权限与 Handoff/Cron 支持。
+- **VS Code 协同插件体验优化**：`herdr-vscode` 支持动态解析 WSL 发行版与 Windows 编辑器回退路径；Review 默认发送至当前活跃 Agent 并新增单条批注 Thread 快捷操作。
+
+### English
+
+**Multi-Machine Cron Aggregation & Machine-Scoped Routing**
+- **Cross-machine cron management**: Added multi-machine cron task aggregation and run history panes (`machines.js`, `runs_pane.js`) in the desktop Cron mod, backed by machine-scoped Core RPC/CLI/MCP and `herdr-proto` Mux routing; added machine targeting support in `flash-note`.
+
+**Unified Pair & Drove Patch Protocol**
+- **Pluggable `PatchProvider` & truncation markers**: Unified Pair and Drove patch capture/export behind a pluggable `PatchProvider` abstraction (replacing legacy `worker_patch_aosp.rs`), added explicit truncation markers on oversized diffs, and expanded reviewer and patch-guard test coverage.
+
+**IM Daemon Hardening & PTY Progress / Question Parsing**
+- **Resilient IM daemon startup**: Added a 20s background supervisor with poke-on-connect wakeups, mux connect retries when core is starting, persistent diagnostics logging, and restart coordination + env-var stripping to prevent duplicate `im-daemon` instances.
+- **PTY progress bridging & interactive questions**: Enhanced PTY progress bridging and Feishu card rendering in the IM bridge, and added `pty_transcript::question` parsing for interactive terminal prompts.
+
+**Built-in Agent & VS Code Extension Improvements**
+- **Built-in Qoder CN (`qoderclicn`) support**: Added first-class Qoder CN presets, discovery, permissions, handoff/cron, and UI catalog integration across `herdr-core`, `herdr-app`, and `drove-web`.
+- **VS Code companion polish**: Resolved WSL distros dynamically with Windows editor fallbacks when jumping from desktop; updated `herdr-vscode` review sending to target the active agent by default and added per-thread actions.
+
 ## v2.0.42
 
 ### 中文
