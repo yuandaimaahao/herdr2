@@ -453,18 +453,40 @@ fn restore_file_backups(run_cwd: &str, backups: &[FileBackup]) {
 
 /// Serializes merging worktree changes back into `run.cwd` (and re-verifying on `run.cwd` when a
 /// concurrent sibling task merged after this worktree branched), optionally keeping the reset worktree for warm reuse.
+///
+/// Cancellation protocol: waits for the run merge lock while watching `cancel`; once the lock is
+/// held, atomically flips the task to `Integrating` (guarded by `exec_version`) — from that moment
+/// cancellation refuses with `merge_in_progress` and this merge runs to completion. Before that
+/// flip, a fired `cancel` aborts with `task_cancelled` so cancellation always wins over the
+/// irreversible writeback. The post-merge verify shares the same cancel signal.
 pub(super) async fn merge_and_finalize_worktree(
     core: &Arc<Core>,
     run: &Run,
     task: &Task,
     worktree_dir: Option<&str>,
     keep_for_reuse: bool,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    exec_version: u64,
 ) -> Result<MergeOutcome, ApiErr> {
     let Some(wt) = worktree_dir.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(MergeOutcome::default());
     };
     let lock = core.drove.run_merge_lock(&run.id);
-    let _guard = lock.lock().await;
+    let _guard = tokio::select! {
+        g = lock.lock() => g,
+        _ = super::child::cancelled_now(cancel.clone()) => {
+            return Err(ApiErr::new(409, "task_cancelled", "task was cancelled while waiting for the workspace merge lock"));
+        }
+    };
+    // Atomically enter the merge window only while the task is still live: after this succeeds,
+    // `cancel_task_atomic` sees `Integrating` and refuses instead of acknowledging cancellation.
+    if core.drove.store.mark_task_integrating_guarded(&task.id, exec_version).is_none() {
+        return Err(ApiErr::new(
+            409,
+            "stale_attempt",
+            "task was cancelled or moved to a new generation before its merge could start",
+        ));
+    }
     let run_cwd = run.cwd.clone();
     let wt_str = wt.to_string();
     let post_verify_cmd = task.spec.verify.as_ref().and_then(|v| {
@@ -493,7 +515,7 @@ pub(super) async fn merge_and_finalize_worktree(
         && !outcome.changed_files.is_empty()
         && let Some((cmd_str, timeout_sec)) = post_verify_cmd
     {
-        let vres = super::verify::run_verify_command(&run_cwd, &cmd_str, timeout_sec).await;
+        let vres = super::verify::run_verify_command(&run_cwd, &cmd_str, timeout_sec, cancel.clone()).await;
         if !vres.success {
             let run_cwd_rb = run_cwd.clone();
             let wt_rb = wt_str.clone();

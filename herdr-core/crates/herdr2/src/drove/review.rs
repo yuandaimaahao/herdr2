@@ -412,10 +412,14 @@ pub(super) async fn run_adversarial_review_gate(
     author_worker: &Worker,
     attempt: &Attempt,
     work_cwd: &str,
+    cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), ApiErr> {
     let Some(spec) = &task.review else {
         return Ok(());
     };
+    if *cancel.borrow() {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before review could start"));
+    }
     let max_rounds = spec.max_rounds.unwrap_or(DEFAULT_MAX_NORMAL_REVIEW_ROUNDS).clamp(1, 5);
     let is_post_handoff = task
         .review_circuit
@@ -486,6 +490,9 @@ pub(super) async fn run_adversarial_review_gate(
 
     let mode = spec.mode.unwrap_or(ReviewMode::Static);
     if matches!(mode, ReviewMode::Breaker | ReviewMode::Hybrid) {
+        if *cancel.borrow() {
+            return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before review could start"));
+        }
         let breaker_ran = run_adversarial_breaker_pass(
             core,
             run,
@@ -501,8 +508,12 @@ pub(super) async fn run_adversarial_review_gate(
             round,
             max_rounds,
             is_post_handoff,
+            cancel.clone(),
         )
         .await?;
+        if *cancel.borrow() {
+            return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
+        }
         if mode == ReviewMode::Breaker && breaker_ran {
             record_review_passed(&core.drove.store, &task.id);
             return Ok(());
@@ -537,6 +548,9 @@ pub(super) async fn run_adversarial_review_gate(
     let mut last_agent_err = String::from("No reviewer candidates configured");
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
+        if *cancel.borrow() {
+            return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
+        }
         let is_last = cand_idx + 1 >= candidates.len();
         let rev_agent = cand.agent.clone();
         let rev_model = cand.model.clone();
@@ -1261,7 +1275,11 @@ async fn run_adversarial_breaker_pass(
     round: u32,
     max_rounds: u32,
     is_post_handoff: bool,
+    cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, ApiErr> {
+    if *cancel.borrow() {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before the adversarial breaker could start"));
+    }
     let Some((verify_cmd, verify_timeout)) = resolve_breaker_verify_cmd(spec, task) else {
         return Ok(false);
     };
@@ -1644,7 +1662,7 @@ async fn run_adversarial_breaker_pass(
         let brk_art_id = format!("breaker-{}-r{round}", attempt.id);
         let _ = core.drove.store.write_artifact(&run.id, &format!("{brk_art_id}.patch"), brk_patch.as_bytes());
 
-        let vres = super::verify::run_verify_command(&brk_cwd, &verify_cmd, verify_timeout).await;
+        let vres = super::verify::run_verify_command(&brk_cwd, &verify_cmd, verify_timeout, cancel.clone()).await;
         if !vres.success && is_breaker_broken_claim(&parsed.verdict) {
             let out_tail: String =
                 vres.combined_output.chars().rev().take(1800).collect::<String>().chars().rev().collect();

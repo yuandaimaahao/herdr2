@@ -1,6 +1,8 @@
 //! Drove: native Rust multi-agent orchestration inside `herdr2`.
 
 pub mod ai;
+pub(crate) mod cancel;
+pub(crate) mod child;
 pub mod cli;
 pub mod config;
 pub mod crypto;
@@ -96,6 +98,7 @@ pub struct DroveRuntime {
     agent_models_cache: Mutex<BTreeMap<String, CachedAgentModels>>,
     subs: Mutex<Vec<FramedSub>>,
     pub(crate) tracking: Mutex<tracking::DroveTracking>,
+    pub(crate) cancel: Mutex<cancel::CancelRegistry>,
 }
 
 impl DroveRuntime {
@@ -178,6 +181,7 @@ impl DroveRuntime {
             agent_models_cache: Mutex::new(agent_models_cache),
             subs: Mutex::new(Vec::new()),
             tracking: Mutex::new(tracking::DroveTracking::with_worker_tokens(persisted_worker_tokens)),
+            cancel: Mutex::new(cancel::CancelRegistry::default()),
         }))
     }
 

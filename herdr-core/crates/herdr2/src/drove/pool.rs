@@ -690,9 +690,7 @@ pub async fn dispatch_agent_task(
         core.drove.store.insert_attempt(attempt.clone());
         core.drove.record_attempt_baseline(&attempt_id, baseline);
         let preserved_source = next_assign_source(task);
-        core.drove.store.update_task(&task.id, |t| {
-            t.status = TaskStatus::Running;
-            t.exec_phase = Some(TaskPhase::Author);
+        let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
             t.assign = Some(Assign {
                 agent: Some(decision.agent.clone()),
                 model: decision.model.clone(),
@@ -705,6 +703,18 @@ pub async fn dispatch_agent_task(
                 fork: effective_fork.clone(),
             });
         });
+        if started.is_none() {
+            // Cancelled between the scheduler's Ready snapshot and this start: never resurrect.
+            let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
+                a.outcome = Some(Outcome::Failed);
+                a.ended_at = Some(now_iso());
+                a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
+            });
+            core.drove.cleanup_attempt(&attempt_id);
+            mark_worker_idle(core, &warm.id);
+            core.drove.release_task_reservation(&task.id);
+            return Err("task cancelled before start".into());
+        }
 
         let contracts = load_task_contracts(core, &run.id, task);
         let prompt = build_task_prompt_with_drove(
@@ -823,9 +833,7 @@ pub async fn dispatch_agent_task(
     core.drove.set_worker_last_attempt(&worker_id, &attempt_id);
     core.drove.record_attempt_baseline(&attempt_id, baseline);
     let preserved_source = next_assign_source(task);
-    core.drove.store.update_task(&task.id, |t| {
-        t.status = TaskStatus::Running;
-        t.exec_phase = Some(TaskPhase::Author);
+    let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
         t.assign = Some(Assign {
             agent: Some(decision.agent.clone()),
             model: decision.model.clone(),
@@ -838,6 +846,18 @@ pub async fn dispatch_agent_task(
             fork: effective_forked_from.clone(),
         });
     });
+    if started.is_none() {
+        // Cancelled between the scheduler's Ready snapshot and this start: never resurrect.
+        let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
+            a.outcome = Some(Outcome::Failed);
+            a.ended_at = Some(now_iso());
+            a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
+        });
+        core.drove.cleanup_attempt(&attempt_id);
+        core.drove.cleanup_worker(&worker_id);
+        core.drove.release_task_reservation(&task.id);
+        return Err("task cancelled before start".into());
+    }
 
     let access = decision.role_config.access.unwrap_or(RoleAccessMode::Writable);
     let spawn_res = spawn_drove_agent(

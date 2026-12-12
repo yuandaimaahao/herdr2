@@ -512,7 +512,29 @@ pub(super) async fn worker_done_http(
         return Err(ApiErr::new(400, "bad_request", "outcome must be done or failed"));
     }
 
+    // Cancellation contract: every state write below is guarded by the `execution_version` and
+    // live attempt observed here, so a task cancelled mid-gate can never be overwritten by a
+    // late success (or failure) callback, and the gates themselves abort on the cancel signal.
+    let exec_version = task.execution_version.unwrap_or(0);
+    let cancel_rx = core.drove.task_cancel_rx(&task.id);
+    if *cancel_rx.borrow() || task.status == TaskStatus::Cancelled {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before this completion was processed"));
+    }
+
     if outcome_raw == "failed" {
+        // Stale failure guard: the attempt must still be this task's open attempt at the
+        // observed generation (cancellation or a newer retry makes this callback stale).
+        let att_still_open = core
+            .drove
+            .store
+            .get_attempt(&att.id)
+            .is_some_and(|a| a.outcome.is_none() && a.ended_at.is_none());
+        let task_still_live = core.drove.store.get_task(&task.id).is_some_and(|t| {
+            t.execution_version.unwrap_or(0) == exec_version && t.status != TaskStatus::Cancelled
+        });
+        if !att_still_open || !task_still_live {
+            return Err(ApiErr::new(409, "stale_attempt", "completion rejected: task was cancelled or moved to a new generation"));
+        }
         let reason = body["reason"]
             .as_str()
             .or_else(|| body["summary"].as_str())
@@ -522,7 +544,8 @@ pub(super) async fn worker_done_http(
             .to_string();
         settle_attempt_done_runtime(core, &worker.id, &att.id);
         let ended = now_iso();
-        let upd_att = core.drove.store.update_attempt(&att.id, |a| {
+        // Guarded failure settle: cancellation wins over a stale failure callback.
+        let upd_att = core.drove.store.settle_attempt_if_task_live(&task.id, &att.id, exec_version, |a| {
             a.outcome = Some(Outcome::Failed);
             a.ended_at = Some(ended);
             a.failure = Some(AttemptFailure { kind: FailureKind::WorkerReported, message: reason.clone() });
@@ -678,22 +701,32 @@ pub(super) async fn worker_done_http(
         None
     };
 
-    // M3 Gate 1: Task `spec.verify`
-    let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd).await?;
+    // M3 Gate 1: Task `spec.verify` (aborts immediately on the task's cancellation signal).
+    let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd, cancel_rx.clone()).await?;
+    if core.drove.is_task_cancel_fired(&task.id) {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during verification"));
+    }
     core.drove.clear_attempt_verify_fail_gate(&att.id);
     let refreshed_att = core.drove.store.get_attempt(&att.id).unwrap_or(att);
     let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or(task);
 
-    // M3 Gate 2: Adversarial read-only Review loop
-    super::review::run_adversarial_review_gate(core, &run, &refreshed_task, &worker, &refreshed_att, work_cwd).await?;
-
-    // M3 Gate 3: Worktree serialized merge-back (+ post-merge verify on diverged base) & warm retention
-    let keep_wt = worker.worktree.is_some() && !super::integrate::is_aosp_harness(&run.cwd);
-    if worker.worktree.is_some() {
-        let _ = core.drove.store.update_task(&refreshed_task.id, |t| t.exec_phase = Some(TaskPhase::Integrating));
+    // M3 Gate 2: Adversarial read-only Review loop (round boundaries watch the cancel signal).
+    super::review::run_adversarial_review_gate(core, &run, &refreshed_task, &worker, &refreshed_att, work_cwd, cancel_rx.clone())
+        .await?;
+    if core.drove.is_task_cancel_fired(&refreshed_task.id) {
+        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
     }
+    let refreshed_task = {
+        let rt_id = refreshed_task.id.clone();
+        core.drove.store.get_task(&rt_id).unwrap_or(refreshed_task)
+    };
+
+    // M3 Gate 3: Worktree serialized merge-back (+ post-merge verify on diverged base) & warm retention.
+    // The task flips to `Integrating` only AFTER the run merge lock is acquired (inside the merge,
+    // guarded by `exec_version`); from that moment cancellation returns `merge_in_progress`.
+    let keep_wt = worker.worktree.is_some() && !super::integrate::is_aosp_harness(&run.cwd);
     let merge_res =
-        super::integrate::merge_and_finalize_worktree(core, &run, &refreshed_task, worker.worktree.as_deref(), keep_wt)
+        super::integrate::merge_and_finalize_worktree(core, &run, &refreshed_task, worker.worktree.as_deref(), keep_wt, cancel_rx.clone(), exec_version)
             .await;
     let merge_out = match merge_res {
         Ok(m) => m,
@@ -723,24 +756,43 @@ pub(super) async fn worker_done_http(
 
     settle_attempt_done_runtime(core, &worker.id, &refreshed_att.id);
     let ended = now_iso();
-    let upd_att = core.drove.store.update_attempt(&refreshed_att.id, |a| {
-        a.outcome = Some(Outcome::Succeeded);
-        a.ended_at = Some(ended);
-        a.result = Some(result.clone());
-    });
     let is_standalone_rev = super::review::is_standalone_reviewer_task(&refreshed_task);
-    let mut upd_task = core.drove.store.update_task(&refreshed_task.id, |t| {
-        t.status = TaskStatus::Succeeded;
-        t.exec_phase = None;
-        t.result = Some(result.clone());
-        if !is_standalone_rev
-            && let Some(rc) = t.review_circuit.as_mut()
-            && rc.stage != ReviewCircuitStage::Cleared
-        {
-            rc.stage = ReviewCircuitStage::Cleared;
-            rc.awaiting_user_decision = false;
-        }
-    });
+    // ONE critical section settles the attempt and the task together, guarded by the observed
+    // generation + live attempt: a cancellation mid-gate can never leave a split state.
+    let finalized = core.drove.store.finish_task_and_attempt_atomic(
+        &refreshed_task.id,
+        &refreshed_att.id,
+        exec_version,
+        |a| {
+            a.outcome = Some(Outcome::Succeeded);
+            a.ended_at = Some(ended);
+            a.result = Some(result.clone());
+        },
+        |t| {
+            t.status = TaskStatus::Succeeded;
+            t.exec_phase = None;
+            t.result = Some(result.clone());
+            if !is_standalone_rev
+                && let Some(rc) = t.review_circuit.as_mut()
+                && rc.stage != ReviewCircuitStage::Cleared
+            {
+                rc.stage = ReviewCircuitStage::Cleared;
+                rc.awaiting_user_decision = false;
+            }
+        },
+    );
+    let (mut upd_task, upd_att) = match finalized {
+        Some((t, a)) => (Some(t), Some(a)),
+        None => (None, None),
+    };
+    if upd_task.is_none() {
+        // Cancellation (or a newer generation) won before the success write committed.
+        return Err(ApiErr::new(
+            409,
+            "task_cancelled",
+            "task was cancelled before its success could be recorded; the completion result was discarded",
+        ));
+    }
     let mut review_escalated = false;
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
         if let Some(verdict) = super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
@@ -1452,7 +1504,8 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
     }
 
     let verify_log_id = if !force {
-        let (log_id, repair_task) = super::verify::run_level_verify_gate(core, &run).await?;
+        let (log_id, repair_task) =
+            super::verify::run_level_verify_gate(core, &run, core.drove.run_cancel_rx(&run.id)).await?;
         if let Some(rt) = repair_task {
             return Ok(
                 json!({ "ok": false, "repairing": true, "repairTask": rt, "run": core.drove.store.get_run(&run.id) }),
@@ -1463,7 +1516,15 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
         None
     };
 
-    let updated = core.drove.store.update_run(&run.id, |r| {
+    // A run cancelled while its verification ran never finalizes.
+    if *core.drove.run_cancel_rx(&run.id).borrow() {
+        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled during completion"));
+    }
+
+    // Shares the store lock with `Integrating` flips and run cancellation: a run cancelled
+    // while its verify ran never finalizes (and vice versa, cancellation never splits a run
+    // that just completed).
+    let updated = core.drove.store.finalize_run_if_active(&run.id, |r| {
         r.status = RunStatus::Done;
         r.verified_at = verify_log_id.as_ref().map(|_| now_iso());
         r.finalization = Some(RunFinalization {
@@ -1477,6 +1538,9 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             log_artifact_id: verify_log_id,
         });
     });
+    let Some(updated) = updated else {
+        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled before completion could finalize"));
+    };
     stop_run_workers(core, &run.id).await;
     core.drove.cleanup_run(&run.id);
     let _ = core.drove.store.post_message(PostMessageInput {
@@ -1505,13 +1569,31 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
 
 pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Value, ApiErr> {
     let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    let tasks = core.drove.store.list_tasks(&run.id);
-    for t in tasks {
-        if !super::scheduler::is_terminal_status(t.status) {
-            let _ = core.drove.store.update_task(&t.id, |x| x.status = TaskStatus::Cancelled);
-        }
+
+    // Fire the run signal first so concurrent run-level verify / autoRepair / complete abort
+    // immediately (their child processes are ended by the shared controlled runner).
+    core.drove.fire_run_cancel(&run.id);
+
+    // All-or-none in ONE store critical section (the same lock that flips tasks to
+    // `Integrating`): either every non-terminal task cancels together, or a task already in
+    // its merge window blocks the whole cancellation.
+    let (cancelled_tasks, workers_to_stop) = core.drove.store.cancel_run_atomic(&run.id).map_err(|blockers| {
+        ApiErr::new(
+            409,
+            "merge_in_progress",
+            format!(
+                "cannot cancel run while task(s) {} are merging results into the workspace; retry once they finish",
+                blockers.join(", ")
+            ),
+        )
+    })?;
+    for t in &cancelled_tasks {
+        core.drove.fire_task_cancel(&t.id);
     }
-    stop_run_workers(core, &run.id).await;
+    for worker_id in &workers_to_stop {
+        let _ = stop_worker(core, worker_id).await;
+    }
+    let _ = stop_run_workers(core, &run.id).await;
     core.drove.cleanup_run(&run.id);
     let updated = core.drove.store.update_run(&run.id, |r| {
         r.status = RunStatus::Done;
@@ -1700,7 +1782,11 @@ pub(super) async fn retry_task_http(
     let all_tasks_before = core.drove.store.list_tasks(&task.run_id);
     let initial_status = initial_retried_task_status(&all_tasks_before, &task);
     let no_review_req = body["noReview"].as_bool() == Some(true);
-    let updated = core.drove.store.update_task(&task.id, |t| {
+    // Explicit retry is the ONLY reactivation path: it opens a new `execution_version`
+    // generation (staling every in-flight callback of the previous one) and clears any
+    // lingering task cancellation signal.
+    core.drove.clear_task_cancel(&task.id);
+    let updated = core.drove.store.reactivate_task_new_generation(&task.id, |t| {
         t.status = initial_status;
         if t.template == Some(true) {
             t.expansion_state = Some("pending".into());
@@ -2188,24 +2274,43 @@ fn has_dep_cycle(tasks: &[Task], edited_id: &str, new_deps: &[String]) -> bool {
 pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
     let skip_ok = body["skipOk"].as_bool() == Some(true);
-    let active_atts: Vec<Attempt> = core
-        .drove
-        .store
-        .list_attempts(None, Some(&task.id), None)
-        .into_iter()
-        .filter(|a| a.outcome.is_none())
-        .collect();
-    for att in active_atts {
-        if att.worker_id != "exec" {
-            let _ = stop_worker(core, &att.worker_id).await;
+
+    // Atomic, generation-guarded cancellation: settles active attempts (including reviewer
+    // attempts tied to the task) as Failed/Cancelled in ONE store transaction.
+    let cancel_res = core.drove.store.cancel_task_atomic(&task.id);
+    match cancel_res.status {
+        super::store::CancelStatus::RejectedSucceeded => {
+            return Err(ApiErr::new(
+                409,
+                "invalid_state",
+                format!("Task `{}` already succeeded and cannot be cancelled", task.key),
+            ));
         }
-        let _ = core.drove.store.update_attempt(&att.id, |a| {
-            a.outcome = Some(Outcome::Failed);
-            a.ended_at = Some(now_iso());
-            a.failure =
-                Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled by coordinator".into() });
-        });
+        super::store::CancelStatus::RejectedMerging => {
+            // Writeback already started under the run merge lock: acknowledge nothing. The
+            // in-flight merge is protected through post-merge verify and rollback.
+            return Err(ApiErr::new(
+                409,
+                "merge_in_progress",
+                format!(
+                    "Task `{}` is merging its results into the workspace (writeback in progress); cancellation is refused until the merge finishes",
+                    task.key
+                ),
+            ));
+        }
+        super::store::CancelStatus::Done => {
+            // Signal every in-flight gate (verify/review children, merge-lock waits, exec) to
+            // abort NOW, then stop the workers tied to the settled attempts (reviewers
+            // included). Worktree cleanup happens inside stop_worker, only after the worker
+            // and its agent are stopped, so nothing keeps writing into a cleaned tree.
+            core.drove.fire_task_cancel(&task.id);
+            for worker_id in &cancel_res.workers_to_stop {
+                let _ = stop_worker(core, worker_id).await;
+            }
+        }
+        super::store::CancelStatus::AlreadyCancelled => {}
     }
+
     if skip_ok {
         // Detach this cancelled task from downstream `Pending` tasks' `deps` so replacing/dropping an
         // unneeded step does not cascade-skip the rest of the pipeline.
@@ -2224,7 +2329,7 @@ pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -
             }
         }
     }
-    let updated = core.drove.store.update_task(&task.id, |t| t.status = TaskStatus::Cancelled);
+    let updated = core.drove.store.get_task(&task.id).unwrap_or_else(|| cancel_res.task.clone().unwrap_or(task));
     core.drove.wake_scheduler();
     Ok(json!(updated))
 }

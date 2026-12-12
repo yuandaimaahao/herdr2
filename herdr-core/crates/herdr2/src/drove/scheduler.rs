@@ -9,7 +9,6 @@ use super::worktree_for_task;
 use crate::runtime::Core;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -864,11 +863,22 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         spinning_detected_at: None,
     };
     core.drove.store.insert_attempt(attempt);
-    core.drove.store.update_task(&task.id, |t| {
-        t.status = TaskStatus::Running;
-        t.exec_phase = Some(TaskPhase::Author);
-    });
+    // Start guard: a task cancelled between the scheduler's Ready snapshot and here never
+    // resurrects — settle the fresh attempt as cancelled instead of running it.
+    if core.drove.store.mark_task_running_if_ready(&task.id, |_| {}).is_none() {
+        let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
+            a.outcome = Some(Outcome::Failed);
+            a.ended_at = Some(now_iso());
+            a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
+        });
+        core.drove.cleanup_attempt(&attempt_id);
+        core.drove.release_task_reservation(&task.id);
+        core.drove.wake_scheduler();
+        return;
+    }
     core.drove.release_task_reservation(&task.id);
+    let exec_version = core.drove.store.get_task(&task.id).map(|t| t.execution_version.unwrap_or(0)).unwrap_or(0);
+    let cancel_rx = core.drove.task_cancel_rx(&task.id);
 
     let spec = task.exec.clone().unwrap_or(ExecSpec {
         cmd: Some(task.spec.change.clone()),
@@ -900,17 +910,50 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         };
         c
     };
-    cmd.current_dir(&run.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(&run.cwd);
     if let Some(env_map) = &spec.env {
         cmd.envs(env_map);
     }
 
-    let out = tokio::time::timeout(timeout, cmd.output()).await;
+    // Scoped, cancellable execution: the exec's whole process group is ended and reaped on
+    // timeout or task cancellation, so nothing it started keeps writing to the workspace.
+    let out = super::child::run_controlled(cmd, timeout, cancel_rx.clone()).await;
+    let cancelled = out.as_ref().map(|o| o.cancelled).unwrap_or(false);
+    let stale = !core
+        .drove
+        .store
+        .get_task(&task.id)
+        .is_some_and(|t| t.execution_version.unwrap_or(0) == exec_version && t.status == TaskStatus::Running)
+        || core.drove.store.get_attempt(&attempt_id).is_some_and(|a| a.outcome.is_some());
+    if stale || cancelled {
+        let msg = if cancelled {
+            "exec cancelled by coordinator".to_string()
+        } else {
+            "exec settled by a newer generation or cancellation".to_string()
+        };
+        let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
+            a.outcome = Some(Outcome::Failed);
+            a.ended_at = Some(now_iso());
+            a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: msg.clone() });
+        });
+        core.drove.cleanup_attempt(&attempt_id);
+        core.drove.wake_scheduler();
+        return;
+    }
     match out {
-        Ok(Ok(o)) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            if o.status.success() {
+        Ok(o) if o.timed_out => {
+            let msg = format!("exec timed out after {}s", timeout.as_secs());
+            let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
+                a.outcome = Some(Outcome::Failed);
+                a.ended_at = Some(now_iso());
+                a.failure = Some(AttemptFailure { kind: FailureKind::Timeout, message: msg.clone() });
+            });
+            super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::Timeout, &msg, 0).await;
+        }
+        Ok(o) => {
+            let stdout = o.stdout.trim().to_string();
+            let stderr = o.stderr.trim().to_string();
+            if o.success {
                 let parsed_data = if spec.parse_json.unwrap_or(true) && !stdout.is_empty() {
                     serde_json::from_str::<Value>(&stdout).ok()
                 } else {
@@ -926,20 +969,25 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
                     blockers: None,
                     output_file_hashes: None,
                 };
-                let _ = core.drove.store.update_attempt(&attempt_id, |a| {
-                    a.outcome = Some(Outcome::Succeeded);
-                    a.ended_at = Some(now_iso());
-                    a.result = Some(tr.clone());
-                });
-                let _ = core.drove.store.update_task(&task.id, |t| {
-                    t.status = TaskStatus::Succeeded;
-                    t.exec_phase = None;
-                    t.result = Some(tr);
-                });
+                // Task + attempt settle together in ONE critical section (no split state).
+                let _ = core.drove.store.finish_task_and_attempt_atomic(
+                    &task.id,
+                    &attempt_id,
+                    exec_version,
+                    |a| {
+                        a.outcome = Some(Outcome::Succeeded);
+                        a.ended_at = Some(now_iso());
+                        a.result = Some(tr.clone());
+                    },
+                    |t| {
+                        t.status = TaskStatus::Succeeded;
+                        t.exec_phase = None;
+                        t.result = Some(tr.clone());
+                    },
+                );
             } else {
-                let msg =
-                    format!("exec exited {:?}: {}", o.status.code(), if stderr.is_empty() { stdout } else { stderr });
-                let _ = core.drove.store.update_attempt(&attempt_id, |a| {
+                let msg = format!("exec exited {:?}: {}", o.exit_code, if stderr.is_empty() { stdout } else { stderr });
+                let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
                     a.outcome = Some(Outcome::Failed);
                     a.ended_at = Some(now_iso());
                     a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
@@ -948,23 +996,14 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
                     .await;
             }
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             let msg = format!("exec spawn failed: {e}");
-            let _ = core.drove.store.update_attempt(&attempt_id, |a| {
+            let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
                 a.outcome = Some(Outcome::Failed);
                 a.ended_at = Some(now_iso());
                 a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
             });
             super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::AgentError, &msg, 0).await;
-        }
-        Err(_) => {
-            let msg = format!("exec timed out after {}s", timeout.as_secs());
-            let _ = core.drove.store.update_attempt(&attempt_id, |a| {
-                a.outcome = Some(Outcome::Failed);
-                a.ended_at = Some(now_iso());
-                a.failure = Some(AttemptFailure { kind: FailureKind::Timeout, message: msg.clone() });
-            });
-            super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::Timeout, &msg, 0).await;
         }
     }
     core.drove.wake_scheduler();
