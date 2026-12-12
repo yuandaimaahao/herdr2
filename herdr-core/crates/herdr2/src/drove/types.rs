@@ -1441,6 +1441,9 @@ pub struct DroveConfig {
     pub ai: AiSettings,
     #[serde(default)]
     pub magpie: MagpieSettings,
+    /// Optional external patch provider command (`argv`) for remote/multi-repo `patch-init` & `patch-export`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch_provider: Vec<String>,
 }
 
 fn default_config_version() -> u32 {

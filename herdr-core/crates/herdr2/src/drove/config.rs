@@ -326,6 +326,7 @@ impl Default for DroveConfig {
             roles: default_roles(),
             ai: AiSettings::default(),
             magpie: MagpieSettings::default(),
+            patch_provider: Vec::new(),
         }
     }
 }
@@ -369,6 +370,8 @@ pub fn validate_config(cfg: &mut DroveConfig) -> Result<(), RpcError> {
         cfg.ai.base_url = String::new();
     }
     cfg.ai.model = cfg.ai.model.trim().to_string();
+    cfg.patch_provider =
+        cfg.patch_provider.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     cfg.ai.effort = cfg.ai.effort.trim().to_ascii_lowercase();
     if cfg.ai.effort.is_empty() {
         cfg.ai.effort = "low".into();

@@ -1410,7 +1410,8 @@ impl PairRuntime {
         };
         let path_filter = p.path.clone();
         if let Some(ref pf) = rec.patch_file
-            && let Some(saved_patch) = patch_file::read_patch_file_bounded(Path::new(pf))
+            && let Some((saved_patch, patch_truncated)) =
+                patch_file::read_patch_file_bounded_with_status(Path::new(pf))
         {
             let all_files = patch_file::parse_unified_diff_stats(&saved_patch);
             let (files, patch) = if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1428,7 +1429,7 @@ impl PairRuntime {
                 post_ref: rec.post_ref.unwrap_or_else(|| pf.clone()),
                 files,
                 patch,
-                truncated: false,
+                truncated: patch_truncated || rec.patch_truncated,
             });
         }
         let (Some(pre_ref), Some(post_ref)) = (rec.pre_ref.clone(), rec.post_ref.clone()) else {
@@ -1888,6 +1889,7 @@ impl PairRuntime {
                                 sub_reply,
                                 files: Vec::new(),
                                 patch_file: None,
+                                patch_truncated: false,
                                 external_repos: Vec::new(),
                                 external_files: Vec::new(),
                                 unhinted_files: Vec::new(),
@@ -2027,6 +2029,7 @@ impl PairRuntime {
                 post_ref: None,
                 files: Vec::new(),
                 patch_file: None,
+                patch_truncated: false,
                 external_repos: Vec::new(),
                 external_files: Vec::new(),
                 unhinted_files: Vec::new(),
@@ -2053,6 +2056,7 @@ impl PairRuntime {
                 sub_reply: String::new(),
                 files: Vec::new(),
                 patch_file: None,
+                patch_truncated: false,
                 external_repos: Vec::new(),
                 external_files: Vec::new(),
                 unhinted_files: Vec::new(),
@@ -3350,11 +3354,16 @@ async fn finalize_dispatch(
     }
 
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
-    let mut sub_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
+    let (mut sub_patch_raw, mut patch_truncated) = patch_file::read_patch_file_bounded_with_status(&patch_slot)
+        .map(|(s, tr)| (Some(s), tr))
+        .unwrap_or((None, false));
     let mut external_repos: Vec<String> = sub_receipt.as_ref().map(|r| r.repos.clone()).unwrap_or_default();
     let mut ai_targets: Vec<String> = Vec::new();
-    let mut mutation_detected =
-        sub_patch_raw.is_some() || !files.is_empty() || sub_receipt.as_ref().is_some_and(|r| r.changed);
+    let edit_tools = patch_file::detect_completed_edit_tool_calls(&turn_entries);
+    let mut mutation_detected = sub_patch_raw.is_some()
+        || !files.is_empty()
+        || sub_receipt.as_ref().is_some_and(|r| r.changed)
+        || !edit_tools.is_empty();
 
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
     let review_applicable =
@@ -3366,7 +3375,7 @@ async fn finalize_dispatch(
             PairReviewMode::Skip => Some("skipped by --review skip".into()),
             PairReviewMode::Force => None,
             PairReviewMode::Auto => {
-                if sub_patch_raw.is_some() || !files.is_empty() {
+                if sub_patch_raw.is_some() || !files.is_empty() || !edit_tools.is_empty() {
                     None
                 } else if let Some(ref rec) = sub_receipt {
                     if rec.changed { None } else { Some("sub-agent reported no code changes".into()) }
@@ -3414,7 +3423,9 @@ async fn finalize_dispatch(
                 }
             }
             sub_reply = orig_reply;
-            sub_patch_raw = patch_file::read_patch_file_bounded(&patch_slot);
+            (sub_patch_raw, patch_truncated) = patch_file::read_patch_file_bounded_with_status(&patch_slot)
+                .map(|(s, tr)| (Some(s), tr))
+                .unwrap_or((None, false));
         }
     }
 
@@ -3474,6 +3485,7 @@ async fn finalize_dispatch(
                 &external_files,
                 &unreported_workspace_files,
                 patch_file.as_deref(),
+                patch_truncated,
                 mutation_detected,
                 review_diff_excerpt,
                 verify.as_ref(),
@@ -3602,6 +3614,7 @@ async fn finalize_dispatch(
             post_ref: post_ref.clone(),
             files: files.clone(),
             patch_file: patch_file.clone(),
+            patch_truncated,
             external_repos: external_repos.clone(),
             external_files: external_files.clone(),
             unhinted_files: unhinted_files.clone(),
@@ -3648,6 +3661,7 @@ async fn finalize_dispatch(
         sub_reply,
         files,
         patch_file,
+        patch_truncated,
         external_repos,
         external_files,
         unhinted_files,

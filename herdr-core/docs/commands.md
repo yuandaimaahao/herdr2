@@ -1887,6 +1887,7 @@ Options:
       --json               JSON output even in a terminal
       --append             Append to existing `<attempt_id>.patch` instead of overwriting (for combining local + remote/multi-repo diffs)
       --stdin              Read unified diff text from stdin (e.g. `buildlink exec '...' | h2 drove worker patch-export --stdin`)
+      --from-file <PATH>   Import unified diff text from a local file (e.g. transferred from a remote host)
       --attempt <ATTEMPT>  
   -h, --help               Print help
 ```
@@ -3262,14 +3263,15 @@ Export the incremental unified diff (scoped to `--files` when given) into `<temp
 Usage: h2 pair patch export [OPTIONS]
 
 Options:
-      --id <ID>        Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`
-      --json           JSON output even in a terminal
-      --repo <DIR>     Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default)
-      --files <FILES>  Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits)
-      --append         Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches)
-      --stdin          Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos
-      --keep-ledger    Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility)
-  -h, --help           Print help
+      --id <ID>           Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`
+      --json              JSON output even in a terminal
+      --repo <DIR>        Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default)
+      --files <FILES>     Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits)
+      --append            Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches)
+      --stdin             Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos
+      --from-file <PATH>  Import raw unified diff text from a local file (e.g. transferred from a remote host) instead of local Git repos
+      --keep-ledger       Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility)
+  -h, --help              Print help
 ```
 
 ## h2 pair patch record

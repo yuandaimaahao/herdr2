@@ -392,8 +392,11 @@ pub enum PairPatchSub {
         #[arg(long)]
         append: bool,
         /// Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "from_file")]
         stdin: bool,
+        /// Import raw unified diff text from a local file (e.g. transferred from a remote host) instead of local Git repos.
+        #[arg(long = "from-file", value_name = "PATH", conflicts_with = "stdin")]
+        from_file: Option<String>,
         /// Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility).
         #[arg(long)]
         keep_ledger: bool,
@@ -1095,17 +1098,21 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
             let human = format!("Recorded {rec_n} repo baseline(s) ({skip_n} already recorded) for {did}");
             Ok(Out { json: r, human })
         }
-        PairPatchSub::Export { id, repos, files, append, stdin, keep_ledger } => {
+        PairPatchSub::Export { id, repos, files, append, stdin, from_file, keep_ledger } => {
             let did = resolve_patch_dispatch_id(id)?;
             let r = if stdin {
                 crate::pair::patch_file::cli_patch_export_stdin(&did, append).map_err(RpcError::invalid_params)?
+            } else if let Some(path) = from_file.as_deref() {
+                crate::pair::patch_file::cli_patch_export_from_file(&did, path, append)
+                    .map_err(RpcError::invalid_params)?
             } else {
                 crate::pair::patch_file::cli_patch_export(&did, &repos, &files, append, keep_ledger)
                     .map_err(RpcError::invalid_params)?
             };
+            let trunc_note = if r["truncated"].as_bool() == Some(true) { " (TRUNCATED at 2 MiB)" } else { "" };
             let human = match r["patchFile"].as_str() {
                 Some(pf) => format!(
-                    "Exported {} byte(s) across {} file(s) -> {pf}",
+                    "Exported {} byte(s) across {} file(s) -> {pf}{trunc_note}",
                     r["bytes"].as_u64().unwrap_or(0),
                     r["files"].as_array().map_or(0, Vec::len),
                 ),
@@ -1181,44 +1188,5 @@ fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_dispatch_progress_line_switches_to_reviewer_and_omits_zero_ctx() {
-        let dispatching = json!({
-            "status": "dispatching",
-            "subAddr": "t3t",
-            "subState": "working",
-            "totalUsage": { "contextUsed": 0 }
-        });
-        assert_eq!(format_dispatch_progress_line(&dispatching, 30), "[h2 pair] waiting on t3t (30s, state=working)...");
-
-        let live_cursor = json!({
-            "status": "dispatching",
-            "subAddr": "t15z",
-            "subState": "working",
-            "subContextUsed": 100_000,
-            "subContextSize": 500_000,
-            "subActivity": "Thinking… 12s · Edited patch_file.rs +122 -102",
-            "totalUsage": { "contextUsed": 0 }
-        });
-        assert_eq!(
-            format_dispatch_progress_line(&live_cursor, 330),
-            "[h2 pair] waiting on t15z (330s, state=working, ctx=100k/500k)... — Thinking… 12s · Edited patch_file.rs +122 -102"
-        );
-
-        let reviewing = json!({
-            "status": "reviewing",
-            "subAddr": "t3t",
-            "subState": "done",
-            "reviewerAddr": "t3v",
-            "reviewerState": "working",
-            "reviewerTotalUsage": { "contextUsed": 75375 }
-        });
-        assert_eq!(
-            format_dispatch_progress_line(&reviewing, 210),
-            "[h2 pair] reviewing on t3v (210s, state=working, ctx=75375)..."
-        );
-    }
-}
+#[path = "pair_tests.rs"]
+mod tests;

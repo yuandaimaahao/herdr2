@@ -9,6 +9,7 @@ pub mod http;
 pub mod integrate;
 pub mod magpie;
 pub mod notify;
+pub(crate) mod patch_provider;
 pub mod pool;
 pub mod probe;
 pub(crate) mod probe_models;

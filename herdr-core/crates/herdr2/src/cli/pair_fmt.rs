@@ -326,7 +326,11 @@ pub(super) fn format_dispatch(r: &Value) -> String {
         }
     }
     if let Some(pf) = r["patchFile"].as_str().filter(|s| !s.is_empty()) {
-        lines.push(format!("Patch file: {pf}"));
+        if r["patchTruncated"].as_bool() == Some(true) {
+            lines.push(format!("Patch file: {pf} (TRUNCATED at 2 MiB — inspect source files directly)"));
+        } else {
+            lines.push(format!("Patch file: {pf}"));
+        }
     }
     if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
         let pass = v["ok"].as_bool() == Some(true);
@@ -746,5 +750,19 @@ mod tests {
         let out = format_dispatch(&d);
         assert!(!out.contains("Tokens:"), "out: {out}");
         assert!(!out.contains("Context:"), "out: {out}");
+    }
+
+    #[test]
+    fn format_dispatch_marks_truncated_patch_file() {
+        let d = json!({
+            "dispatchId": "dp_13",
+            "status": "done",
+            "subAddr": "a1",
+            "elapsedMs": 100,
+            "patchFile": "/tmp/herdr2-pair-diffs/dp_13.patch",
+            "patchTruncated": true
+        });
+        let out = format_dispatch(&d);
+        assert!(out.contains("Patch file: /tmp/herdr2-pair-diffs/dp_13.patch (TRUNCATED at 2 MiB"), "out: {out}");
     }
 }

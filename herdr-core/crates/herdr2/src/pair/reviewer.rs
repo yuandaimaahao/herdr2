@@ -33,6 +33,7 @@ pub(crate) struct ReviewTurnInput<'a> {
     pub external_files: &'a [String],
     pub unreported_workspace_files: &'a [String],
     pub patch_file: Option<&'a str>,
+    pub patch_truncated: bool,
     pub prior_patch_files: &'a [String],
     pub mutation_expected: bool,
     pub diff_excerpt: &'a str,
@@ -158,6 +159,26 @@ pub(crate) fn build_review_prompt(
     input: &ReviewTurnInput<'_>,
     cumulative_patch: Option<&str>,
 ) -> String {
+    build_review_prompt_fields(
+        &ctx.dispatch_id,
+        &ctx.task,
+        &ctx.files_hint,
+        ctx.acceptance.as_deref(),
+        ctx.constraints.as_deref(),
+        input,
+        cumulative_patch,
+    )
+}
+
+fn build_review_prompt_fields(
+    dispatch_id: &str,
+    task: &str,
+    files_hint: &[String],
+    acceptance: Option<&str>,
+    constraints: Option<&str>,
+    input: &ReviewTurnInput<'_>,
+    cumulative_patch: Option<&str>,
+) -> String {
     let rev = input.reviewer;
     let mut body = format!(
         "[Pair Review {round}/{max_rounds} for dispatch {dispatch_id}]\n\
@@ -166,16 +187,16 @@ pub(crate) fn build_review_prompt(
          Task spec given to the sub-agent:\n{task}",
         round = input.round,
         max_rounds = rev.max_rounds,
-        dispatch_id = ctx.dispatch_id,
-        task = clip(&ctx.task, MAX_REVIEW_PROMPT_TASK_BYTES),
+        dispatch_id = dispatch_id,
+        task = clip(task, MAX_REVIEW_PROMPT_TASK_BYTES),
     );
-    if !ctx.files_hint.is_empty() {
-        body.push_str(&format!("\n\nFocus files: {}", ctx.files_hint.join(", ")));
+    if !files_hint.is_empty() {
+        body.push_str(&format!("\n\nFocus files: {}", files_hint.join(", ")));
     }
-    if let Some(acc) = ctx.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(acc) = acceptance.map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nAcceptance criteria:\n{}", clip(acc, MAX_REVIEW_PROMPT_TASK_BYTES)));
     }
-    if let Some(cons) = ctx.constraints.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cons) = constraints.map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nConstraints:\n{}", clip(cons, MAX_REVIEW_PROMPT_TASK_BYTES)));
     }
     if let Some(v) = input.verify {
@@ -210,6 +231,11 @@ pub(crate) fn build_review_prompt(
             "\n\nAuthoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent): `{pf}`\n\
              (Local or remote working trees may contain uncommitted edits from earlier rounds or concurrent user work — use `{pf}` as the sole boundary of what the sub-agent changed in THIS round rather than bare `git diff HEAD`, and read the full local/remote source files to audit surrounding locks, lifecycle, and caller contracts.)"
         ));
+        if input.patch_truncated {
+            body.push_str(
+                "\n⚠ WARNING: `.patch` exceeded the 2 MiB safety cap and was truncated — do NOT assume this diff is complete; inspect touched source files directly.",
+            );
+        }
     } else if input.mutation_expected {
         body.push_str(
             "\n\n⚠ Note: sub-agent did NOT produce a `.patch` file even after a reminder (Core never fabricates `.patch` files on the sub-agent's behalf). Audit directly by reading the touched local/remote target files against the task spec, verify output, and sub-agent reply.",
@@ -786,6 +812,7 @@ pub(crate) async fn run_dispatch_review(
     external_files: &'_ [String],
     unreported_workspace_files: &'_ [String],
     patch_file: Option<&str>,
+    patch_truncated: bool,
     mutation_expected: bool,
     diff_excerpt: &str,
     verify: Option<&'_ PairVerifyResult>,
@@ -830,6 +857,7 @@ pub(crate) async fn run_dispatch_review(
         external_files,
         unreported_workspace_files,
         patch_file,
+        patch_truncated,
         prior_patch_files: &prior_patch_files,
         mutation_expected,
         diff_excerpt,
@@ -979,5 +1007,37 @@ mod tests {
         let clipped_mb = tail_clip(&multibyte, 97);
         assert!(clipped_mb.ends_with("END"), "{clipped_mb}");
         assert!(multibyte.is_char_boundary(multibyte.len() - (clipped_mb.len() - 3)));
+    }
+
+    #[test]
+    fn build_review_prompt_warns_when_patch_file_is_truncated_at_cap() {
+        let rev = PairReviewerSpec {
+            enabled: true,
+            agent: "claude".into(),
+            kind: PairSubKind::Acp,
+            argv: Vec::new(),
+            model: None,
+            effort: None,
+            fast: None,
+            max_rounds: 2,
+        };
+        let input = ReviewTurnInput {
+            reviewer: &rev,
+            round: 1,
+            files: &[],
+            external_repos: &[],
+            external_files: &[],
+            unreported_workspace_files: &[],
+            patch_file: Some("/tmp/herdr2-pair-diffs/dp_trunc.patch"),
+            patch_truncated: true,
+            prior_patch_files: &[],
+            mutation_expected: true,
+            diff_excerpt: "diff --git a/a.rs b/a.rs\n+x\n",
+            verify: None,
+            sub_reply: "done",
+            prior_review: None,
+        };
+        let prompt = build_review_prompt_fields("dp_trunc", "update code", &[], None, None, &input, None);
+        assert!(prompt.contains("exceeded the 2 MiB safety cap and was truncated"), "{prompt}");
     }
 }

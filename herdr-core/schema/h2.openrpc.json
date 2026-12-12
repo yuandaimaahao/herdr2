@@ -3854,6 +3854,13 @@
               "null"
             ]
           },
+          "patchProvider": {
+            "description": "Optional external patch provider command (`argv`) for remote/multi-repo `patch-init` & `patch-export`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "roles": {
             "additionalProperties": {
               "$ref": "#/components/schemas/RoleConfig"
@@ -6312,6 +6319,10 @@
               "null"
             ]
           },
+          "patchTruncated": {
+            "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
+            "type": "boolean"
+          },
           "postRef": {
             "type": [
               "string",
@@ -6469,6 +6480,10 @@
               "string",
               "null"
             ]
+          },
+          "patchTruncated": {
+            "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
+            "type": "boolean"
           },
           "pendingPermission": {
             "anyOf": [

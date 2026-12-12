@@ -19,7 +19,7 @@ use std::time::Duration;
 pub(in crate::drove) fn missing_patch_err(attempt_id: &str, prefix_reason: Option<&str>) -> crate::drove::http::ApiErr {
     let p = attempt_patch_path(attempt_id);
     let base = format!(
-        "export your changes first via `h2 drove worker patch-export` (for remote `buildlink`/SSH repos, pipe `git diff` into `h2 drove worker patch-export --stdin` or `transfer_to_local` to local `{}`), then retry `drove_finish` / `h2 drove worker done` (pass `no_changes: true` / `--no-changes` ONLY when zero local or remote files were modified).",
+        "export your changes first via `h2 drove worker patch-export` (for remote `buildlink`/SSH repos, transfer the diff locally and run `h2 drove worker patch-export --from-file <local_file>` or pipe `git diff` into `--stdin`; local target `{}`), then retry `drove_finish` / `h2 drove worker done` (pass `no_changes: true` / `--no-changes` ONLY when zero local or remote files were modified).",
         p.display()
     );
     let msg = match prefix_reason {

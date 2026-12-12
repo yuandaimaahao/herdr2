@@ -411,6 +411,9 @@ pub struct PairDispatchRecord {
     /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_file: Option<String>,
+    /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub patch_truncated: bool,
     /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_repos: Vec<String>,
@@ -801,6 +804,9 @@ pub struct PairDispatchResult {
     /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_file: Option<String>,
+    /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub patch_truncated: bool,
     /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_repos: Vec<String>,

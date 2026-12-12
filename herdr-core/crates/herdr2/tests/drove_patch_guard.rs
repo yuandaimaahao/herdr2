@@ -418,23 +418,15 @@ else:
 fn drove_aosp_harness_buildlink_worktree_retires_ephemeral_worker_and_exports_remote_patches() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut s = drove_session();
+    let s = drove_session();
     let remote_aosp = s.root.join("bl_server/aosp");
     let remote_fw = remote_aosp.join("frameworks/base");
     init_git_repo_with_file(&remote_fw, "SidebarService.java", "class SidebarService { int phase = 0; }\n");
-
-    let mock_bl = s.root.join("mock-buildlink");
-    std::fs::write(
-        &mock_bl,
-        "#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do\n  if [[ \"$1\" == \"--\" ]]; then shift; exec bash -c \"$1\"; fi\n  shift\ndone\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&mock_bl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    s.env.push(("H2_BUILDLINK_BIN".into(), mock_bl.display().to_string()));
     let _ = wait_web_port(&s);
 
     let harness_dir = s.root.join("sidebar-harness");
     std::fs::create_dir_all(harness_dir.join("bin")).unwrap();
+    std::fs::create_dir_all(harness_dir.join(".herdr2")).unwrap();
     std::fs::create_dir_all(harness_dir.join("features/dev-sidebar")).unwrap();
     std::fs::write(harness_dir.join("harness.json"), r#"{"feature":"dev-sidebar"}"#).unwrap();
     std::fs::write(
@@ -479,7 +471,7 @@ if args[:2] == ["worktree", "add"]:
     os.makedirs(os.path.dirname(remote_wt_repo), exist_ok=True)
     subprocess.check_call(["git", "-C", MAIN_REPO, "worktree", "add", "-q", "-b", f"drove/{{wt_id}}", remote_wt_repo, "HEAD"])
     os.makedirs(wt_dir, exist_ok=True)
-    for entry in ("bin", "harness.json", "features"):
+    for entry in ("bin", ".herdr2", "harness.json", "features"):
         dst = os.path.join(wt_dir, entry)
         if not os.path.lexists(dst):
             os.symlink(os.path.join(MAIN_HARNESS, entry), dst)
@@ -536,6 +528,23 @@ if args[:2] == ["worktree", "remove"]:
     shutil.rmtree(wt_dir, ignore_errors=True)
     print(json.dumps({{"ok": True}}))
     sys.exit(0)
+if args[:1] == ["patch-provider"]:
+    req = json.loads(sys.stdin.read())
+    wt_dir = req.get("cwd") or os.getcwd()
+    repo = MAIN_REPO
+    meta_file = os.path.join(wt_dir, ".harness-worktree.json")
+    if os.path.isfile(meta_file):
+        repo = json.load(open(meta_file))["repo_worktrees"][REPO_REL]
+    if req["op"] == "init":
+        tree = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{{tree}}"], text=True).strip()
+        print("H2_DROVE_PATCH_JSON:" + json.dumps({{"ok": True, "repos": [{{"label": REPO_REL, "root": repo, "baseline": tree}}]}}))
+    elif req["op"] == "diff":
+        subprocess.check_call(["git", "-C", repo, "add", "-A"])
+        post = subprocess.check_output(["git", "-C", repo, "write-tree"], text=True).strip()
+        base = (req.get("entries") or [{{}}])[0].get("baseline") or subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{{tree}}"], text=True).strip()
+        diff = subprocess.check_output(["git", "-C", repo, "diff", f"--src-prefix=a/{{REPO_REL}}/", f"--dst-prefix=b/{{REPO_REL}}/", base, post], text=True)
+        print("H2_DROVE_PATCH_JSON:" + json.dumps({{"ok": True, "patch": diff, "truncated": False}}))
+    sys.exit(0)
 if args[:1] == ["diff"]:
     wt_dir = None
     if "--worktree" in args:
@@ -568,6 +577,10 @@ sys.exit(0)
     std::fs::write(&harness_bin, format!("#!/usr/bin/env bash\nexec python3 {:?} \"$@\"\n", harness_py.display().to_string()))
         .unwrap();
     std::fs::set_permissions(&harness_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let provider_hook = harness_dir.join(".herdr2/patch-provider");
+    std::fs::write(&provider_hook, "#!/usr/bin/env bash\nSCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\nexec \"$SCRIPT_DIR/../bin/harness\" patch-provider \"$@\"\n")
+        .unwrap();
+    std::fs::set_permissions(&provider_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let rev_plan = s.root.join("aosp_bl_rev.json");
     std::fs::write(

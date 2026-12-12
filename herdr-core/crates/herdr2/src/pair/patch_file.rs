@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const PATCH_DIR_NAME: &str = "herdr2-pair-diffs";
-const MAX_SAVED_PATCH_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_SAVED_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const GIT_EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Structured completion receipt optionally emitted by a paired sub-agent at the end of its turn:
@@ -74,16 +74,53 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads a sub-agent-written `.patch` file (bounded to 2 MiB) when it exists and is non-empty.
-pub(crate) fn read_patch_file_bounded(path: &Path) -> Option<String> {
+/// Truncates raw patch bytes to at most `max_bytes` on a UTF-8 and line boundary.
+/// Returns `(decoded_text, truncated)`.
+pub(crate) fn truncate_patch_bytes_safely(raw: &[u8], max_bytes: usize) -> (String, bool) {
+    if raw.len() <= max_bytes {
+        return (String::from_utf8_lossy(raw).into_owned(), false);
+    }
+    let mut buf = raw[..max_bytes].to_vec();
+    let mut lead = buf.len();
+    let floor = buf.len().saturating_sub(4);
+    while lead > floor && (buf[lead - 1] & 0xC0) == 0x80 {
+        lead -= 1;
+    }
+    if lead > floor
+        && buf[lead - 1] >= 0xC0
+        && std::str::from_utf8(&buf[lead - 1..]).is_err()
+    {
+        buf.truncate(lead - 1);
+    }
+    if let Some(pos) = buf.iter().rposition(|&b| b == b'\n')
+        && pos > 0
+    {
+        buf.truncate(pos + 1);
+    }
+    (String::from_utf8_lossy(&buf).into_owned(), true)
+}
+
+/// Reads a sub-agent-written `.patch` file (bounded to 2 MiB) when it exists and is non-empty,
+/// returning `(content, truncated)`.
+pub(crate) fn read_patch_file_bounded_with_status(path: &Path) -> Option<(String, bool)> {
     let mut f = fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     f.by_ref().take((MAX_SAVED_PATCH_BYTES + 1) as u64).read_to_end(&mut buf).ok()?;
-    if buf.len() > MAX_SAVED_PATCH_BYTES {
-        buf.truncate(MAX_SAVED_PATCH_BYTES);
-    }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    (!text.trim().is_empty()).then_some(text)
+    let (text, truncated) = truncate_patch_bytes_safely(&buf, MAX_SAVED_PATCH_BYTES);
+    (!text.trim().is_empty()).then_some((text, truncated))
+}
+
+/// Reads a sub-agent-written `.patch` file (bounded to 2 MiB) when it exists and is non-empty.
+pub(crate) fn read_patch_file_bounded(path: &Path) -> Option<String> {
+    read_patch_file_bounded_with_status(path).map(|(text, _)| text)
+}
+
+fn read_raw_patch_prefix(path: &Path, limit: usize) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.by_ref().take(limit as u64).read_to_end(&mut buf).ok()?;
+    let s = String::from_utf8_lossy(&buf).into_owned();
+    (!s.trim().is_empty()).then_some(s)
 }
 
 /// Writes or appends `patch` to `path` on behalf of the sub-agent's `h2 pair patch export` CLI.
@@ -101,17 +138,21 @@ fn write_sub_exported_patch(path: &Path, patch: &str, append: bool) -> Result<Op
         ensure_dir(parent).map_err(|e| format!("failed to prepare patch dir: {e}"))?;
     }
     let mut body = String::new();
-    if append && let Some(existing) = read_patch_file_bounded(path) {
+    if append
+        && path.is_file()
+        && let Some(existing) = read_raw_patch_prefix(path, MAX_SAVED_PATCH_BYTES + 8)
+    {
         body.push_str(existing.trim_end());
         body.push('\n');
     }
     body.push_str(trimmed);
     body.push('\n');
+    let (capped, _) = cap_patch_bytes_for_disk(body.as_bytes(), MAX_SAVED_PATCH_BYTES);
     let tmp = path.with_extension(format!("patch.tmp.{}", std::process::id()));
-    fs::write(&tmp, body.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
+    fs::write(&tmp, capped.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
-        fs::write(path, body.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
+        fs::write(path, capped.as_bytes()).map_err(|e| format!("failed to write patch file: {e}"))?;
     }
     Ok(Some(path.display().to_string()))
 }
@@ -309,32 +350,77 @@ pub(crate) fn cli_patch_record(dispatch_id: &str, repos: &[String]) -> Result<Va
     }))
 }
 
-/// `h2 pair patch export --id <dispatch_id> --stdin [--append]`: writes or appends a unified diff
-/// piped from stdin (e.g. from `buildlink exec` or `ssh`) into `<dispatch_id>.patch`.
-pub(crate) fn cli_patch_export_stdin(dispatch_id: &str, append: bool) -> Result<Value, String> {
-    let id = validate_dispatch_id(dispatch_id)?;
-    let mut buf = Vec::new();
-    io::stdin()
-        .take((MAX_SAVED_PATCH_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("failed reading diff from stdin: {e}"))?;
-    if buf.len() > MAX_SAVED_PATCH_BYTES {
-        buf.truncate(MAX_SAVED_PATCH_BYTES);
+/// Preserves at least `max_bytes + 1` UTF-8 bytes when `raw` exceeds `max_bytes` so subsequent
+/// bounded reads (`read_patch_file_bounded_with_status`) consistently detect truncation on disk.
+pub(crate) fn cap_patch_bytes_for_disk(raw: &[u8], max_bytes: usize) -> (String, bool) {
+    if raw.len() <= max_bytes {
+        return (String::from_utf8_lossy(raw).into_owned(), false);
     }
-    let raw = String::from_utf8_lossy(&buf);
+    let mut end = (max_bytes + 1).min(raw.len());
+    while end < raw.len() && (raw[end] & 0xC0) == 0x80 {
+        end += 1;
+    }
+    (String::from_utf8_lossy(&raw[..end]).into_owned(), true)
+}
+
+fn export_raw_patch_bytes(
+    dispatch_id: &str,
+    raw_bytes: &[u8],
+    append: bool,
+    source_field: &str,
+) -> Result<Value, String> {
+    let id = validate_dispatch_id(dispatch_id)?;
+    let (raw, input_truncated) = cap_patch_bytes_for_disk(raw_bytes, MAX_SAVED_PATCH_BYTES);
     let patch_path = dispatch_patch_path(&id);
     let written = write_sub_exported_patch(&patch_path, &raw, append)?;
-    let final_body = read_patch_file_bounded(&patch_path).unwrap_or_default();
+    let (final_body, file_truncated) = read_patch_file_bounded_with_status(&patch_path).unwrap_or_default();
+    let truncated = input_truncated || file_truncated;
     let stats = parse_unified_diff_stats(&final_body);
     let touched: Vec<String> = stats.into_iter().map(|s| s.path).collect();
-    Ok(json!({
+    let mut resp = json!({
         "dispatchId": id,
         "patchFile": written,
         "bytes": final_body.len(),
+        "truncated": truncated,
         "repos": Vec::<String>::new(),
         "files": touched,
-        "fromStdin": true,
-    }))
+    });
+    resp[source_field] = json!(true);
+    if truncated {
+        resp["warning"] = json!(format!(
+            "patch exceeded {} bytes (2 MiB) and was truncated; inspect touched source files directly",
+            MAX_SAVED_PATCH_BYTES
+        ));
+    }
+    Ok(resp)
+}
+
+/// `h2 pair patch export --id <dispatch_id> --stdin [--append]`: writes or appends a unified diff
+/// piped from stdin (e.g. from `buildlink exec` or `ssh`) into `<dispatch_id>.patch`.
+pub(crate) fn cli_patch_export_stdin(dispatch_id: &str, append: bool) -> Result<Value, String> {
+    let mut buf = Vec::new();
+    io::stdin()
+        .take((MAX_SAVED_PATCH_BYTES + 8) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading diff from stdin: {e}"))?;
+    export_raw_patch_bytes(dispatch_id, &buf, append, "fromStdin")
+}
+
+/// `h2 pair patch export --id <dispatch_id> --from-file <path> [--append]`: imports a unified diff
+/// file already transferred to the local host into `<dispatch_id>.patch`.
+pub(crate) fn cli_patch_export_from_file(dispatch_id: &str, from_file: &str, append: bool) -> Result<Value, String> {
+    let trimmed = from_file.trim();
+    if trimmed.is_empty() {
+        return Err("`--from-file` path cannot be empty".into());
+    }
+    let src = Path::new(trimmed);
+    let mut f = fs::File::open(src).map_err(|e| format!("failed opening `{}`: {e}", src.display()))?;
+    let mut buf = Vec::new();
+    f.by_ref()
+        .take((MAX_SAVED_PATCH_BYTES + 8) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading `{}`: {e}", src.display()))?;
+    export_raw_patch_bytes(dispatch_id, &buf, append, "fromFile")
 }
 
 /// `h2 pair patch export --id <dispatch_id> [--repo <DIR>...] [--files <PATHS...>] [--append]`:
@@ -429,19 +515,25 @@ pub(crate) fn cli_patch_export(
 
     let patch_path = dispatch_patch_path(&id);
     let written = write_sub_exported_patch(&patch_path, &combined, append)?;
-    let final_body = read_patch_file_bounded(&patch_path).unwrap_or_default();
+    let (final_body, truncated) = read_patch_file_bounded_with_status(&patch_path).unwrap_or_default();
     let stats = parse_unified_diff_stats(&final_body);
     let touched: Vec<String> = stats.into_iter().map(|s| s.path).collect();
     let mut resp = json!({
         "dispatchId": id,
         "patchFile": written,
         "bytes": final_body.len(),
+        "truncated": truncated,
         "repos": exported_repos,
         "files": touched,
         "usedHeadFallback": used_head_fallback,
         "ledgerPreserved": ledger.is_file(),
     });
-    if final_body.is_empty() && any_repo_dirty && !requested_files.is_empty() {
+    if truncated {
+        resp["warning"] = json!(format!(
+            "patch exceeded {} bytes (2 MiB) and was truncated; inspect touched source files directly",
+            MAX_SAVED_PATCH_BYTES
+        ));
+    } else if final_body.is_empty() && any_repo_dirty && !requested_files.is_empty() {
         resp["warning"] = json!("modified repositories had changes, but none matched `--files`; ledger preserved for retry");
     }
     Ok(resp)
@@ -669,6 +761,68 @@ pub(crate) fn reconcile_sub_patch_with_supervisor(
     (local_files, external_files, unreported)
 }
 
+/// Detects completed file-mutating tool calls (local or remote MCP) in the turn's transcript
+/// entries, ignoring touches to Herdr2's own patch directory (`herdr2-pair-diffs`).
+pub(crate) fn detect_completed_edit_tool_calls(entries: &[crate::transcript::Entry]) -> Vec<String> {
+    const MUTATING_LEAF_TOOLS: &[&str] = &[
+        "server_edit",
+        "server_write",
+        "server_patch",
+        "server_remove",
+        "server_rename",
+        "transfer_to_server",
+        "edit",
+        "multiedit",
+        "notebookedit",
+        "write",
+        "edit_file",
+        "write_file",
+        "create_file",
+        "create_or_update_file",
+        "delete_file",
+        "replace_in_file",
+        "apply_patch",
+    ];
+    let mut found = Vec::new();
+    for entry in entries {
+        let crate::transcript::Entry::ToolCall { title, tool_kind, status, .. } = entry else {
+            continue;
+        };
+        if !status.trim().eq_ignore_ascii_case("completed") {
+            continue;
+        }
+        let lower_title = title.to_ascii_lowercase();
+        if lower_title.contains(PATCH_DIR_NAME) {
+            continue;
+        }
+        let kind_mut = tool_kind
+            .as_deref()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .is_some_and(|k| matches!(k.as_str(), "edit" | "write" | "modify" | "delete"));
+        let leaf = title
+            .split_whitespace()
+            .filter_map(|tok| {
+                let raw = tok
+                    .trim_matches(|c: char| matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ':' | ','))
+                    .rsplit(['.', '/', ':'])
+                    .next()
+                    .unwrap_or("");
+                let clean = raw.rsplit_once("__").map_or(raw, |(_, r)| r).to_ascii_lowercase();
+                MUTATING_LEAF_TOOLS.contains(&clean.as_str()).then_some(clean)
+            })
+            .next();
+        if kind_mut || leaf.is_some() {
+            let label = leaf.unwrap_or_else(|| {
+                tool_kind.as_deref().unwrap_or("edit").trim().to_ascii_lowercase()
+            });
+            if !found.contains(&label) {
+                found.push(label);
+            }
+        }
+    }
+    found
+}
+
 /// Short 1-shot follow-up prompt sent to the sub-agent when code modifications were detected or
 /// reported, a reviewer is active, and the sub-agent forgot to export `<dispatch_id>.patch`.
 pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &Path) -> String {
@@ -677,7 +831,7 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
          You modified files for this task, but `{patch}` was not generated (Core never generates `.patch` on your behalf).\n\
          Export ONLY the unified diff of the files YOU modified in this round into LOCAL `{patch}` right now:\n\
          - Local/symlinked Git repo(s): `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`\n\
-         - Remote Git repo(s) without `h2`: pipe your `git diff <pre> <post> -- <files>` stdout into `h2 pair patch export --id {id} --stdin`, or write it to local `{patch}`.\n\
+         - Remote Git repo(s) without `h2`: transfer your diff file locally and run `h2 pair patch export --id {id} --from-file <local_file>` (or pipe stdout to `--stdin`).\n\
          Do NOT re-run full test suites; reply in 1 line once `{patch}` is written.",
         id = dispatch_id,
         patch = patch_path.display(),
@@ -858,86 +1012,5 @@ pub(crate) async fn salvage_review_reply_ai(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_and_strips_multi_repo_pair_result_receipt() {
-        let raw = "Updated 2 remote repos.\n\n<pair-result>{\"changed\":true,\"repos\":[\"buildlink:/work/aosp/frameworks/base\",\"buildlink:/work/aosp/vendor/TranGame\"],\"targets\":[\"frameworks/base/Foo.java\",\"vendor/TranGame/Bar.cpp\"]}</pair-result>\n";
-        let (clean, rec) = extract_and_strip_sub_receipt(raw);
-        assert_eq!(clean, "Updated 2 remote repos.");
-        let rec = rec.expect("receipt parsed");
-        assert!(rec.changed);
-        assert_eq!(rec.repos.len(), 2);
-        assert_eq!(rec.targets, vec!["frameworks/base/Foo.java", "vendor/TranGame/Bar.cpp"]);
-
-        let unchanged = "Checked everything; no edits required.\n<pair-result>{\"changed\":false,\"targets\":[]}</pair-result>";
-        let (clean2, rec2) = extract_and_strip_sub_receipt(unchanged);
-        assert_eq!(clean2, "Checked everything; no edits required.");
-        assert!(!rec2.unwrap().changed);
-
-        // Quoted or echoed instruction lines after a real standalone receipt must not shadow it.
-        let with_echo = "<pair-result>{\"changed\":true,\"repos\":[\"r1\"],\"targets\":[\"r1/a.c\"]}</pair-result>\necho: instruction `<pair-result>{\"changed\":true|false}</pair-result>`\n";
-        let (clean3, rec3) = extract_and_strip_sub_receipt(with_echo);
-        assert!(clean3.starts_with("echo: instruction"));
-        assert_eq!(rec3.unwrap().repos, vec!["r1"]);
-    }
-
-    #[test]
-    fn patch_record_and_scoped_export_exclude_prior_dirty_and_concurrent_edits() {
-        let tmp = std::env::temp_dir().join(format!("h2-patch-cli-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-        let run_git = |args: &[&str]| {
-            let out = crate::platform::bg_command("git")
-                .args(args)
-                .current_dir(&tmp)
-                .env("GIT_AUTHOR_NAME", "T")
-                .env("GIT_AUTHOR_EMAIL", "t@t")
-                .env("GIT_COMMITTER_NAME", "T")
-                .env("GIT_COMMITTER_EMAIL", "t@t")
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-        };
-        run_git(&["init"]);
-        fs::write(tmp.join("target.rs"), "fn base() {}\n").unwrap();
-        fs::write(tmp.join("concurrent.rs"), "fn human() {}\n").unwrap();
-        run_git(&["add", "."]);
-        run_git(&["commit", "-m", "init"]);
-        // Dirty edit from an earlier uncommitted round: must NOT leak into this round's patch.
-        fs::write(tmp.join("target.rs"), "fn base() {}\n// dirty-round-0\n").unwrap();
-
-        let id = format!("dp_unit_{}", std::process::id());
-        let p = prepare_dispatch_patch_slot(&id);
-        assert!(!p.exists());
-        let root_str = tmp.display().to_string();
-        let rec = cli_patch_record(&id, std::slice::from_ref(&root_str)).expect("record");
-        assert_eq!(rec["recorded"].as_array().map(Vec::len), Some(1));
-        // Second record call on same repo is idempotent even after editing.
-        fs::write(tmp.join("target.rs"), "fn base() {}\n// dirty-round-0\nfn sub_added() {}\n").unwrap();
-        fs::write(tmp.join("new_sub.rs"), "pub struct SubNew;\n").unwrap();
-        // Concurrent human edit in the same workspace: must NOT appear when sub exports `--files`.
-        fs::write(tmp.join("concurrent.rs"), "fn human() { /* concurrent */ }\n").unwrap();
-        let rec_again = cli_patch_record(&id, std::slice::from_ref(&root_str)).expect("idempotent record");
-        assert_eq!(rec_again["skippedExisting"].as_array().map(Vec::len), Some(1));
-
-        let exp = cli_patch_export(
-            &id,
-            std::slice::from_ref(&root_str),
-            &[format!("{root_str}/target.rs"), format!("{root_str}/new_sub.rs")],
-            false,
-            false,
-        )
-        .expect("export");
-        assert!(exp["patchFile"].is_string());
-        let loaded = read_patch_file_bounded(&p).expect("loaded");
-        assert!(loaded.contains("+fn sub_added() {}") && loaded.contains("+pub struct SubNew;"), "{loaded}");
-        assert!(!loaded.contains("+dirty-round-0") && !loaded.contains("+// dirty-round-0"), "{loaded}");
-        assert!(!loaded.contains("concurrent"), "concurrent human edit must be excluded: {loaded}");
-
-        delete_dispatch_patch_files(&[id]);
-        let _ = fs::remove_dir_all(&tmp);
-        assert!(!p.exists());
-    }
-}
+#[path = "patch_file_tests.rs"]
+mod tests;

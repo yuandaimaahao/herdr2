@@ -312,11 +312,10 @@ pub fn build_task_prompt_with_drove(
     );
     if access_mode != RoleAccessMode::Readonly {
         let patch_path = super::review_patch::attempt_patch_path(&attempt.id);
-        let ledger_path = super::review_patch::attempt_ledger_path(&attempt.id);
-        let aosp_note = if super::integrate::is_aosp_harness(&run.cwd) {
-            "             - AOSP Harness workspace (`bin/harness`, BOTH local `aosp/` and remote `buildlink` modes):\n\
-               1) BEFORE your first edit in this round, run: `h2 drove worker patch-init` (automatically snapshots all feature sub-repos locally or on the remote `buildlink` server without mutating `.git/index`)\n\
-               2) Right BEFORE calling `drove_finish` / `drove worker done`, run: `h2 drove worker patch-export [--files '<repo>/<file>']` (exports multi-repo unified diff directly into LOCAL `{patch}`; if this task only ran builds/deploys/checks with zero file edits, pass `no_changes: true` / `--no-changes`)\n"
+        let provider_note = if super::patch_provider::discover_patch_provider(&run.cwd, &run.cwd).is_some() {
+            "             - Workspace external `PatchProvider` detected (`.herdr2/patch-provider` or configured provider):\n\
+               1) BEFORE your first edit in this round, run: `h2 drove worker patch-init` (snapshots all configured local/remote repos cleanly)\n\
+               2) Right BEFORE calling `drove_finish` / `h2 drove worker done`, run: `h2 drove worker patch-export [--files '<repo>/<file>']` (exports unified diff into LOCAL `{patch}`; pass `no_changes: true` / `--no-changes` if zero files were modified)\n"
                 .replace("{patch}", &patch_path.display().to_string())
         } else {
             String::new()
@@ -324,24 +323,19 @@ pub fn build_task_prompt_with_drove(
         sections.push(format!(
             "Programmer-owned incremental patch protocol (REQUIRED — `422 missing_patch` if omitted):\n\
              Core NEVER guesses your diff; you MUST generate your own unified diff into LOCAL `{patch}` before calling `drove_finish` / `h2 drove worker done` (pass `no_changes: true` / `--no-changes` ONLY if zero local or remote files were modified; always target `{patch}` or use `h2 drove worker patch-export`, as shell `$H2_DROVE_PATCH_FILE` is not refreshed on warm-reused workers):\n\
-{aosp_note}\
+{provider_note}\
              - Local workspace or 1..N local Git sub-repos / plain directories:\n\
                1) BEFORE your first edit in each repo/dir during this round, run: `h2 drove worker patch-init [<repo_dir>...]` (idempotent; omit args for current workspace `{}`)\n\
-               2) Right BEFORE calling `drove_finish` / `drove worker done`, run: `h2 drove worker patch-export [--files '<files_you_edited>'] [--append]`\n\
-             - Custom remote Git repositories outside local disk (e.g. ad-hoc `buildlink` / SSH without `bin/harness`, 1..N repos):\n\
-               ⚠ `{patch}` lives on the LOCAL host, NOT remote `/tmp`! Never redirect only to remote `/tmp`; either pipe `buildlink exec '...' | h2 drove worker patch-export --stdin [--append]` locally, or write a remote temp patch in `server_exec` and `transfer_to_local` into `{patch}`.\n\
-               1) BEFORE your first edit in each remote repo `$r` during this round, record its pre-round tree idempotently (no `HEAD`/`.git/index` mutation, no Gerrit hooks):\n\
-                  `LEDGER=/tmp/h2-drove-pre-{att}.tsv; for r in <repo_dirs>; do [ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{f=1}} END{{exit !f}}' \"$LEDGER\" && continue; idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && t=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rc=$?; rm -f \"$tmp\"; [ $rc -eq 0 ] && printf '%s\\t%s\\n' \"$r\" \"$t\" >> \"$LEDGER\"; done`\n\
-               2) Right BEFORE calling `drove_finish` / `drove worker done`, export the combined multi-repo `git diff` across ALL touched remote repos (auto-falls back to `HEAD^{{tree}}` if a repo missed step 1; pass `-- <your_files>` when sharing a dirty repo) and save to LOCAL `{patch}`:\n\
-                  `LEDGER=/tmp/h2-drove-pre-{att}.tsv; for r in <touched_repo_dirs>; do pre=$([ -f \"$LEDGER\" ] && awk -F'\\t' -v k=\"$r\" '$1==k{{print $2; exit}}' \"$LEDGER\"); [ -z \"$pre\" ] && pre=$(git -C \"$r\" rev-parse --verify 'HEAD^{{tree}}' 2>/dev/null || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904); idx=$(git -C \"$r\" rev-parse --git-path index) && tmp=$(mktemp) && (cp \"$idx\" \"$tmp\" 2>/dev/null || true) && post=$(GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" add -A && GIT_INDEX_FILE=\"$tmp\" git -C \"$r\" write-tree); rm -f \"$tmp\"; lbl=${{r#/}}; [ -n \"$post\" ] && [ \"$pre\" != \"$post\" ] && git -C \"$r\" diff --src-prefix=\"a/$lbl/\" --dst-prefix=\"b/$lbl/\" \"$pre\" \"$post\"; done; rm -f \"$LEDGER\"` (local ledger slot `{ledger}` is managed automatically by `patch-init`/`patch-export`).",
+               2) Right BEFORE calling `drove_finish` / `h2 drove worker done`, run: `h2 drove worker patch-export [--files '<files_you_edited>'] [--append]`\n\
+             - Custom remote Git repositories outside local disk (without a configured `PatchProvider`):\n\
+               ⚠ `{patch}` lives on the LOCAL host, NOT remote `/tmp`!\n\
+               1) Generate a unified diff of ONLY your edits on the remote host into a remote temp file (e.g. `git diff <pre_tree> <post_tree>`).\n\
+               2) Transfer it locally and import via `h2 drove worker patch-export --from-file <local_file> [--append]` (or pipe stdout into `h2 drove worker patch-export --stdin [--append]`).",
             run.cwd,
-            aosp_note = aosp_note,
-            att = attempt.id,
+            provider_note = provider_note,
             patch = patch_path.display(),
-            ledger = ledger_path.display(),
         ));
     }
-
     sections.push(protocol_instr);
     sections.join("\n\n")
 }

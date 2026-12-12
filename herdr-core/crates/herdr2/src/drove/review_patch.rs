@@ -11,13 +11,11 @@ use crate::runtime::Core;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 const PATCH_DIR_NAME: &str = "herdr2-drove-diffs";
-const MAX_SAVED_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BACKUP_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_INLINE_REVIEW_PATCH_CHARS: usize = 48_000;
 
@@ -109,9 +107,9 @@ pub(super) fn validate_worker_done_patch(
 
 /// Reads and consumes the programmer's exported `.patch` for the current review round, resetting
 /// the slot, ledger, and plain snapshot so any subsequent rework round captures a pure per-round delta.
-pub fn take_attempt_external_patch(attempt_id: &str) -> Option<String> {
+pub fn take_attempt_external_patch_with_status(attempt_id: &str) -> Option<(String, bool)> {
     let patch_path = attempt_patch_path(attempt_id);
-    let content = read_patch_file_bounded(&patch_path);
+    let content = read_patch_file_bounded_with_status(&patch_path);
     let _ = fs::remove_file(&patch_path);
     let _ = fs::remove_file(attempt_ledger_path(attempt_id));
     let _ = fs::remove_dir_all(attempt_plain_snap_dir(attempt_id));
@@ -119,16 +117,18 @@ pub fn take_attempt_external_patch(attempt_id: &str) -> Option<String> {
     content
 }
 
-pub fn read_patch_file_bounded(path: &Path) -> Option<String> {
-    let mut f = fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    f.by_ref().take((MAX_SAVED_PATCH_BYTES + 1) as u64).read_to_end(&mut buf).ok()?;
-    if buf.len() > MAX_SAVED_PATCH_BYTES {
-        buf.truncate(MAX_SAVED_PATCH_BYTES);
-    }
-    let text = String::from_utf8_lossy(&buf).into_owned();
+pub fn take_attempt_external_patch(attempt_id: &str) -> Option<String> {
+    take_attempt_external_patch_with_status(attempt_id).map(|(text, _)| text)
+}
+
+pub fn read_patch_file_bounded_with_status(path: &Path) -> Option<(String, bool)> {
+    let (text, truncated) = crate::pair::patch_file::read_patch_file_bounded_with_status(path)?;
     let trimmed = text.trim_end();
-    (!trimmed.trim().is_empty()).then(|| format!("{trimmed}\n"))
+    (!trimmed.trim().is_empty()).then(|| (format!("{trimmed}\n"), truncated))
+}
+
+pub fn read_patch_file_bounded(path: &Path) -> Option<String> {
+    read_patch_file_bounded_with_status(path).map(|(text, _)| text)
 }
 
 pub fn delete_attempt_patch_files(attempt_ids: &[String]) {
@@ -310,6 +310,7 @@ pub struct InlineReviewPromptInput<'a> {
     pub delta_patch_path: Option<&'a Path>,
     pub prev_round: Option<&'a AttemptReview>,
     pub unreported_local_files: &'a [String],
+    pub patch_truncated: bool,
 }
 
 /// Builds the prompt-governed read-only Drove Reviewer prompt, feeding `full_patch_text` on Round 1
@@ -401,6 +402,11 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
     if active_path.is_some() {
         patch_files_block.push_str(
             "SCOPE & CONTEXT RULE: Local or remote working trees may contain uncommitted edits from earlier rounds — treat the patch file above as the authoritative boundary of what changed in THIS round (never assume bare `git diff HEAD` equals this round), and read full local/remote source files (e.g. `Read` / `buildlink.server_read`) to audit surrounding locks, caller contracts, and lifecycle.\n",
+        );
+    }
+    if inp.patch_truncated {
+        patch_files_block.push_str(
+            "⚠ WARNING: Exported `.patch` exceeded the 2 MiB safety cap and was truncated — do NOT assume this diff is complete; inspect touched source files directly.\n",
         );
     }
     if !inp.unreported_local_files.is_empty() {
@@ -880,6 +886,7 @@ mod tests {
             delta_patch_path: Some(Path::new("/tmp/artifacts/review-att1-delta-r2.patch")),
             prev_round: Some(&prev),
             unreported_local_files: &[],
+            patch_truncated: false,
         });
         assert!(prompt.contains("ONLY_ROUND2_DELTA_MARKER"), "{prompt}");
         assert!(
@@ -941,6 +948,7 @@ mod tests {
             delta_patch_path: None,
             prev_round: None,
             unreported_local_files: &[],
+            patch_truncated: false,
         });
         assert!(prompt.contains("IMPORTANT REMOTE WORKTREE PATH RULE"), "{prompt}");
         assert!(prompt.contains("root: \"/work/aosp.worktrees/drove-wt-99\""), "{prompt}");

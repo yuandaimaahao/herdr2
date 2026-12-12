@@ -431,11 +431,12 @@ pub(super) async fn run_adversarial_review_gate(
     //    the retried attempt reported zero additional worker changes).
     let tree_sha = git_tree_sha(work_cwd);
     let unreported_local_files = core.drove.get_attempt_unreported_local_files(&attempt.id);
-    let round_patch = super::review_patch::take_attempt_external_patch(&attempt.id)
-        .unwrap_or_else(|| "No workspace changes\n".into());
+    let (round_patch, round_patch_truncated) = super::review_patch::take_attempt_external_patch_with_status(&attempt.id)
+        .unwrap_or_else(|| ("No workspace changes\n".into(), false));
     let max_item_id =
         core.drove.store.list_items(&author_worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
     core.drove.advance_attempt_patch_round(&attempt.id, max_item_id);
+    let mut patch_truncated = round_patch_truncated;
     let patch_text = if super::review_patch::is_no_workspace_changes(&round_patch) {
         core.drove
             .record_attempt_external_patch(&attempt.id, None)
@@ -447,8 +448,10 @@ pub(super) async fn run_adversarial_review_gate(
                 if !super::review_patch::is_no_workspace_changes(&live_cand) && live_cand.starts_with("diff --git ") {
                     return Some(live_cand);
                 }
-                super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, None, false)
-                    .and_then(|p| super::review_patch::read_patch_file_bounded(&p))
+                let (txt, tr) = super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, None, false)
+                    .and_then(|p| super::review_patch::read_patch_file_bounded_with_status(&p))?;
+                patch_truncated |= tr;
+                Some(txt)
             })
             .unwrap_or_else(|| "No workspace changes\n".into())
     } else {
@@ -804,6 +807,7 @@ pub(super) async fn run_adversarial_review_gate(
                 delta_patch_path: delta_patch_path.as_deref(),
                 prev_round: prev_round.as_ref(),
                 unreported_local_files: &unreported_local_files,
+                patch_truncated,
             });
 
         let rev_start_iso = now_iso();
