@@ -59,7 +59,7 @@ pub enum PairSub {
         /// Enable or disable OS process sandboxing for paired sub-agents.
         #[arg(long)]
         sandbox: Option<bool>,
-        /// Enable or disable automatic hidden Git Ref checkpoints around dispatches.
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
         #[arg(long)]
         auto_checkpoint: Option<bool>,
         /// Enable or disable first-turn distilled context sync from main -> sub.
@@ -158,7 +158,7 @@ pub enum PairSub {
         /// Run the sub-agent under Herdr2's OS sandbox (default true).
         #[arg(long)]
         sandbox: Option<bool>,
-        /// Capture hidden Git Ref checkpoints before/after each dispatch (default true).
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
         #[arg(long)]
         auto_checkpoint: Option<bool>,
         /// Sync recent main-session context to the sub-agent on first dispatch (default true).
@@ -321,12 +321,12 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Read the checkpoint unified diff produced by the latest (or specified) paired dispatch.
+    /// Inspect the pinned diff for the latest or specified dispatch.
     Diff {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch with checkpoints.
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
         #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
         /// Filter unified diff to a specific relative file path.
@@ -1206,8 +1206,13 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 }
                 out
             } else {
-                let mode_tag =
-                    if r["surgical"].as_bool() == Some(true) { "sub-authored patch reverse" } else { "full snapshot" };
+                let mode_tag = match r["mode"].as_str() {
+                    Some("v2-revert") => "git revert",
+                    Some("v2-discard") => "discard isolated checkout",
+                    Some("already_rolled_back") => "already rolled back",
+                    _ if r["surgical"].as_bool() == Some(true) => "sub-authored patch reverse",
+                    _ => "full snapshot",
+                };
                 let mut out = format!(
                     "Rolled back {} ({mode_tag}) for dispatch {} ({})",
                     r["mainAddr"].as_str().unwrap_or("?"),

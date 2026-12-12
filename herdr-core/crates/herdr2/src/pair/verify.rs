@@ -670,18 +670,16 @@ pub(crate) async fn send_self_fix_prompt(
     v: &PairVerifyResult,
 ) -> Option<u64> {
     let digest = v.digest.clone().unwrap_or_else(|| "unknown (AI digest unavailable)".into());
-    let patch_path = super::patch_file::dispatch_patch_path(&ctx.dispatch_id);
     let prompt = format!(
         "[Pair Dispatch {id} · verify auto-fix]\n\
          The independent verification command `{cmd}` failed after your turn.\n\n\
          Detected root cause: {digest}\n\n\
          Verification output:\n{out}\n\n\
-         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, refresh LOCAL `{patch}` (`h2 pair patch export --id {id} --files ...` for local/symlinked repos, or `--stdin` / local patch write for remote repos) with your fix, and reply concisely with what you fixed.",
+         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, work only inside the isolated checkout, and reply concisely with what you fixed.",
         id = ctx.dispatch_id,
         cmd = cmd,
         digest = digest,
         out = v.output.trim(),
-        patch = patch_path.display(),
     );
     send_sub_followup_prompt(ctx, &prompt).await
 }

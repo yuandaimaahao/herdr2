@@ -252,6 +252,11 @@ pub async fn emit_review_circuit_escalation(
     let patch_note = super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, attempt_id, false)
         .map(|p| format!("候选改动补丁文件：`{}`\n\n", p.display()))
         .unwrap_or_default();
+    let checkout = task
+        .delivery
+        .as_ref()
+        .map(|d| format!("请在隔离工作区 `{}` 修复并验证，确认候选后再合入目标分支。\n", d.worktree))
+        .unwrap_or_default();
     match outcome {
         ReviewCircuitOutcome::ContinueNormal => {}
         ReviewCircuitOutcome::HandoffToCoordinator => {
@@ -261,7 +266,7 @@ pub async fn emit_review_circuit_escalation(
             );
             let body = format!(
                 "任务 `{}` (`{}`) 的审查已连续未通过 {}/{} 轮，触发 Review 熔断，停止常规 worker 修复-review 循环，现转交主 Agent（Coordinator）亲自接管处理。\n\n\
-                 {patch_note}前几轮关键未通过项汇总：\n{history_block}\n\n\
+                 {checkout}{patch_note}前几轮关键未通过项汇总：\n{history_block}\n\n\
                  下一步要求（强制）：\n\
                  1. 主 Agent 亲自检查代码与分歧项并直接完成修复与本地验证（不要再派常规 worker 反复拉锯，也不要通过 `h2 drove add` 新建重复 review 任务）。\n\
                  2. 修复完成后，仅允许再执行 **1 次** `h2 drove retry {}` 进行终审复核（post-handoff review 1/1）。\n\
@@ -435,8 +440,9 @@ pub(super) async fn run_adversarial_review_gate(
     //    the retried attempt reported zero additional worker changes).
     let tree_sha = git_tree_sha(work_cwd);
     let unreported_local_files = core.drove.get_attempt_unreported_local_files(&attempt.id);
-    let (round_patch, round_patch_truncated) = super::review_patch::take_attempt_external_patch_with_status(&attempt.id)
-        .unwrap_or_else(|| ("No workspace changes\n".into(), false));
+    let (round_patch, round_patch_truncated) =
+        super::review_patch::take_attempt_external_patch_with_status(&attempt.id)
+            .unwrap_or_else(|| ("No workspace changes\n".into(), false));
     let max_item_id =
         core.drove.store.list_items(&author_worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
     core.drove.advance_attempt_patch_round(&attempt.id, max_item_id);
@@ -452,8 +458,9 @@ pub(super) async fn run_adversarial_review_gate(
                 if !super::review_patch::is_no_workspace_changes(&live_cand) && live_cand.starts_with("diff --git ") {
                     return Some(live_cand);
                 }
-                let (txt, tr) = super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, None, false)
-                    .and_then(|p| super::review_patch::read_patch_file_bounded_with_status(&p))?;
+                let (txt, tr) =
+                    super::review_patch::resolve_task_patch_path(&core.drove.store, &run.id, task, None, false)
+                        .and_then(|p| super::review_patch::read_patch_file_bounded_with_status(&p))?;
                 patch_truncated |= tr;
                 Some(txt)
             })
@@ -1108,22 +1115,8 @@ pub(super) async fn run_adversarial_review_gate(
 
     match circuit_outcome {
         ReviewCircuitOutcome::HandoffToCoordinator | ReviewCircuitOutcome::AwaitingUserDecision => {
-            let is_ephemeral_aosp_wt =
-                super::integrate::is_aosp_harness(&run.cwd) && author_worker.worktree.is_some();
-            let handoff_sync_note = match super::integrate::sync_worktree_for_coordinator_handoff(
-                core,
-                run,
-                author_worker.worktree.as_deref(),
-            )
-            .await
-            {
-                Ok(_) => None,
-                Err(preserved) => Some(preserved),
-            };
-            let failure_msg = match &handoff_sync_note {
-                Some(note) => format!("{reject_msg}\n[AOSP handoff notice: {note}]"),
-                None => reject_msg.clone(),
-            };
+            let is_ephemeral_aosp_wt = super::integrate::is_aosp_harness(&run.cwd) && author_worker.worktree.is_some();
+            let failure_msg = format!("{reject_msg}\nCoordinator takeover in isolated worktree: {work_cwd}");
             let _ = core.drove.store.update_attempt(&attempt.id, |a| {
                 a.outcome = Some(Outcome::Failed);
                 a.ended_at = Some(now_iso());
@@ -1151,10 +1144,7 @@ pub(super) async fn run_adversarial_review_gate(
             } else {
                 "review_handoff_to_coordinator"
             };
-            let sync_phrase = match handoff_sync_note {
-                Some(note) => format!("candidate changes could not auto-merge ({note})"),
-                None => "candidate changes have been synced".to_string(),
-            };
+            let sync_phrase = format!("edits are preserved at {work_cwd}");
             let worker_stop_msg = format!(
                 "{reject_msg}\n\n[DROVE CIRCUIT BREAKER TRIPPED — ATTEMPT CLOSED] Maximum review rounds reached; this task has been handed off to the Coordinator and {sync_phrase}. STOP IMMEDIATELY: do NOT edit any more files, do NOT run further commands, and do NOT call `drove_finish` again. End your turn now."
             );
@@ -1163,7 +1153,7 @@ pub(super) async fn run_adversarial_review_gate(
         ReviewCircuitOutcome::ContinueNormal => {
             let patch_p = super::review_patch::attempt_patch_path(&attempt.id);
             let rework_msg = format!(
-                "{reject_msg}\n\n[REWORK PATCH REQUIRED] Before making rework edits, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
+                "{reject_msg}\n\nStay in the assigned checkout. Local Git changes are captured automatically. For isolated external repositories only, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
                 patch_p.display()
             );
             Err(ApiErr::new(422, "review_changes_requested", rework_msg))
@@ -1278,7 +1268,11 @@ async fn run_adversarial_breaker_pass(
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, ApiErr> {
     if *cancel.borrow() {
-        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before the adversarial breaker could start"));
+        return Err(ApiErr::new(
+            409,
+            "task_cancelled",
+            "task was cancelled before the adversarial breaker could start",
+        ));
     }
     let Some((verify_cmd, verify_timeout)) = resolve_breaker_verify_cmd(spec, task) else {
         return Ok(false);
@@ -1731,12 +1725,6 @@ async fn run_adversarial_breaker_pass(
 
             return match circuit_outcome {
                 ReviewCircuitOutcome::HandoffToCoordinator | ReviewCircuitOutcome::AwaitingUserDecision => {
-                    let _ = super::integrate::sync_worktree_for_coordinator_handoff(
-                        core,
-                        run,
-                        author_worker.worktree.as_deref(),
-                    )
-                    .await;
                     let _ = core.drove.store.update_attempt(&attempt.id, |a| {
                         a.outcome = Some(Outcome::Failed);
                         a.ended_at = Some(now_iso());
@@ -1769,7 +1757,7 @@ async fn run_adversarial_breaker_pass(
                 ReviewCircuitOutcome::ContinueNormal => {
                     let patch_p = super::review_patch::attempt_patch_path(&attempt.id);
                     let rework_msg = format!(
-                        "{reject_msg}\n\n[REWORK PATCH REQUIRED] Before making rework edits, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
+                        "{reject_msg}\n\nStay in the assigned checkout. Local Git changes are captured automatically. For isolated external repositories only, run `h2 drove worker patch-init [<repo_dir>...]` (or re-snapshot remote repo pre-tree), apply fixes, and export the rework delta via `h2 drove worker patch-export` (to `{}`) before calling `drove_finish` / `h2 drove worker done`.",
                         patch_p.display()
                     );
                     Err(ApiErr::new(422, "review_changes_requested", rework_msg))

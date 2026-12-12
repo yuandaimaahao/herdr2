@@ -483,13 +483,13 @@ methods! { Ctx<'_>;
         "List all active 1-to-1 pair bindings and current Pair Mode configuration.",
         errors ["machine_unknown", "unavailable"];
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
-        "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, independent reviewer audit, and diff summary.",
-        errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "machine_unknown", "unavailable"];
+        "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
+        errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "pending_candidate", "machine_unknown", "unavailable"];
     "pair.steer" => pair_steer, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
         "Send mid-turn steering guidance to a live paired ACP sub-agent.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "pair.diff" => pair_diff, crate::pair::types::PairDiffParams => crate::pair::types::PairDiffResult,
-        "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
+        "Read the pinned unified diff produced by a paired dispatch (optionally filtered by file path).",
         errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];
     "pair.merge" => pair_merge, crate::pair::types::PairMergeParams => crate::pair::types::PairMergeResult,
         "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",
@@ -501,7 +501,7 @@ methods! { Ctx<'_>;
         "Owner-only: return a pending candidate to the worker for edits (keeps the isolated worktree, invalidates approval).",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.rollback" => pair_rollback, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
-        "Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserving unrelated edits and the staged index), or with force restore the full pre-dispatch snapshot.",
+        "Discard isolated edits or revert a safe landed commit. Legacy rollback reverses a verified patch and requires explicit force to restore a snapshot.",
         errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];
     "pair.rollback.preview" => pair_rollback_preview, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
         "Preview a pair rollback (mode, affectedFiles, conflicts, warnings) with zero side effects; forces dry-run.",

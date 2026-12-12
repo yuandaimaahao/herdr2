@@ -140,7 +140,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "interrupt": { "type": "boolean" },
         "dispatch_id": { "type": "string" },
         "path": { "type": "string" },
-        "force": { "type": "boolean", "description": "Force full snapshot overwrite on rollback conflict" },
+        "force": { "type": "boolean", "description": "Legacy records only. Force a full snapshot restore." },
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });

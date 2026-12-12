@@ -351,7 +351,7 @@ fn pin_tree(worktree_dir: &Path, base_commit: &str) -> Result<(String, Vec<Strin
         git_z(worktree_dir, &["diff", "--cached", "--name-only", "--diff-filter=A", "-z", base_commit], &idx_env)?;
     let cache_excluded: Vec<String> = added.into_iter().filter(|rel| is_ephemeral_cache_path(rel)).collect();
     for chunk in cache_excluded.chunks(PATHSPEC_CHUNK) {
-        let mut args: Vec<&str> = vec!["reset", "-q", base_commit, "--"];
+        let mut args: Vec<&str> = vec!["--literal-pathspecs", "reset", "-q", base_commit, "--"];
         args.extend(chunk.iter().map(|s| s.as_str()));
         git(worktree_dir, &args, &idx_env)?;
     }
@@ -398,7 +398,14 @@ pub fn pin_candidate(worktree_dir: &Path, base_commit: &str, target_branch: &str
     }
     let commit = git(
         worktree_dir,
-        &["commit-tree", &tree, "-p", base_commit, "-m", &format!("herdr2 candidate {base_commit}")],
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            base_commit,
+            "-m",
+            &format!("herdr2 candidate {base_commit}\n\nDelivery: {}", unique_suffix()),
+        ],
         &actor_env(),
     )?;
     let ref_name = candidate_ref_name(&commit);
@@ -993,13 +1000,13 @@ fn refuse_restoring_over_local_artifacts(repo_root: &Path, landed_paths: &[Strin
     }
 }
 
-/// Safely removes a worktree created by [`create_detached_worktree`].
+/// Checks a worktree created by [`create_detached_worktree`].
 ///
 /// The path is validated against `git worktree list` of the repository *and* must carry this
 /// module's ownership marker in its private Git dir, so neither an arbitrary path nor another
 /// registered (foreign) worktree can ever be removed; removal is delegated to
 /// `git worktree remove` and the main worktree is always refused.
-pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String> {
+pub(crate) fn validate_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String> {
     let listing = git(repo_root, &["worktree", "list", "--porcelain"], &[])?;
     let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut registered = false;
@@ -1024,8 +1031,12 @@ pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String
             dir.display()
         ));
     }
-    git(repo_root, &["worktree", "remove", "--force", &canonical.to_string_lossy()], &[])?;
-    let _ = std::fs::remove_file(&marker);
+    Ok(())
+}
+
+pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String> {
+    validate_owned_worktree(repo_root, dir)?;
+    git(repo_root, &["worktree", "remove", "--force", &dir.to_string_lossy()], &[])?;
     Ok(())
 }
 

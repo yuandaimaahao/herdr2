@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/delivery.rs"]
+mod delivery;
 
 use common::*;
 use serde_json::{Value, json};
@@ -107,7 +109,7 @@ fn drove_blocks_false_no_changes_stale_post_verify_and_incomplete_patches_and_su
     .unwrap();
     configure_drove_roles(&s, &rev_plan);
 
-    // Script 1: local edits + false `--no-changes` rejection + post-verify stale `.patch` rejection.
+    // Script 1: local edits + false `--no-changes` rejection + automatic candidate refresh.
     let local_script = s.root.join("author_local_guard.py");
     std::fs::write(
         &local_script,
@@ -129,17 +131,8 @@ v1_done = subprocess.run(
 )
 assert v1_done.returncode != 0 and "verify_failed" in (v1_done.stdout + v1_done.stderr), f"expected verify_failed: {v1_done}"
 
-# 3. Fix `fix.rs` to `V2_FIXED` WITHOUT re-running `patch-export` -> MUST fail with 422 missing_patch (stale patch)!
-time.sleep(0.05)
+# Local done pins the actual worktree, even if an older exported patch exists.
 open("fix.rs", "w").write("pub fn calc() -> i32 { 2 } // V2_FIXED\n")
-stale = subprocess.run(
-    ["herdr2", "--json", "drove", "worker", "done", "--outcome", "done", "--summary", "forgot refresh after verify fail"],
-    capture_output=True, text=True,
-)
-assert stale.returncode != 0 and "Stale diff patch" in (stale.stdout + stale.stderr), f"expected stale patch block: {stale}"
-
-# 4. Refresh `patch-export` and succeed!
-subprocess.check_call(["herdr2", "drove", "worker", "patch-export", "--files", "fix.rs"])
 subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "fixed v2"])
 "#,
     )
@@ -270,7 +263,7 @@ assert res.returncode != 0
     let planned =
         s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", local_repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "25"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
 
     let prompts = read_review_prompt_log(&rev_plan);
@@ -369,23 +362,10 @@ else:
     )
     .unwrap();
 
-    // Commit current `local_repo` baseline so post-handoff candidate diff against HEAD is crisp.
-    assert!(
-        Command::new("git").args(["-C", local_repo.to_str().unwrap(), "add", "."]).output().unwrap().status.success()
-    );
-    assert!(
-        Command::new("git")
-            .args(["-C", local_repo.to_str().unwrap(), "commit", "-m", "base2"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-
     let planned2 =
         s.json(&["drove", "plan", "--file", ph_yaml.to_str().unwrap(), "--cwd", local_repo.to_str().unwrap()]);
     let run2 = planned2["run"]["id"].as_str().unwrap().to_string();
-    let waited2 = s.json(&["drove", "wait", "--run", &run2, "--timeout", "25"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run2, "--timeout", "25"]);
     assert_eq!(waited2["settled"], true, "waited2: {waited2}");
 
     // Escalation inbox message includes `候选改动补丁文件：` path!
@@ -396,11 +376,13 @@ else:
         "missing patchFile in escalation:\n{esc_body}"
     );
 
-    // Coordinator fixes `fix.rs` directly in `local_repo` and runs `h2 drove retry ph_task`!
-    std::fs::write(local_repo.join("fix.rs"), "pub fn calc() -> i32 { 0i32.saturating_add(10) } // COORD_DIRECT_FIX\n")
+    let checkout = Path::new(waited2["tasks"][1]["delivery"]["worktree"].as_str().unwrap());
+    assert_ne!(checkout, local_repo);
+    assert!(std::fs::read_to_string(local_repo.join("fix.rs")).unwrap().contains("V2_FIXED"));
+    std::fs::write(checkout.join("fix.rs"), "pub fn calc() -> i32 { 0i32.saturating_add(10) } // COORD_DIRECT_FIX\n")
         .unwrap();
     s.json(&["drove", "retry", "ph_task", "--run", &run2]);
-    let waited3 = s.json(&["drove", "wait", "--run", &run2, "--timeout", "25"]);
+    let waited3 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run2, "--timeout", "25"]);
     assert_eq!(waited3["settled"], true, "waited3: {waited3}");
     assert_eq!(waited3["tasks"][1]["status"], "succeeded", "{waited3}");
 
@@ -429,11 +411,7 @@ fn drove_aosp_harness_buildlink_worktree_retires_ephemeral_worker_and_exports_re
     std::fs::create_dir_all(harness_dir.join(".herdr2")).unwrap();
     std::fs::create_dir_all(harness_dir.join("features/dev-sidebar")).unwrap();
     std::fs::write(harness_dir.join("harness.json"), r#"{"feature":"dev-sidebar"}"#).unwrap();
-    std::fs::write(
-        harness_dir.join("features/dev-sidebar/repos.tsv"),
-        "frameworks/base\tSystem service\n",
-    )
-    .unwrap();
+    std::fs::write(harness_dir.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tSystem service\n").unwrap();
     std::fs::write(
         harness_dir.join(".harness-target.json"),
         serde_json::to_vec(&json!({
@@ -574,8 +552,11 @@ sys.exit(0)
     )
     .unwrap();
     let harness_bin = harness_dir.join("bin/harness");
-    std::fs::write(&harness_bin, format!("#!/usr/bin/env bash\nexec python3 {:?} \"$@\"\n", harness_py.display().to_string()))
-        .unwrap();
+    std::fs::write(
+        &harness_bin,
+        format!("#!/usr/bin/env bash\nexec python3 {:?} \"$@\"\n", harness_py.display().to_string()),
+    )
+    .unwrap();
     std::fs::set_permissions(&harness_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let provider_hook = harness_dir.join(".herdr2/patch-provider");
     std::fs::write(&provider_hook, "#!/usr/bin/env bash\nSCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\nexec \"$SCRIPT_DIR/../bin/harness\" patch-provider \"$@\"\n")
@@ -619,10 +600,10 @@ subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done",
         format!(
             r#"import os, subprocess
 
-# Must run in a live existing `cwd` == main harness dir (NEVER warm-reusing the deleted worktree process!).
+# Must run in a live existing `cwd` separate from main harness (NEVER warm-reusing the deleted worktree process!).
 cwd = os.path.realpath(os.getcwd())
 expected = os.path.realpath({main_h:?})
-assert os.path.isdir(cwd) and cwd == expected, f"dangling or wrong cwd: {{cwd}} != {{expected}}"
+assert os.path.isfile(".harness-worktree.json") and cwd != expected, f"dangling or wrong cwd: {{cwd}} != {{expected}}"
 merged_txt = open(os.path.join({remote_fw:?}, "SidebarService.java")).read()
 assert "AOSP_BL_WT_OK" in merged_txt, f"upstream remote worktree not merged: {{merged_txt}}"
 subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--no-changes", "--summary", "verified merged main tree"])
@@ -668,7 +649,7 @@ subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done",
     let planned =
         s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", harness_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "30"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "30"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     assert_eq!(waited["tasks"][0]["status"], "succeeded", "{waited}");
     assert_eq!(waited["tasks"][1]["status"], "succeeded", "{waited}");

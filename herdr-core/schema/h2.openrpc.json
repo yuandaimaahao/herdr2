@@ -6601,7 +6601,7 @@
             ]
           },
           "status": {
-            "description": "`\"dispatching\" | \"done\" | \"pending\" | \"merged\" | \"rejected\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "description": "`\"dispatching\" | \"done\" | \"pending\" | \"workspace_changed\" | \"merged\" | \"rejected\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -6801,7 +6801,7 @@
             ]
           },
           "status": {
-            "description": "`\"done\" | \"pending\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
+            "description": "`\"done\" | \"pending\" | \"workspace_changed\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
             "type": "string"
           },
           "subAddr": {
@@ -7245,7 +7245,7 @@
           },
           "mode": {
             "default": "",
-            "description": "`\"patch\"` (reverse the verified sub-authored `.patch`) or `\"force\"` (full pre snapshot overwrite).",
+            "description": "Isolated discard or revert, including preview variants. Legacy modes are patch and force.",
             "type": "string"
           },
           "restoredFiles": {
@@ -7344,7 +7344,7 @@
           },
           "autoCheckpoint": {
             "default": true,
-            "description": "Automatically capture hidden Git Ref checkpoints before/after each dispatch (default true).",
+            "description": "Legacy checkpoint setting. New dispatches always isolate Git writes.",
             "type": "boolean"
           },
           "autoSyncContext": {
@@ -22548,7 +22548,7 @@
       }
     },
     {
-      "description": "Delegate a concrete task to the paired ACP sub-agent with automatic checkpoints, optional context sync, verification, independent reviewer audit, and diff summary.",
+      "description": "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
       "errors": [
         {
           "code": -32000,
@@ -22591,6 +22591,13 @@
             "kind": "review_handoff"
           },
           "message": "review_handoff"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "pending_candidate"
+          },
+          "message": "pending_candidate"
         },
         {
           "code": -32000,
@@ -22897,7 +22904,7 @@
       }
     },
     {
-      "description": "Read the checkpoint-based unified diff produced by a paired dispatch (optionally filtered by file path).",
+      "description": "Read the pinned unified diff produced by a paired dispatch (optionally filtered by file path).",
       "errors": [
         {
           "code": -32000,
@@ -22942,11 +22949,11 @@
           }
         },
         {
-          "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+          "description": "Dispatch ID to inspect (defaults to latest dispatch).",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Dispatch ID to inspect (defaults to latest dispatch with checkpoints).",
+            "description": "Dispatch ID to inspect (defaults to latest dispatch).",
             "type": [
               "string",
               "null"
@@ -23308,7 +23315,7 @@
       }
     },
     {
-      "description": "Reverse the verified sub-authored `.patch` of a dispatch on the working tree (preserving unrelated edits and the staged index), or with force restore the full pre-dispatch snapshot.",
+      "description": "Discard isolated edits or revert a safe landed commit. Legacy rollback reverses a verified patch and requires explicit force to restore a snapshot.",
       "errors": [
         {
           "code": -32000,
@@ -23367,11 +23374,11 @@
           }
         },
         {
-          "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+          "description": "Dispatch ID to roll back (defaults to latest dispatch).",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+            "description": "Dispatch ID to roll back (defaults to latest dispatch).",
             "type": [
               "string",
               "null"
@@ -23389,12 +23396,12 @@
           }
         },
         {
-          "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+          "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
           "name": "force",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+            "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
             "type": "boolean"
           }
         },
@@ -23486,11 +23493,11 @@
           }
         },
         {
-          "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+          "description": "Dispatch ID to roll back (defaults to latest dispatch).",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).",
+            "description": "Dispatch ID to roll back (defaults to latest dispatch).",
             "type": [
               "string",
               "null"
@@ -23508,12 +23515,12 @@
           }
         },
         {
-          "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+          "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
           "name": "force",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.",
+            "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
             "type": "boolean"
           }
         },

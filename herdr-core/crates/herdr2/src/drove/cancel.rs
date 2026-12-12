@@ -56,6 +56,9 @@ impl crate::drove::DroveRuntime {
         rx(&mut self.cancel.lock().unwrap_or_else(|p| p.into_inner()).runs, run_id)
     }
 
+    pub(crate) fn clear_run_cancel(&self, id: &str) {
+        clear(&mut self.cancel.lock().unwrap_or_else(|p| p.into_inner()).runs, id);
+    }
     pub(crate) fn fire_run_cancel(&self, run_id: &str) {
         fire(&mut self.cancel.lock().unwrap_or_else(|p| p.into_inner()).runs, run_id);
     }

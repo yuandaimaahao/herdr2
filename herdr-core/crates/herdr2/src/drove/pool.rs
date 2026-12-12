@@ -191,24 +191,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                 return;
             }
             if attempt.outcome.is_some() || attempt.ended_at.is_some() {
-                // If an attempt ended mid-turn via `HandoffToCoordinator` and the worker touched its
-                // worktree before stopping, sync those files into `run.cwd` before returning.
-                if let Some(wt) = worker.worktree.as_deref()
-                    && let Some(t) = core.drove.store.get_task(&attempt.task_id)
-                    && t.review_circuit.as_ref().is_some_and(|rc| {
-                        matches!(
-                            rc.stage,
-                            ReviewCircuitStage::HandoffToCoordinator | ReviewCircuitStage::AwaitingUserDecision
-                        )
-                    })
-                    && let Some(run) = core.drove.store.get_run(&attempt.run_id)
-                {
-                    let synced =
-                        super::integrate::sync_worktree_for_coordinator_handoff(core, &run, Some(wt)).await.is_ok();
-                    if super::integrate::is_aosp_harness(&run.cwd) && (synced || !std::path::Path::new(wt).exists()) {
-                        retire_ephemeral_worktree_worker(core, &worker.id, false).await;
-                    }
-                }
+                // Handoff always leaves edits in the isolated worktree.
                 return;
             }
             // Don't prematurely remind or fail if a blocking `drove worker ask` or synchronous
@@ -297,6 +280,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
             });
             if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 && let Some(run) = core.drove.store.get_run(&worker.run_id)
+                && !super::delivery::retained(core, &run, wt)
             {
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
             }
@@ -603,7 +587,9 @@ pub async fn dispatch_agent_task(
                 w.current_attempt_id = None;
                 w.worktree = None;
             });
-            if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && !super::delivery::retained(core, run, wt)
+            {
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
             }
             if worktree.is_some() || task.isolation == Isolation::Worktree {
@@ -669,7 +655,7 @@ pub async fn dispatch_agent_task(
         let now = now_iso();
         warm.state = WorkerState::Busy;
         warm.cwd = effective_cwd.clone();
-        warm.worktree = worktree;
+        warm.worktree = worktree.clone();
         warm.current_attempt_id = Some(attempt_id.clone());
         warm.last_active_at = now.clone();
         warm.model = decision.model.clone().or(warm.model);
@@ -690,7 +676,9 @@ pub async fn dispatch_agent_task(
         core.drove.store.insert_attempt(attempt.clone());
         core.drove.record_attempt_baseline(&attempt_id, baseline);
         let preserved_source = next_assign_source(task);
+        let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
         let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
+            t.delivery = delivery;
             t.assign = Some(Assign {
                 agent: Some(decision.agent.clone()),
                 model: decision.model.clone(),
@@ -708,7 +696,8 @@ pub async fn dispatch_agent_task(
             let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
                 a.outcome = Some(Outcome::Failed);
                 a.ended_at = Some(now_iso());
-                a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
+                a.failure =
+                    Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
             });
             core.drove.cleanup_attempt(&attempt_id);
             mark_worker_idle(core, &warm.id);
@@ -812,7 +801,7 @@ pub async fn dispatch_agent_task(
         session_key: format!("{}:{worker_id}", run.id),
         h2_agent: None,
         cwd: effective_cwd.clone(),
-        worktree,
+        worktree: worktree.clone(),
         state: WorkerState::Starting,
         current_attempt_id: Some(attempt_id.clone()),
         pid: None,
@@ -833,7 +822,9 @@ pub async fn dispatch_agent_task(
     core.drove.set_worker_last_attempt(&worker_id, &attempt_id);
     core.drove.record_attempt_baseline(&attempt_id, baseline);
     let preserved_source = next_assign_source(task);
+    let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
     let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
+        t.delivery = delivery;
         t.assign = Some(Assign {
             agent: Some(decision.agent.clone()),
             model: decision.model.clone(),
@@ -1068,17 +1059,18 @@ pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
         w.last_active_at = now_iso();
     });
 
-    if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Some(run) = core.drove.store.get_run(&worker.run_id)
-    {
-        super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-    }
-
     if let Some(addr) = worker.h2_agent.as_deref()
         && let Some(aid) = crate::agents::parse_id(addr)
     {
         core.kill(&[aid]).await;
     }
+    if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(run) = core.drove.store.get_run(&worker.run_id)
+        && !super::delivery::retained(core, &run, wt)
+    {
+        super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
+    }
+
     core.drove.cleanup_worker(worker_id);
 
     if let Some(att) = open_att {
@@ -1132,10 +1124,10 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
             }
             let run = core.drove.store.get_run(&w.run_id);
             if let Some(wt) = w.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(ref r) = run {
+                if let Some(ref r) = run
+                    && !super::delivery::retained(core, r, wt)
+                {
                     super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
-                } else {
-                    let _ = std::fs::remove_dir_all(wt);
                 }
             }
             if !matches!(w.state, WorkerState::Closed | WorkerState::Dead)
@@ -1177,6 +1169,16 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
     let mut recovered_any = false;
     for run in core.drove.store.list_runs() {
         for task in core.drove.store.list_tasks(&run.id) {
+            // The previous process cannot still hold an integration lock. Never replay a
+            // write here. A coordinator can inspect HEAD and register an existing landing.
+            if task.status == TaskStatus::AwaitingApproval && task.exec_phase == Some(TaskPhase::Integrating) {
+                core.drove.store.change_task(
+                    &task.id,
+                    |t| t.status == TaskStatus::AwaitingApproval && t.exec_phase == Some(TaskPhase::Integrating),
+                    |t| t.exec_phase = None,
+                );
+                continue;
+            }
             if task.status != TaskStatus::Running || task.template == Some(true) {
                 continue;
             }

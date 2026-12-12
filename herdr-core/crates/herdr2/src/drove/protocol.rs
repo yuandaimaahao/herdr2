@@ -307,34 +307,16 @@ pub fn build_task_prompt_with_drove(
          - Ask coordinator: `h2 drove worker ask \"Question?\" [--options \"A,B\"]`\n\
          - Read pointer/contract: `h2 drove worker read <target> [--path <json.path>]`\n\
          Current `attemptId`: `{}` (`h2 drove worker` and `drove_*` MCP tools resolve your active attempt automatically).\n\
-         NEVER call `drove_finish` / `drove worker done` until your diff patch is exported and all checks for this attempt are complete.",
+         NEVER call `drove_finish` / `drove worker done` until all checks for this attempt are complete.",
         attempt.id
     );
     if access_mode != RoleAccessMode::Readonly {
-        let patch_path = super::review_patch::attempt_patch_path(&attempt.id);
-        let provider_note = if super::patch_provider::discover_patch_provider(&run.cwd, &run.cwd).is_some() {
-            "             - Workspace external `PatchProvider` detected (`.herdr2/patch-provider` or configured provider):\n\
-               1) BEFORE your first edit in this round, run: `h2 drove worker patch-init` (snapshots all configured local/remote repos cleanly)\n\
-               2) Right BEFORE calling `drove_finish` / `h2 drove worker done`, run: `h2 drove worker patch-export [--files '<repo>/<file>']` (exports unified diff into LOCAL `{patch}`; pass `no_changes: true` / `--no-changes` if zero files were modified)\n"
-                .replace("{patch}", &patch_path.display().to_string())
-        } else {
-            String::new()
-        };
-        sections.push(format!(
-            "Programmer-owned incremental patch protocol (REQUIRED — `422 missing_patch` if omitted):\n\
-             Core NEVER guesses your diff; you MUST generate your own unified diff into LOCAL `{patch}` before calling `drove_finish` / `h2 drove worker done` (pass `no_changes: true` / `--no-changes` ONLY if zero local or remote files were modified; always target `{patch}` or use `h2 drove worker patch-export`, as shell `$H2_DROVE_PATCH_FILE` is not refreshed on warm-reused workers):\n\
-{provider_note}\
-             - Local workspace or 1..N local Git sub-repos / plain directories:\n\
-               1) BEFORE your first edit in each repo/dir during this round, run: `h2 drove worker patch-init [<repo_dir>...]` (idempotent; omit args for current workspace `{}`)\n\
-               2) Right BEFORE calling `drove_finish` / `h2 drove worker done`, run: `h2 drove worker patch-export [--files '<files_you_edited>'] [--append]`\n\
-             - Custom remote Git repositories outside local disk (without a configured `PatchProvider`):\n\
-               ⚠ `{patch}` lives on the LOCAL host, NOT remote `/tmp`!\n\
-               1) Generate a unified diff of ONLY your edits on the remote host into a remote temp file (e.g. `git diff <pre_tree> <post_tree>`).\n\
-               2) Transfer it locally and import via `h2 drove worker patch-export --from-file <local_file> [--append]` (or pipe stdout into `h2 drove worker patch-export --stdin [--append]`).",
-            run.cwd,
-            provider_note = provider_note,
-            patch = patch_path.display(),
-        ));
+        sections.push("Work only in your assigned isolated checkout. Never write to the coordinator checkout, switch branches, integrate, or resolve owner conflicts. Local Git completion captures the full worktree before Verify and Review. Remove incidental files before submitting. After submission, stop editing. The coordinator alone decides whether to integrate. Use --no-changes only for zero edits.".into());
+        if super::integrate::is_aosp_harness(&run.cwd)
+            || super::patch_provider::discover_patch_provider(&run.cwd, &run.cwd).is_some()
+        {
+            sections.push("For an isolated external provider, run h2 drove worker patch-init before editing and h2 drove worker patch-export before each done. Never edit a shared remote checkout.".into());
+        }
     }
     sections.push(protocol_instr);
     sections.join("\n\n")
@@ -572,6 +554,7 @@ mod tests {
             updated_at: "2026-01-01T00:00:00Z".into(),
             kind: None,
             exec_phase: None,
+            delivery: None,
             execution_version: None,
             trigger_rule: None,
             context: None,

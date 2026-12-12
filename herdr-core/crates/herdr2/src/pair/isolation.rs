@@ -103,12 +103,20 @@ pub(crate) fn ensure_dispatch_isolation(
         )
     })?;
 
+    if norm.branch.is_none() {
+        return Err(RpcError::new(
+            "cannot_isolate",
+            "Pair requires a checked-out target branch",
+            "check out the main agent's target branch first",
+        ));
+    }
     if let Some(active) = binding.active_worktree.clone() {
         let worktree_dir = PathBuf::from(&active);
         let newest = newest_record_for(binding, &active);
         let last_status = newest.map(|r| r.status.clone());
         match last_status.as_deref() {
             Some(status) if repairable_status(status) => {
+                crate::worktree::validate_owned_worktree(&norm.repo_root, &worktree_dir).map_err(RpcError::internal)?;
                 // Repair: same worktree, persisted base + branch (creation-authoritative).
                 let base_commit = binding
                     .active_worktree_base

@@ -178,6 +178,8 @@ impl Effort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskStatus {
+    #[serde(rename = "awaiting_approval")]
+    AwaitingApproval,
     Pending,
     Ready,
     Running,
@@ -800,6 +802,8 @@ pub struct Task {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec_phase: Option<TaskPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1691,4 +1695,21 @@ pub struct DroveRolesAiConfigureResult {
     pub settings: Option<DroveSettingsResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// A coordinator decision always refers to a particular attempt and immutable candidate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub worktree: String,
+    pub base: String,
+    pub branch: String,
+    pub attempt_id: String,
+    pub worker_id: String,
+    pub candidate: Option<crate::worktree::Candidate>,
+    pub harness_hash: Option<String>,
+    #[serde(default)]
+    pub refresh_required: bool,
+    pub landed: Option<crate::worktree::LandedRecord>,
+    pub reverted: Option<String>,
 }

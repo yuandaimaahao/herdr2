@@ -222,7 +222,7 @@ pub struct PairSubSpec {
     /// Run the sub-agent under Herdr2's OS process sandbox when available (default true).
     #[serde(default = "default_true")]
     pub sandbox: bool,
-    /// Automatically capture hidden Git Ref checkpoints before/after each dispatch (default true).
+    /// Legacy checkpoint setting. New dispatches always isolate Git writes.
     #[serde(default = "default_true")]
     pub auto_checkpoint: bool,
     /// Automatically distill recent main-session context into the sub-agent on first dispatch (default true).
@@ -452,7 +452,7 @@ pub struct PairDispatchRecord {
     /// Landing registration once the candidate reached the owner branch (auto ff or manual).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<crate::worktree::LandedRecord>,
-    /// `"dispatching" | "done" | "pending" | "merged" | "rejected" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
+    /// `"dispatching" | "done" | "pending" | "workspace_changed" | "merged" | "rejected" | "verify_failed" | "changes_requested" | "blocked" | "error" | "timeout" | "rolled_back"`.
     pub status: String,
     pub summary: String,
     pub created_ms: u64,
@@ -827,7 +827,7 @@ pub struct PairDispatchResult {
     pub dispatch_id: String,
     pub main_addr: String,
     pub sub_addr: String,
-    /// `"done" | "pending" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
+    /// `"done" | "pending" | "workspace_changed" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
     pub status: String,
     /// Isolated worktree this dispatch executed in (v2 isolation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -922,7 +922,7 @@ pub struct PairDiffParams {
     pub main: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// Dispatch ID to inspect (defaults to latest dispatch with checkpoints).
+    /// Dispatch ID to inspect (defaults to latest dispatch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
     /// Optional relative file path filter.
@@ -951,10 +951,10 @@ pub struct PairRollbackParams {
     pub main: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// Dispatch ID to roll back (defaults to latest dispatch with a `pre_ref`).
+    /// Dispatch ID to roll back (defaults to latest dispatch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
-    /// Force a full pre-dispatch snapshot overwrite even when post-dispatch workspace edits conflict.
+    /// Legacy records only. Restore the full pre-dispatch snapshot.
     #[serde(default)]
     pub force: bool,
     /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.
@@ -975,7 +975,7 @@ pub struct PairRollbackResult {
     #[serde(default)]
     pub surgical: bool,
     pub status: String,
-    /// `"patch"` (reverse the verified sub-authored `.patch`) or `"force"` (full pre snapshot overwrite).
+    /// Isolated discard or revert, including preview variants. Legacy modes are patch and force.
     #[serde(default)]
     pub mode: String,
     /// Files the rollback touches (patch-touched paths, or the pre→post footprint for force).
@@ -1060,7 +1060,7 @@ pub struct PairMergedResult {
     pub manual: bool,
 }
 
-/// `pair.reject` — discard a pending (or reworkable) dispatch's unmerged worktree and candidate.
+/// `pair.reject` — return a candidate for further edits and keep the isolated worktree.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRejectParams {

@@ -715,6 +715,17 @@ async fn dispatch_http_inner(
             core.drove.message_reply_wake.notify_waiters();
             Ok(json!(reply))
         }
+        ("POST", ["api", "tasks", id, action @ ("merge" | "merged" | "reject" | "rollback")])
+        | ("GET", ["api", "tasks", id, action @ "diff"]) => {
+            if let Some(session) = header(&req.headers, "x-drove-coordinator", "x-co-coordinator")
+                && let Some(run) = core.drove.store.get_task(id).and_then(|t| core.drove.store.get_run(&t.run_id))
+                && run.coordinator.host_session != "coordinator"
+                && run.coordinator.host_session != session
+            {
+                return Err(ApiErr::new(403, "fenced", "Only the run coordinator can manage this delivery"));
+            }
+            super::delivery::action(core, id, action, &body).await
+        }
         ("POST", ["api", "tasks", id, "retry"]) => {
             retry_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
         }
@@ -948,6 +959,14 @@ async fn trash_run_http(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
     let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
     if run.trashed_at.as_ref().is_some_and(|s| !s.is_empty()) {
         return Err(ApiErr::new(409, "invalid_state", "Run is already in trash"));
+    }
+    if drove
+        .store
+        .list_tasks(id)
+        .iter()
+        .any(|t| super::delivery::reserved(t) || t.exec_phase == Some(TaskPhase::Integrating))
+    {
+        return Err(ApiErr::new(409, "invalid_state", "Resolve or cancel pending deliveries before trashing this run"));
     }
     if drove.store.list_tasks(id).iter().any(|t| t.status == TaskStatus::Running)
         || drove.store.list_workers(Some(id)).iter().any(|w| w.state == WorkerState::Busy)
@@ -1578,8 +1597,6 @@ async fn serve_sse(
         "x-accel-buffering: no\r\n\r\n",
         ": connected\n\n"
     );
-    write_half.write_all(hdr.as_bytes()).await?;
-    write_half.flush().await?;
 
     let mut local_rx = core.drove.store.subscribe();
     let (remote_tx, mut remote_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
@@ -1587,6 +1604,13 @@ async fn serve_sse(
     let remote_tasks =
         if local_only { Vec::new() } else { spawn_remote_sse_relays(&core, run_filter.as_deref(), remote_tx).await };
 
+    // A client can submit work as soon as it sees the handshake.
+    if let Err(err) = write_sse_frame(&mut write_half, hdr).await {
+        for h in remote_tasks {
+            h.abort();
+        }
+        return Err(err);
+    }
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.tick().await;
 
@@ -1677,10 +1701,14 @@ async fn spawn_remote_sse_relays(
     };
 
     let mut handles = Vec::new();
+    let mut pending = Vec::new();
     for (mname, line) in machines {
+        let (ready, rx) = tokio::sync::oneshot::channel();
+        pending.push(rx);
         let tx = out.clone();
         let task = tokio::spawn(async move {
             let Ok((ch, mut rx)) = line.subscribe_drove(&mname).await else { return };
+            let _ = ready.send(());
             let mut buf = Vec::new();
             while let Some(chunk) = rx.recv().await {
                 buf.extend_from_slice(&chunk);
@@ -1699,6 +1727,12 @@ async fn spawn_remote_sse_relays(
         });
         handles.push(task.abort_handle());
     }
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        for rx in pending {
+            let _ = rx.await;
+        }
+    })
+    .await;
     handles
 }
 

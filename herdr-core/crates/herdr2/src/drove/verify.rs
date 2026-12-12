@@ -45,7 +45,7 @@ pub async fn run_verify_command(
         c.args(["-c", cmd_str]);
         c
     };
-    cmd.current_dir(cwd);
+    cmd.current_dir(cwd).env("H2_DROVE_WORKER_ID", "verify");
     let res = match run_controlled(cmd, Duration::from_secs(timeout_sec.clamp(1, 3600)), cancel).await {
         Ok(out) => out,
         Err(msg) => {

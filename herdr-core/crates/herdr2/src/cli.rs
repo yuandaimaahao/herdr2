@@ -1640,11 +1640,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair dispatch", "pair.dispatch"),
     ("pair steer", "pair.steer"),
     ("pair diff", "pair.diff"),
+    ("pair merge", "pair.merge"),
+    ("pair merged", "pair.merged"),
+    ("pair reject", "pair.reject"),
     ("pair rollback", "pair.rollback"),
     ("pair reset", "pair.reset"),
 ];
 /// Client/app methods not mapped 1:1 from a separate top-level CLI subcommand.
 pub const API_ONLY: &[&str] = &[
+    "pair.rollback.preview", // selected by pair rollback --dry-run
     "hello",
     "doc.get",
     "doc.set",

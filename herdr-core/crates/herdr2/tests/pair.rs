@@ -221,7 +221,9 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     // 6. Inspect filtered diff, integrate, then roll the second dispatch back (v2 revert of
     //    the landed candidate commit: reverses only `second-pass`, keeping dispatch #1's
     //    `from-sub` edit intact).
+    std::fs::write(d2["patchFile"].as_str().unwrap(), "tampered preview").unwrap();
     let diff = s.json(&["pair", "diff", "--main", &main_t, "--path", "hello.txt"]);
+    assert_eq!(diff["postRef"], d2["candidate"]["commit"]);
     assert!(diff["patch"].as_str().unwrap_or("").contains("+second-pass"), "{diff}");
     let m2 = s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(m2["merged"], true, "{m2}");
@@ -1004,7 +1006,7 @@ fn pair_discard_does_not_depend_on_truncated_display_patch() {
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // The sub creates a >2 MiB file and exports it: the saved `.patch` is capped at the 2 MiB
-    // safety limit, so the dispatch record marks it truncated and rollback must refuse.
+    // safety limit. Discard uses the isolated workspace and does not depend on preview bytes.
     let sub_big =
         write_sub_patch_script(&s, "sub-big.sh", "head -c 3145728 /dev/zero | tr '\\0' 'x' > big.txt", "big.txt");
     let d = s.json(&[

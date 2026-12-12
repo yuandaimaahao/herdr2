@@ -45,7 +45,10 @@ pub async fn tick_once(core: &Arc<Core>) {
             .list_workers(Some(&run.id))
             .iter()
             .any(|w| !matches!(w.state, WorkerState::Closed | WorkerState::Dead));
-        if run.trashed_at.is_some() || matches!(run.status, RunStatus::Done | RunStatus::Archived) {
+        if run.trashed_at.is_some()
+            || run.status == RunStatus::Archived
+            || run.pause_reason.as_deref() == Some("cancelled")
+        {
             if has_open_workers {
                 super::pool::stop_run_workers(core, &run.id).await;
             }
@@ -118,17 +121,7 @@ pub async fn tick_once(core: &Arc<Core>) {
             None
         };
 
-        let repo_supports_wt = super::integrate::is_git_repo(&run.cwd) && !super::integrate::is_aosp_harness(&run.cwd);
-        let mut active_shared_writers: Vec<Task> = tasks
-            .iter()
-            .filter(|t| {
-                t.status == TaskStatus::Running && t.isolation == Isolation::None && task_writes_workspace(&cfg, t)
-            })
-            .cloned()
-            .collect();
-        let initial_slots = slots as usize;
-
-        for (idx, mut task) in ready_tasks.iter().cloned().enumerate() {
+        for mut task in ready_tasks {
             if slots == 0 {
                 break;
             }
@@ -137,6 +130,18 @@ pub async fn tick_once(core: &Arc<Core>) {
             }
             slots -= 1;
 
+            if task.kind.as_deref() == Some("exec") || task_writes_workspace(&cfg, &task) {
+                task.isolation = Isolation::Worktree;
+                core.drove.store.change_task(
+                    &task.id,
+                    |t| t.status == TaskStatus::Ready,
+                    |t| {
+                        t.isolation = Isolation::Worktree;
+                        t.effective_isolation = Some(Isolation::Worktree);
+                        t.isolation_reason = Some("required for writable tasks".into());
+                    },
+                );
+            }
             if task.kind.as_deref() == Some("exec") {
                 let c = core.clone();
                 let r = run.clone();
@@ -146,93 +151,22 @@ pub async fn tick_once(core: &Arc<Core>) {
                 continue;
             }
 
-            if task.isolation == Isolation::None && task_writes_workspace(&cfg, &task) {
-                let mut peer_writers: Vec<&Task> = active_shared_writers.iter().collect();
-                if initial_slots > 1 {
-                    let batch_limit = ready_tasks.len().min(initial_slots);
-                    for (j, other) in ready_tasks[..batch_limit].iter().enumerate() {
-                        if j != idx && other.isolation == Isolation::None && task_writes_workspace(&cfg, other) {
-                            peer_writers.push(other);
-                        }
-                    }
-                }
-                if !peer_writers.is_empty() && cfg.ai.conflict_policy != "off" {
-                    let (has_conflict, conflict_reason) =
-                        assess_concurrent_write_conflict(core, &cfg, &run, &task, &peer_writers).await;
-                    if !has_conflict {
-                        active_shared_writers.push(task.clone());
-                        core.drove.store.append_daemon_event(super::store::NewDaemonEvent {
-                            run_id: Some(run.id.clone()),
-                            task_id: Some(task.id.clone()),
-                            attempt_id: None,
-                            worker_id: None,
-                            message_id: None,
-                            category: "schedule".into(),
-                            kind: "write_conflict_cleared".into(),
-                            status: "ok".into(),
-                            title: format!("Cleared shared-cwd write for `{}`", task.key),
-                            detail: Some(conflict_reason),
-                            duration_ms: None,
-                            tokens: None,
-                            cost: None,
-                        });
-                    } else {
-                        match cfg.ai.conflict_policy.as_str() {
-                            "auto_worktree" if repo_supports_wt => {
-                                let upgrade_reason = format!("auto_worktree: {conflict_reason}");
-                                let _ = core.drove.store.update_task(&task.id, |t| {
-                                    t.isolation = Isolation::Worktree;
-                                    t.effective_isolation = Some(Isolation::Worktree);
-                                    t.isolation_reason = Some(upgrade_reason.clone());
-                                });
-                                task.isolation = Isolation::Worktree;
-                                task.effective_isolation = Some(Isolation::Worktree);
-                                task.isolation_reason = Some(upgrade_reason);
-                                core.drove.store.append_daemon_event(super::store::NewDaemonEvent {
-                                    run_id: Some(run.id.clone()),
-                                    task_id: Some(task.id.clone()),
-                                    attempt_id: None,
-                                    worker_id: None,
-                                    message_id: None,
-                                    category: "schedule".into(),
-                                    kind: "auto_worktree".into(),
-                                    status: "ok".into(),
-                                    title: format!("Auto-isolated `{}` into worktree", task.key),
-                                    detail: Some(conflict_reason),
-                                    duration_ms: None,
-                                    tokens: None,
-                                    cost: None,
-                                });
-                            }
-                            "warn" => {
-                                active_shared_writers.push(task.clone());
-                                core.drove.store.append_daemon_event(super::store::NewDaemonEvent {
-                                    run_id: Some(run.id.clone()),
-                                    task_id: Some(task.id.clone()),
-                                    attempt_id: None,
-                                    worker_id: None,
-                                    message_id: None,
-                                    category: "schedule".into(),
-                                    kind: "write_conflict_warn".into(),
-                                    status: "warn".into(),
-                                    title: format!("Concurrent shared-cwd write on `{}`", task.key),
-                                    detail: Some(conflict_reason),
-                                    duration_ms: None,
-                                    tokens: None,
-                                    cost: None,
-                                });
-                            }
-                            _ => {
-                                active_shared_writers.push(task.clone());
-                            }
-                        }
-                    }
-                } else {
-                    active_shared_writers.push(task.clone());
-                }
-            }
-
-            let current_workers = core.drove.store.list_workers(Some(&run.id));
+            // A worker holding a candidate must not be reset by another task.
+            let reserved = core
+                .drove
+                .store
+                .list_tasks(&run.id)
+                .into_iter()
+                .filter(|t| t.id != task.id && super::delivery::reserved(t))
+                .filter_map(|t| t.delivery.map(|d| d.worktree))
+                .collect::<HashSet<_>>();
+            let current_workers: Vec<_> = core
+                .drove
+                .store
+                .list_workers(Some(&run.id))
+                .into_iter()
+                .filter(|w| !w.worktree.as_ref().is_some_and(|dir| reserved.contains(dir)))
+                .collect();
             let ai_pref = if cfg.ai.enabled {
                 if let Some((rname, pool)) =
                     candidate_pool_for_ai(&cfg, &task, &current_workers, &probed, quotas.as_deref())
@@ -253,47 +187,6 @@ pub async fn tick_once(core: &Arc<Core>) {
                 quotas.as_deref(),
                 ai_pref.clone(),
             );
-            if decision.warm_worker.is_none()
-                && task.isolation == Isolation::None
-                && repo_supports_wt
-                && task_writes_workspace(&cfg, &task)
-            {
-                let explicit_worker = (task.assign.as_ref().and_then(|a| a.source.as_deref()) != Some("router"))
-                    .then(|| task.assign.as_ref().and_then(|a| a.worker.as_deref()))
-                    .flatten();
-                let has_warm_wt = current_workers.iter().any(|w| {
-                    w.state == WorkerState::Idle
-                        && w.read_only_dir.is_none()
-                        && w.agent == decision.agent
-                        && w.role.as_deref().unwrap_or("coder") == decision.role
-                        && explicit_worker.is_none_or(|eid| w.id == eid)
-                        && super::router::is_worker_healthy_for_warm_reuse(w, &task)
-                        && w.worktree
-                            .as_deref()
-                            .is_some_and(|p| !p.trim().is_empty() && std::path::Path::new(p).is_dir())
-                        && super::pool::live_untrashed_agent_id(core, w.h2_agent.as_deref()).is_some()
-                });
-                if has_warm_wt {
-                    let reuse_reason = "warm_worktree_reuse: reusing idle worktree worker".to_string();
-                    let _ = core.drove.store.update_task(&task.id, |t| {
-                        t.isolation = Isolation::Worktree;
-                        t.effective_isolation = Some(Isolation::Worktree);
-                        t.isolation_reason = Some(reuse_reason.clone());
-                    });
-                    task.isolation = Isolation::Worktree;
-                    task.effective_isolation = Some(Isolation::Worktree);
-                    task.isolation_reason = Some(reuse_reason);
-                    decision = route_task_with_preference(
-                        &cfg,
-                        &task,
-                        &run.cwd,
-                        &current_workers,
-                        &probed,
-                        quotas.as_deref(),
-                        ai_pref,
-                    );
-                }
-            }
             if let Some(ref warm) = decision.warm_worker {
                 let warm_live = super::pool::live_untrashed_agent_id(core, warm.h2_agent.as_deref()).is_some();
                 if !warm_live {
@@ -304,7 +197,9 @@ pub async fn tick_once(core: &Arc<Core>) {
                         w.current_attempt_id = None;
                         w.worktree = None;
                     });
-                    if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        && !super::delivery::retained(core, &run, wt)
+                    {
                         super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
                     }
                     decision.warm_worker = None;
@@ -862,16 +757,52 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         ai_diagnosis: None,
         spinning_detected_at: None,
     };
+    let (cwd, dir) = match worktree_for_task(&core, &run, &task, None).await {
+        Ok((cwd, Some(dir))) => (cwd, dir),
+        _ => {
+            core.drove.release_task_reservation(&task.id);
+            super::fail_or_retry_task(
+                &core,
+                &run.id,
+                &task.id,
+                "",
+                FailureKind::AgentError,
+                "Cannot create isolated exec worktree",
+                0,
+            )
+            .await;
+            return;
+        }
+    };
+    let mut delivery = match super::delivery::start(&run, &task, Some(&dir), &attempt) {
+        Ok(Some(d)) => d,
+        _ => {
+            core.drove.release_task_reservation(&task.id);
+            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(&dir));
+            super::fail_or_retry_task(
+                &core,
+                &run.id,
+                &task.id,
+                "",
+                FailureKind::AgentError,
+                "Cannot identify exec baseline",
+                0,
+            )
+            .await;
+            return;
+        }
+    };
     core.drove.store.insert_attempt(attempt);
     // Start guard: a task cancelled between the scheduler's Ready snapshot and here never
     // resurrects — settle the fresh attempt as cancelled instead of running it.
-    if core.drove.store.mark_task_running_if_ready(&task.id, |_| {}).is_none() {
+    if core.drove.store.mark_task_running_if_ready(&task.id, |t| t.delivery = Some(delivery.clone())).is_none() {
         let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
             a.outcome = Some(Outcome::Failed);
             a.ended_at = Some(now_iso());
             a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
         });
         core.drove.cleanup_attempt(&attempt_id);
+        super::delivery::release(&run, &delivery);
         core.drove.release_task_reservation(&task.id);
         core.drove.wake_scheduler();
         return;
@@ -910,11 +841,12 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         };
         c
     };
-    cmd.current_dir(&run.cwd);
+    cmd.current_dir(&cwd);
     if let Some(env_map) = &spec.env {
         cmd.envs(env_map);
     }
 
+    cmd.env("H2_DROVE_WORKER_ID", "exec");
     // Scoped, cancellable execution: the exec's whole process group is ended and reaped on
     // timeout or task cancellation, so nothing it started keeps writing to the workspace.
     let out = super::child::run_controlled(cmd, timeout, cancel_rx.clone()).await;
@@ -937,6 +869,7 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
             a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: msg.clone() });
         });
         core.drove.cleanup_attempt(&attempt_id);
+        super::delivery::release(&run, &delivery);
         core.drove.wake_scheduler();
         return;
     }
@@ -961,16 +894,64 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
                 };
                 let summary =
                     if stdout.is_empty() { "exec succeeded".into() } else { stdout.chars().take(400).collect() };
+                let prepared = async {
+                    let files = super::delivery::pin(&run, &mut delivery).map_err(|e| e.message)?;
+                    if let Some(v) = &task.spec.verify {
+                        let (cmd, secs) = match v {
+                            VerifySpec::Cmd(cmd) => (cmd.as_str(), 300),
+                            VerifySpec::Obj(o) => (o.cmd.as_str(), o.timeout_sec.unwrap_or(300)),
+                        };
+                        let check = super::verify::run_verify_command(&cwd, cmd, secs, cancel_rx.clone()).await;
+                        if !check.success {
+                            return Err(format!("exec verification failed: {}", check.combined_output));
+                        }
+                        super::delivery::check(&run, &delivery, "verify").map_err(|e| e.message)?;
+                    }
+                    Ok(files)
+                }
+                .await;
+                let files = match prepared {
+                    Ok(files) => files,
+                    Err(msg) => {
+                        if let Some(c) = &delivery.candidate {
+                            let _ = crate::worktree::drop_candidate_ref(std::path::Path::new(&run.cwd), c);
+                        }
+                        if core
+                            .drove
+                            .store
+                            .settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
+                                a.outcome = Some(Outcome::Failed);
+                                a.ended_at = Some(now_iso());
+                                a.failure =
+                                    Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
+                            })
+                            .is_some()
+                        {
+                            super::fail_or_retry_task(
+                                &core,
+                                &run.id,
+                                &task.id,
+                                &attempt_id,
+                                FailureKind::AgentError,
+                                &msg,
+                                0,
+                            )
+                            .await;
+                        }
+                        return;
+                    }
+                };
+                let pending = !files.is_empty();
                 let tr = TaskResult {
                     summary,
                     compact_summary: None,
                     data: parsed_data,
-                    files_modified: None,
+                    files_modified: pending.then_some(files),
                     blockers: None,
                     output_file_hashes: None,
                 };
                 // Task + attempt settle together in ONE critical section (no split state).
-                let _ = core.drove.store.finish_task_and_attempt_atomic(
+                let finished = core.drove.store.finish_task_and_attempt_atomic(
                     &task.id,
                     &attempt_id,
                     exec_version,
@@ -980,11 +961,16 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
                         a.result = Some(tr.clone());
                     },
                     |t| {
-                        t.status = TaskStatus::Succeeded;
+                        t.status = if pending { TaskStatus::AwaitingApproval } else { TaskStatus::Succeeded };
+                        t.delivery = pending.then(|| delivery.clone());
                         t.exec_phase = None;
                         t.result = Some(tr.clone());
                     },
                 );
+                if pending && finished.is_some() {
+                    super::delivery::announce(&core, &run, &task, &delivery).await;
+                    return;
+                }
             } else {
                 let msg = format!("exec exited {:?}: {}", o.exit_code, if stderr.is_empty() { stdout } else { stderr });
                 let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
@@ -1006,6 +992,7 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
             super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::AgentError, &msg, 0).await;
         }
     }
+    super::delivery::release(&run, &delivery);
     core.drove.wake_scheduler();
 }
 
@@ -1029,185 +1016,20 @@ fn task_writes_workspace(cfg: &DroveConfig, task: &Task) -> bool {
     mode != RoleAccessMode::Readonly
 }
 
-fn normalize_rel_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("workspace")
-        || trimmed.eq_ignore_ascii_case("repo")
-        || trimmed == "."
-        || trimmed == "*"
-        || trimmed.contains(' ')
-    {
-        return None;
-    }
-    Some(trimmed)
-}
-
-fn explicit_task_paths(task: &Task) -> Vec<String> {
-    let mut out = Vec::new();
-    for f in &task.files {
-        if let Some(p) = normalize_rel_path(f)
-            && !out.contains(&p)
-        {
-            out.push(p);
-        }
-    }
-    if let Some(p) = normalize_rel_path(&task.spec.target)
-        && (p.contains('/') || p.contains('.'))
-        && !out.contains(&p)
-    {
-        out.push(p);
-    }
-    out
-}
-
-fn paths_overlap(a: &str, b: &str) -> bool {
-    a == b
-        || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'))
-        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn role_scoped_prefixes(cfg: &DroveConfig, task: &Task) -> Option<Vec<String>> {
-    let role_name = task
-        .assign
-        .as_ref()
-        .and_then(|a| a.role.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("coder");
-    let (_, _, access, allowed) = super::config::role_spec_for(cfg, Some(role_name));
-    if access != RoleAccessMode::ScopedWrite || allowed.is_empty() {
-        return None;
-    }
-    Some(allowed)
-}
-
-/// Deterministic fast check between two writable tasks:
-/// - `Some((true, reason))` -> definitely overlapping
-/// - `Some((false, reason))` -> definitely disjoint (0-token fast pass)
-/// - `None` -> ambiguous, requires semantic check or conservative fallback
-pub(crate) fn deterministic_write_conflict(cfg: &DroveConfig, a: &Task, b: &Task) -> Option<(bool, String)> {
-    // 0. ScopedWrite roles verify their git working-tree diff against `allowed_paths`.
-    // Two concurrent writers in the same shared cwd would contaminate each other's git status,
-    // so they must always isolate into separate worktrees.
-    if role_scoped_prefixes(cfg, a).is_some() || role_scoped_prefixes(cfg, b).is_some() {
-        return Some((
-            true,
-            format!("scoped_write role requires isolated worktree during concurrent write ({} vs {})", a.key, b.key),
-        ));
-    }
-
-    let paths_a = explicit_task_paths(a);
-    let paths_b = explicit_task_paths(b);
-
-    // 1. Concrete file/dir overlap -> definite conflict.
-    for pa in &paths_a {
-        for pb in &paths_b {
-            if paths_overlap(pa, pb) {
-                return Some((true, format!("overlapping path `{pa}` vs `{pb}`")));
-            }
-        }
-    }
-    // 2. Both have explicit non-empty file lists with zero overlap -> definite disjoint (0 tokens).
-    if !paths_a.is_empty() && !paths_b.is_empty() {
-        return Some((false, format!("disjoint declared files ({} vs {})", a.key, b.key)));
-    }
-    None
-}
-
-async fn assess_concurrent_write_conflict(
-    core: &Arc<Core>,
-    cfg: &DroveConfig,
-    run: &Run,
-    candidate: &Task,
-    peers: &[&Task],
-) -> (bool, String) {
-    let mut ambiguous_peers: Vec<&Task> = Vec::new();
-    for peer in peers {
-        match deterministic_write_conflict(cfg, candidate, peer) {
-            Some((true, reason)) => return (true, reason),
-            Some((false, _)) => continue,
-            None => ambiguous_peers.push(*peer),
-        }
-    }
-    if ambiguous_peers.is_empty() {
-        return (false, "all concurrent writers have disjoint declared files/scopes".into());
-    }
-
-    // Build deterministic cache key across candidate + ambiguous peers so 2s ticks never re-query LLM.
-    let mut key_parts: Vec<String> = std::iter::once(candidate)
-        .chain(ambiguous_peers.iter().copied())
-        .map(|t| format!("{}:{}", t.id, t.updated_at))
-        .collect();
-    key_parts.sort();
-    let lang = super::ai::drove_ai_lang(core, None);
-    let cache_key = format!("{}|{}|{}", lang, run.id, key_parts.join("|"));
-    if let Some(cached) = core.drove.get_conflict_cached(&cache_key) {
-        return cached;
-    }
-
-    let verdict = if cfg.ai.enabled && core.ai.is_configured() && !core.ai.is_circuit_open() {
-        match super::ai::assess_write_conflict(core, &run.id, candidate, &ambiguous_peers).await {
-            Some(v) if !v.conflict && v.confidence >= 0.75 => {
-                (false, format!("AI cleared (conf {:.2}): {}", v.confidence, v.reason))
-            }
-            Some(v) if v.conflict => (true, format!("AI conflict (conf {:.2}): {}", v.confidence, v.reason)),
-            Some(v) => (true, format!("low-confidence fallback ({:.2}): {}", v.confidence, v.reason)),
-            None => (true, "concurrent writable tasks (conservative fallback)".into()),
-        }
-    } else {
-        (true, "concurrent writable tasks in shared workspace".into())
-    };
-    core.drove.put_conflict_cached(cache_key, verdict.clone());
-    verdict
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mk_task(key: &str, role: &str, target: &str, files: &[&str]) -> Task {
-        let now = now_iso();
-        serde_json::from_value(serde_json::json!({
-            "id": format!("tsk_{key}"),
-            "runId": "run_1",
-            "key": key,
-            "title": key,
-            "status": "ready",
-            "deps": [],
-            "spec": {
-                "target": target,
-                "change": "change",
-                "acceptance": "ok"
-            },
-            "files": files,
-            "tags": [],
-            "assign": { "role": role },
-            "isolation": "none",
-            "failures": 0,
-            "createdAt": now,
-            "updatedAt": now,
-        }))
-        .unwrap()
-    }
-
     #[test]
-    fn deterministic_conflict_clears_disjoint_and_catches_overlap() {
+    fn single_writer_or_exec_always_requires_worktree() {
         let cfg = DroveConfig::default();
-        let ui = mk_task("ui", "coder", "ui/app.ts", &["ui/app.ts"]);
-        let src = mk_task("code", "coder", "src/api.rs", &["src/api.rs"]);
-        let src2 = mk_task("code2", "coder", "src", &["src/api.rs"]);
-        let vague = mk_task("vague", "coder", "workspace", &[]);
-        let writer = mk_task("docs", "writer", "docs/README.md", &["docs/README.md"]);
-
-        // Disjoint writable files -> 0-token fast pass (no conflict).
-        assert_eq!(deterministic_write_conflict(&cfg, &ui, &src).map(|x| x.0), Some(false));
-        // Overlapping paths -> definite conflict.
-        assert_eq!(deterministic_write_conflict(&cfg, &src, &src2).map(|x| x.0), Some(true));
-        // ScopedWrite role always isolates under concurrent writes so git diff verification stays clean.
-        assert_eq!(deterministic_write_conflict(&cfg, &writer, &src).map(|x| x.0), Some(true));
-        // Two vague writable coders -> None (needs AI or conservative fallback).
-        assert_eq!(deterministic_write_conflict(&cfg, &vague, &src), None);
+        for raw in [
+            serde_json::json!({"kind":"exec"}),
+            serde_json::json!({"role":"coder","isolation":"none"}),
+            serde_json::json!({"role":"tester"}),
+        ] {
+            assert!(super::super::routes::tasks_need_worktree_preflight(&cfg, &[], &[raw], Some(1)));
+        }
     }
 
     #[test]

@@ -1054,6 +1054,7 @@ mod tests {
             updated_at: "2026-01-01T00:00:00Z".into(),
             kind: None,
             exec_phase: None,
+            delivery: None,
             execution_version: None,
             trigger_rule: None,
             context: None,

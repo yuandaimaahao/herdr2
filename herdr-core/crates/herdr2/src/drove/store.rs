@@ -522,6 +522,7 @@ impl Store {
             updated_at: now,
             kind: input.kind,
             exec_phase: None,
+            delivery: None,
             execution_version: Some(1),
             trigger_rule: input.trigger_rule,
             context: input.context,
@@ -553,9 +554,16 @@ impl Store {
     }
 
     pub fn update_task(&self, id: &str, f: impl FnOnce(&mut Task)) -> Option<Task> {
+        self.change_task(id, |_| true, f)
+    }
+
+    pub fn change_task(&self, id: &str, check: impl FnOnce(&Task) -> bool, f: impl FnOnce(&mut Task)) -> Option<Task> {
         let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let task = g.data.tasks.get_mut(id)?;
+            if !check(task) {
+                return None;
+            }
             f(task);
             task.updated_at = now_iso();
             let cloned = task.clone();
@@ -1326,8 +1334,10 @@ impl Store {
                 if att.task_id == task_id && att.outcome.is_none() && att.ended_at.is_none() {
                     att.outcome = Some(Outcome::Failed);
                     att.ended_at = Some(ended.clone());
-                    att.failure =
-                        Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled by coordinator".into() });
+                    att.failure = Some(AttemptFailure {
+                        kind: FailureKind::Cancelled,
+                        message: "Cancelled by coordinator".into(),
+                    });
                     if att.worker_id != "exec" && !workers_to_stop.contains(&att.worker_id) {
                         workers_to_stop.push(att.worker_id.clone());
                     }
@@ -1513,6 +1523,9 @@ impl Store {
     /// never interleave): refuses with the blocking task keys when any non-terminal task is
     /// already integrating, otherwise cancels every non-terminal task of the run together.
     pub fn cancel_run_atomic(&self, run_id: &str) -> Result<(Vec<Task>, Vec<String>), Vec<String>> {
+        self.cancel_open_tasks(run_id, true)
+    }
+    pub fn cancel_open_tasks(&self, run_id: &str, cancel_run: bool) -> Result<(Vec<Task>, Vec<String>), Vec<String>> {
         let ended = now_iso();
         let (res, snapshot, touched) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -1522,13 +1535,17 @@ impl Store {
                 .values()
                 .filter(|t| {
                     t.run_id == run_id
-                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped)
-                        && t.exec_phase == Some(TaskPhase::Integrating)
+                        && (t.exec_phase == Some(TaskPhase::Integrating)
+                            || (!cancel_run && t.status == TaskStatus::AwaitingApproval))
                 })
                 .map(|t| t.key.clone())
                 .collect();
             if !blockers.is_empty() {
                 return Err(blockers);
+            }
+            if cancel_run && let Some(run) = g.data.runs.get_mut(run_id) {
+                run.status = RunStatus::Done;
+                run.pause_reason = Some("cancelled".into());
             }
             let mut updated_tasks = Vec::new();
             let mut workers_to_stop = Vec::new();
@@ -1538,7 +1555,11 @@ impl Store {
                 .tasks
                 .values()
                 .filter(|t| {
-                    t.run_id == run_id && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped)
+                    t.run_id == run_id
+                        && !matches!(
+                            t.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped
+                        )
                 })
                 .map(|t| t.id.clone())
                 .collect();
@@ -1546,8 +1567,10 @@ impl Store {
                 if target_ids.contains(&att.task_id) && att.outcome.is_none() && att.ended_at.is_none() {
                     att.outcome = Some(Outcome::Failed);
                     att.ended_at = Some(ended.clone());
-                    att.failure =
-                        Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled by coordinator".into() });
+                    att.failure = Some(AttemptFailure {
+                        kind: FailureKind::Cancelled,
+                        message: "Cancelled by coordinator".into(),
+                    });
                     if att.worker_id != "exec" && !workers_to_stop.contains(&att.worker_id) {
                         workers_to_stop.push(att.worker_id.clone());
                     }
@@ -1582,6 +1605,13 @@ impl Store {
     pub fn finalize_run_if_active(&self, run_id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
         let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if g.data.tasks.values().any(|t| {
+                t.run_id == run_id
+                    && t.template != Some(true)
+                    && (!super::scheduler::is_terminal_status(t.status) || t.exec_phase == Some(TaskPhase::Integrating))
+            }) {
+                return None;
+            }
             let run = g.data.runs.get_mut(run_id)?;
             if run.status != RunStatus::Active || run.pause_reason.as_deref() == Some("cancelled") {
                 return None;
@@ -1617,7 +1647,7 @@ impl Store {
 }
 
 pub fn empty_task_counts() -> BTreeMap<String, u32> {
-    ["pending", "ready", "running", "succeeded", "failed", "blocked", "cancelled", "skipped"]
+    ["pending", "ready", "running", "awaiting_approval", "succeeded", "failed", "blocked", "cancelled", "skipped"]
         .into_iter()
         .map(|k| (k.to_string(), 0))
         .collect()
@@ -1625,6 +1655,7 @@ pub fn empty_task_counts() -> BTreeMap<String, u32> {
 
 pub fn task_status_str(s: TaskStatus) -> &'static str {
     match s {
+        TaskStatus::AwaitingApproval => "awaiting_approval",
         TaskStatus::Pending => "pending",
         TaskStatus::Ready => "ready",
         TaskStatus::Running => "running",
@@ -1860,178 +1891,195 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-
-        fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
-            let run = store.create_run(CreateRunInput {
-                objective: "cancel test".into(),
-                cwd: "/tmp".into(),
-                host: "local".into(),
-                host_session: "a1".into(),
-                agent: None,
-                model: None,
-                host_pid: None,
-                session_bound: None,
-                max_concurrency: 2,
-                budget: None,
+    fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
+        let run = store.create_run(CreateRunInput {
+            objective: "cancel test".into(),
+            cwd: "/tmp".into(),
+            host: "local".into(),
+            host_session: "a1".into(),
+            agent: None,
+            model: None,
+            host_pid: None,
+            session_bound: None,
+            max_concurrency: 2,
+            budget: None,
+            verify: None,
+            goal: None,
+        });
+        let task = store.create_task(CreateTaskInput {
+            run_id: run.id.clone(),
+            key: "t".into(),
+            title: "t".into(),
+            phase: None,
+            spec: Spec {
+                target: "t".into(),
+                change: "c".into(),
+                constraints: None,
+                ownership: None,
+                acceptance: "a".into(),
                 verify: None,
-                goal: None,
-            });
-            let task = store.create_task(CreateTaskInput {
-                run_id: run.id.clone(),
-                key: "t".into(),
-                title: "t".into(),
-                phase: None,
-                spec: Spec { target: "t".into(), change: "c".into(), constraints: None, ownership: None, acceptance: "a".into(), verify: None },
-                tags: vec![],
-                files: vec![],
-                deps: vec![],
-                output_schema: None,
-                isolation: Isolation::None,
-                timeout_sec: None,
-                stall_warn_sec: None,
-                stall_kill_sec: None,
-                when: None,
-                assign: None,
-                status: TaskStatus::Ready,
-                result: None,
-                kind: None,
-                trigger_rule: None,
-                context: None,
-                exec: None,
-                foreach_from: None,
-                template: None,
-                expanded_from: None,
-                review: None,
-                cache: None,
-                cached_from: None,
-                retry_on_worker_reported: None,
-                fork_from: None,
-                fork_mode: None,
-                channels: vec![],
-            });
-            let attempt = Attempt {
-                id: format!("att_{}", crypto::rand_id("x")),
-                task_id: task.id.clone(),
-                run_id: run.id.clone(),
-                worker_id: "w1".into(),
-                agent: "fake".into(),
-                model: None,
-                effort: None,
-                fast: None,
-                route_reason: "test".into(),
-                reused: false,
-                retry_of: None,
-                hint: None,
-                started_at: now_iso(),
-                ended_at: None,
-                awaiting_late_done: None,
-                tokens: TokenCounts::default(),
-                cost: None,
-                estimated: None,
-                outcome: None,
-                failure: None,
-                result: None,
-                kind: None,
-                review_round: None,
-                verifying: None,
-                verify_rejections: None,
-                stagnant_rejections: None,
-                last_verify_hash: None,
-                last_tree_sha: None,
-                verify_log_artifact_id: None,
-                verify_ai_digest: None,
-                ai_diagnosis: None,
-                spinning_detected_at: None,
-            };
-            store.insert_attempt(attempt.clone());
-            store.mark_task_running_if_ready(&task.id, |_| {}).expect("start");
-            (task, attempt)
-        }
+            },
+            tags: vec![],
+            files: vec![],
+            deps: vec![],
+            output_schema: None,
+            isolation: Isolation::None,
+            timeout_sec: None,
+            stall_warn_sec: None,
+            stall_kill_sec: None,
+            when: None,
+            assign: None,
+            status: TaskStatus::Ready,
+            result: None,
+            kind: None,
+            trigger_rule: None,
+            context: None,
+            exec: None,
+            foreach_from: None,
+            template: None,
+            expanded_from: None,
+            review: None,
+            cache: None,
+            cached_from: None,
+            retry_on_worker_reported: None,
+            fork_from: None,
+            fork_mode: None,
+            channels: vec![],
+        });
+        let attempt = Attempt {
+            id: format!("att_{}", crypto::rand_id("x")),
+            task_id: task.id.clone(),
+            run_id: run.id.clone(),
+            worker_id: "w1".into(),
+            agent: "fake".into(),
+            model: None,
+            effort: None,
+            fast: None,
+            route_reason: "test".into(),
+            reused: false,
+            retry_of: None,
+            hint: None,
+            started_at: now_iso(),
+            ended_at: None,
+            awaiting_late_done: None,
+            tokens: TokenCounts::default(),
+            cost: None,
+            estimated: None,
+            outcome: None,
+            failure: None,
+            result: None,
+            kind: None,
+            review_round: None,
+            verifying: None,
+            verify_rejections: None,
+            stagnant_rejections: None,
+            last_verify_hash: None,
+            last_tree_sha: None,
+            verify_log_artifact_id: None,
+            verify_ai_digest: None,
+            ai_diagnosis: None,
+            spinning_detected_at: None,
+        };
+        store.insert_attempt(attempt.clone());
+        store.mark_task_running_if_ready(&task.id, |_| {}).expect("start");
+        (task, attempt)
+    }
 
-        #[test]
-        fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
-            let store = temp_store();
-            let (task, attempt) = cancel_test_fixture(&store);
-            let v0 = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
+    #[test]
+    fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
+        let store = temp_store();
+        let (task, attempt) = cancel_test_fixture(&store);
+        let v0 = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
 
-            let res = store.cancel_task_atomic(&task.id);
-            assert_eq!(res.status, CancelStatus::Done);
-            assert_eq!(res.workers_to_stop, vec!["w1".to_string()]);
-            let t = store.get_task(&task.id).unwrap();
-            assert_eq!(t.status, TaskStatus::Cancelled);
-            assert_eq!(t.exec_phase, None);
-            assert_eq!(t.execution_version, Some(v0 + 1), "cancel must bump the generation");
-            let att = store.get_attempt(&attempt.id).unwrap();
-            assert_eq!(att.outcome, Some(Outcome::Failed));
-            assert_eq!(att.failure.unwrap().kind, FailureKind::Cancelled);
+        let res = store.cancel_task_atomic(&task.id);
+        assert_eq!(res.status, CancelStatus::Done);
+        assert_eq!(res.workers_to_stop, vec!["w1".to_string()]);
+        let t = store.get_task(&task.id).unwrap();
+        assert_eq!(t.status, TaskStatus::Cancelled);
+        assert_eq!(t.exec_phase, None);
+        assert_eq!(t.execution_version, Some(v0 + 1), "cancel must bump the generation");
+        let att = store.get_attempt(&attempt.id).unwrap();
+        assert_eq!(att.outcome, Some(Outcome::Failed));
+        assert_eq!(att.failure.unwrap().kind, FailureKind::Cancelled);
 
-            // Idempotent.
-            assert_eq!(store.cancel_task_atomic(&task.id).status, CancelStatus::AlreadyCancelled);
-            // Stale finish from the cancelled generation is refused (success and failure alike).
-            assert!(store.transition_task_if_live(&task.id, Some(&attempt.id), v0, |t| t.status = TaskStatus::Succeeded).is_none());
+        // Idempotent.
+        assert_eq!(store.cancel_task_atomic(&task.id).status, CancelStatus::AlreadyCancelled);
+        // Stale finish from the cancelled generation is refused (success and failure alike).
+        assert!(
+            store
+                .transition_task_if_live(&task.id, Some(&attempt.id), v0, |t| t.status = TaskStatus::Succeeded)
+                .is_none()
+        );
 
-            // Succeeded tasks are final.
-            let (ok_task, _) = cancel_test_fixture(&store);
-            store.transition_task_if_live(&ok_task.id, None, store.get_task(&ok_task.id).unwrap().execution_version.unwrap_or(0), |t| {
+        // Succeeded tasks are final.
+        let (ok_task, _) = cancel_test_fixture(&store);
+        store.transition_task_if_live(
+            &ok_task.id,
+            None,
+            store.get_task(&ok_task.id).unwrap().execution_version.unwrap_or(0),
+            |t| {
                 t.status = TaskStatus::Succeeded;
+            },
+        );
+        assert_eq!(store.cancel_task_atomic(&ok_task.id).status, CancelStatus::RejectedSucceeded);
+
+        // Integrating (merge writeback started) refuses cancellation — the merge lock contract.
+        let (merging, _) = cancel_test_fixture(&store);
+        let mv = store.get_task(&merging.id).unwrap().execution_version.unwrap_or(0);
+        store.mark_task_integrating_guarded(&merging.id, mv).expect("integrating");
+        assert_eq!(store.cancel_task_atomic(&merging.id).status, CancelStatus::RejectedMerging);
+        assert_eq!(store.get_task(&merging.id).unwrap().status, TaskStatus::Running, "merge refusal mutates nothing");
+    }
+
+    /// Bounded 100-iteration race at the store layer: a guarded success write racing an atomic
+    /// cancel. Invariant: the task ends in exactly ONE terminal state — Cancelled (cancel won,
+    /// guarded finish refused) or Succeeded (finish won, cancel then rejected) — never success
+    /// after cancellation, and `execution_version` never goes backwards.
+    #[test]
+    fn cancel_vs_guarded_finish_race_100_iterations() {
+        let store = temp_store();
+        for i in 0..100 {
+            let (task, attempt) = cancel_test_fixture(&store);
+            let version = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
+            let s = store.clone();
+            let (tid, aid) = (task.id.clone(), attempt.id.clone());
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let b2 = barrier.clone();
+            let finisher = std::thread::spawn(move || {
+                b2.wait();
+                s.finish_task_and_attempt_atomic(
+                    &tid,
+                    &aid,
+                    version,
+                    |a| {
+                        a.outcome = Some(Outcome::Succeeded);
+                        a.ended_at = Some(now_iso());
+                    },
+                    |t| t.status = TaskStatus::Succeeded,
+                )
+                .is_some()
             });
-            assert_eq!(store.cancel_task_atomic(&ok_task.id).status, CancelStatus::RejectedSucceeded);
-
-            // Integrating (merge writeback started) refuses cancellation — the merge lock contract.
-            let (merging, _) = cancel_test_fixture(&store);
-            let mv = store.get_task(&merging.id).unwrap().execution_version.unwrap_or(0);
-            store.mark_task_integrating_guarded(&merging.id, mv).expect("integrating");
-            assert_eq!(store.cancel_task_atomic(&merging.id).status, CancelStatus::RejectedMerging);
-            assert_eq!(store.get_task(&merging.id).unwrap().status, TaskStatus::Running, "merge refusal mutates nothing");
-        }
-
-        /// Bounded 100-iteration race at the store layer: a guarded success write racing an atomic
-        /// cancel. Invariant: the task ends in exactly ONE terminal state — Cancelled (cancel won,
-        /// guarded finish refused) or Succeeded (finish won, cancel then rejected) — never success
-        /// after cancellation, and `execution_version` never goes backwards.
-        #[test]
-        fn cancel_vs_guarded_finish_race_100_iterations() {
-            let store = temp_store();
-            for i in 0..100 {
-                let (task, attempt) = cancel_test_fixture(&store);
-                let version = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
-                let s = store.clone();
-                let (tid, aid) = (task.id.clone(), attempt.id.clone());
-                let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-                let b2 = barrier.clone();
-                let finisher = std::thread::spawn(move || {
-                    b2.wait();
-                    if s.transition_task_if_live(&tid, Some(&aid), version, |t| t.status = TaskStatus::Succeeded).is_some() {
-                        s.settle_attempt_if_open(&aid, |a| {
-                            a.outcome = Some(Outcome::Succeeded);
-                            a.ended_at = Some(now_iso());
-                        });
-                        true
-                    } else {
-                        false
-                    }
-                });
-                barrier.wait();
-                let cancel_status = store.cancel_task_atomic(&task.id).status;
-                let finish_won = finisher.join().unwrap();
-                let t = store.get_task(&task.id).unwrap();
-                match cancel_status {
-                    CancelStatus::Done | CancelStatus::AlreadyCancelled => {
-                        assert_eq!(t.status, TaskStatus::Cancelled, "iter {i}: cancel won but task is {:?}", t.status);
-                        assert!(!finish_won, "iter {i}: guarded finish must be refused once cancelled");
-                    }
-                    CancelStatus::RejectedSucceeded => {
-                        assert_eq!(t.status, TaskStatus::Succeeded, "iter {i}: finish won but task is {:?}", t.status);
-                        assert!(finish_won, "iter {i}: rejection must come from an actual success");
-                    }
-                    other => panic!("iter {i}: unexpected cancel status {other:?}"),
+            barrier.wait();
+            let cancel_status = store.cancel_task_atomic(&task.id).status;
+            let finish_won = finisher.join().unwrap();
+            let t = store.get_task(&task.id).unwrap();
+            match cancel_status {
+                CancelStatus::Done | CancelStatus::AlreadyCancelled => {
+                    assert_eq!(t.status, TaskStatus::Cancelled, "iter {i}: cancel won but task is {:?}", t.status);
+                    assert!(!finish_won, "iter {i}: guarded finish must be refused once cancelled");
                 }
-                assert!(t.execution_version.unwrap_or(0) >= version, "iter {i}: version must be monotonic");
-                let att = store.get_attempt(&attempt.id).unwrap();
-                assert!(att.outcome.is_some(), "iter {i}: attempt must be settled exactly once");
+                CancelStatus::RejectedSucceeded => {
+                    assert_eq!(t.status, TaskStatus::Succeeded, "iter {i}: finish won but task is {:?}", t.status);
+                    assert!(finish_won, "iter {i}: rejection must come from an actual success");
+                }
+                other => panic!("iter {i}: unexpected cancel status {other:?}"),
             }
+            assert!(t.execution_version.unwrap_or(0) >= version, "iter {i}: version must be monotonic");
+            let att = store.get_attempt(&attempt.id).unwrap();
+            assert!(att.outcome.is_some(), "iter {i}: attempt must be settled exactly once");
         }
     }
+}
 
 /// Result of an atomic task cancellation attempt.
 #[derive(Clone, Debug)]

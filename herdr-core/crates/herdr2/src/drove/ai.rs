@@ -26,13 +26,6 @@ pub struct SemanticLoopVerdict {
     pub steer_hint: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriteConflictVerdict {
-    pub conflict: bool,
-    pub confidence: f64,
-    pub reason: String,
-}
-
 /// Resolves the prompt language (`"zh"` or `"en"`) for internal Drove AI operations:
 /// explicit per-request override > Core AI `language` (`ai.json`) > Drove `ai.language` (`drove.json`)
 /// > local desktop app `settings.json` (`herdr2-app/settings.json`) > `"en"`.
@@ -708,76 +701,6 @@ pub async fn detect_semantic_loop(
     let steer_hint = parsed["steer_hint"].as_str().map(str::trim).unwrap_or("").chars().take(260).collect();
 
     Some(SemanticLoopVerdict { looping, confidence, pattern, root_cause, steer_hint })
-}
-
-/// Fast semantic conflict check between a candidate writable task and concurrent peer writers
-/// when deterministic file/scope disjointness could not decide. Reuses the Run's KV-cached session.
-pub async fn assess_write_conflict(
-    core: &Arc<Core>,
-    run_id: &str,
-    candidate: &Task,
-    peers: &[&Task],
-) -> Option<WriteConflictVerdict> {
-    if !core.ai.is_configured() || core.ai.is_circuit_open() || peers.is_empty() {
-        return None;
-    }
-
-    let brief = |t: &Task| {
-        json!({
-            "key": t.key,
-            "role": t.assign.as_ref().and_then(|a| a.role.as_deref()).unwrap_or("coder"),
-            "title": t.title,
-            "target": t.spec.target,
-            "files": t.files.iter().take(12).collect::<Vec<_>>(),
-            "change": t.spec.change.chars().take(300).collect::<String>(),
-        })
-    };
-    let peer_vals: Vec<Value> = peers.iter().map(|p| brief(p)).collect();
-    let lang = drove_ai_lang(core, None);
-    let user_prompt = format_op_user_message(
-        "write_conflict",
-        lang,
-        &json!({
-            "candidate": brief(candidate),
-            "peers": peer_vals,
-        }),
-    );
-    let seed = build_run_seed_context(core, run_id);
-
-    let raw = tokio::time::timeout(
-        Duration::from_secs(5),
-        drove_complete(
-            core,
-            run_id,
-            Some(&candidate.id),
-            "write_conflict",
-            AiTaskTier::Nano,
-            run_seeded_mode(seed),
-            user_prompt,
-            96,
-            Duration::from_secs(4),
-            None,
-            None,
-        ),
-    )
-    .await
-    .ok()??;
-
-    let Some(parsed) = extract_json_object(&raw) else {
-        core.ai.record_parse_error("write_conflict");
-        return None;
-    };
-    let conflict = parsed["conflict"].as_bool().unwrap_or(true);
-    let confidence = parsed["confidence"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
-    let reason = parsed["reason"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("semantic check")
-        .chars()
-        .take(80)
-        .collect();
-    Some(WriteConflictVerdict { conflict, confidence, reason })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2037,6 +1960,7 @@ mod tests {
             updated_at: now_iso(),
             kind: None,
             exec_phase: None,
+            delivery: None,
             execution_version: None,
             trigger_rule: None,
             context: None,
@@ -2194,6 +2118,7 @@ mod tests {
             updated_at: now_iso(),
             kind: None,
             exec_phase: None,
+            delivery: None,
             execution_version: None,
             trigger_rule: None,
             context: None,

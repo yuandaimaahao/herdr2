@@ -433,6 +433,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_rollback_refuses_missing_truncated_and_mixed_patches() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("h2-legacy-{}", crate::drove::crypto::rand_id("rb")));
+        fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?} {:?}", out.stderr);
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run(&["init"]);
+        let file = dir.join("edit");
+        fs::write(&file, "base\n").unwrap();
+        run(&["add", "edit"]);
+        run(&["commit", "-m", "base"]);
+        fs::write(&file, "base\nsub\n").unwrap();
+        let patch = run(&["diff"]);
+        let slot = dir.join("legacy.patch");
+        fs::write(&file, "base\nsub\nowner\n").unwrap();
+        run(&["commit", "-am", "mixed"]);
+        let mut req = RollbackRequest {
+            cwd: dir.display().to_string(),
+            dispatch_id: "old".into(),
+            pre_ref: "HEAD^".into(),
+            post_ref: Some("HEAD".into()),
+            patch_file: Some(slot.display().to_string()),
+            patch_hash: Some(crate::drove::crypto::sha256_hex(patch.as_bytes())),
+            patch_truncated: false,
+            external_files: vec![],
+            external_repos: vec![],
+            force: false,
+            dry_run: false,
+        };
+        assert!(execute(&req).is_err());
+        fs::write(&slot, &patch).unwrap();
+        req.patch_truncated = true;
+        assert!(execute(&req).err().unwrap().message.contains("truncated"));
+        req.patch_truncated = false;
+        assert_eq!(execute(&req).err().unwrap().kind, "unavailable");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "base\nsub\nowner\n");
+        fs::write(&file, "base\nsub\n").unwrap();
+        run(&["commit", "--amend", "-am", "sub"]);
+        assert!(execute(&req).is_ok());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "base\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn safe_patch_path_rejects_escapes_and_absolute_paths() {
         assert!(is_safe_patch_path("src/main.rs"));
         assert!(is_safe_patch_path("aosp/frameworks/base/Foo.java"));

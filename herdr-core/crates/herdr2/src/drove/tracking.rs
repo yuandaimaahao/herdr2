@@ -100,7 +100,6 @@ pub(crate) struct DroveTracking {
     pub attempts: HashMap<String, AttemptTracking>,
     pub workers: HashMap<String, WorkerTracking>,
     pub runs: HashMap<String, RunTracking>,
-    pub conflict_cache: HashMap<String, (bool, String)>,
 }
 
 impl DroveTracking {
@@ -217,7 +216,6 @@ impl DroveRuntime {
         let maybe_tokens = {
             let mut t = self.lock_tracking();
             t.runs.remove(run_id);
-            t.conflict_cache.retain(|k, _| k.split('|').nth(1) != Some(run_id));
             for tid in task_ids {
                 t.reserved_tasks.remove(&tid);
                 t.task_hints.remove(&tid);
@@ -411,18 +409,6 @@ impl DroveRuntime {
 
     pub fn clear_worker_runtime_state(&self, worker_id: &str) {
         self.lock_tracking().workers.remove(worker_id);
-    }
-
-    pub fn get_conflict_cached(&self, key: &str) -> Option<(bool, String)> {
-        self.lock_tracking().conflict_cache.get(key).cloned()
-    }
-
-    pub fn put_conflict_cached(&self, key: String, verdict: (bool, String)) {
-        let mut t = self.lock_tracking();
-        if t.conflict_cache.len() >= 256 {
-            t.conflict_cache.clear();
-        }
-        t.conflict_cache.insert(key, verdict);
     }
 
     pub fn run_merge_lock(&self, run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -863,8 +849,6 @@ mod tests {
         let _ = rt.reviewer_semaphore(&run.id, 2);
         let _ = rt.run_merge_lock(&run.id);
         let _ = rt.enter_narrator(&run.id, Duration::from_secs(1));
-        rt.put_conflict_cached(format!("en|{}|{}:ts", run.id, task.id), (false, "clear".into()));
-        rt.put_conflict_cached("en|other_run|t9:ts".into(), (true, "conflict".into()));
 
         rt.cleanup_run(&run.id);
         {
@@ -875,8 +859,6 @@ mod tests {
             assert!(g.reserved_tasks.is_empty(), "expected zero reserved tasks");
             assert!(g.task_hints.is_empty(), "expected zero task hints");
             assert!(g.runs.is_empty(), "expected zero run tracking entries");
-            assert_eq!(g.conflict_cache.len(), 1, "only unrelated run conflict cache should remain");
-            assert!(g.conflict_cache.contains_key("en|other_run|t9:ts"));
         }
 
         let _ = std::fs::remove_dir_all(tmp);

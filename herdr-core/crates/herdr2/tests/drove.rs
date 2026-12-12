@@ -1,6 +1,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/delivery.rs"]
+mod delivery;
 
 use common::*;
 use serde_json::{Value, json};
@@ -429,7 +431,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let coord = run_fake(&s, &[]);
 
     let plan_path = s.root.join("plan.yaml");
@@ -476,7 +478,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
     let planned: Value = serde_json::from_slice(&out.stdout).unwrap();
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited["settled"], true, "wait did not settle: {waited}");
 
     let snap = s.json(&["drove", "show", &run_id]);
@@ -542,7 +544,7 @@ fn drove_dag_executes_with_native_acp_workers_and_tree_labels() {
         .output()
         .unwrap();
     assert!(add_out.status.success(), "drove add failed: {}", String::from_utf8_lossy(&add_out.stderr));
-    let waited2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true, "wait after add did not settle: {waited2}");
 
     let snap2 = s.json(&["drove", "show", &run_id]);
@@ -571,7 +573,7 @@ fn drove_worker_ask_wakes_coordinator_and_unblocks_on_reply() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("ask_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let coord = run_fake(&s, &[]);
 
     let prompt = "SH:ans=$(herdr2 drove worker ask \"Which port?\" --options \"8080,9090\" | python3 -c \"import sys,json; print(json.load(sys.stdin)['reply']['body'])\") && test \"$ans\" = \"8080\" && herdr2 drove worker done --outcome done --no-changes --summary \"port $ans\"";
@@ -585,7 +587,7 @@ fn drove_worker_ask_wakes_coordinator_and_unblocks_on_reply() {
     let started: Value = serde_json::from_slice(&out.stdout).unwrap();
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     let msgs = waited["messages"].as_array().unwrap();
     let q = msgs
         .iter()
@@ -602,7 +604,7 @@ fn drove_worker_ask_wakes_coordinator_and_unblocks_on_reply() {
 
     s.json(&["drove", "reply", &msg_id, "8080"]);
 
-    let settled = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let settled = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(settled["settled"], true, "run did not settle after reply: {settled}");
     let task = &settled["tasks"][0];
     assert_eq!(task["status"], "succeeded", "task after ask reply: {task}");
@@ -616,10 +618,10 @@ fn drove_external_agent_kill_syncs_worker_and_recovers() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("kill_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
-    let marker = work_dir.join("attempt1_started");
-    let prompt = "SH:if [ ! -f attempt1_started ]; then touch attempt1_started; sleep 10; else herdr2 drove worker done --outcome done --no-changes --summary \"recovered\"; fi";
-    let started = s.json(&["drove", "quick", "--cwd", work_dir.to_str().unwrap(), prompt]);
+    delivery::init(&work_dir);
+    let marker = s.root.join("attempt1_started");
+    let prompt = "SH:if [ ! -f attempt1_started ]; then touch attempt1_started; sleep 10; else herdr2 drove worker done --outcome done --no-changes --summary \"recovered\"; fi".replace("attempt1_started",marker.to_str().unwrap());
+    let started = s.json(&["drove", "quick", "--cwd", work_dir.to_str().unwrap(), &prompt]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
     let mut first_worker_addr = String::new();
@@ -698,7 +700,7 @@ fn drove_role_scope_violation_rejects_and_recovers() {
     configure_fake_roles(&s);
 
     let work_dir = s.root.join("scope_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     std::fs::write(work_dir.join("clean.txt"), "baseline\n").unwrap();
 
     // ScopedWrite `tester` (allowedPaths: ["tests/**"]) writes `illegal.txt` -> `worker done` rejects with 422;
@@ -707,7 +709,7 @@ fn drove_role_scope_violation_rejects_and_recovers() {
     let started = s.json(&["drove", "quick", "--role", "tester", "--cwd", work_dir.to_str().unwrap(), prompt]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
-    let settled = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let settled = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(settled["settled"], true, "wait result: {settled}");
     assert_eq!(settled["tasks"][0]["status"], "succeeded");
     assert_eq!(settled["tasks"][0]["result"]["summary"], "scoped write ok");
@@ -722,7 +724,7 @@ fn drove_verify_gate_rejects_failure_then_passes_with_artifact_log() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("verify_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let plan_path = s.root.join("verify-plan.yaml");
     std::fs::write(
         &plan_path,
@@ -747,7 +749,7 @@ fn drove_verify_gate_rejects_failure_then_passes_with_artifact_log() {
         s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
     assert_eq!(waited["tasks"][0]["status"], "succeeded");
     assert_eq!(waited["tasks"][0]["result"]["summary"], "verified ok");
@@ -767,6 +769,134 @@ fn drove_verify_gate_rejects_failure_then_passes_with_artifact_log() {
     std::fs::write(work_dir.join("final.ok"), "ok\n").unwrap();
     let ok_done = s.json(&["drove", "complete", &run_id]);
     assert_eq!(ok_done["run"]["status"], "done");
+}
+
+#[test]
+fn drove_coordinator_can_approve_after_daemon_restart() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("restart_approval");
+    delivery::init(&repo);
+    let started = s.json(&[
+        "drove",
+        "quick",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "SH:echo before > pending && herdr2 drove worker done --outcome done --summary proposed",
+    ]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let wait = ["drove", "wait", "--run", run, "--timeout", "15"];
+    let first = s.json(&wait);
+    let task = &first["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{first}");
+    let id = task["id"].as_str().unwrap();
+    let wrong = s.cmd().env("H2_DROVE_WORKER_ID", "wkr_99").args(["drove", "merge", id]).output().unwrap();
+    assert!(!wrong.status.success());
+    assert!(s.cmd().args(["server", "stop"]).output().unwrap().status.success());
+    assert_eq!(s.json(&wait)["tasks"][0]["delivery"], task["delivery"]);
+    assert!(!repo.join("pending").exists());
+    let commit = task["delivery"]["candidate"]["commit"].as_str().unwrap();
+    s.json(&["drove", "merge", id, "--candidate", commit]);
+    assert_eq!(delivery::git(&repo, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(std::fs::read_to_string(repo.join("pending")).unwrap(), "before\n");
+}
+
+#[test]
+fn drove_exec_uses_isolated_subdirectory_and_requires_coordinator() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("nested");
+    let cwd = repo.join("module");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("input"), "base").unwrap();
+    delivery::init(&repo);
+    std::fs::write(cwd.join("input"), "owner dirty").unwrap();
+    let plan = s.root.join("nested.json");
+    std::fs::write(&plan,json!({"objective":"nested", "tasks":[{
+        "key":"copy","kind":"exec","title":"Copy from the committed base","isolation":"none",
+        "exec":{"cmd":"cp input output"},"spec":{"target":"output","change":"copy input","acceptance":"copied","verify":"test \"$(cat output)\" = base"}
+    }]}).to_string()).unwrap();
+    let started = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", cwd.to_str().unwrap()]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let pending = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
+    let task = &pending["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{pending}");
+    assert!(!cwd.join("output").exists());
+    s.json(&["drove", "merge", "copy", "--run", run]);
+    assert_eq!(std::fs::read_to_string(cwd.join("output")).unwrap(), "base");
+    assert_eq!(std::fs::read_to_string(cwd.join("input")).unwrap(), "owner dirty");
+    assert!(!std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap()).exists());
+    assert!(delivery::git(&repo, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
+}
+
+#[test]
+fn drove_verify_drift_requires_cleanup_and_candidate_survives_worker_exit() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("verify_drift");
+    delivery::init(&repo);
+    let marker = s.root.join("verified-once");
+    let cmd = format!(
+        "if test ! -e {0}; then touch {0} extra.txt; fi; mkdir -p __pycache__; touch __pycache__/cache.pyc",
+        marker.display()
+    );
+    let script = r#"SH:echo delivery > feature.txt && ! herdr2 drove worker done --outcome done --summary initial && test -e extra.txt && ! herdr2 drove worker done --outcome done --summary repeated && rm extra.txt && herdr2 drove worker done --outcome done --summary cleaned"#;
+    let started = s.json(&["drove", "quick", "--cwd", repo.to_str().unwrap(), "--verify", &cmd, script]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let waited = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
+    let task = &waited["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{waited}");
+    let id = task["id"].as_str().unwrap();
+    let dir = std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap());
+    let worker = s.json(&["drove", "show", run])["workers"][0].clone();
+    s.json(&["kill", worker["h2Agent"].as_str().unwrap()]);
+    wait_until("worker exit", || s.json(&["drove", "show", run])["workers"][0]["state"] == "dead");
+    assert!(dir.join("feature.txt").exists());
+    std::fs::write(dir.join("late.txt"), "late edit").unwrap();
+    let refused = s.h2(&["drove", "merge", id]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("late.txt"));
+    assert!(!repo.join("feature.txt").exists());
+    std::fs::remove_file(dir.join("late.txt")).unwrap();
+    assert!(!s.h2(&["drove", "merge", id, "--candidate", "stale"]).status.success());
+    s.json(&["drove", "merge", id]);
+    assert_eq!(delivery::git(&repo, &["ls-files"]), "feature.txt");
+    s.json(&["drove", "rollback", id]);
+    assert!(!repo.join("feature.txt").exists());
+    assert_eq!(delivery::git(&repo, &["rev-list", "--count", "HEAD"]), "3");
+    assert!(!dir.exists());
+}
+
+#[test]
+fn drove_reject_keeps_candidate_and_cancel_discards_it() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("rework");
+    delivery::init(&repo);
+    let script = "SH:echo iteration >> feature.txt && herdr2 drove worker done --outcome done --summary proposed";
+    let started = s.json(&["drove", "quick", "--cwd", repo.to_str().unwrap(), script]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let wait = ["drove", "wait", "--run", run, "--timeout", "15"];
+    let first = s.json(&wait);
+    let task = &first["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{first}");
+    let id = task["id"].as_str().unwrap();
+    assert!(!s.h2(&["drove", "complete", "--run", run, "--force"]).status.success());
+    s.json(&["drove", "reject", id, "--reason", "append another iteration"]);
+    let next = s.json(&wait);
+    let reworked = &next["tasks"][0];
+    assert_eq!(reworked["status"], "awaiting_approval", "{next}");
+    assert_eq!(reworked["delivery"]["worktree"], task["delivery"]["worktree"]);
+    let dir = std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(dir.join("feature.txt")).unwrap(), "iteration\niteration\n");
+    s.json(&["drove", "rollback", id]);
+    assert!(!s.h2(&["drove", "merge", id]).status.success());
+    assert!(!repo.join("feature.txt").exists());
+    assert!(delivery::git(&repo, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
+    assert!(!dir.exists());
 }
 
 #[test]
@@ -811,11 +941,18 @@ fn drove_worktree_isolation_merges_git_changes_cleanly() {
     let planned = s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", &repo_str]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let pending = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    assert_eq!(pending["tasks"][0]["status"], "awaiting_approval", "{pending}");
+    assert!(!repo.join("feature.txt").exists());
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    std::fs::write(repo.join("README.md"), "owner WIP").unwrap();
+    git(&["add", "README.md"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited["settled"], true, "worktree wait: {waited}");
     assert_eq!(waited["tasks"][0]["status"], "succeeded");
     assert_eq!(std::fs::read_to_string(repo.join("feature.txt")).unwrap(), "worktree-ok\n");
 
+    assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "README.md");
     let snap1 = s.json(&["drove", "show", &run_id]);
     let workers1 = snap1["workers"].as_array().unwrap();
     assert_eq!(workers1.len(), 1);
@@ -834,7 +971,7 @@ fn drove_worktree_isolation_merges_git_changes_cleanly() {
         "--change",
         "SH:echo wt2-ok > feature2.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"wt2 merged\"",
     ]);
-    let waited2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true, "wt2 wait: {waited2}");
     assert_eq!(std::fs::read_to_string(repo.join("feature2.txt")).unwrap(), "wt2-ok\n");
 
@@ -915,7 +1052,7 @@ fn drove_adversarial_review_requests_changes_then_approves() {
     let planned = s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited["settled"], true, "review wait: {waited}");
     let task = &waited["tasks"][0];
     assert_eq!(task["status"], "succeeded", "task after review: {task}");
@@ -1272,7 +1409,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
     let planned = s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "25"]);
     assert_eq!(waited["settled"], true, "chained wait: {waited}");
 
     let shown = s.json(&["drove", "show", &run_id]);
@@ -1286,7 +1423,7 @@ fn drove_chained_worktrees_inherit_dirty_merges_and_ignore_pycache() {
     assert_eq!(std::fs::read_to_string(repo.join("tests/unit.test.txt")).unwrap(), "ok\n");
     assert_eq!(std::fs::read_to_string(repo.join("docs/readme.txt")).unwrap(), "impl-doc\nwriter-doc\n");
     assert!(!repo.join("src/__pycache__").exists(), "ephemeral cache should not be merged");
-    assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "5");
 
     let impl_id = tasks.iter().find(|t| t["key"] == "impl").unwrap()["id"].as_str().unwrap();
     let impl2_id = tasks.iter().find(|t| t["key"] == "impl2").unwrap()["id"].as_str().unwrap();
@@ -1331,7 +1468,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("retry_skipped_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let allow_file = s.root.join("allow.ok");
 
     let plan_path = s.root.join("retry-skipped-plan.yaml");
@@ -1369,7 +1506,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
         s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited1 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited1["settled"], true, "initial failure wait: {waited1}");
     let show1 = s.json(&["drove", "show", &run_id]);
     let tasks1 = show1["tasks"].as_array().unwrap();
@@ -1382,7 +1519,7 @@ fn drove_retry_reopens_skipped_dependents_and_applies_agent_override() {
     assert_eq!(retried["assign"]["source"], "user", "retry override must mark source=user: {retried}");
     assert_eq!(retried["assign"]["agent"], "codex");
 
-    let waited2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true, "retried wait: {waited2}");
     let show2 = s.json(&["drove", "show", &run_id]);
     let tasks2 = show2["tasks"].as_array().unwrap();
@@ -1518,7 +1655,7 @@ for line in sys.stdin:
     s.json(&["drove", "settings-set", "--file", cfg_file.to_str().unwrap(), "--consume"]);
 
     let work_dir = s.root.join("rev_repo");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     std::fs::write(work_dir.join("a.txt"), "init\n").unwrap();
     for args in [
         &["init"][..],
@@ -1593,7 +1730,10 @@ for line in sys.stdin:
     let mut seq = 0u64;
     let mut settled = false;
     for _ in 0..10 {
-        let w = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15", "--since-seq", &seq.to_string()]);
+        let w = delivery::approve_and_wait(
+            &s,
+            &["drove", "wait", "--run", &run_id, "--timeout", "15", "--since-seq", &seq.to_string()],
+        );
         for m in w["messages"].as_array().into_iter().flatten() {
             let mseq = m["seq"].as_u64().unwrap_or(0);
             seq = seq.max(mseq);
@@ -1791,7 +1931,7 @@ fn drove_auto_worktree_isolates_parallel_scoped_writers_and_foreach_template_edg
     let planned = s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "25"]);
     assert_eq!(waited["settled"], true, "auto_worktree wait: {waited}");
 
     let snap = http_req(port, "GET", &format!("/api/runs/{run_id}"), &[], None).json.unwrap();
@@ -1818,7 +1958,7 @@ fn drove_auto_worktree_isolates_parallel_scoped_writers_and_foreach_template_edg
         http_req(port, "GET", &format!("/api/daemon/events?runId={run_id}&category=schedule"), &[], None).json.unwrap();
     let auto_events: Vec<&Value> =
         ev_resp["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "auto_worktree").collect();
-    assert!(!auto_events.is_empty(), "expected auto_worktree schedule events: {ev_resp}");
+    assert!(auto_events.is_empty(), "isolation must not depend on predicted conflicts: {ev_resp}");
     assert_eq!(std::fs::read_to_string(repo.join("tests/t.txt")).unwrap(), "t1\n");
     assert_eq!(std::fs::read_to_string(repo.join("docs/d.txt")).unwrap(), "d1\n");
 }
@@ -1972,7 +2112,7 @@ fn drove_subagents_close_on_coordinator_trash_or_exit_and_web_delete() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("lifecycle_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
 
     // 1. Trashing the coordinator in herdr-app (`herdr.trashed` label) closes its idle Drove sub-agents.
     let coord1 = run_fake(&s, &[]);
@@ -1993,7 +2133,7 @@ fn drove_subagents_close_on_coordinator_trash_or_exit_and_web_delete() {
     let started1: Value = serde_json::from_slice(&out1.stdout).unwrap();
     let run1 = started1["run"]["id"].as_str().unwrap().to_string();
 
-    let waited1 = s.json(&["drove", "wait", "--run", &run1, "--timeout", "15"]);
+    let waited1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run1, "--timeout", "15"]);
     assert_eq!(waited1["settled"], true);
     let snap1 = s.json(&["drove", "show", &run1]);
     let w1_addr = snap1["workers"][0]["h2Agent"].as_str().unwrap().to_string();
@@ -2025,7 +2165,7 @@ fn drove_subagents_close_on_coordinator_trash_or_exit_and_web_delete() {
     let started2: Value = serde_json::from_slice(&out2.stdout).unwrap();
     let run2 = started2["run"]["id"].as_str().unwrap().to_string();
 
-    let waited2 = s.json(&["drove", "wait", "--run", &run2, "--timeout", "15"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run2, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true);
     let snap2 = s.json(&["drove", "show", &run2]);
     let w2_addr = snap2["workers"][0]["h2Agent"].as_str().unwrap().to_string();
@@ -2360,7 +2500,7 @@ fn drove_internal_ai_respects_user_configured_language() {
 
     // 1. Creating a Run with zh-CN configured sends `"lang":"zh"` for auto_title.
     let work_dir = s.root.join("lang_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let auth_hdrs = [("x-drove-coordinator-secret", coord_sec.as_str()), ("x-drove-coordinator", "t1")];
     let r1 = http_req(
         port,
@@ -2540,7 +2680,7 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
     // Submit a task whose tag ("后端") uniquely matches GLM candidate #0; because routing note is set,
     // Drove MUST consult AI route_candidate (with local time + global note + candidate note) and launch #1 (gpt-5.4).
     let work_dir = s.root.join("note_route_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let plan_file = s.root.join("note-plan.yaml");
     std::fs::write(
         &plan_file,
@@ -2550,7 +2690,7 @@ fn drove_routing_note_guides_ai_subagent_selection_end_to_end() {
     let planned =
         s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     assert_eq!(waited["settled"], json!(true), "wait result: {waited}");
 
     let shown = s.json(&["drove", "show", &run_id]);
@@ -2819,7 +2959,7 @@ fn drove_worker_reported_failure_does_not_auto_retry_and_wakes_wait() {
     s.json(&["drove", "settings-set", "--file", cfg_file.to_str().unwrap(), "--consume"]);
 
     let run_dir = s.root.join("repo-worker-reported");
-    std::fs::create_dir_all(&run_dir).unwrap();
+    delivery::init(&run_dir);
 
     // 1. Verify reviewer `worker_reported` fails immediately without auto-retry and wakes `drove wait`.
     let plan = json!({
@@ -2843,7 +2983,7 @@ fn drove_worker_reported_failure_does_not_auto_retry_and_wakes_wait() {
     let started = s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap()]);
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "10"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "10"]);
     assert_eq!(waited["timedOut"], false, "wait must wake on worker_reported failure: {waited}");
     assert_eq!(waited["settled"], true, "single-task run should settle immediately: {waited}");
     let msgs = waited["messages"].as_array().unwrap();
@@ -2894,7 +3034,7 @@ fn drove_worker_reported_failure_does_not_auto_retry_and_wakes_wait() {
     let started2 = s.json(&["drove", "plan", "--file", plan2_file.to_str().unwrap()]);
     let run2_id = started2["run"]["id"].as_str().unwrap().to_string();
 
-    let waited2 = s.json(&["drove", "wait", "--run", &run2_id, "--timeout", "15"]);
+    let waited2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run2_id, "--timeout", "15"]);
     assert_eq!(waited2["settled"], true, "reused worker run should settle: {waited2}");
     let snap2 = s.json(&["drove", "show", &run2_id]);
     for t in snap2["tasks"].as_array().unwrap() {
@@ -2924,7 +3064,7 @@ fn drove_review_circuit_breaker_handoff_post_handoff_and_user_override() {
     configure_fake_roles(&s);
 
     let work_dir = s.root.join("review_cb_work");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let coord = run_fake(&s, &[]);
     let counter_file = s.root.join("review_cb_count.txt");
     let driver_script = s.root.join("review_cb_driver.py");
@@ -2979,7 +3119,7 @@ sys.exit(subprocess.call(cmd))
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
     // Round 1 fails -> still Normal (1/2).
-    let w1 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(w1["needsAttention"], true, "w1: {w1}");
     let t1 = &w1["tasks"][0];
     assert_eq!(t1["status"], "failed");
@@ -2992,7 +3132,7 @@ sys.exit(subprocess.call(cmd))
     assert_eq!(r2["status"], "ready");
 
     // Round 2 fails -> trips HandoffToCoordinator (2/2) + posts Escalation message summarizing R1 & R2.
-    let w2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     let t2 = &w2["tasks"][0];
     assert_eq!(t2["status"], "failed", "w2: {w2}");
     assert_eq!(t2["reviewCircuit"]["stage"], "handoff_to_coordinator");
@@ -3028,7 +3168,7 @@ sys.exit(subprocess.call(cmd))
     assert_eq!(r3["reviewCircuit"]["postHandoffReviewUsed"], true);
 
     // Round 3 (post-handoff) returns changes_requested -> trips HARD AwaitingUserDecision!
-    let w3 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w3 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     let t3 = &w3["tasks"][0];
     assert_eq!(t3["reviewCircuit"]["stage"], "awaiting_user_decision", "w3: {w3}");
     assert_eq!(t3["reviewCircuit"]["reviewRounds"], 3);
@@ -3078,7 +3218,7 @@ sys.exit(subprocess.call(cmd))
     assert_eq!(r4["reviewCircuit"]["awaitingUserDecision"], false);
 
     // Round 4 approves -> circuit clears and run completes cleanly!
-    let w4 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w4 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(w4["settled"], true, "w4: {w4}");
     assert_eq!(w4["tasks"][0]["reviewCircuit"]["stage"], "cleared", "w4: {w4}");
     assert_eq!(w4["tasks"][0]["reviewCircuit"]["awaitingUserDecision"], false);
@@ -3159,7 +3299,7 @@ sys.exit(0)
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
     // After R1 + R2 fail inside the adversarial review gate -> HandoffToCoordinator.
-    let w1 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let w1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     let t1 = &w1["tasks"][0];
     assert_eq!(t1["status"], "failed", "w1: {w1}");
     assert_eq!(t1["reviewCircuit"]["stage"], "handoff_to_coordinator");
@@ -3172,7 +3312,7 @@ sys.exit(0)
     assert_eq!(r2["reviewCircuit"]["postHandoffReviewUsed"], true);
 
     // Post-handoff review rejects -> IMMEDIATELY trips hard AwaitingUserDecision on round 3 (only 1 round allowed, not 2!).
-    let w2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let w2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     let t2 = &w2["tasks"][0];
     assert_eq!(t2["status"], "failed", "w2: {w2}");
     assert_eq!(t2["reviewCircuit"]["stage"], "awaiting_user_decision");
@@ -3203,7 +3343,7 @@ sys.exit(0)
     assert_eq!(override_retry["reviewCircuit"]["userOverrides"], 1);
     assert_eq!(override_retry["reviewCircuit"]["awaitingUserDecision"], false);
 
-    let w3 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let w3 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     let t3 = &w3["tasks"][0];
     assert_eq!(t3["status"], "failed", "w3: {w3}");
     assert_eq!(t3["reviewCircuit"]["stage"], "awaiting_user_decision");
@@ -3224,7 +3364,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
     configure_fake_coder(&s);
 
     let work_dir = s.root.join("edit_budget_repo");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let coord = run_fake(&s, &[]);
 
     // 1. Create a Run and pause it immediately so we can test dynamic DAG reshaping (`edit` + `cancel --skip-ok`).
@@ -3298,7 +3438,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
     // 4. Configure a tight token budget (`tokens: 1`) so after `step_a` runs and records tokens (or via attempt update),
     //    or patch `budget: { "cost": 0.01 }` and verify budget circuit breaker pauses scheduling until resumed!
     s.json(&["drove", "resume", &run_id]);
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited["settled"], true, "edited pipeline should settle cleanly: {waited}");
     assert_eq!(std::fs::read_to_string(work_dir.join("a.txt")).unwrap(), "a\n");
     assert_eq!(std::fs::read_to_string(work_dir.join("c.txt")).unwrap(), "c\n");
@@ -3342,13 +3482,13 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
 
     // Explicit `drove resume` acknowledges current usage watermark and allows `after_budget` to run!
     s.json(&["drove", "resume", &run_id]);
-    let waited_after = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let waited_after = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited_after["settled"], true, "resumed run should settle: {waited_after}");
     assert_eq!(std::fs::read_to_string(work_dir.join("after.txt")).unwrap(), "resumed\n");
 }
 
 #[test]
-fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_timeout() {
+fn drove_stale_candidate_requires_coordinator_resolution_and_wall_clock_timeout() {
     let s = drove_session();
     let _ = wait_web_port(&s);
     configure_fake_coder(&s);
@@ -3365,13 +3505,7 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
         assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
     }
 
-    // Two parallel worktree tasks branch at the same time (`api.txt == v1`):
-    // - `t_api` updates `api.txt` to `v2` and merges first.
-    // - `t_caller` writes `caller.txt` matching whatever is in its own worktree's `api.txt`, with `verify: cmp -s api.txt caller.txt`.
-    //   On attempt 1 inside `t_caller`'s stale worktree (`api.txt == v1`), local `verify` passes (`v1 == v1`),
-    //   text merge succeeds (disjoint files), and **post-merge verify** in `run.cwd` catches `v2 != v1`,
-    //   rolls back `caller.txt` from `run.cwd`, refreshes `t_caller`'s worktree so `api.txt` is now `v2`,
-    //   and on retry/second done inside the same shell script `t_caller` syncs `caller.txt` to `v2` and succeeds!
+    // Both candidates pass independently on v1. The coordinator must reconcile v2.
     let plan_path = s.root.join("pm-verify.yaml");
     let flag_a = s.root.join("t_api_merged.flag");
     let plan_yaml = format!(
@@ -3412,12 +3546,25 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
     );
     std::fs::write(&plan_path, plan_yaml).unwrap();
 
-    // Limit coder retries to 0 (no fallbacks) by checking `MAX_AUTO_RETRIES`: override `t_slow` to fail fast?
-    // Even with MAX_AUTO_RETRIES=2 (3 attempts * 2s = ~6s), wait(25s) settles cleanly!
     let planned = s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "25"]);
+    let wait = ["drove", "wait", "--run", &run_id, "--timeout", "25"];
+    let first = s.json(&wait);
+    assert_eq!(first["tasks"][0]["status"], "awaiting_approval", "{first}");
+    assert_eq!(std::fs::read_to_string(repo.join("api.txt")).unwrap(), "v1\n");
+    s.json(&["drove", "merge", "t_api", "--run", &run_id]);
+    let second = s.json(&wait);
+    assert_eq!(second["tasks"][1]["status"], "awaiting_approval", "{second}");
+    let refused = s.h2(&["drove", "merge", "t_caller", "--run", &run_id]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("manual_required"));
+    assert!(!repo.join("caller.txt").exists());
+    std::fs::copy(repo.join("api.txt"), repo.join("caller.txt")).unwrap();
+    delivery::git(&repo, &["add", "caller.txt"]);
+    delivery::git(&repo, &["commit", "-m", "adapt caller to v2"]);
+    let sha = delivery::git(&repo, &["rev-parse", "HEAD"]);
+    s.json(&["drove", "merged", "t_caller", "--run", &run_id, "--commit", &sha]);
+    let waited = s.json(&wait);
     assert_eq!(waited["settled"], true, "run should settle after post-merge recovery + wall-clock timeout: {waited}");
 
     let shown = s.json(&["drove", "show", &run_id]);
@@ -3432,7 +3579,7 @@ fn drove_post_merge_verify_catches_diverged_semantic_conflict_and_wall_clock_tim
     assert_eq!(
         std::fs::read_to_string(repo.join("caller.txt")).unwrap(),
         "v2\n",
-        "post-merge verify should have rolled back v1 and refreshed worktree to v2"
+        "manual resolution must survive registration"
     );
 
     assert_eq!(t_slow["status"], "failed", "t_slow must fail via wall-clock timeoutSec: {t_slow}");
@@ -3472,7 +3619,7 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
     s.json(&["drove", "settings-set", "--file", cfg_file.to_str().unwrap(), "--consume"]);
 
     let work_dir = s.root.join("mcp_guard_repo");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
 
     // Build a >512B JSON array so `api_pub`'s `result.data` collapses to `@task:api_pub#data` pointer for downstream tasks.
     let big_modules: Vec<String> = (0..25).map(|i| format!("packages/service_{i:02}/src/handler.rs")).collect();
@@ -3538,7 +3685,7 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
         s.json(&["drove", "plan", "--file", plan_path.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
 
-    let waited = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "20"]);
+    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "20"]);
     assert_eq!(waited["settled"], true, "MCP + readonly guard run should settle without blocking: {waited}");
 
     let shown = s.json(&["drove", "show", &run_id]);
@@ -3573,7 +3720,7 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     configure_fake_roles(&s);
 
     let work_dir = s.root.join("foreach_retry_ask_repo");
-    std::fs::create_dir_all(&work_dir).unwrap();
+    delivery::init(&work_dir);
     let gate_flag = work_dir.join("upstream_ok.txt");
 
     // 1. Start a DAG where `emit_mods` fails on attempt 1 (until `gate_flag` exists),
@@ -3656,7 +3803,7 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
 
     // Wait for `emit_mods` to fail, `static_touch#1/#2` to succeed, and `dyn_check`/`final_join` to cascade to `skipped`.
-    let w1 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(w1["needsAttention"], true, "w1: {w1}");
     let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -3683,7 +3830,7 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     let retried = s.json(&["drove", "retry", "emit_mods", "--run", &run_id]);
     assert_eq!(retried["status"], "ready");
 
-    let w2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15"]);
+    let w2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(w2["settled"], true, "w2 should settle all tasks to succeeded: {w2}");
     let snap2 = s.json(&["drove", "show", &run_id]);
     for key in

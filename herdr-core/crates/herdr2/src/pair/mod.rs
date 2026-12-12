@@ -1469,7 +1469,9 @@ impl PairRuntime {
                 b.history
                     .iter()
                     .rev()
-                    .find(|r| (r.pre_ref.is_some() && r.post_ref.is_some()) || r.patch_file.is_some())
+                    .find(|r| {
+                        r.candidate.is_some() || (r.pre_ref.is_some() && r.post_ref.is_some()) || r.patch_file.is_some()
+                    })
                     .cloned()
             };
             let rec = found
@@ -1477,6 +1479,30 @@ impl PairRuntime {
             (b.cwd.clone(), rec)
         };
         let path_filter = p.path.clone();
+        // Approval must show the exact object Git will land, even if the display patch
+        // was truncated, removed or edited after verification.
+        if let Some(candidate) = &rec.candidate {
+            let raw = crate::worktree::diff_patch(Path::new(&cwd), candidate, &[]).map_err(RpcError::internal)?;
+            let (files, filtered) = if let Some(filter) =
+                path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                let files = rec.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
+                (files, filter_patch_for_path(&raw, filter))
+            } else {
+                (rec.files, raw)
+            };
+            let (patch, truncated) =
+                patch_file::truncate_patch_bytes_safely(filtered.as_bytes(), patch_file::MAX_SAVED_PATCH_BYTES);
+            return Ok(PairDiffResult {
+                dispatch_id: rec.id,
+                main_addr,
+                pre_ref: candidate.base_commit.clone(),
+                post_ref: candidate.commit.clone(),
+                files,
+                patch,
+                truncated,
+            });
+        }
         if let Some(ref pf) = rec.patch_file
             && let Some((saved_patch, patch_truncated)) = patch_file::read_patch_file_bounded_with_status(Path::new(pf))
         {
@@ -1551,7 +1577,7 @@ impl PairRuntime {
             )
         })?;
 
-        // v2 isolated dispatchs roll back through the shared worktree API (discard unmerged /
+        // v2 isolated dispatches roll back through the shared worktree API (discard unmerged /
         // revert landed); the legacy owner-checkpoint path below never runs for them.
         let v2_case: Option<(String, PairDispatchRecord)> = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -1965,6 +1991,12 @@ impl PairRuntime {
             inner.state.bindings.get(&main_addr).cloned().unwrap_or(binding)
         };
 
+        if let Some(previous) = binding.history.last()
+            && previous.worktree.as_deref() == Some(iso_dir.as_str())
+            && let Some(old) = &previous.candidate
+        {
+            let _ = crate::worktree::drop_candidate_ref(&iso.ctx.repo_root, old);
+        }
         let dispatch_id = crate::drove::crypto::rand_id("dp");
         let started_at = Instant::now();
         let created_ms = now_ms();
@@ -3608,6 +3640,9 @@ async fn finalize_dispatch(
                     // v2 repairs land in the SAME pending worktree: repin the candidate after
                     // the fix so review/merge see the repaired tree.
                     if let Some(ref iso) = ctx.isolation {
+                        if let Some(old) = pinned.take() {
+                            let _ = crate::worktree::drop_candidate_ref(&iso.repo_root, &old);
+                        }
                         pinned =
                             crate::worktree::pin_candidate(&iso.worktree_dir, &iso.base_commit, &iso.target_branch)
                                 .map_err(|e| RpcError::internal(format!("failed repinning isolated worktree: {e}")))?;
@@ -3683,6 +3718,14 @@ async fn finalize_dispatch(
     if let (Some(iso), Some(cand)) = (&ctx.isolation, &pinned) {
         let patch_text = crate::worktree::diff_patch(&iso.worktree_dir, cand, &[])
             .map_err(|e| RpcError::internal(format!("failed diffing pinned candidate: {e}")))?;
+        let stats = diff_parse::parse_unified_diff_stats(&patch_text);
+        for file in &mut files {
+            if let Some(stat) = stats.iter().find(|s| s.path == file.path) {
+                file.added = stat.added;
+                file.deleted = stat.deleted;
+                file.binary = stat.binary;
+            }
+        }
         std::fs::write(&patch_slot, patch_text)
             .map_err(|e| RpcError::internal(format!("failed writing candidate patch: {e}")))?;
     }
@@ -3972,6 +4015,9 @@ async fn finalize_dispatch(
         } else {
             b.last_error = None;
         }
+        if status_str=="pending" && let Some(c)=&pinned {
+            final_summary.push_str(&format!("\nPending candidate {} for {}. Inspect with h2 pair diff, then choose merge, merged --commit <sha>, or reject.",c.commit,c.target_branch));
+        }
         if let Some(reason) = &drift {
             final_summary = format!("workspace_changed: {reason}. Clean up or re-dispatch and verify again.");
         }
@@ -4027,8 +4073,8 @@ async fn finalize_dispatch(
     }
 
     // v2 worktree lifecycle: pending candidates and repairable states keep the worktree for the
-    // subtask; concluded (done/no-change) and aborted (error/timeout/cancelled) dispatches
-    // discard theirs so the next dispatch starts from a fresh owner HEAD.
+    // subtask. No-change dispatches can reuse their checkout while HEAD stays put.
+    // Aborted dispatches start from a fresh checkout next time.
     let iso_dir_for_result: Option<String> =
         ctx.isolation.as_ref().map(|i| i.worktree_dir.to_string_lossy().into_owned());
     if let Some(ref iso) = ctx.isolation {
@@ -4038,6 +4084,9 @@ async fn finalize_dispatch(
             "done" | "workspace_changed" | "pending" | "verify_failed" | "changes_requested" | "blocked"
         );
         if !keep {
+            if let Some(c) = &pinned {
+                let _ = crate::worktree::drop_candidate_ref(&iso.repo_root, c);
+            }
             isolation::discard_worktree(&iso.repo_root, &dir_str);
             ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
                 if b.active_worktree.as_deref() == Some(dir_str.as_str()) {
