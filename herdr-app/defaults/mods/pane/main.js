@@ -786,7 +786,10 @@ export default class Pane extends View {
         showHandoffBtns && supportsPairMain(term, p),
         (el) => {
           const pairAgent = String(term?.labels?.["pair.agent"] || "").trim();
+          const pairKind = String(term?.labels?.["pair.kind"] || "acp").trim().toLowerCase() === "cli" ? "CLI" : "ACP";
           const pairStatus = String(term?.labels?.["pair.status"] || "").trim().toLowerCase();
+          const pairTakeover = term?.labels?.["pair.takeover"] === "1";
+          const pairPhase = String(term?.labels?.["pair.phase"] || (pairTakeover ? "taken_over" : pairStatus) || "").trim().toLowerCase();
           const pairSubRaw = String(term?.labels?.["pair.sub"] || "").trim();
           const addrStr = String(p.terminal || "");
           const slashIdx = addrStr.lastIndexOf("/");
@@ -799,34 +802,42 @@ export default class Pane extends View {
             ? (!pairRevRaw.includes("/") && slashIdx > 0 ? `${addrStr.slice(0, slashIdx + 1)}${pairRevRaw}` : pairRevRaw)
             : "";
           const bound = Boolean(pairAgent);
-          const dotColor = pairStatus === "dispatching"
+          const dotColor = pairPhase === "dispatching"
             ? "#3b82f6"
-            : pairStatus === "reviewing"
+            : pairPhase === "reviewing"
               ? "#06b6d4"
-              : pairStatus === "blocked" || pairStatus === "changes_requested"
+              : ["blocked", "changes_requested", "pending", "taken_over", "rejected"].includes(pairPhase)
                 ? "#f59e0b"
-                : pairStatus === "error"
+                : ["error", "verify_failed", "workspace_changed", "recovery_failed", "timeout"].includes(pairPhase)
                   ? "#ef4444"
                   : "#22c55e";
-          const statusSuffix = pairStatus === "dispatching"
+          const statusSuffix = pairPhase === "dispatching"
             ? tr(" · coding…", " · 编码中…")
-            : pairStatus === "reviewing"
+            : pairPhase === "reviewing"
               ? tr(" · reviewing…", " · 审查中…")
-              : pairStatus === "blocked"
+              : pairPhase === "blocked"
                 ? tr(" · blocked", " · 待确认")
-                : pairStatus === "changes_requested"
-                  ? tr(" · rework", " · 返修中")
-                  : pairStatus === "error"
-                    ? tr(" · error", " · 异常")
-                    : "";
+                : pairPhase === "taken_over"
+                  ? tr(" · takeover", " · 主会话接管")
+                  : pairPhase === "pending"
+                    ? tr(" · pending", " · 待合入")
+                    : pairPhase === "changes_requested" || pairPhase === "rejected"
+                      ? tr(" · rework", " · 返修中")
+                      : pairPhase === "verify_failed"
+                        ? tr(" · verify failed", " · 验证失败")
+                        : ["workspace_changed", "recovery_failed"].includes(pairPhase)
+                          ? tr(" · needs attention", " · 待处理")
+                          : pairPhase === "error" || pairPhase === "timeout"
+                            ? tr(" · error", " · 异常")
+                            : "";
           const label = bound
-            ? `${tr("Pair", "副手")} · ${pairAgent}${pairRevAgent ? ` + ${tr("审", "审")}:${pairRevAgent}` : ""}${statusSuffix}`
+            ? `${tr("Pair", "副手")} · ${pairAgent}${pairRevAgent ? ` + ${tr("Rev", "审")}:${pairRevAgent}` : ""}${statusSuffix}`
             : tr("+ Pair", "+ 副手");
           const tip = bound
             ? (pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")
-              ? tr(`Click to Peek live sub-agent (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek 副手 (${pairSubFull})；右键管理主从配置`)
-              : tr(`Paired ACP sub-agent: ${pairAgent} (${pairStatus || "ready"}). Click to manage or Peek.`, `已绑定 ACP 副手：${pairAgent}（${pairStatus || "ready"}）。点击配置、Peek 或回滚。`))
-            : tr("Bind a headless ACP sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个无头 ACP 副 Agent（1 对 1 主从协同）");
+              ? tr(`Click to Peek live ${pairKind} sub-agent (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek ${pairKind} 副手 (${pairSubFull})；右键管理主从配置`)
+              : tr(`Paired ${pairKind} sub-agent: ${pairAgent} (${pairPhase || "ready"}). Click to manage or Peek.`, `已绑定 ${pairKind} 副手：${pairAgent}（${pairPhase || "ready"}）。点击配置、Peek 或回滚。`))
+            : tr("Bind a paired ACP or CLI sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个 ACP 或 CLI 副 Agent（1 对 1 主从协同）");
           return el.child(
             h_flex()
               .id(`ph-pair-${pane}`)

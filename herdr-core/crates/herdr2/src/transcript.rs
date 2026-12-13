@@ -336,6 +336,9 @@ pub struct Transcript {
     entries: Vec<Entry>,
     bytes: usize,
     truncated_history: bool,
+    /// Total entries dropped from the front by `evict_old`: keeps `cursor` monotonic so
+    /// incremental readers (Pair per-dispatch slicing) survive history eviction.
+    evicted_count: usize,
 }
 
 impl Transcript {
@@ -461,7 +464,26 @@ impl Transcript {
             let removed = self.entries.remove(0);
             self.bytes = self.bytes.saturating_sub(removed.approx_bytes());
             self.truncated_history = true;
+            self.evicted_count = self.evicted_count.saturating_add(1);
         }
+    }
+
+    /// Monotonic total-entry counter that survives `evict_old`: a reader capturing `cursor()`
+    /// and later calling `entries_since` never loses newly appended entries to eviction.
+    pub fn cursor(&self) -> usize {
+        self.evicted_count + self.entries.len()
+    }
+
+    /// Entries dropped from the front so far (see `cursor`).
+    pub fn evicted_count(&self) -> usize {
+        self.evicted_count
+    }
+
+    /// Entries appended after `cursor`. When front eviction already pushed past `cursor`, every
+    /// still-held entry is returned (callers must then also filter by turn).
+    pub fn entries_since(&self, cursor: usize) -> &[Entry] {
+        let rel = cursor.saturating_sub(self.evicted_count).min(self.entries.len());
+        &self.entries[rel..]
     }
 
     /// Renders output for `agent.read`:
@@ -828,6 +850,60 @@ pub fn load(state: &Path, address: &str) -> io::Result<Transcript> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_and_entries_since_survive_front_eviction_on_a_full_transcript() {
+        // A warm transcript already at the 2000-entry cap: every further push evicts from the
+        // front. A Pair dispatch capturing `cursor()` before its turn must still see that
+        // turn's reply, receipt and edit tool calls after eviction (review finding 4).
+        let mut t = Transcript::default();
+        for i in 0..2000 {
+            t.push(Entry::User { turn: 1, from: None, text: format!("old {i}"), attachments: vec![], ts_ms: 1 });
+        }
+        assert!(t.entries().len() <= 2000);
+        let start = t.cursor();
+
+        t.push(Entry::User { turn: 9, from: None, text: "dispatch".into(), attachments: vec![], ts_ms: 2 });
+        t.push(Entry::ToolCall {
+            turn: 9,
+            id: "tc-9".into(),
+            title: "Edit src/lib.rs".into(),
+            tool_kind: Some("edit".into()),
+            status: "completed".into(),
+            detail: None,
+            attachments: vec![],
+            ts_ms: 3,
+        });
+        t.push(Entry::Assistant {
+            turn: 9,
+            text: "done\n<pair-result>{\"changed\":true}</pair-result>".into(),
+            attachments: vec![],
+            ts_ms: 4,
+        });
+        // More churn afterwards: eviction keeps dropping front entries, never the new turn.
+        for i in 0..50 {
+            t.push(Entry::User { turn: 10, from: None, text: format!("later {i}"), attachments: vec![], ts_ms: 5 });
+        }
+
+        assert!(t.cursor() > start, "cursor must advance monotonically");
+        let since: Vec<&Entry> = t.entries_since(start).iter().filter(|e| e.turn() == Some(9)).collect();
+        assert_eq!(since.len(), 3, "eviction must not lose the dispatch turn's entries");
+        assert!(since.iter().any(|e| matches!(e, Entry::ToolCall { tool_kind, status, .. }
+            if tool_kind.as_deref() == Some("edit") && status == "completed")));
+        let reply = since
+            .iter()
+            .find_map(|e| match e {
+                Entry::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(reply.contains("<pair-result>") && reply.contains("done"), "{reply}");
+
+        // A cursor captured at the tip yields nothing new (and never panics or wraps).
+        let late = t.cursor();
+        assert!(t.entries_since(late).is_empty());
+        assert!(t.entries_since(usize::MAX).is_empty());
+    }
 
     #[test]
     fn coalesces_assistant_chunks_and_updates_tool_calls() {

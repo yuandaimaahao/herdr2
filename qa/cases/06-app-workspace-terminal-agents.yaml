@@ -20,9 +20,11 @@ cases:
       - "Cycle with `space.next`, `space.prev`, `space.select --index 1`."
       - "Reorder via `space.move --id <beta_id> --index 1`, rename via `space.rename --id <alpha_id> --name alpha-renamed` and back to automatic name (`--name ''`)."
       - "Close via `space.close --id <alpha_id> --confirmed true` and inspect `doc.get` (`herdr2-app`)."
+      - "Run `bun test scripts/spaces.test.ts` in herdr-app with local ACP and remote CLI Pair pane fixtures."
     oracles:
       - "`herdr2 ls` reflects exact Space order, names, and `named` flags; `doc.get` persists layout to `herdr2-app`."
       - "Closing a Space ends its terminals and matched space-scoped ACP sessions cleanly."
+      - "The sidebar omits spaces occupied solely by a Pair worker and optional reviewer. Adding a normal pane restores the row. Worktree grouping still uses the correct full-model move indexes."
     ai_probe_hints:
       - "Verify `space.close` with malformed non-string `id` is rejected before falling back to current space."
 

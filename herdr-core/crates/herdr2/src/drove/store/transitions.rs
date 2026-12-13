@@ -303,10 +303,22 @@ impl Store {
 
     /// Explicit reactivation (the `retry` endpoint): bumps a fresh `execution_version`
     /// generation so in-flight callbacks from the previous generation become stale.
-    pub fn reactivate_task_new_generation(&self, expected: &Task, f: impl FnOnce(&mut Task)) -> Option<Task> {
+    pub fn reactivate_task_new_generation(
+        &self,
+        expected: &Task,
+        from_attempt: Option<&str>,
+        f: impl FnOnce(&mut Task),
+    ) -> Option<Task> {
         let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if g.data.rolling_back(&expected.run_id) {
+                return None;
+            }
+            if let Some(id) = from_attempt
+                && (expected.status != TaskStatus::Failed
+                    || !g.data.latest_author(&expected.id).is_some_and(|a| a.id == id && a.failure.is_some())
+                    || g.data.runs.get(&expected.run_id)?.status != RunStatus::Active)
+            {
                 return None;
             }
             let task = g.data.tasks.get_mut(&expected.id)?;

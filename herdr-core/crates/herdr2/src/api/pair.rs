@@ -126,6 +126,15 @@ pub(super) async fn pair_list(core: Ctx<'_>, p: PairListParams) -> Result<PairLi
     Ok(core.pair.list(core.core))
 }
 
+pub(super) async fn pair_explore(core: Ctx<'_>, p: PairExploreParams) -> Result<PairExploreResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.explore", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.explore(core.core, p).await
+}
+
 pub(super) async fn pair_dispatch(core: Ctx<'_>, p: PairDispatchParams) -> Result<PairDispatchResult, RpcError> {
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), "pair.dispatch", serde_json::to_value(&p).unwrap_or_default()).await?
@@ -150,6 +159,15 @@ pub(super) async fn pair_steer(core: Ctx<'_>, p: PairSteerParams) -> Result<Pair
         return Ok(r);
     }
     core.pair.steer(core.core, p).await
+}
+
+pub(super) async fn pair_inspect(core: Ctx<'_>, p: PairInspectParams) -> Result<PairInspectResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.inspect", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.inspect(core.core, p).await
 }
 
 pub(super) async fn pair_diff(core: Ctx<'_>, p: PairDiffParams) -> Result<PairDiffResult, RpcError> {

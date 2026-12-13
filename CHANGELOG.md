@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## v2.0.44
 
 ### 中文
+
+- Pair 新增 `plan` 分工建议、`explore` 只读调查、`inspect` 候选复核和 `stats` 按任务计量。只读调查需要 Linux bwrap 和启用沙盒的 ACP 副手。复核记录不会批准合入。
+
+- 左侧「工作区」隐藏 Pair 副手专用的工作区。在「Agents」中展开主会话仍可查看副手。
+
+- Pair 的 `dispatch` 和 `status` 支持 `--compact`，减少主会话重复读取的内容。用 `h2 pair result --id ID --section verify` 按派单查看验证记录，也可单独读取审查、文件列表和外部材料。
+
+- Drove 可按计划授权重试、修复和拆分任务。支持跨重启确认提醒、会话接管和批次续办。增量摘要显示依赖瓶颈、重试和成本。
+
+- Drove 新增长任务恢复摘要、按失败记录重试和风险分级批量审批。批量审批默认关闭，合入中断会列出各项结果。
+
+- Drove 计划支持 `goal.autoComplete: true`。任务和审批结束后，Core 自动执行 Run 验证，通过后完成 Run。用 `h2 drove wait RUN --now` 查看当前待办。验证失败或中断时保留现场，等待主控处理。
 
 - Drove 的 `merge`、`merged`、`reject` 和 `rollback` 现在必须传入检查差异时的 `--candidate`。回滚已合入任务后，Core 会清除旧验收记录、列出失效的下游任务并保留独立任务的结果。
 
@@ -26,6 +38,18 @@
 - Verify 每轮独立执行。验证或审查后的额外改动会阻止合入。Drove 等待确认期间暂停依赖任务，写回开始后拒绝取消。
 
 ### English
+
+- Pair adds `plan` for delegation advice, `explore` for read-only investigation, `inspect` for candidate review and `stats` for task usage. Investigations require Linux bwrap and a sandboxed ACP worker. Read receipts never grant merge approval.
+
+- The Spaces sidebar hides dedicated Pair worker spaces. Expand the main session in Agents to see the worker.
+
+- Pair `dispatch` and `status` support `--compact` to reduce repeated output in the main session. Use `h2 pair result --id ID --section verify` to inspect a retained check, or request the review, files or external evidence separately.
+
+- Drove supports opt-in recovery steps, durable reminders, coordinator takeover and resumable approvals. Incremental recaps include dependency bottlenecks, retries and costs.
+
+- Drove adds bounded Run recaps, attempt-specific retries and explicit, risk-limited batch approvals. Batches default to off and report partial results on failure.
+
+- Drove plans can opt into `goal.autoComplete: true` to verify and finish a Run after tasks and approvals settle. Use `h2 drove wait RUN --now` to see outstanding decisions. Failed or interrupted checks remain visible for explicit recovery.
 
 - Drove now requires the reviewed `--candidate` on `merge`, `merged`, `reject` and `rollback`. Reverting a landing clears the Run verification proof and lists invalidated dependents while preserving independent results.
 

@@ -91,8 +91,20 @@ pub(super) fn format_status(r: &Value) -> String {
     let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
     let sub = b["subAddr"].as_str().unwrap_or("lazy");
     let status = b["status"].as_str().unwrap_or("ready");
-    let mut lines =
-        vec![format!("{main_a} -> {}{model} [{kind}, sub={sub}, status={status}]", spec_display(&b["spec"]))];
+    let phase_part = b["activeTask"]["phase"]
+        .as_str()
+        .filter(|ph| !ph.is_empty() && *ph != status)
+        .map(|ph| format!(", phase={ph}"))
+        .unwrap_or_default();
+    let mut lines = vec![format!(
+        "{main_a} -> {}{model} [{kind}, sub={sub}, status={status}{phase_part}]",
+        spec_display(&b["spec"])
+    )];
+    if let Some(exec_cwd) = b["execCwd"].as_str().filter(|s| !s.is_empty())
+        && b["cwd"].as_str() != Some(exec_cwd)
+    {
+        lines.push(format!("Exec checkout: {exec_cwd}"));
+    }
     if let Some(line) = b["spec"]
         .get("reviewer")
         .and_then(|r| reviewer_line(r, b["reviewerLive"].as_bool(), b["reviewerAddr"].as_str()))
@@ -327,7 +339,7 @@ pub(super) fn format_dispatch(r: &Value) -> String {
         for p in patches {
             lines.push(format!(
                 "  {} batch {}: {}{}",
-                p["repo"],
+                p["repo"].as_str().unwrap_or("?"),
                 p["batch"],
                 p["patchFile"].as_str().unwrap_or("?"),
                 if p["truncated"] == true { " (truncated)" } else { "" }

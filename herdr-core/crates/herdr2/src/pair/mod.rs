@@ -7,27 +7,36 @@
 //! An optional independent Reviewer agent (`spec.reviewer`) audits completed
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
+mod acp_turn;
 mod attempt;
 mod cli_startup;
 use cli_startup::*;
 mod bindings;
+pub(crate) mod cli_telemetry;
 mod context;
 mod history;
+mod inspect;
+pub(crate) mod report;
 mod retention;
 mod sessions;
 
 pub(crate) mod diff_parse;
 mod dispatch;
 mod evidence;
+mod explore;
 mod finalize;
+pub(crate) mod insights;
 pub(crate) mod live_status;
 pub(crate) mod mcp_tool;
+pub(crate) mod meter;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
 pub(crate) mod reviewer;
 pub(crate) mod reviewer_access;
+pub(crate) mod reviewer_parse;
 pub(crate) mod rollback;
 mod scope;
+mod stage;
 pub mod store;
 mod takeover;
 pub(crate) mod telemetry;
@@ -45,6 +54,7 @@ use crate::rpc::RpcError;
 use crate::runtime::{Core, TargetKey, now_ms};
 use prompts::*;
 use serde_json::json;
+use stage::ActiveStage;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,6 +67,10 @@ use store::{
 };
 pub(crate) mod integration;
 pub(crate) mod isolation;
+use acp_turn::{
+    AcpTurnLedger, acp_transcript_cursor, extract_acp_turn_slice, span_outcome_view, take_acp_turn_span_outcome,
+    take_acp_turn_span_outcomes,
+};
 use telemetry::{extract_cli_sub_post_turn, wait_while_sub_working};
 use types::*;
 use verify::*;
@@ -73,6 +87,8 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.fast",
     "pair.sub",
     "pair.status",
+    "pair.phase",
+    "pair.takeover",
     "pair.last_dispatch",
     "pair.last_files",
     "pair.reviewer.agent",
@@ -108,45 +124,6 @@ struct PreInvDedup {
     urgent_flags: (bool, bool),
 }
 
-#[derive(Clone, Debug, Default)]
-struct SteerSync {
-    in_flight: usize,
-    generation: u64,
-    latest_turn: Option<u64>,
-    last_interrupt_ms: Option<u64>,
-}
-
-struct SteerInFlightGuard<'a> {
-    runtime: &'a PairRuntime,
-    main_addr: String,
-    finished: bool,
-}
-
-impl<'a> SteerInFlightGuard<'a> {
-    fn complete(mut self, latest_turn: u64, interrupt_ms: Option<u64>) {
-        let mut map = self.runtime.steer_sync.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = map.entry(self.main_addr.clone()).or_default();
-        entry.in_flight = entry.in_flight.saturating_sub(1);
-        entry.generation = entry.generation.saturating_add(1);
-        entry.latest_turn = Some(entry.latest_turn.map_or(latest_turn, |prev| prev.max(latest_turn)));
-        if let Some(ms) = interrupt_ms {
-            entry.last_interrupt_ms = Some(entry.last_interrupt_ms.map_or(ms, |prev| prev.max(ms)));
-        }
-        self.finished = true;
-    }
-}
-
-impl Drop for SteerInFlightGuard<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            let mut map = self.runtime.steer_sync.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(entry) = map.get_mut(&self.main_addr) {
-                entry.in_flight = entry.in_flight.saturating_sub(1);
-            }
-        }
-    }
-}
-
 /// Core-owned Pair Mode runtime.
 pub struct PairRuntime {
     config_path: PathBuf,
@@ -155,7 +132,7 @@ pub struct PairRuntime {
     inner: Mutex<PairInner>,
     dispatch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sub_usage_turns: Mutex<HashMap<(u32, u64), SubTurnOutcome>>,
-    steer_sync: Mutex<HashMap<String, SteerSync>>,
+    stages: Mutex<HashMap<String, ActiveStage>>,
     pre_inv_dedup: Mutex<HashMap<String, PreInvDedup>>,
     event_seq: AtomicU64,
 }
@@ -177,27 +154,10 @@ impl PairRuntime {
             inner: Mutex::new(PairInner { config, state }),
             dispatch_locks: Mutex::new(HashMap::new()),
             sub_usage_turns: Mutex::new(HashMap::new()),
-            steer_sync: Mutex::new(HashMap::new()),
+            stages: Mutex::new(HashMap::new()),
             pre_inv_dedup: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(0),
         }))
-    }
-
-    fn begin_steer<'a>(&'a self, main_addr: &str) -> SteerInFlightGuard<'a> {
-        let mut map = self.steer_sync.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = map.entry(main_addr.to_string()).or_default();
-        entry.in_flight = entry.in_flight.saturating_add(1);
-        SteerInFlightGuard { runtime: self, main_addr: main_addr.to_string(), finished: false }
-    }
-
-    fn steer_state(&self, main_addr: &str) -> (usize, u64, Option<u64>) {
-        let map = self.steer_sync.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(main_addr).map_or((0, 0, None), |s| (s.in_flight, s.generation, s.latest_turn))
-    }
-
-    fn last_steer_interrupt_ms(&self, main_addr: &str) -> Option<u64> {
-        let map = self.steer_sync.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(main_addr).and_then(|s| s.last_interrupt_ms)
     }
 
     /// Starts the periodic idle-TTL reaper that hibernates unused paired sub-agent processes
@@ -473,17 +433,18 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("steer text cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        let (sub_addr, steer_guard) = {
+        let (sub_addr, admission) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
                 RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
             })?;
-            if let Some(id) = p.dispatch_id.as_ref()
-                && (b.active_dispatch_id.as_ref() != Some(id)
-                    || b.status != PairStatus::Dispatching
-                    || b.takeover.is_some())
-            {
+            if b.takeover.is_some() {
                 return Err(RpcError::invalid_params("worker dispatch changed, refresh before steering"));
+            }
+            if b.status != PairStatus::Dispatching {
+                return Err(RpcError::invalid_params(
+                    "worker turn is not steerable right now (verify/review in progress, worker idle, or dispatch changed); refresh before steering",
+                ));
             }
             let addr = b.sub_addr.clone().ok_or_else(|| {
                 RpcError::new(
@@ -492,14 +453,28 @@ impl PairRuntime {
                     "dispatch a task first with `h2 pair dispatch`",
                 )
             })?;
-            (addr, self.begin_steer(&main_addr))
+            let admission = stage::SteerAdmission {
+                bound_ms: b.bound_ms,
+                dispatch_id: b.active_dispatch_id.clone().unwrap_or_default(),
+                target: parse_sub_target(&addr),
+            };
+            (addr, admission)
         };
+        // Steer is accepted ONLY inside an active worker-turn wait of the live dispatch —
+        // with or without `dispatch_id` — and admission reserves the in-flight slot atomically,
+        // so it can never slip past a concurrent close (pin/verify/review stay steer-free).
+        let steer_guard = self.try_begin_steer(&main_addr, p.dispatch_id.as_deref(), &admission)?;
         let sub_target = parse_sub_target(&sub_addr)
             .ok_or_else(|| RpcError::internal(format!("invalid sub-agent address {sub_addr}")))?;
-        let (status, delivered_turn, interrupt_ms) = match sub_target {
+        let (status, delivered_turn, interrupt_ms, bump_same_turn) = match sub_target {
             TargetKey::Agent(sub_id) => {
                 let sent = core.send(sub_id, &p.text, p.interrupt, None, Some(&main_addr)).await?;
-                (sent.status.unwrap_or_else(|| "working".into()), sent.after_turn, None)
+                let delivered_turn = if p.interrupt {
+                    sent.after_turn.saturating_add(sent.inbox_len.saturating_sub(1) as u64)
+                } else {
+                    sent.after_turn
+                };
+                (sent.status.unwrap_or_else(|| "working".into()), delivered_turn, None, p.interrupt)
             }
             TargetKey::Terminal(sub_id) => {
                 let mut int_ms = None;
@@ -508,10 +483,10 @@ impl PairRuntime {
                     int_ms = Some(now_ms());
                 }
                 let sent = core.pty_send(sub_id, &p.text, true, None).await?;
-                (sent.status.unwrap_or_else(|| "working".into()), sent.turn, int_ms)
+                (sent.status.unwrap_or_else(|| "working".into()), sent.turn, int_ms, false)
             }
         };
-        steer_guard.complete(delivered_turn, interrupt_ms);
+        steer_guard.complete(delivered_turn, interrupt_ms, bump_same_turn);
         self.update_binding_state(core, &main_addr, |b| {
             b.last_active_ms = now_ms();
         });
@@ -534,6 +509,36 @@ impl PairRuntime {
             sync_main_labels(core, main_addr, Some(&b));
             self.notify_change(core);
         }
+    }
+
+    /// Transactional state update: clones state, applies `f`, persists `state.json`, and commits
+    /// to memory ONLY if persistence succeeds (N5). Returns `Ok(true)` if the binding existed and
+    /// was saved, `Ok(false)` if the binding was absent, or `Err` without mutating in-memory state.
+    fn try_update_binding_state<F: FnOnce(&mut PairBinding)>(
+        &self,
+        core: &Core,
+        main_addr: &str,
+        f: F,
+    ) -> Result<bool, RpcError> {
+        let updated = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if !inner.state.bindings.contains_key(main_addr) {
+                return Ok(false);
+            }
+            let mut next = inner.state.clone();
+            let snap = {
+                let b = next.bindings.get_mut(main_addr).expect("checked contains_key");
+                f(b);
+                b.clone()
+            };
+            save_state(&self.state_path, &next)
+                .map_err(|e| RpcError::internal(format!("cannot persist pair state.json: {e}")))?;
+            inner.state = next;
+            snap
+        };
+        sync_main_labels(core, main_addr, Some(&updated));
+        self.notify_change(core);
+        Ok(true)
     }
 
     /// Blocks a paired sub-agent (`a*` or `t*`) from invoking pair mutations/dispatches (prevents recursion).
@@ -805,6 +810,31 @@ fn sync_main_labels(core: &Core, main_addr: &str, binding: Option<&PairBinding>)
             updates.push(("pair.fast".into(), b.spec.fast.filter(|&f| f).map(|_| "true".into())));
             updates.push(("pair.sub".into(), b.sub_addr.clone()));
             updates.push(("pair.status".into(), Some(b.status.as_str().to_string())));
+            let phase = if b.takeover.is_some() {
+                "taken_over".to_string()
+            } else if b.status != PairStatus::Ready {
+                b.status.as_str().to_string()
+            } else if let Some(wt) = b.active_worktree.as_deref()
+                && let Some(rec) = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(wt))
+                && matches!(
+                    rec.status.as_str(),
+                    "pending"
+                        | "changes_requested"
+                        | "verify_failed"
+                        | "workspace_changed"
+                        | "recovery_failed"
+                        | "timeout"
+                        | "error"
+                        | "blocked"
+                        | "rejected"
+                )
+            {
+                rec.status.clone()
+            } else {
+                "ready".to_string()
+            };
+            updates.push(("pair.phase".into(), Some(phase)));
+            updates.push(("pair.takeover".into(), b.takeover.as_ref().map(|_| "1".into())));
             match b.spec.active_reviewer() {
                 Some(rev) => {
                     updates.push(("pair.reviewer.agent".into(), Some(rev.agent.clone())));
@@ -917,6 +947,15 @@ pub(crate) struct DispatchFinalizeCtx {
     checkpoint_skipped: bool,
     pre_context_used: u64,
     after_turn: u64,
+    /// Monotonic ACP transcript cursor (`Transcript::cursor()`) captured right before this
+    /// dispatch's prompt was sent: reply text and `turn_entries` are sliced from
+    /// `entries_since(cursor)` so prior-task assistant blocks and edit tool calls never leak
+    /// into this dispatch (N9) — and the slice survives `evict_old` history truncation.
+    start_transcript_cursor: usize,
+    /// Pre-send CLI transcript & `agent-host` usage boundary (byte offset, entry count, turn count,
+    /// and exact wall-clock send timestamp). Refreshed before every CLI follow-up send so rapid
+    /// (<2s) follow-ups never double-count the previous turn and timeless prior entries never bleed in.
+    cli_boundary: cli_telemetry::CliTurnBoundary,
     stall_timeout_secs: f64,
     pub(crate) verify_timeout_secs: u64,
     created_ms: u64,

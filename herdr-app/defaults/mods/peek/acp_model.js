@@ -3307,12 +3307,18 @@ export function parsePairSlashCommand(raw) {
   }
   if (first === "unbind") {
     let keepSub = false;
+    let force = false;
     for (let i = 1; i < tokens.length; i++) {
       const lower = tokens[i].toLowerCase();
       if (lower === "--keep-sub") keepSub = true;
+      else if (lower === "--force" || lower === "-f") force = true;
       else return { action: "invalid", reason: `unknown option ${tokens[i]} for /pair unbind` };
     }
-    return keepSub ? { action: "unbind", keepSub: true } : { action: "unbind" };
+    return {
+      action: "unbind",
+      ...(keepSub ? { keepSub: true } : {}),
+      ...(force ? { force: true } : {}),
+    };
   }
   if (first === "rollback") {
     let dispatchId = "";
@@ -3342,6 +3348,8 @@ export function parsePairSlashCommand(raw) {
     let externalRepo = "";
     let dispatchId = "";
     let path = "";
+    let live = false;
+    let attempt = false;
     for (let i = 1; i < tokens.length; i++) {
       const tok = tokens[i];
       const lower = tok.toLowerCase();
@@ -3352,10 +3360,19 @@ export function parsePairSlashCommand(raw) {
       } else if (lower === "--external-repo" && i + 1 < tokens.length) {
         externalRepo = tokens[++i];
         if (!externalRepo || externalRepo.startsWith("-")) return { action: "invalid", reason: "missing external repository" };
-      } else if (lower === "--dispatch-id" && i + 1 < tokens.length) {
+      } else if (lower.startsWith("--external-repo=")) {
+        externalRepo = tok.slice("--external-repo=".length);
+        if (!externalRepo) return { action: "invalid", reason: "missing external repository" };
+      } else if ((lower === "--dispatch-id" || lower === "--id") && i + 1 < tokens.length) {
         dispatchId = tokens[++i];
       } else if (lower.startsWith("--dispatch-id=")) {
         dispatchId = tok.slice("--dispatch-id=".length);
+      } else if (lower.startsWith("--id=")) {
+        dispatchId = tok.slice("--id=".length);
+      } else if (lower === "--live") {
+        live = true;
+      } else if (lower === "--attempt") {
+        attempt = true;
       } else if (!tok.startsWith("-") && !dispatchId) {
         dispatchId = tok;
       } else {
@@ -3367,6 +3384,8 @@ export function parsePairSlashCommand(raw) {
       ...(externalRepo ? { externalRepo } : {}),
       ...(dispatchId ? { dispatchId } : {}),
       ...(path ? { path } : {}),
+      ...(live ? { live: true } : {}),
+      ...(attempt ? { attempt: true } : {}),
     };
   }
 
@@ -3493,8 +3512,23 @@ export function parsePairSlashCommand(raw) {
       }
       continue;
     }
+    if (lower.startsWith("--reviewer-access=")) {
+      reviewerAccess = tok.slice("--reviewer-access=".length);
+      if (!["prompt", "restricted"].includes(reviewerAccess)) {
+        return { action: "invalid", reason: "--reviewer-access requires prompt or restricted" };
+      }
+      continue;
+    }
     if (lower === "--review-rounds" && i + 1 < tokens.length) {
       const rn = Number(tokens[++i]);
+      if (!Number.isInteger(rn) || rn < 1 || rn > 5) {
+        return { action: "invalid", reason: "--review-rounds must be an integer 1..5" };
+      }
+      reviewRounds = rn;
+      continue;
+    }
+    if (lower.startsWith("--review-rounds=")) {
+      const rn = Number(tok.slice("--review-rounds=".length));
       if (!Number.isInteger(rn) || rn < 1 || rn > 5) {
         return { action: "invalid", reason: "--review-rounds must be an integer 1..5" };
       }

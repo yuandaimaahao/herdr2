@@ -419,10 +419,14 @@ pub fn main() -> i32 {
         cmd => (cmd, cli.json),
     };
     let json = asked || piped;
+    let approving = matches!(
+        &cmd,
+        Some(Cmd::Drove(crate::drove::cli::DroveCli { action: Some(crate::drove::cli::DroveAction::Approve { .. }) }))
+    );
     match run(cmd, json, asked) {
         Ok(Some(out)) => {
             print(&out, json);
-            0
+            i32::from(approving && out.json["ok"] != true)
         }
         Ok(None) => 0,
         Err(err) => fail(&err, json),

@@ -491,6 +491,9 @@ methods! { Ctx<'_>;
     "pair.list" => pair_list, crate::pair::types::PairListParams => crate::pair::types::PairListResult,
         "List all active 1-to-1 pair bindings and current Pair Mode configuration.",
         errors ["machine_unknown", "unavailable"];
+    "pair.explore" => pair_explore, crate::pair::types::PairExploreParams => crate::pair::types::PairExploreResult,
+        "Investigate the owner baseline with a fresh restricted ACP agent. Never creates a candidate.",
+        errors ["not_found", "invalid_params", "busy", "invalid_state", "unavailable", "spawn_failed", "machine_unknown"];
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
         "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
         errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "pending_candidate", "machine_unknown", "unavailable"];
@@ -500,6 +503,9 @@ methods! { Ctx<'_>;
     "pair.steer" => pair_steer, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
         "Send mid-turn steering guidance to a live paired ACP sub-agent.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.inspect" => pair_inspect, crate::pair::types::PairInspectParams => crate::pair::types::PairInspectResult,
+        "Review changes since an earlier read or acknowledge the current candidate without granting approval.",
+        errors ["not_found", "invalid_params", "busy", "invalid_state", "unavailable", "machine_unknown"];
     "pair.diff" => pair_diff, crate::pair::types::PairDiffParams => crate::pair::types::PairDiffResult,
         "Read the pinned unified diff produced by a paired dispatch (optionally filtered by file path).",
         errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];

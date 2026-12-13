@@ -1299,6 +1299,21 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
     if method == "drove.settings.get" {
         return config.machine_timeout() + Duration::from_secs(30);
     }
+    if method == "pair.dispatch" && params["wait"].as_bool() != Some(false) {
+        // Sync pair dispatches monitor active liveness on the remote daemon without a 30s RPC cap (N8).
+        return Duration::MAX;
+    }
+    if matches!(method, "pair.verify" | "pair.verify.active") {
+        let secs = params["verifyTimeoutSec"].as_u64().or_else(|| params["timeout"].as_u64());
+        return match secs {
+            Some(0) => Duration::MAX,
+            Some(s) => config.machine_timeout() + Duration::from_secs(s.clamp(30, 86_400)),
+            None => config.machine_timeout() + Duration::from_secs(600),
+        };
+    }
+    if method == "pair.bind" {
+        return config.machine_timeout() + Duration::from_secs(60);
+    }
     let waits = matches!(method, "agent.wait" | "terminal.wait")
         || (params["wait"] == true && matches!(method, "agent.run" | "agent.send" | "terminal.run" | "terminal.send"));
     let wait = match params["timeout"].as_f64() {
@@ -1397,6 +1412,7 @@ pub(crate) fn is_opaque_remote_reply(method: &str) -> bool {
         || method.starts_with("drove.")
         || method.starts_with("ai.")
         || method.starts_with("cron.")
+        || method.starts_with("pair.")
 }
 
 pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Result<Value, RpcError> {

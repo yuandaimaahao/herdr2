@@ -2122,6 +2122,7 @@ fn finish_turn(
             );
         }
     }
+    let mut pair_main_usage = None;
     let mut pair_sub_usage = None;
     if let Some(a) = st.reg.agents.get(&id) {
         if let Some(wid) = a.labels.get("drove.worker") {
@@ -2136,6 +2137,8 @@ fn finish_turn(
         }
         if is_pair_child_label(&a.labels) {
             pair_sub_usage = Some((a.context_usage, turn_usage_detail));
+        } else if a.labels.contains_key("pair.agent") {
+            pair_main_usage = Some((a.context_usage, turn_usage_detail));
         }
     }
     if let Some((ctx_u, detail_u)) = pair_sub_usage {
@@ -2146,6 +2149,9 @@ fn finish_turn(
         core.apply_digest(&mut st, id, sem_title, micro, true);
     }
     drop(st);
+    if let Some((context, detail)) = pair_main_usage {
+        core.pair.finish_main_turn(core, id, turn_num, context, detail);
+    }
     core.spawn_agent_digest_ai(id, Duration::from_secs(3));
 }
 
@@ -2215,7 +2221,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
         ParsedUpdate::Usage(usage) => {
             let mut detail = proto::extract_usage_update_detail(params);
             let mut drove_wid = None;
-            let mut is_pair_sub = false;
+            let mut meter_pair = false;
             let mut effective_usage = usage;
             {
                 let mut st = core.lock();
@@ -2223,7 +2229,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                     let prev = a.context_usage;
                     effective_usage = AcpContextUsage::merge(prev, usage);
                     drove_wid = a.labels.get("drove.worker").cloned();
-                    is_pair_sub = is_pair_child_label(&a.labels);
+                    meter_pair = is_pair_child_label(&a.labels) || a.labels.contains_key("pair.agent");
                     if prev != Some(effective_usage) {
                         a.context_usage = Some(effective_usage);
                         core.emit(
@@ -2242,7 +2248,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
             {
                 d.context = Some(effective_usage);
             }
-            if is_pair_sub {
+            if meter_pair {
                 core.pair.record_sub_turn_usage(id, turn_num, Some(effective_usage), detail);
             }
             if let Some(worker_id) = drove_wid {
@@ -2257,15 +2263,15 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
         }
         ParsedUpdate::Other => {
             if let Some(detail) = proto::extract_usage_update_detail(params) {
-                let (drove_wid, is_pair_sub) = {
+                let (drove_wid, meter_pair) = {
                     let st = core.lock();
                     let a = st.reg.agents.get(&id);
                     (
                         a.and_then(|a| a.labels.get("drove.worker").cloned()),
-                        a.is_some_and(|a| is_pair_child_label(&a.labels)),
+                        a.is_some_and(|a| is_pair_child_label(&a.labels) || a.labels.contains_key("pair.agent")),
                     )
                 };
-                if is_pair_sub {
+                if meter_pair {
                     core.pair.record_sub_turn_usage(id, turn_num, detail.context, Some(detail));
                 }
                 if let Some(worker_id) = drove_wid {

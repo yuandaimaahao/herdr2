@@ -62,6 +62,7 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         candidate: None,
         harness_hash: None,
         refresh_required: false,
+        integration_interrupted: None,
         landed: None,
         reverted: None,
     }))
@@ -177,9 +178,33 @@ pub(super) fn release(run: &Run, d: &Delivery) {
 }
 
 pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Value) -> Result<Value, ApiErr> {
+    decide(core, id, action, body, None).await
+}
+
+pub(super) async fn approve_reviewed(
+    core: &Arc<Core>,
+    expected: &Run,
+    task: &Task,
+    token: &str,
+) -> Result<Value, ApiErr> {
+    decide(core, &task.id, "merge", &json!({"candidate":token}), Some((expected, task))).await
+}
+
+async fn decide(
+    core: &Arc<Core>,
+    id: &str,
+    action: &str,
+    body: &Value,
+    batch: Option<(&Run, &Task)>,
+) -> Result<Value, ApiErr> {
     let store = &core.drove.store;
     let task = store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
     let run = store.get_run(&task.run_id).ok_or_else(stale)?;
+    if let Some((expected, reviewed)) = batch
+        && (!super::approval::can_apply(&run, expected) || &task != reviewed)
+    {
+        return Err(stale());
+    }
     let d = task.delivery.clone().ok_or_else(|| invalid("No isolated delivery"))?;
     let candidate = d.candidate.as_ref();
     let token = candidate.map(|c| c.commit.as_str()).or(d.harness_hash.as_deref());
@@ -292,6 +317,10 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     } else {
         None
     };
+    let stale_batch = || batch.is_some_and(|(expected, t)| !store.approval_current(expected, t));
+    if stale_batch() {
+        return Err(stale());
+    }
     if action == "merge" {
         check(&run, &d, "merge")?;
     }
@@ -305,6 +334,12 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
             .map_err(|e| invalid(e.to_string()))?
             .map_err(manual_required)?;
         if let Some(ref updated) = next {
+            if stale_batch() {
+                return Err(stale());
+            }
+            if batch.is_some() {
+                super::approval::check_overlap(&run, c, &updated.base_commit)?;
+            }
             super::verify::verify_replay(core, &run, &task, updated, cancel.clone()).await.map_err(manual_required)?;
             check(&run, &d, "after combined verification")?;
         }
@@ -313,7 +348,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
         None
     };
     // Claim the irreversible write only AFTER getting both locks. Cancellation wins until here.
-    store.change_task(id, same, |t| t.exec_phase = Some(TaskPhase::Integrating)).ok_or_else(stale)?;
+    store.claim_integration(&task, batch.map(|(r, _)| r))?;
     let operation = action.to_string();
     let manual = body["commit"].as_str().unwrap_or("").to_string();
     let root = run.cwd.clone();
@@ -360,6 +395,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
                     }
                 }
             };
+            result.integration_interrupted = None;
             result.landed = Some(record);
         } else if result.harness_hash.is_some() && operation == "merge" {
             integrate::merge_harness(&root, &result.worktree)?;

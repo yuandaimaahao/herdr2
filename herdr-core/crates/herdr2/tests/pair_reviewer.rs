@@ -1082,6 +1082,9 @@ fn isolated_pair_does_not_follow_uncommitted_owner_symlinks() {
     assert_eq!(std::fs::read_to_string(sep_repo.join("hello.txt")).unwrap(), "initial\n");
 }
 
+#[path = "pair/reviewer_timeout.rs"]
+mod reviewer_timeout;
+
 #[path = "pair/takeover.rs"]
 mod takeover;
 

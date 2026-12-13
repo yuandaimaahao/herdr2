@@ -83,6 +83,9 @@ fn split_diff_sections(patch: &str) -> Vec<&str> {
 }
 
 fn diff_section_path(section: &str) -> Option<String> {
+    if let Some(stat) = super::diff_parse::parse_unified_diff_stats(section).into_iter().next() {
+        return Some(stat.path);
+    }
     let first = section.lines().next()?;
     let rest = first.strip_prefix("diff --git ")?;
     let b_part = rest.split(" b/").nth(1)?;
@@ -223,30 +226,100 @@ fn file_matches_hint_exact(path: &str, hint: &str) -> bool {
     false
 }
 
+#[derive(Clone, Copy)]
+enum GlobTok {
+    DoubleStarSlash,
+    DoubleStar,
+    Star,
+    Question,
+    Byte(u8),
+}
+
+/// Iterative O(M*N) glob matcher enforcing path-segment boundaries on `**/` (so `**/foo.rs`
+/// matches `foo.rs` and `a/b/foo.rs`, never `barfoo.rs` or `a/barfoo.rs`, #12).
 pub(super) fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
-    if pat.is_empty() {
-        return text.is_empty();
-    }
-    if pat.starts_with(b"**") {
-        let mut rest = &pat[2..];
-        if rest.first() == Some(&b'/') {
-            rest = &rest[1..];
+    let mut tokens = Vec::with_capacity(pat.len());
+    let mut i = 0;
+    while i < pat.len() {
+        if pat[i..].starts_with(b"**/") {
+            tokens.push(GlobTok::DoubleStarSlash);
+            i += 3;
+        } else if pat[i..].starts_with(b"**") {
+            tokens.push(GlobTok::DoubleStar);
+            i += 2;
+        } else if pat[i] == b'*' {
+            tokens.push(GlobTok::Star);
+            i += 1;
+        } else if pat[i] == b'?' {
+            tokens.push(GlobTok::Question);
+            i += 1;
+        } else {
+            tokens.push(GlobTok::Byte(pat[i]));
+            i += 1;
         }
-        if glob_matches(rest, text) {
-            return true;
-        }
-        return !text.is_empty() && glob_matches(pat, &text[1..]);
     }
-    match pat[0] {
-        b'*' => {
-            if glob_matches(&pat[1..], text) {
-                return true;
+    let n = text.len();
+    let mut dp = vec![false; n + 1];
+    let mut next = vec![false; n + 1];
+    dp[0] = true;
+    for tok in tokens {
+        next.fill(false);
+        match tok {
+            GlobTok::DoubleStarSlash => {
+                let mut seen = false;
+                for j in 0..=n {
+                    if dp[j] {
+                        next[j] = true;
+                        seen = true;
+                    }
+                    if seen && j > 0 && text[j - 1] == b'/' {
+                        next[j] = true;
+                    }
+                }
             }
-            !text.is_empty() && text[0] != b'/' && glob_matches(pat, &text[1..])
+            GlobTok::DoubleStar => {
+                let mut seen = false;
+                for j in 0..=n {
+                    if dp[j] {
+                        seen = true;
+                    }
+                    if seen {
+                        next[j] = true;
+                    }
+                }
+            }
+            GlobTok::Star => {
+                let mut active = false;
+                for j in 0..=n {
+                    if dp[j] {
+                        active = true;
+                    }
+                    if active {
+                        next[j] = true;
+                    }
+                    if j < n && text[j] == b'/' {
+                        active = false;
+                    }
+                }
+            }
+            GlobTok::Question => {
+                for j in 0..n {
+                    if dp[j] && text[j] != b'/' {
+                        next[j + 1] = true;
+                    }
+                }
+            }
+            GlobTok::Byte(b) => {
+                for j in 0..n {
+                    if dp[j] && text[j] == b {
+                        next[j + 1] = true;
+                    }
+                }
+            }
         }
-        b'?' => !text.is_empty() && text[0] != b'/' && glob_matches(&pat[1..], &text[1..]),
-        ch => !text.is_empty() && text[0] == ch && glob_matches(&pat[1..], &text[1..]),
+        std::mem::swap(&mut dp, &mut next);
     }
+    dp[n]
 }
 
 /// Collateral to revert pre-verify: all unhinted under `strict_files`, else vendor/node_modules.
@@ -335,6 +408,11 @@ pub(crate) fn restore_paths_from_pre_ref(
 /// verify timeouts, zero-tests filter mismatches (a code edit cannot fix a bad test filter),
 /// or verify-command misuse errors no code edit can fix.
 pub(crate) fn should_auto_retry_verify(v: &PairVerifyResult) -> bool {
+    // A failed command may also mutate its disposable checkout. Keep the
+    // original failure reason, but never ask the worker to repair that output.
+    if !v.changed_files.is_empty() {
+        return false;
+    }
     if v.reason.as_deref().is_some_and(|r| r != "failed")
         || v.ok
         || v.output.trim().is_empty()
@@ -540,64 +618,80 @@ pub(crate) async fn send_self_fix_prompt(
     send_sub_followup_prompt(ctx, &prompt).await
 }
 
-/// After a self-fix round: merge fix reply + token usage, refresh `sub_live`, append entries.
+/// After a self-fix (or patch-nudge) round: merge the new turn's reply, span outcomes, token
+/// usage, liveness, pending prompts and any `<pair-result>` receipt. ACP usage goes through the
+/// per-turn ledger (same-protocol-turn reports merge, distinct turns sum — finding 7); the CLI
+/// branch is floored at `ctx.turn_started_ms` so the original turn's JSONL tokens are never
+/// re-counted (finding 5). Returns `cancelled` so an externally interrupted fix round stops
+/// before re-verify/review/pending (N6).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn merge_fix_reply_and_usage(
     ctx: &super::DispatchFinalizeCtx,
+    fix_wait: &crate::wait::WaitResult,
+    is_timeout: bool,
+    fix_turn_floor: u64,
     sub_reply: &mut String,
     fix_usage: &mut PairTokenUsage,
+    acp_turns: &mut super::acp_turn::AcpTurnLedger,
     sub_live: &mut bool,
     turn_entries: &mut Vec<crate::transcript::Entry>,
+    post_ctx_usage: &mut Option<crate::acp::proto::AcpContextUsage>,
+    pending_permission: &mut Option<crate::permissions::PublicPermission>,
+    pending_question: &mut Option<crate::permissions::PublicQuestion>,
+    out_receipt: &mut Option<super::patch_file::SubResultReceipt>,
 ) -> bool {
     match ctx.sub_target {
         crate::runtime::TargetKey::Agent(sub_id) => {
-            let outcome = {
-                let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-                map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
-                    .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
-                    .unwrap_or_default()
-            };
-            fix_usage.accumulate(&outcome.usage);
-            let extra = outcome.summary_reply.clone().or_else(|| {
-                let st = ctx.core.lock();
-                st.transcripts.get(&sub_id).and_then(|t| {
-                    t.entries().iter().rev().find_map(|e| match e {
-                        crate::transcript::Entry::Assistant { text, .. } if !text.trim().is_empty() => {
-                            Some(text.trim().to_string())
-                        }
-                        _ => None,
-                    })
-                })
-            });
-            if let Some(tr) = ctx.core.lock().transcripts.get(&sub_id) {
-                turn_entries.extend(tr.entries().iter().cloned());
+            let span = super::acp_turn::take_acp_turn_span_outcomes(&ctx.core, sub_id, fix_turn_floor, ctx.after_turn);
+            acp_turns.merge_span(span.iter().map(|(t, o)| (*t, o.usage.clone())).collect());
+            let cancelled = span.last().is_some_and(|(_, o)| o.cancelled);
+            let (reply_slice, entries_slice) =
+                super::extract_acp_turn_slice(&ctx.core, sub_id, ctx.start_transcript_cursor, fix_turn_floor);
+            if let Some(rec) = append_fix_reply(sub_reply, &reply_slice) {
+                *out_receipt = Some(super::patch_file::merge_sub_receipts(out_receipt.take(), rec));
             }
-            *sub_live = ctx.core.lock().reg.agents.get(&sub_id).is_some_and(super::is_acp_sub_healthy);
-            if let Some(extra) = extra {
-                append_fix_reply(sub_reply, &extra);
+            turn_entries.extend(entries_slice);
+            let st = ctx.core.lock();
+            let a = st.reg.agents.get(&sub_id);
+            *sub_live = a.is_some_and(super::is_acp_sub_healthy);
+            if let Some(pc) = a.and_then(|a| a.context_usage) {
+                *post_ctx_usage = Some(pc);
             }
-            outcome.cancelled
+            *pending_permission = a.and_then(|a| a.pending_permission.clone());
+            *pending_question = a.and_then(|a| a.pending_question.clone());
+            cancelled
         }
         crate::runtime::TargetKey::Terminal(sub_tid) => {
-            let st = ctx.core.lock();
-            *sub_live =
-                st.pty_reg.terminals.get(&sub_tid).is_some_and(|t| super::is_pty_sub_healthy(t, ctx.custom_argv));
-            let tail = super::visible_cli_screen_tail(&st, sub_tid, 16);
-            drop(st);
-            if !tail.trim().is_empty() {
-                append_fix_reply(sub_reply, &tail);
+            let (r2, p2, q2, live2, u2, o2, e2) =
+                super::telemetry::extract_cli_sub_post_turn(ctx, sub_tid, fix_wait, is_timeout).await;
+            if let Some(rec) = append_fix_reply(sub_reply, &r2) {
+                *out_receipt = Some(super::patch_file::merge_sub_receipts(out_receipt.take(), rec));
             }
-            false
+            *pending_permission = p2;
+            *pending_question = q2;
+            *sub_live = live2;
+            if u2.is_some() {
+                *post_ctx_usage = u2;
+            }
+            fix_usage.accumulate(&o2.usage);
+            turn_entries.extend(e2);
+            o2.cancelled
         }
     }
 }
 
-fn append_fix_reply(sub_reply: &mut String, extra: &str) {
-    let extra = extra.trim();
+/// Appends a follow-up turn's reply under the `[verify auto-fix reply]` marker. Any trailing
+/// `<pair-result>` receipt is stripped from the UNTRUNCATED fragment before the combined reply
+/// is head-truncated, so long replies never lose their receipt.
+fn append_fix_reply(sub_reply: &mut String, extra: &str) -> Option<super::patch_file::SubResultReceipt> {
+    let (cleaned, receipt) = super::patch_file::extract_and_strip_sub_receipt(extra);
+    let extra = cleaned.as_str().trim();
     if extra.is_empty() || sub_reply.trim() == extra {
-        return;
+        return receipt;
     }
     let combined = format!("{}\n\n[verify auto-fix reply]\n{extra}", sub_reply.trim());
     *sub_reply = super::prompts::truncate_utf8(combined.trim(), MAX_SUB_REPLY_BYTES).0;
+    receipt
 }
 
 /// Revert collateral paths (strict: all unhinted; else vendor/node_modules) from the post
@@ -766,5 +860,21 @@ mod tests {
  ..Default::default()
         };
         assert!(!should_auto_retry_verify(&v), "bad test filter must not waste an auto-fix round");
+    }
+
+    #[test]
+    fn glob_matches_enforces_segment_boundary_for_double_star_slash() {
+        assert!(glob_matches(b"**/foo.rs", b"foo.rs"));
+        assert!(glob_matches(b"**/foo.rs", b"a/foo.rs"));
+        assert!(glob_matches(b"**/foo.rs", b"a/b/foo.rs"));
+        assert!(!glob_matches(b"**/foo.rs", b"barfoo.rs"));
+        assert!(!glob_matches(b"**/foo.rs", b"a/barfoo.rs"));
+        assert!(glob_matches(b"src/**/mod.rs", b"src/mod.rs"));
+        assert!(glob_matches(b"src/**/mod.rs", b"src/pair/mod.rs"));
+        assert!(!glob_matches(b"src/**/mod.rs", b"src/xmod.rs"));
+        // Quoted Git diff path filtering works too.
+        let quoted = "diff --git \"a/dir with space/f.txt\" \"b/dir with space/f.txt\"\n--- \"a/dir with space/f.txt\"\n+++ \"b/dir with space/f.txt\"\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(diff_section_path(quoted).as_deref(), Some("dir with space/f.txt"));
+        assert!(filter_patch_for_path(quoted, "dir with space").contains("+b"));
     }
 }

@@ -45,6 +45,58 @@ pub struct CandidateArgs {
 
 #[derive(Subcommand)]
 pub enum DroveAction {
+    /// Review a page of pinned patches, risk reasons and batch eligibility.
+    Candidates {
+        /// Run ID, optionally prefixed with machine/.
+        run: String,
+        /// Start at nextOffset from the previous page.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId.
+    Approve {
+        /// Run ID, optionally prefixed with machine/.
+        run: String,
+        /// JSON file containing only the selected entries.
+        #[arg(long)]
+        file: PathBuf,
+        /// Continue a batch with a fresh review file for its exact remaining items.
+        #[arg(long)]
+        resume: Option<String>,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Acknowledge the current decision reminder without approving or answering anything.
+    AckNotice {
+        /// Run ID.
+        run: String,
+        /// Notice ID from recap.
+        notice: String,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Resume coordination from a bounded snapshot of blockers, outcomes and recovery options.
+    Recap {
+        /// Run ID, optionally prefixed with machine/.
+        run: String,
+        /// Maximum tasks, actions and messages per section (1–50).
+        #[arg(long,default_value_t=12,value_parser=clap::value_parser!(u32).range(1..=50))]
+        limit: u32,
+        /// Include tasks and decision history updated at or after this cursor.
+        #[arg(long, default_value_t = 0)]
+        since_ms: u64,
+        /// Maximum compact JSON bytes (4096–131072).
+        #[arg(long,default_value_t=32768,value_parser=clap::value_parser!(u32).range(4096..=131072))]
+        budget_bytes: u32,
+        /// Target remote machine.
+        #[arg(long)]
+        on: Option<String>,
+    },
     /// Inspect a frozen candidate, a live worktree, or a run-wide file summary.
     Diff {
         /// Task key or ID.
@@ -285,6 +337,9 @@ pub enum DroveAction {
         run: Option<String>,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Read the current decisions and progress immediately, including after reconnect.
+        #[arg(long, conflicts_with = "on_task_done")]
+        now: bool,
         #[arg(long, default_value_t = 0)]
         since_seq: u64,
         /// Return as soon as any additional task reaches a terminal state (not only full Run settlement).
@@ -362,6 +417,10 @@ pub enum DroveAction {
     /// Retry a task with optional hint or new role/agent/model.
     Retry {
         task: String,
+        /// Retry only the failed attempt identified by recap. Reject stale decisions.
+        #[arg(long, conflicts_with_all=["user_override","no_review"])]
+        from_attempt: Option<String>,
+        /// Supply repair guidance for the next worker.
         #[arg(long)]
         hint: Option<String>,
         #[arg(long)]
@@ -491,6 +550,9 @@ pub enum DroveAction {
     },
     /// Resume a paused Run.
     Resume {
+        /// Bind this live local session to a Run paused when its coordinator closed.
+        #[arg(long)]
+        takeover: bool,
         /// Run ID (positional or via `--run`).
         #[arg(value_name = "RUN")]
         run_pos: Option<String>,
@@ -653,6 +715,7 @@ pub fn main_standalone() -> i32 {
         Ok(p) => p,
         Err(e) => return print_err(&e, json_mode),
     };
+    let approving = matches!(&cli.cmd, Some(DroveAction::Approve { .. }));
     match execute(&paths, DroveCli { action: cli.cmd }) {
         Ok((val, human)) => {
             if json_mode {
@@ -660,7 +723,7 @@ pub fn main_standalone() -> i32 {
             } else {
                 let _ = crate::cli::write_stdout_line(&human);
             }
-            0
+            i32::from(approving && val["ok"] != true)
         }
         Err(e) => print_err(&e, json_mode),
     }
@@ -999,6 +1062,41 @@ fn read_json_file(path: &PathBuf, consume: bool) -> Result<Value, RpcError> {
 pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError> {
     let action = cli.action.unwrap_or(DroveAction::Status { on: None });
     match action {
+        DroveAction::Candidates { run, offset, on } => coord::batch(paths, on.as_deref(), run, offset, None, None),
+        DroveAction::Approve { run, file, resume, on } => {
+            coord::batch(paths, on.as_deref(), run, 0, Some(file), resume)
+        }
+        DroveAction::AckNotice { run, notice, on } => {
+            if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
+                return Err(RpcError::invalid_params("Only the coordinator may acknowledge reminders"));
+            }
+            let (machine, run) = coord::target(&run, on.as_deref())?;
+            let res = proxy_call(
+                paths,
+                machine,
+                "POST",
+                &format!("/api/runs/{run}/ack"),
+                "",
+                Some(json!({"noticeId":notice})),
+            )?;
+            Ok((res, format!("Acknowledged {notice}")))
+        }
+        DroveAction::Recap { run, limit, since_ms, budget_bytes, on } => {
+            let (machine, run) = coord::target(&run, on.as_deref())?;
+            let res = proxy_call(
+                paths,
+                machine,
+                "GET",
+                &format!("/api/runs/{run}/wait"),
+                &format!("now=1&recap={limit}&sinceMs={since_ms}&budgetBytes={budget_bytes}"),
+                None,
+            )?;
+            if res["recap"] != true {
+                return Err(RpcError::invalid_params("Target daemon does not support recap"));
+            }
+            let human = serde_json::to_string_pretty(&res).unwrap_or_default();
+            Ok((res, human))
+        }
         DroveAction::Status { on } => {
             let mut p = json!({});
             if let Some(m) = &on {
@@ -1418,9 +1516,14 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((out, human))
         }
-        DroveAction::Wait { run_pos, run, timeout, since_seq, on_task_done, full, compact: _, on } => {
+        DroveAction::Wait { run_pos, run, timeout, now, since_seq, on_task_done, full, compact: _, on } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Read)?;
-            let res = wait_loop(paths, on.as_deref(), &run_id, timeout, since_seq, !full, on_task_done)?;
+            let res = if now {
+                let query = format!("now=1&compact={}&sinceSeq={since_seq}", !full);
+                proxy_call(paths, on.as_deref(), "GET", &format!("/api/runs/{run_id}/wait"), &query, None)?
+            } else {
+                wait_loop(paths, on.as_deref(), &run_id, timeout, since_seq, !full, on_task_done)?
+            };
             let human = format_wait_human(&run_id, &res);
             Ok((res, human))
         }
@@ -1582,6 +1685,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         }
         DroveAction::Retry {
             task,
+            from_attempt,
             hint,
             role,
             agent,
@@ -1596,15 +1700,26 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             run,
             on,
         } => {
-            let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
+            let (machine, task) = coord::target(&task, on.as_deref())?;
+            let (machine, run) = if let Some(run) = &run {
+                let (machine, id) = coord::target(run, machine)?;
+                (machine, Some(id.to_string()))
+            } else {
+                (machine, None)
+            };
+            let from_attempt = from_attempt.as_deref().map(|id| coord::local_id(id, machine)).transpose()?;
+            let route = if from_attempt.is_some() { "retry-attempt" } else { "retry" };
+            let tid = resolve_task_id(paths, machine, run, task, ResolveMode::Write)?;
+            let tid = coord::local_id(&tid, machine)?;
             let res = proxy_call(
                 paths,
-                on.as_deref(),
+                machine,
                 "POST",
-                &format!("/api/tasks/{tid}/retry"),
+                &format!("/api/tasks/{tid}/{route}"),
                 "",
                 Some(json!({
                     "hint": hint,
+                    "fromAttempt":from_attempt,
                     "role": role,
                     "agent": agent,
                     "model": model,
@@ -1769,10 +1884,22 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 proxy_call(paths, on.as_deref(), "POST", &format!("/api/runs/{run_id}/pause"), "", Some(json!({})))?;
             Ok((res, format!("paused {run_id}")))
         }
-        DroveAction::Resume { run_pos, run, on } => {
+        DroveAction::Resume { run_pos, run, on, takeover } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Write)?;
+            let op = if takeover {
+                if std::env::var_os("H2_DROVE_WORKER_ID").is_some()
+                    || on.is_some()
+                    || run_id.contains('/')
+                    || current_session_id().is_none()
+                {
+                    return Err(RpcError::invalid_params("Takeover requires a live local coordinator session"));
+                }
+                "takeover"
+            } else {
+                "resume"
+            };
             let res =
-                proxy_call(paths, on.as_deref(), "POST", &format!("/api/runs/{run_id}/resume"), "", Some(json!({})))?;
+                proxy_call(paths, on.as_deref(), "POST", &format!("/api/runs/{run_id}/{op}"), "", Some(json!({})))?;
             Ok((res, format!("resumed {run_id}")))
         }
         DroveAction::Worker { action } => execute_worker_action(action),
@@ -1868,44 +1995,6 @@ fn format_settings_output(val: Value, section: Option<&str>, compact: bool) -> R
     Ok((out, human))
 }
 
-fn format_inbox_human(run_id: &str, res: &Value) -> String {
-    let msgs = res["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if msgs.is_empty() {
-        return format!("0 pending message(s) in {run_id}");
-    }
-    let mut lines = vec![format!("{} pending message(s) in {run_id}:", msgs.len())];
-    for m in msgs {
-        let id = m["id"].as_str().unwrap_or("msg_?");
-        let kind = m["type"].as_str().unwrap_or("message");
-        let task = m["taskId"].as_str().unwrap_or("");
-        let subject = m["subject"].as_str().unwrap_or("").trim();
-        let body = m["body"].as_str().unwrap_or("").trim();
-        let header = if task.is_empty() {
-            format!("- {id} [{kind}] {subject}")
-        } else {
-            format!("- {id} [{kind} · {task}] {subject}")
-        };
-        lines.push(header);
-        if let Some(opts) = m["options"].as_array().filter(|a| !a.is_empty()) {
-            let opt_str: Vec<&str> = opts.iter().filter_map(Value::as_str).collect();
-            if !opt_str.is_empty() {
-                lines.push(format!("  options: {}", opt_str.join(" | ")));
-            }
-        }
-        if !body.is_empty() {
-            let preview: String = body.chars().take(280).collect();
-            let suffix = if body.chars().count() > 280 { "…" } else { "" };
-            lines.push(format!("  {}{}", preview.replace('\n', "\n  "), suffix));
-        }
-        if kind == "question" {
-            lines.push(format!("  -> h2 drove reply {id} \"<answer>\""));
-        } else {
-            lines.push(format!("  -> h2 drove ack {id}  (details: h2 drove show {id})"));
-        }
-    }
-    lines.join("\n")
-}
-
 fn compact_show_snapshot(mut snap: Value) -> Value {
     let mut review_verdicts = Vec::new();
     let mut review_circuits = Vec::new();
@@ -1982,127 +2071,9 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
     snap
 }
 
-fn format_wait_human(run_id: &str, res: &Value) -> String {
-    let settled = res["settled"].as_bool().unwrap_or(false);
-    let timed_out = res["timedOut"].as_bool().unwrap_or(false);
-    let needs_attention = res["needsAttention"].as_bool().unwrap_or(false);
-    let msgs = res["messages"].as_array().map(|a| a.len()).unwrap_or(0);
-    let mut parts = vec![
-        format!("settled={settled}"),
-        format!("timedOut={timed_out}"),
-        format!("needsAttention={needs_attention}"),
-        format!("messages={msgs}"),
-    ];
-    for task in res["tasks"].as_array().into_iter().flatten().filter(|t| t["status"] == "awaiting_approval") {
-        let id = task["id"].as_str().unwrap_or("?");
-        parts.push(format!("awaiting_approval (h2 drove diff {id}, then pass --candidate <reviewed-id> to merge, merged --commit <sha>, reject or rollback)"));
-    }
-    if let Some(newly) = res["newlyCompleted"].as_array().filter(|a| !a.is_empty()) {
-        let keys: Vec<&str> = newly.iter().filter_map(Value::as_str).collect();
-        parts.push(format!("newlyCompleted=[{}]", keys.join(",")));
-    }
-    if let Some(verdicts) = res["reviewVerdicts"].as_array().filter(|a| !a.is_empty()) {
-        let items: Vec<String> = verdicts
-            .iter()
-            .map(|v| format!("{}:{}", v["taskKey"].as_str().unwrap_or("?"), v["verdict"].as_str().unwrap_or("?")))
-            .collect();
-        parts.push(format!("reviewVerdicts=[{}]", items.join(",")));
-    }
-    if let Some(circuits) = res["reviewCircuits"].as_array().filter(|a| !a.is_empty()) {
-        let items: Vec<String> = circuits
-            .iter()
-            .map(|c| {
-                format!(
-                    "{}:{}(r{}/{})",
-                    c["taskKey"].as_str().unwrap_or("?"),
-                    c["stage"].as_str().unwrap_or("?"),
-                    c["reviewRounds"].as_u64().unwrap_or(0),
-                    c["maxNormalRounds"].as_u64().unwrap_or(2),
-                )
-            })
-            .collect();
-        parts.push(format!("reviewCircuits=[{}]", items.join(",")));
-    }
-    if let Some(hl) = res["run"]["briefing"]["headline"].as_str().filter(|s| !s.is_empty()) {
-        parts.push(format!("headline={hl:?}"));
-    }
-    format!("run {run_id}: {}", parts.join(" "))
-}
-
-fn wait_loop(
-    paths: &Paths,
-    on: Option<&str>,
-    run_id: &str,
-    timeout_sec: u64,
-    since_seq: u64,
-    compact: bool,
-    on_task_done: bool,
-) -> Result<Value, RpcError> {
-    let known_done = if on_task_done {
-        proxy_call(paths, on, "GET", &format!("/api/runs/{run_id}"), "", None)
-            .ok()
-            .and_then(|snap| {
-                snap["tasks"].as_array().map(|arr| {
-                    arr.iter()
-                        .filter(|t| {
-                            t["template"] != true
-                                && matches!(
-                                    t["status"].as_str(),
-                                    Some("succeeded" | "failed" | "skipped" | "cancelled")
-                                )
-                        })
-                        .filter_map(|t| t["id"].as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_sec.max(1));
-    let mut disconnected_since: Option<Instant> = None;
-    let mut backoff_ms: u64 = 250;
-    loop {
-        let remain = deadline.saturating_duration_since(Instant::now()).as_secs().clamp(1, 20);
-        let mut q = format!("timeoutSec={remain}&sinceSeq={since_seq}");
-        if compact {
-            q.push_str("&compact=1");
-        }
-        if on_task_done {
-            q.push_str("&onTaskDone=1");
-            if !known_done.is_empty() {
-                q.push_str("&knownDone=");
-                q.push_str(&known_done);
-            }
-        }
-        match proxy_call(paths, on, "GET", &format!("/api/runs/{run_id}/wait"), &q, None) {
-            Ok(res) => {
-                disconnected_since = None;
-                backoff_ms = 250;
-                if !res["timedOut"].as_bool().unwrap_or(false) || Instant::now() >= deadline {
-                    return Ok(res);
-                }
-            }
-            Err(err) if err.kind == "unavailable" => {
-                let now = Instant::now();
-                let first_fail = *disconnected_since.get_or_insert(now);
-                if now >= deadline || now.saturating_duration_since(first_fail) >= WAIT_RECONNECT_BUDGET {
-                    return Err(err);
-                }
-                let sleep_dur = Duration::from_millis(backoff_ms)
-                    .min(deadline.saturating_duration_since(now))
-                    .min(WAIT_RECONNECT_BUDGET.saturating_sub(now.saturating_duration_since(first_fail)));
-                if !sleep_dur.is_zero() {
-                    std::thread::sleep(sleep_dur);
-                }
-                backoff_ms = (backoff_ms * 2).min(2000);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
+mod coord;
+use coord::format_inbox_human;
+use coord::{format_wait_human, wait_loop};
 
 fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcError> {
     match &action {

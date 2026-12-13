@@ -103,11 +103,11 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         pending_question,
     };
     drop(st);
-    view.active_task = task_view(&view);
+    view.active_task = task_view(core, &view);
     view
 }
 
-fn task_view(view: &PairBindingView) -> Option<super::types::PairTaskView> {
+fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTaskView> {
     let b = &view.binding;
     let r = b.history.last()?;
     let task_id = r.task_id.as_deref().unwrap_or(&r.id);
@@ -143,12 +143,15 @@ fn task_view(view: &PairBindingView) -> Option<super::types::PairTaskView> {
     if checkout.is_some() && (running || repair || pending) {
         actions.push("live".into())
     }
+    // Same predicate the RPC enforces: only a steerable worker-turn stage of the live dispatch
+    // advertises `steer` (never during pin/verify/review, N2/#7) — bound to the exact displayed
+    // dispatch record (review finding 8).
     let can_steer = running
         && !waiting
         && !owned
-        && b.status == super::types::PairStatus::Dispatching
         && view.sub_live
-        && view.sub_state.as_deref() == Some("working");
+        && view.sub_state.as_deref() == Some("working")
+        && core.pair.can_steer_worker(&b.main_addr, Some(&r.id));
     if can_steer {
         actions.push("steer".into())
     }
@@ -195,7 +198,7 @@ pub(super) fn context_full(st: &State, target: TargetKey) -> bool {
     usage.is_some_and(|u| crate::drove::router::context_at_limit(u.used, u.size))
 }
 
-fn inspect_live_pty_screen(st: &State, tid: u32) -> (Option<String>, Option<AcpContextUsage>) {
+pub(super) fn inspect_live_pty_screen(st: &State, tid: u32) -> (Option<String>, Option<AcpContextUsage>) {
     let Some(scr) = st.screens.get(&tid) else {
         return (None, None);
     };
@@ -404,14 +407,13 @@ pub(crate) fn parse_compact_token_num(raw: &str) -> Option<u64> {
     Some((val * mult).round() as u64)
 }
 
-/// Discovers and parses exact per-turn API token usage from `~/.grok/agent-host/sessions/<sid>/usage.json`
-/// (written by both `grok` v2 and `cursor-agent` backed by unified `agent-host`).
-pub(crate) fn collect_agent_host_turn_usage(
+/// Discovers the `agent-host` `usage.json` file for `(cwd, terminal_created_ms)`.
+pub(crate) fn discover_agent_host_usage_file(
     home: &Path,
     cwd: &str,
     terminal_created_ms: u64,
     dispatch_floor_ms: u64,
-) -> Option<(PairTokenUsage, Option<AcpContextUsage>)> {
+) -> Option<std::path::PathBuf> {
     let sessions_root = home.join(".grok/agent-host/sessions");
     let rd = fs::read_dir(&sessions_root).ok()?;
     let cwd_norm = fs::canonicalize(cwd)
@@ -424,7 +426,7 @@ pub(crate) fn collect_agent_host_turn_usage(
         let Ok(meta_raw) = fs::read_to_string(dir.join("meta.json")) else { continue };
         let Ok(mv) = serde_json::from_str::<Value>(&meta_raw) else { continue };
         let updated_ms = mv["updatedAtMs"].as_u64().unwrap_or(0);
-        if updated_ms > 0 && updated_ms.saturating_add(5_000) < dispatch_floor_ms {
+        if dispatch_floor_ms > 0 && updated_ms > 0 && updated_ms.saturating_add(5_000) < dispatch_floor_ms {
             continue;
         }
         let ws_matches = mv["workspacePaths"].as_array().is_some_and(|arr| {
@@ -454,11 +456,58 @@ pub(crate) fn collect_agent_host_turn_usage(
     }
 
     let (_, _, session_dir) = best_dir?;
-    parse_agent_host_usage_file(&session_dir.join("usage.json"), dispatch_floor_ms)
+    let usage_path = session_dir.join("usage.json");
+    usage_path.is_file().then_some(usage_path)
 }
 
+pub(crate) fn count_agent_host_turns(usage_path: &Path) -> usize {
+    let Ok(raw) = fs::read_to_string(usage_path) else { return 0 };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return 0 };
+    v["turns"].as_array().map_or(0, Vec::len)
+}
+
+/// Discovers and parses exact per-turn API token usage from `~/.grok/agent-host/sessions/<sid>/usage.json`
+/// (written by both `grok` v2 and `cursor-agent` backed by unified `agent-host`).
+#[cfg(test)]
+pub(crate) fn collect_agent_host_turn_usage(
+    home: &Path,
+    cwd: &str,
+    terminal_created_ms: u64,
+    dispatch_floor_ms: u64,
+) -> Option<(PairTokenUsage, Option<AcpContextUsage>)> {
+    let usage_path = discover_agent_host_usage_file(home, cwd, terminal_created_ms, dispatch_floor_ms)?;
+    parse_agent_host_usage_file(&usage_path, dispatch_floor_ms)
+}
+
+/// Boundary-scoped variant: skips `turns_seen` recorded before sending when reading the same
+/// `usage.json` file, avoiding any `-2000ms` lookback overlap across fast follow-ups.
+pub(crate) fn collect_agent_host_turn_usage_since(
+    home: &Path,
+    cwd: &str,
+    terminal_created_ms: u64,
+    boundary: &super::cli_telemetry::CliTurnBoundary,
+) -> Option<(PairTokenUsage, Option<AcpContextUsage>)> {
+    let usage_path = discover_agent_host_usage_file(home, cwd, terminal_created_ms, boundary.sent_ms)?;
+    let skip_turns = if boundary.agent_host_usage_path.as_deref() == Some(usage_path.as_path()) {
+        boundary.agent_host_turns_seen
+    } else {
+        0
+    };
+    let floor_ms = if skip_turns > 0 { 0 } else { boundary.sent_ms };
+    parse_agent_host_usage_file_since(&usage_path, skip_turns, floor_ms)
+}
+
+#[cfg(test)]
 pub(crate) fn parse_agent_host_usage_file(
     usage_path: &Path,
+    dispatch_floor_ms: u64,
+) -> Option<(PairTokenUsage, Option<AcpContextUsage>)> {
+    parse_agent_host_usage_file_since(usage_path, 0, dispatch_floor_ms)
+}
+
+pub(crate) fn parse_agent_host_usage_file_since(
+    usage_path: &Path,
+    skip_turns: usize,
     dispatch_floor_ms: u64,
 ) -> Option<(PairTokenUsage, Option<AcpContextUsage>)> {
     let raw = fs::read_to_string(usage_path).ok()?;
@@ -472,9 +521,9 @@ pub(crate) fn parse_agent_host_usage_file(
     let mut model_id = v["session"]["primaryModelId"].as_str().unwrap_or("").to_string();
     let mut matched_any = false;
 
-    for t in turns {
+    for t in turns.iter().skip(skip_turns) {
         let ended_ms = t["endedAt"].as_str().map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
-        if ended_ms > 0 && ended_ms < dispatch_floor_ms {
+        if dispatch_floor_ms > 0 && ended_ms > 0 && ended_ms < dispatch_floor_ms {
             continue;
         }
         matched_any = true;

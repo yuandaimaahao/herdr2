@@ -190,6 +190,8 @@ impl PairRuntime {
     pub async fn rollback(&self, core: &Arc<Core>, p: PairRollbackParams) -> Result<PairRollbackResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        // Enforce caller ownership unconditionally on rollback (not only during takeover, #8).
+        takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let lock = self.dispatch_lock_for(&main_addr);
         let _guard = lock.try_lock_owned().map_err(|_| {
             RpcError::new(
@@ -210,11 +212,8 @@ impl PairRuntime {
                     "run `h2 pair bind` first",
                 ));
             };
-            if b.takeover.is_some() {
-                takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
-                if !p.dry_run && p.dispatch_id.as_ref() != b.history.last().map(|r| &r.id) {
-                    return Err(RpcError::invalid_params("specify the latest Main dispatch with --id"));
-                }
+            if b.takeover.is_some() && !p.dry_run && p.dispatch_id.as_ref() != b.history.last().map(|r| &r.id) {
+                return Err(RpcError::invalid_params("specify the latest Main dispatch with --id"));
             }
             let rec_v2 = if let Some(id) = p.dispatch_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 b.history.iter().rev().find(|r| r.id == id)
@@ -469,7 +468,25 @@ impl PairRuntime {
                 } else if dry_run {
                     crate::worktree::preview_revert(owner, &landed).map(|paths| (paths, None))
                 } else {
-                    crate::worktree::revert_landed(owner, &landed).map(|sha| (touched.clone(), Some(sha)))
+                    crate::worktree::revert_landed(owner, &landed).map(|sha| {
+                        let reverted_paths = crate::checkpoint::run_git_bytes(
+                            owner,
+                            &["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", &sha],
+                            &[("GIT_OPTIONAL_LOCKS", "0")],
+                            None,
+                        )
+                        .ok()
+                        .map(|bytes| {
+                            bytes
+                                .split(|b| *b == 0)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| String::from_utf8_lossy(s).into_owned())
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| touched.clone());
+                        (reverted_paths, Some(sha))
+                    })
                 }
                 .map_err(|error| (error, touched))
             })
@@ -495,13 +512,15 @@ impl PairRuntime {
                 }
             };
             if !dry_run {
-                self.update_binding_state(core, main_addr, |b| {
+                self.try_update_binding_state(core, main_addr, |b| {
                     if let Some(r) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
                         r.status = "rolled_back".into();
                     }
+                    b.consecutive_failures = 0;
+                    b.last_error = None;
                     b.status = PairStatus::Ready;
                     b.updated_ms = now_ms();
-                });
+                })?;
             }
             return Ok(PairRollbackResult {
                 expected_tree: None,
@@ -548,9 +567,6 @@ impl PairRuntime {
         .await
         .map_err(|e| RpcError::internal(e.to_string()))??;
         if !dry_run {
-            if let Some(c) = candidate.as_ref() {
-                let _ = crate::worktree::drop_candidate_ref(Path::new(&cwd), c);
-            }
             let did = dispatch_id.clone();
             let title = rec.task_title.clone();
             let files_desc = if touched.is_empty() {
@@ -558,7 +574,8 @@ impl PairRuntime {
             } else {
                 touched.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
             };
-            self.update_binding_state(core, main_addr, |b| {
+            // Persist state transactionally BEFORE releasing the candidate ref (N5).
+            self.try_update_binding_state(core, main_addr, |b| {
                 if b.sub_addr.is_some() {
                     b.pending_rollback_notices.push(format!(
                         "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (discarded candidate: {files_desc}). Your isolated edits were discarded; the next dispatch starts from a fresh snapshot. Do not assume edits from `{did}` are still present."
@@ -572,12 +589,20 @@ impl PairRuntime {
                     r.status = "rolled_back".into();
                 }
                 b.takeover = None;
+                b.consecutive_failures = 0;
+                b.last_error = None;
                 b.review_round = 0;
                 b.review_base_ref = None;
                 b.review_handoff_turn = None;
                 b.status = PairStatus::Ready;
                 b.updated_ms = now_ms();
-            });
+            })?;
+            if let Some(c) = candidate.clone() {
+                let owner_cwd = cwd.clone();
+                let _ =
+                    tokio::task::spawn_blocking(move || crate::worktree::drop_candidate_ref(Path::new(&owner_cwd), &c))
+                        .await;
+            }
         }
         Ok(PairRollbackResult {
             expected_tree,

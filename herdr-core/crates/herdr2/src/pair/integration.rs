@@ -199,7 +199,7 @@ impl PairRuntime {
                     candidate: Some(candidate.clone()),
                     worktree_applied: false,
                 };
-                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
+                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
                 Ok(PairMergeResult {
                     external_repos: record.external_repos,
                     dispatch_id,
@@ -225,7 +225,7 @@ impl PairRuntime {
                     candidate: Some(candidate.clone()),
                     worktree_applied: true,
                 };
-                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
+                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
                 Ok(PairMergeResult {
                     external_repos: record.external_repos,
                     dispatch_id,
@@ -299,7 +299,7 @@ impl PairRuntime {
             exact,
             manual,
         };
-        self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
+        self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
         Ok(result)
     }
 
@@ -339,8 +339,10 @@ impl PairRuntime {
         Ok(PairRejectResult { dispatch_id, main_addr, status: "rejected".into(), patch_file })
     }
 
-    /// Release the candidate ref, keeping the binding's directory and agents for the next task.
-    fn conclude_record(
+    /// Persist the concluded state transactionally, then release the candidate ref on a blocking
+    /// thread. If `state.json` persistence fails or the binding vanished, keep the candidate ref
+    /// intact and surface an actionable error so the landed commit is never silently lost (N5).
+    async fn conclude_record(
         &self,
         core: &Arc<Core>,
         main_addr: &str,
@@ -348,21 +350,42 @@ impl PairRuntime {
         new_status: &str,
         landed: Option<worktree::LandedRecord>,
         candidate: &worktree::Candidate,
-    ) {
+    ) -> Result<(), RpcError> {
+        let landed_desc = landed
+            .as_ref()
+            .map(|l| format!(" (landed {} on {})", l.landed_commit, l.target_branch))
+            .unwrap_or_default();
         let mut repo_root: Option<std::path::PathBuf> = None;
-        self.update_binding_state(core, main_addr, |b| {
-            if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
-                b.takeover = None;
-                b.review_handoff_turn = None;
-                b.review_round = 0;
-                b.review_base_ref = None;
-                rec.status = new_status.to_string();
-                rec.landed = landed.clone();
-            }
-            repo_root = Some(std::path::PathBuf::from(&b.cwd));
-        });
-        if let Some(root) = repo_root {
-            let _ = worktree::drop_candidate_ref(&root, candidate);
+        let mut updated_record = false;
+        let persisted = self
+            .try_update_binding_state(core, main_addr, |b| {
+                if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                    b.takeover = None;
+                    b.review_handoff_turn = None;
+                    b.review_round = 0;
+                    b.review_base_ref = None;
+                    rec.status = new_status.to_string();
+                    rec.landed = landed.clone();
+                    updated_record = true;
+                }
+                repo_root = Some(std::path::PathBuf::from(&b.cwd));
+            })
+            .map_err(|e| {
+                RpcError::internal(format!(
+                    "failed persisting pair state after integration{landed_desc}: {}; candidate ref {} was preserved",
+                    e.message, candidate.commit
+                ))
+            })?;
+        if !persisted || !updated_record {
+            return Err(RpcError::internal(format!(
+                "pair binding or dispatch {dispatch_id} vanished before persisting integration{landed_desc}; candidate ref {} was preserved",
+                candidate.commit
+            )));
         }
+        if let Some(root) = repo_root {
+            let cand = candidate.clone();
+            let _ = tokio::task::spawn_blocking(move || worktree::drop_candidate_ref(&root, &cand)).await;
+        }
+        Ok(())
     }
 }

@@ -82,6 +82,7 @@ pub(super) async fn prepare_run(
         verify: field(body, "verify")?,
         goal: field(body, "goal")?,
     });
+    super::coordinator::validate_policy(run.goal.as_ref(), run.verify.as_ref())?;
     Ok(run)
 }
 

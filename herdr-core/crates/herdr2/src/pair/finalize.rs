@@ -1,9 +1,12 @@
 //! Settle an in-flight worker, verify its candidate and record the result.
 use super::*;
 
-async fn settle_turn(ctx: &DispatchFinalizeCtx) -> (crate::wait::WaitResult, bool) {
-    let wait_res = wait_while_sub_working(ctx).await;
-
+/// Waits for the worker's current turn to settle. The steerable window opens AND closes
+/// atomically inside `wait_while_sub_working` (initial turn, auto-answer turn, auto-fix turn)
+/// and is always closed before pin/verify/review ever run (N2, findings 1-3). The post-steer
+/// turn watermark is written back into `ctx.after_turn` (#2).
+async fn settle_turn(ctx: &mut DispatchFinalizeCtx) -> (crate::wait::WaitResult, bool) {
+    let wait_res = meter::worker_wait(ctx).await;
     let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
     if is_timeout {
         // Stage 1: graceful interrupt (`session/cancel` or Esc/Ctrl-C) so cooperative sub-agents stay warm.
@@ -43,7 +46,15 @@ pub(super) async fn finalize_dispatch(
     mut ctx: DispatchFinalizeCtx,
     start: scope::Start,
 ) -> Result<PairDispatchResult, RpcError> {
-    let (wait_res, mut is_timeout) = settle_turn(&ctx).await;
+    // Turn floor for the initial worker wait: the span `(floor, ctx.after_turn]` (plus the
+    // send-marker turn) covers every ACP outcome this dispatch produced, including turns
+    // opened by interrupt-steers (#2).
+    let initial_turn_floor = ctx.after_turn;
+    // ACP usage flows through the per-turn ledger: repeated reports for the SAME protocol turn
+    // (an auto-answer resumes it) merge, distinct turns sum (finding 7). CLI turns accumulate
+    // straight into `turn_usage` — each follow-up is floored at its own send time (finding 5).
+    let mut acp_turns = AcpTurnLedger::default();
+    let (wait_res, mut is_timeout) = settle_turn(&mut ctx).await;
 
     let (
         sub_reply_raw,
@@ -55,16 +66,12 @@ pub(super) async fn finalize_dispatch(
         mut turn_entries,
     ) = match ctx.sub_target {
         TargetKey::Agent(sub_id) => {
-            let outcome = {
-                let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-                map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
-                    .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
-                    .unwrap_or_default()
-            };
+            let span = take_acp_turn_span_outcomes(&ctx.core, sub_id, initial_turn_floor, ctx.after_turn);
+            acp_turns.merge_span(span.iter().map(|(t, o)| (*t, o.usage.clone())).collect());
+            let outcome = span_outcome_view(&span);
+            let (reply, turn_entries) =
+                extract_acp_turn_slice(&ctx.core, sub_id, ctx.start_transcript_cursor, initial_turn_floor);
             let st = ctx.core.lock();
-            let tr = st.transcripts.get(&sub_id);
-            let reply = tr.map(|t| t.render(None, true).0).unwrap_or_default();
-            let turn_entries = tr.map(|t| t.entries().to_vec()).unwrap_or_default();
             let a = st.reg.agents.get(&sub_id);
             (
                 reply,
@@ -78,11 +85,17 @@ pub(super) async fn finalize_dispatch(
         }
         TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await,
     };
-    let (mut sub_reply, _) = truncate_utf8(sub_reply_raw.trim(), MAX_SUB_REPLY_BYTES);
+    // `<pair-result>` receipts are extracted from the UNTRUNCATED reply BEFORE the 12 KiB head
+    // truncation so long replies never lose their trailing receipt (#11).
+    let (cleaned_reply, mut sub_receipt) = patch_file::extract_and_strip_sub_receipt(sub_reply_raw.trim());
+    let (mut sub_reply, _) = truncate_utf8(cleaned_reply.trim(), MAX_SUB_REPLY_BYTES);
 
     // A follow-up replaces the visible outcome. Count the original turn first,
     // then add each answer or repair exactly once in execution order.
-    let mut turn_usage = turn_outcome.usage.clone();
+    let mut turn_usage = match ctx.sub_target {
+        TargetKey::Agent(_) => acp_turns.total(),
+        TargetKey::Terminal(_) => turn_outcome.usage.clone(),
+    };
     let mut is_cancelled = !is_timeout && turn_outcome.cancelled;
     let mut is_blocked = !is_timeout
         && !is_cancelled
@@ -124,6 +137,19 @@ pub(super) async fn finalize_dispatch(
             }
         }
         let answer_text = format!("[Pair answer] {ans}");
+        // Slice only the answer turn's transcript entries and span only its ACP outcomes (N9, #2).
+        // For CLI workers, capture the pre-send JSONL/entry/usage cursor so rapid follow-ups never
+        // re-count the original turn or leak prior timeless entries.
+        match ctx.sub_target {
+            TargetKey::Agent(sub_id) => {
+                ctx.start_transcript_cursor = acp_transcript_cursor(&ctx.core, sub_id);
+            }
+            TargetKey::Terminal(sub_tid) => {
+                ctx.cli_boundary =
+                    cli_telemetry::capture_cli_turn_boundary(&ctx.core, sub_tid, &ctx.sub_agent_name).await;
+            }
+        }
+        let answer_turn_floor = ctx.after_turn;
         let sent = match ctx.sub_target {
             TargetKey::Agent(id) => {
                 ctx.core.send(id, &answer_text, false, None, Some(&ctx.main_addr)).await.ok().map(|s| s.after_turn)
@@ -132,29 +158,37 @@ pub(super) async fn finalize_dispatch(
         };
         if let Some(new_after_turn) = sent {
             ctx.after_turn = new_after_turn;
-            let (fresh_wait, timeout) = settle_turn(&ctx).await;
+            let (fresh_wait, timeout) = settle_turn(&mut ctx).await;
             is_timeout = timeout;
             match ctx.sub_target {
                 TargetKey::Agent(sub_id) => {
-                    let outcome = {
-                        let mut map = ctx.core.pair.sub_usage_turns.lock().unwrap_or_else(|p| p.into_inner());
-                        map.remove(&(sub_id, ctx.after_turn.saturating_add(1)))
-                            .or_else(|| map.remove(&(sub_id, ctx.after_turn)))
-                            .unwrap_or_default()
+                    // The answer may resume the SAME protocol `turn_num`: the ledger merges the
+                    // repeated report instead of double-counting it (finding 7).
+                    let span = take_acp_turn_span_outcomes(&ctx.core, sub_id, answer_turn_floor, ctx.after_turn);
+                    acp_turns.merge_span(span.iter().map(|(t, o)| (*t, o.usage.clone())).collect());
+                    turn_outcome = span_outcome_view(&span);
+                    let (reply_slice, entries_slice) =
+                        extract_acp_turn_slice(&ctx.core, sub_id, ctx.start_transcript_cursor, answer_turn_floor);
+                    // Prefer the answer turn's own assistant text; fall back to the recorded
+                    // concise reply when the turn produced no assistant block (N9).
+                    let followup_text = if reply_slice.trim().is_empty() {
+                        turn_outcome.summary_reply.clone().unwrap_or_default()
+                    } else {
+                        reply_slice
                     };
-                    turn_usage.accumulate(&outcome.usage);
-                    if let Some(sr) = outcome.summary_reply.clone() {
-                        let sr = sr.trim();
-                        if !sr.is_empty() {
-                            sub_reply =
-                                truncate_utf8(format!("{}\n\n{}", sub_reply.trim(), sr).trim(), MAX_SUB_REPLY_BYTES).0;
+                    if !followup_text.trim().is_empty() {
+                        let (cleaned_sr, sr_receipt) = patch_file::extract_and_strip_sub_receipt(&followup_text);
+                        if let Some(r) = sr_receipt {
+                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
                         }
+                        sub_reply = truncate_utf8(
+                            format!("{}\n\n{}", sub_reply.trim(), cleaned_sr.trim()).trim(),
+                            MAX_SUB_REPLY_BYTES,
+                        )
+                        .0;
                     }
-                    turn_outcome = outcome;
+                    turn_entries.extend(entries_slice);
                     let st = ctx.core.lock();
-                    if let Some(tr) = st.transcripts.get(&sub_id) {
-                        turn_entries.extend(tr.entries().iter().cloned());
-                    }
                     let a = st.reg.agents.get(&sub_id);
                     pending_permission = a.and_then(|a| a.pending_permission.clone());
                     pending_question = a.and_then(|a| a.pending_question.clone());
@@ -165,9 +199,15 @@ pub(super) async fn finalize_dispatch(
                     let (r2, p2, q2, live2, u2, o2, e2) =
                         extract_cli_sub_post_turn(&ctx, sub_tid, &fresh_wait, is_timeout).await;
                     if !r2.trim().is_empty() {
-                        sub_reply =
-                            truncate_utf8(format!("{}\n\n{}", sub_reply.trim(), r2.trim()).trim(), MAX_SUB_REPLY_BYTES)
-                                .0;
+                        let (cleaned_r2, r2_receipt) = patch_file::extract_and_strip_sub_receipt(&r2);
+                        if let Some(r) = r2_receipt {
+                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
+                        }
+                        sub_reply = truncate_utf8(
+                            format!("{}\n\n{}", sub_reply.trim(), cleaned_r2.trim()).trim(),
+                            MAX_SUB_REPLY_BYTES,
+                        )
+                        .0;
                     }
                     pending_permission = p2;
                     pending_question = q2;
@@ -225,7 +265,7 @@ pub(super) async fn finalize_dispatch(
     // as a substitute. Use a disposable checkout per check.
 
     let verify = if !is_blocked && !is_timeout && !is_error && !is_cancelled {
-        if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) {
             if ctx.isolation.is_none() {
                 revert_collateral(
                     &ctx,
@@ -240,90 +280,107 @@ pub(super) async fn finalize_dispatch(
                 .await;
             }
             let iso =
-                ctx.isolation.as_ref().ok_or_else(|| RpcError::internal("verify requires an isolated checkout"))?;
+                ctx.isolation.clone().ok_or_else(|| RpcError::internal("verify requires an isolated checkout"))?;
             let parent = ctx.core.pair.state_dir().join("verify");
             let mut v =
-                verify_env::run(iso, parent.clone(), scoped.candidate.as_ref(), cmd, ctx.verify_timeout_secs).await;
+                verify_env::run(&iso, parent.clone(), scoped.candidate.as_ref(), &cmd, ctx.verify_timeout_secs).await;
             if !v.ok {
-                v.digest = distill_verify_failure(&ctx.core.ai, cmd, &v.output).await;
+                v.digest = distill_verify_failure(&ctx.core.ai, &cmd, &v.output).await;
+                // Capture the reply/entry slice floor BEFORE the fix prompt is sent so entries
+                // appended by the fix turn itself are never missed (N6, N9). The CLI follow-up
+                // re-anchors its send boundary so the original turn's tokens/entries are not
+                // re-counted (findings 5/6).
+                let fix_start_cursor = match ctx.sub_target {
+                    TargetKey::Agent(sub_id) => acp_transcript_cursor(&ctx.core, sub_id),
+                    TargetKey::Terminal(_) => 0,
+                };
+                let fix_turn_floor = ctx.after_turn;
                 if ctx.auto_fix
                     && sub_live
                     && should_auto_retry_verify(&v)
                     // Never fold changes left by Verify into the repair candidate.
                     && ctx.isolation.as_ref().is_none_or(|iso| isolation::drift(iso, scoped.candidate.as_ref()).is_none())
-                    && let Some(new_after_turn) = send_self_fix_prompt(&ctx, cmd, &v).await
                 {
-                    ctx.after_turn = new_after_turn;
-                    let (fix_wait, timeout) = settle_turn(&ctx).await;
-                    is_timeout = timeout;
-                    is_cancelled = merge_fix_reply_and_usage(
-                        &ctx,
-                        &mut sub_reply,
-                        &mut turn_usage,
-                        &mut sub_live,
-                        &mut turn_entries,
-                    )
-                    .await;
-                    let binding = ctx
-                        .core
-                        .pair
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .state
-                        .bindings
-                        .get(&ctx.main_addr)
-                        .cloned();
-                    if let Some(binding) = binding {
-                        let view = enrich_binding(&ctx.core, binding);
-                        pending_permission = view.pending_permission;
-                        pending_question = view.pending_question;
+                    // Re-anchor the CLI follow-up's pre-send boundary right before the prompt goes
+                    // out so the original turn's tokens/entries/flush markers never overlap.
+                    if let TargetKey::Terminal(sub_tid) = ctx.sub_target {
+                        ctx.cli_boundary =
+                            cli_telemetry::capture_cli_turn_boundary(&ctx.core, sub_tid, &ctx.sub_agent_name).await;
                     }
-                    is_blocked = !is_timeout
-                        && !is_cancelled
-                        && (fix_wait.status.as_deref() == Some("blocked")
-                            || pending_permission.is_some()
-                            || pending_question.is_some());
-                    is_error =
-                        fix_wait.status.as_deref() == Some("error") || (!sub_live && fix_wait.exit_code != Some(0));
-                    // v2 repairs land in the SAME pending worktree: repin the candidate after
-                    // the fix so review/merge see the repaired tree.
-                    if let Some(ref iso) = ctx.isolation {
-                        scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files).await?;
-                        files = scoped.candidate.as_ref().map(isolation::candidate_file_stats).unwrap_or_default();
-                        unhinted_files = std::mem::take(&mut scoped.unhinted);
-                        reverted_unhinted_files.append(&mut scoped.reverted);
-                    } else if let Some(ref pre) = ctx.pre_ref
-                        && let Some((post, fl, raw_patch, excerpt, trunc)) = capture_post_checkpoint(&ctx, pre).await
-                    {
-                        post_ref = Some(post);
-                        files = fl;
-                        raw_local_patch = raw_patch;
-                        diff_excerpt = excerpt;
-                        diff_truncated = trunc;
-                        unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
-                    }
-                    if ctx.isolation.is_none() {
-                        revert_collateral(
+                    if let Some(new_after_turn) = send_self_fix_prompt(&ctx, &cmd, &v).await {
+                        ctx.after_turn = new_after_turn;
+                        ctx.start_transcript_cursor = fix_start_cursor;
+                        let (fix_wait, timeout) = settle_turn(&mut ctx).await;
+                        is_timeout = timeout;
+                        let mut fix_reply_receipt: Option<patch_file::SubResultReceipt> = None;
+                        is_cancelled = merge_fix_reply_and_usage(
                             &ctx,
-                            &mut post_ref,
-                            &mut files,
-                            &mut raw_local_patch,
-                            &mut diff_excerpt,
-                            &mut diff_truncated,
-                            &mut unhinted_files,
-                            &mut reverted_unhinted_files,
+                            &fix_wait,
+                            is_timeout,
+                            fix_turn_floor,
+                            &mut sub_reply,
+                            &mut turn_usage,
+                            &mut acp_turns,
+                            &mut sub_live,
+                            &mut turn_entries,
+                            &mut post_ctx_usage,
+                            &mut pending_permission,
+                            &mut pending_question,
+                            &mut fix_reply_receipt,
                         )
                         .await;
-                    }
-                    if !is_blocked && !is_cancelled && !is_error && !is_timeout {
-                        let mut v2 =
-                            verify_env::run(iso, parent, scoped.candidate.as_ref(), cmd, ctx.verify_timeout_secs).await;
-                        v2.auto_retried = true;
-                        if !v2.ok {
-                            v2.digest = distill_verify_failure(&ctx.core.ai, cmd, &v2.output).await;
+                        if let Some(r) = fix_reply_receipt {
+                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
                         }
-                        v = v2;
+                        is_blocked = !is_timeout
+                            && !is_cancelled
+                            && (fix_wait.status.as_deref() == Some("blocked")
+                                || pending_permission.is_some()
+                                || pending_question.is_some());
+                        is_error = !is_cancelled
+                            && (fix_wait.status.as_deref() == Some("error")
+                                || (!sub_live && fix_wait.exit_code != Some(0)));
+                        // v2 repairs land in the SAME pending worktree: repin the candidate after
+                        // the fix so review/merge see the repaired tree.
+                        if let Some(ref iso) = ctx.isolation {
+                            scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files).await?;
+                            files = scoped.candidate.as_ref().map(isolation::candidate_file_stats).unwrap_or_default();
+                            unhinted_files = std::mem::take(&mut scoped.unhinted);
+                            reverted_unhinted_files.append(&mut scoped.reverted);
+                        } else if let Some(ref pre) = ctx.pre_ref
+                            && let Some((post, fl, raw_patch, excerpt, trunc)) =
+                                capture_post_checkpoint(&ctx, pre).await
+                        {
+                            post_ref = Some(post);
+                            files = fl;
+                            raw_local_patch = raw_patch;
+                            diff_excerpt = excerpt;
+                            diff_truncated = trunc;
+                            unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
+                        }
+                        if ctx.isolation.is_none() {
+                            revert_collateral(
+                                &ctx,
+                                &mut post_ref,
+                                &mut files,
+                                &mut raw_local_patch,
+                                &mut diff_excerpt,
+                                &mut diff_truncated,
+                                &mut unhinted_files,
+                                &mut reverted_unhinted_files,
+                            )
+                            .await;
+                        }
+                        if !is_blocked && !is_cancelled && !is_error && !is_timeout {
+                            let mut v2 =
+                                verify_env::run(&iso, parent, scoped.candidate.as_ref(), &cmd, ctx.verify_timeout_secs)
+                                    .await;
+                            v2.auto_retried = true;
+                            if !v2.ok {
+                                v2.digest = distill_verify_failure(&ctx.core.ai, &cmd, &v2.output).await;
+                            }
+                            v = v2;
+                        }
                     }
                 }
             }
@@ -335,27 +392,12 @@ pub(super) async fn finalize_dispatch(
         None
     };
 
-    // Strip `<pair-result>` completion receipt (if emitted) and reconcile unified per-round `.patch` file.
-    let (cleaned_reply, mut sub_receipt) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
-    sub_reply = cleaned_reply;
-    // In case an auto-fix turn appended a second `<pair-result>`, strip and merge it too.
+    // Safety net in case a receipt survived inside the (already appended) reply text.
     if sub_reply.contains("<pair-result>") {
         let (cleaned2, rec2) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
         sub_reply = cleaned2;
         if let Some(r2) = rec2 {
-            let mut merged = sub_receipt.unwrap_or_default();
-            merged.changed |= r2.changed;
-            for rp in r2.repos {
-                if !merged.repos.contains(&rp) {
-                    merged.repos.push(rp);
-                }
-            }
-            for tg in r2.targets {
-                if !merged.targets.contains(&tg) {
-                    merged.targets.push(tg);
-                }
-            }
-            sub_receipt = Some(merged);
+            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r2));
         }
     }
 
@@ -464,11 +506,39 @@ pub(super) async fn finalize_dispatch(
         && sub_live
     {
         let nudge = patch_file::build_missing_patch_nudge_prompt(&ctx.dispatch_id, &patch_slot);
+        // Capture the slice floor BEFORE the nudge is sent (its turn's entries must be included).
+        let nudge_start_cursor = match ctx.sub_target {
+            TargetKey::Agent(sub_id) => acp_transcript_cursor(&ctx.core, sub_id),
+            TargetKey::Terminal(_) => 0,
+        };
+        let nudge_turn_floor = ctx.after_turn;
+        if let TargetKey::Terminal(sub_tid) = ctx.sub_target {
+            ctx.cli_boundary = cli_telemetry::capture_cli_turn_boundary(&ctx.core, sub_tid, &ctx.sub_agent_name).await;
+        }
         if let Some(new_turn) = verify::send_sub_followup_prompt(&ctx, &nudge).await {
             ctx.after_turn = new_turn;
-            let _ = wait_while_sub_working(&ctx).await;
+            ctx.start_transcript_cursor = nudge_start_cursor;
+            let nudge_wait = meter::worker_wait(&mut ctx).await;
+            let nudge_timeout = !nudge_wait.ended && nudge_wait.reason == "timeout";
             let orig_reply = sub_reply.clone();
-            merge_fix_reply_and_usage(&ctx, &mut sub_reply, &mut turn_usage, &mut sub_live, &mut turn_entries).await;
+            let mut nudge_receipt: Option<patch_file::SubResultReceipt> = None;
+            merge_fix_reply_and_usage(
+                &ctx,
+                &nudge_wait,
+                nudge_timeout,
+                nudge_turn_floor,
+                &mut sub_reply,
+                &mut turn_usage,
+                &mut acp_turns,
+                &mut sub_live,
+                &mut turn_entries,
+                &mut post_ctx_usage,
+                &mut pending_permission,
+                &mut pending_question,
+                &mut nudge_receipt,
+            )
+            .await;
+            let _ = nudge_receipt; // The nudge reply below is discarded; only the patch export matters.
             if let (_, Some(nr)) = patch_file::extract_and_strip_sub_receipt(&sub_reply) {
                 for rp in nr.repos {
                     if !external_repos.contains(&rp) {
@@ -544,20 +614,35 @@ pub(super) async fn finalize_dispatch(
             evidence.issues.push("receipt reports changes but no local candidate or external diff was saved".into());
         }
         for target in &receipt.targets {
-            if !files.iter().any(|f| &f.path == target)
-                && !evidence.patches.iter().any(|p| {
-                    p.files.contains(target) || p.files.iter().any(|name| target == &format!("{}/{name}", p.repo))
-                })
-            {
+            let norm_target = target.trim().trim_start_matches("./");
+            let matched = files.iter().any(|f| f.path == norm_target)
+                || evidence.patches.iter().any(|p| {
+                    let repo_base = p.repo.trim_end_matches('/').rsplit('/').next().unwrap_or(p.repo.as_str());
+                    p.files.iter().any(|name| {
+                        let norm_name = name.trim().trim_start_matches("./");
+                        norm_name == norm_target
+                            || norm_target == format!("{}/{norm_name}", p.repo.trim_end_matches('/'))
+                            || (!repo_base.is_empty()
+                                && (norm_target == format!("{repo_base}/{norm_name}")
+                                    || norm_name == format!("{repo_base}/{norm_target}")))
+                    })
+                });
+            if !matched {
                 evidence.issues.push(format!("missing external target {target}"));
             }
         }
+    }
+    if !evidence.patches.is_empty()
+        && let Err(err) = evidence::check(&evidence.patches)
+    {
+        evidence.issues.push(err);
     }
     let review_skipped_reason =
         if !evidence.issues.is_empty() { Some("incomplete external evidence".into()) } else { review_skipped_reason };
     let review_eligible = review_applicable && review_skipped_reason.is_none();
     let mut review: Option<PairReviewResult> = None;
     let mut review_base_ref: Option<String> = None;
+    let mut reviewer_drift: Option<String> = None;
     if review_eligible && let Some(rev) = ctx.reviewer.clone() {
         ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
             b.status = PairStatus::Reviewing;
@@ -569,30 +654,60 @@ pub(super) async fn finalize_dispatch(
             .clone()
             .or_else(|| ctx.isolation.as_ref().map(|i| i.base_commit.clone()))
             .or_else(|| ctx.pre_ref.clone());
-        let review_diff_excerpt = if patch_file.is_some() { diff_excerpt.as_str() } else { "" };
-        review = Some(
-            reviewer::run_dispatch_review(
-                &ctx,
-                &rev,
-                round,
-                post_ref.as_deref(),
-                &files,
-                &external_repos,
-                &external_files,
-                &evidence.patches,
-                &unreported_workspace_files,
-                patch_file.as_deref(),
-                patch_truncated,
-                mutation_detected,
-                review_diff_excerpt,
-                verify.as_ref(),
-                &sub_reply,
-            )
-            .await,
-        );
+        // On rework rounds (round > 1), pass the true attempt-only delta (`attempt_base..candidate`)
+        // as `diff_excerpt` so the reviewer sees the cumulative candidate patch AND the genuine
+        // latest rework delta separately (#11).
+        let rework_delta = if round > 1
+            && let Some(iso) = &ctx.isolation
+            && let Some(cand) = pinned.as_ref()
+            && let Some((attempt_base, _)) = start.retained()
+            && attempt_base != cand.base_commit
+        {
+            let wt_dir = iso.worktree_dir.clone();
+            let from = attempt_base.to_string();
+            let to = cand.commit.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::checkpoint::run_git_bytes(&wt_dir, &["diff", &from, &to, "--"], &[], None)
+                    .ok()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+            })
+            .await
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        };
+        let review_diff_excerpt = if let Some(ref delta) = rework_delta {
+            delta.as_str()
+        } else if patch_file.is_some() {
+            diff_excerpt.as_str()
+        } else {
+            ""
+        };
+        let (rev_res, rev_drift) = reviewer::run_dispatch_review(
+            &ctx,
+            &rev,
+            round,
+            post_ref.as_deref(),
+            &files,
+            &external_repos,
+            &external_files,
+            &evidence.patches,
+            &unreported_workspace_files,
+            patch_file.as_deref(),
+            patch_truncated,
+            mutation_detected,
+            review_diff_excerpt,
+            verify.as_ref(),
+            &sub_reply,
+        )
+        .await;
+        review = Some(rev_res);
+        reviewer_drift = rev_drift;
     }
     if review.is_some() {
-        drift = ctx.isolation.as_ref().and_then(|i| isolation::drift(i, pinned.as_ref()));
+        drift = reviewer_drift.or_else(|| ctx.isolation.as_ref().and_then(|i| isolation::drift(i, pinned.as_ref())));
     }
     if let Err(error) = evidence::check(&evidence.patches) {
         evidence.issues.push(error);
@@ -601,7 +716,7 @@ pub(super) async fn finalize_dispatch(
             r.summary = "External review material changed. Export again.".into();
         }
     }
-    let status_str = if is_blocked {
+    let mut status_str = if is_blocked {
         "blocked"
     } else if is_timeout {
         "timeout"
@@ -627,19 +742,49 @@ pub(super) async fn finalize_dispatch(
     {
         match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
             Ok(Some(name)) => format!(" Recovery: {name}"),
+            Ok(None) if status_str == "cancelled" && pinned.is_some() => {
+                // Edits exist in the worktree that `reuse::save` could not capture (e.g. sensitive,
+                // symlink, or >16 MiB files): refuse silent refresh on the next dispatch (N1).
+                status_str = "recovery_failed";
+                " Recovery snapshot did not cover all modified files; worktree retained until resolved.".into()
+            }
             Ok(None) => String::new(),
-            Err(e) => format!(" Recovery snapshot failed: {e}"),
+            Err(e) => {
+                if status_str == "cancelled" {
+                    status_str = "recovery_failed";
+                }
+                format!(" Recovery snapshot failed: {e}")
+            }
         }
     } else {
         String::new()
     };
+    // Retain candidate ref for every status that keeps or inspects the candidate, and clear
+    // `history[].candidate` whenever we drop the ref so history never stores a dangling SHA (#12).
+    let keep_candidate = matches!(
+        status_str,
+        "done"
+            | "workspace_changed"
+            | "pending"
+            | "verify_failed"
+            | "changes_requested"
+            | "blocked"
+            | "timeout"
+            | "error"
+            | "recovery_failed"
+    );
+    let stored_candidate = if keep_candidate { pinned.clone() } else { None };
     let next_pair_status = match status_str {
         "blocked" => PairStatus::Blocked,
         "error" => PairStatus::Error,
         _ => PairStatus::Ready,
     };
 
-    // Assemble per-turn token usage telemetry (including any verify auto-fix round).
+    // Assemble per-turn token usage telemetry (including any verify auto-fix round). ACP turns
+    // flow through the ledger, so a resumed (auto-answered) protocol turn never double-counts.
+    if let TargetKey::Agent(_) = ctx.sub_target {
+        turn_usage = acp_turns.total();
+    }
     if let Some(post_ctx) = post_ctx_usage {
         turn_usage.context_used = post_ctx.used;
         turn_usage.context_size = post_ctx.size;
@@ -661,6 +806,8 @@ pub(super) async fn finalize_dispatch(
         None => pick_meaningful_reply_line(&summary_source),
     };
 
+    let cli_usage = meter::cli_end(&ctx.core, &ctx.main_addr).await;
+    let mut kill_errored_reviewer: Option<TargetKey> = None;
     ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
         if b.active_dispatch_id.as_deref() != Some(&ctx.dispatch_id)
             || b.history.last().is_none_or(|r| r.id != ctx.dispatch_id)
@@ -674,9 +821,13 @@ pub(super) async fn finalize_dispatch(
         if !turn_usage.is_empty() {
             b.total_usage.accumulate(&turn_usage);
         }
+        let reviewer_errored = review.as_ref().is_some_and(|r| r.verdict == "error");
         match status_str {
             "done" | "pending" => b.consecutive_failures = 0,
             "verify_failed" | "timeout" | "error" => {
+                b.consecutive_failures = b.consecutive_failures.saturating_add(1);
+            }
+            _ if reviewer_errored => {
                 b.consecutive_failures = b.consecutive_failures.saturating_add(1);
             }
             _ => {}
@@ -716,7 +867,14 @@ pub(super) async fn finalize_dispatch(
                     b.review_base_ref = review_base_ref.clone();
                 }
                 _ => {
-                    // Reviewer process failed: keep the sub-agent's valid work, respawn next review.
+                    // Reviewer process failed or timed out: terminate any still-live reviewer
+                    // target so it never leaks as an orphan, keep the sub-agent's valid work,
+                    // and respawn cleanly on the next review (#5).
+                    kill_errored_reviewer = b
+                        .reviewer_addr
+                        .as_deref()
+                        .or((!r.reviewer_addr.is_empty()).then_some(r.reviewer_addr.as_str()))
+                        .and_then(parse_sub_target);
                     b.reviewer_addr = None;
                 }
             }
@@ -750,6 +908,12 @@ pub(super) async fn finalize_dispatch(
             final_summary.push_str(&format!(" Incomplete evidence: {}. Export again.", evidence.issues.join(", ")));
         }
         let rec = PairDispatchRecord {
+            meter: b.history.last_mut().and_then(|r| r.meter.take()).map(|mut m| {
+                m.finish(status_str, cli_usage);
+                m
+            }),
+            taken_over: false,
+            inspection: None,
             by_main: false,
             verify_cmd: ctx.verify_cmd.clone(),
             id: ctx.dispatch_id.clone(),
@@ -775,7 +939,7 @@ pub(super) async fn finalize_dispatch(
             review_skipped_reason: review_skipped_reason.clone(),
             usage: usage_opt.clone(),
             worktree: ctx.isolation.as_ref().map(|i| i.worktree_dir.to_string_lossy().into_owned()),
-            candidate: pinned.clone(),
+            candidate: stored_candidate.clone(),
             landed: None,
             status: status_str.into(),
             summary: final_summary.clone(),
@@ -786,6 +950,10 @@ pub(super) async fn finalize_dispatch(
         b.last_active_ms = finished_ms;
         b.updated_ms = finished_ms;
     });
+
+    if let Some(rev_tk) = kill_errored_reviewer {
+        terminate_sub_targets(&ctx.core, &[rev_tk], true).await;
+    }
 
     let _ = std::fs::remove_file(patch_file::dispatch_ledger_path(&ctx.dispatch_id));
     if !recorded {
@@ -798,11 +966,7 @@ pub(super) async fn finalize_dispatch(
     // Keep the cwd even on cancellation. The next new task refreshes the checkout.
     let iso_dir_for_result: Option<String> =
         ctx.isolation.as_ref().map(|i| i.worktree_dir.to_string_lossy().into_owned());
-    let keep = matches!(
-        status_str,
-        "done" | "workspace_changed" | "pending" | "verify_failed" | "changes_requested" | "blocked"
-    );
-    let candidate = if keep { scoped.candidate.take() } else { scoped.candidate.clone() };
+    let candidate = if keep_candidate { scoped.candidate.take() } else { None };
 
     Ok(PairDispatchResult {
         dispatch_id: ctx.dispatch_id,

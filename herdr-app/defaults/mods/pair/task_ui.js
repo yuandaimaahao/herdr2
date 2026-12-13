@@ -267,7 +267,6 @@ async function expand(d, cx, rec) {
     }
     d.expandedDispatchId = rec.id;
     cx.notify();
-    d.commitInput.set_value("");
     if ((rec.candidate || rec.patchFile || (rec.preRef && rec.postRef)) && !d.diffCache[rec.id]) {
       d.diffCache[rec.id] = { loading: true, patch: "" };
       cx.notify();

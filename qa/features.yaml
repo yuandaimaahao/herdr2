@@ -301,7 +301,7 @@ features:
       validation, implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`,
       `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence
       recovery snapshots for interrupted Git attempts,
-      stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker
+      stall watchdogs, durable coordinator reminders and takeover, authorized recovery, incremental recaps and metrics, attempt-specific retries, risk-based batch approvals, immediate decision snapshots, opt-in verified completion, `drove.subscribe` framed event stream, and worker
       protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
@@ -315,6 +315,16 @@ features:
       - "herdr-core/crates/herdr2/src/drove/pool.rs"
       - "herdr-core/crates/herdr2/src/drove/routes.rs"
       - "herdr-core/crates/herdr2/src/drove/notify.rs"
+      - "herdr-core/crates/herdr2/src/drove/coordinator.rs"
+      - "herdr-core/crates/herdr2/src/drove/approval.rs"
+      - "herdr-core/crates/herdr2/src/drove/cli/coord.rs"
+      - "herdr-core/crates/herdr2/src/drove/http/run.rs"
+      - "herdr-core/crates/herdr2/src/drove/wait/recap.rs"
+      - "herdr-core/crates/herdr2/src/drove/wait.rs"
+      - "herdr-core/crates/herdr2/src/drove/store/drive.rs"
+      - "herdr-core/crates/herdr2/src/drove/store/journal.rs"
+      - "herdr-core/crates/herdr2/src/drove/approval/semantic.rs"
+      - "herdr-core/crates/herdr2/src/drove/store/wait.rs"
       - "herdr-core/crates/herdr2/src/drove/store.rs"
       - "herdr-core/crates/herdr2/src/drove/cli.rs"
       - "herdr-core/crates/herdr2/src/drove/protocol.rs"
@@ -404,6 +414,7 @@ features:
       multi-machine `mirror.rs`/`mirror_sync.rs` prefix mapping, shipped layouts (`main`,
       `terminals`, `win98`), and structural chrome mods (`spaces`, `tabs`, `pane`, `terminals-bar`,
       `terminals-pane`, `workspace-chrome`, `workspace-status`, `win98`, `picker`, `worktree`).
+      The Spaces sidebar hides dedicated Pair worker spaces while preserving mixed spaces and model indexes.
     tiers: [L2-app-sandbox]
     source_globs:
       - "herdr-app/src/model.rs"
@@ -412,6 +423,7 @@ features:
       - "herdr-app/src/mirror.rs"
       - "herdr-app/src/mirror_sync.rs"
       - "herdr-app/src/persist.rs"
+      - "herdr-app/defaults/mods/spaces/**/*"
       - "herdr-app/defaults/layouts/*.json"
     covers:
       rpc: []
@@ -729,6 +741,9 @@ features:
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
+      CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
+      Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity.
+      Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit.
       PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main verification to dispatch IDs.
       Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
       Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.
@@ -747,6 +762,7 @@ features:
       - "herdr-core/crates/herdr2/src/api/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair_args.rs"
+      - "herdr-core/crates/herdr2/src/mcp.rs"
       - "herdr-core/crates/herdr2/tests/pair/**/*.rs"
       - "herdr-app/defaults/mods/pair/**/*"
       - "skills/pair/SKILL.md"
@@ -761,6 +777,8 @@ features:
         - pair.unbind.keep
         - pair.get
         - pair.list
+        - pair.explore
+        - pair.inspect
         - pair.dispatch
         - pair.steer
         - pair.steer.active

@@ -518,3 +518,44 @@ fn task_view_distinguishes_process_phase_round_and_attempt_diff() {
     ]);
     assert_eq!(status()["activeTask"]["phase"], result["status"]);
 }
+
+/// N3: reset/rebind clears the prior worker's steer stage (turn floor, generation) so the next
+/// dispatch on a fresh worker starts clean and remains steerable end-to-end.
+#[test]
+fn reset_clears_steer_stage_so_the_next_dispatch_starts_clean() {
+    let (s, main) = setup("");
+    let binding = || s.json(&["pair", "status", "--main", &main])["binding"].clone();
+
+    // Dispatch 1 raises the worker stage's turn floor via a mid-turn interrupt-steer.
+    let d1 = dispatch(&s, &main, &["--no-wait", "SLEEP:6000"]);
+    let dp1 = d1["dispatchId"].as_str().unwrap().to_owned();
+    let sub1 = d1["subAddr"].as_str().unwrap().to_owned();
+    wait_until("worker mid-turn", || get(&s, &sub1)["status"]["state"] == "working");
+    let steer = s.json(&["pair", "steer", "--main", &main, "--id", &dp1, "SH:echo steered >> hello.txt"]);
+    assert_eq!(steer["delivered"], true, "{steer}");
+    wait_until("steered dispatch settles", || binding()["status"] == "ready");
+    s.json(&["pair", "reject", "--main", &main]);
+
+    // Reset tears the worker stage down: steer is rejected outright with no active stage.
+    s.json(&["pair", "reset", "--main", &main]);
+    assert!(!s.h2(&["pair", "steer", "--main", &main, "stale"]).status.success());
+    assert!(!s.h2(&["pair", "steer", "--main", &main, "--id", &dp1, "stale"]).status.success());
+
+    // A fresh dispatch spawns a fresh worker whose stage never inherited the old floor: a
+    // mid-turn steer is accepted again and the dispatch still converges cleanly.
+    let d2 = dispatch(&s, &main, &["--no-wait", "--verify", "grep -q fresh hello.txt", "SLEEP:6000"]);
+    let dp2 = d2["dispatchId"].as_str().unwrap().to_owned();
+    let sub2 = d2["subAddr"].as_str().unwrap().to_owned();
+    assert_ne!(sub2, sub1, "reset must spawn a fresh worker");
+    wait_until("fresh worker mid-turn", || get(&s, &sub2)["status"]["state"] == "working");
+    let steer2 = s.json(&["pair", "steer", "--main", &main, "--id", &dp2, "SH:echo fresh >> hello.txt"]);
+    assert_eq!(steer2["delivered"], true, "{steer2}");
+    wait_until("second steered dispatch settles", || {
+        binding()["history"]
+            .as_array()
+            .is_some_and(|h| h.iter().any(|r| r["id"] == dp2 && r["status"] != "dispatching"))
+    });
+    let rec = binding()["history"].as_array().unwrap().iter().find(|r| r["id"] == dp2).cloned().unwrap();
+    assert_eq!(rec["status"], "pending", "stale steer state must not leak into the new dispatch: {rec}");
+    assert_eq!(rec["verify"]["ok"], true, "{rec}");
+}

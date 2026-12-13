@@ -1,38 +1,136 @@
 //! Binding, unbinding and resetting paired workers.
 use super::*;
 
+fn is_reviewer_only_bind(p: &PairBindParams) -> bool {
+    let touches_worker = p.agent.is_some()
+        || p.kind.is_some()
+        || p.argv.is_some()
+        || p.model.is_some()
+        || p.effort.is_some()
+        || p.fast.is_some()
+        || p.permissions.is_some()
+        || p.sandbox.is_some()
+        || p.auto_checkpoint.is_some()
+        || p.auto_sync_context.is_some()
+        || p.dispatch_timeout_sec.is_some()
+        || p.verify_timeout_sec.is_some()
+        || p.idle_ttl_sec.is_some()
+        || p.system_prompt.is_some()
+        || p.cwd.is_some();
+    let touches_reviewer = p.reviewer.is_some()
+        || p.reviewer_enabled.is_some()
+        || p.reviewer_agent.is_some()
+        || p.reviewer_kind.is_some()
+        || p.reviewer_argv.is_some()
+        || p.reviewer_model.is_some()
+        || p.reviewer_effort.is_some()
+        || p.reviewer_fast.is_some()
+        || p.reviewer_max_rounds.is_some()
+        || p.reviewer_access.is_some()
+        || p.spawn_reviewer;
+    !touches_worker && touches_reviewer
+}
+
+fn check_unbind_guard(b: &PairBinding) -> Result<(), RpcError> {
+    if b.takeover.is_some() {
+        return Err(RpcError::new(
+            "invalid_state",
+            "main takeover is still active on this binding",
+            "finish with `h2 pair verify` + `h2 pair merge` or `h2 pair rollback`, or pass `--force` to discard",
+        ));
+    }
+    if let Some(dir) = b.active_worktree.as_deref()
+        && let Some(rec) = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(dir))
+        && rec.status == "pending"
+    {
+        return Err(RpcError::new(
+            "invalid_state",
+            format!("dispatch {} has a pending unmerged candidate in the isolated worktree", rec.id),
+            "run `h2 pair merge`, `h2 pair rollback`, `h2 pair unbind --keep-sub`, or pass `--force` to discard",
+        ));
+    }
+    Ok(())
+}
+
 impl PairRuntime {
-    /// Interrupts any active in-flight dispatch on `main_addr` and acquires its per-main dispatch lock
-    /// so lifecycle mutations (`bind`, `unbind`, `reset`) never race with `finalize_dispatch`.
+    /// Interrupts any active in-flight dispatch (worker AND reviewer) on `main_addr` and acquires
+    /// its per-main dispatch lock so lifecycle mutations (`bind`, `unbind`, `reset`) never race
+    /// with `finalize_dispatch` or hang behind a spawning/stuck reviewer (#6).
     async fn interrupt_and_lock_main(&self, core: &Arc<Core>, main_addr: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let active_sub = {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner
-                .state
-                .bindings
-                .get(main_addr)
-                .filter(|b| b.active_dispatch_id.is_some())
-                .and_then(|b| b.sub_addr.as_deref())
-                .and_then(parse_sub_target)
-        };
-        if let Some(tk) = active_sub {
-            match tk {
-                TargetKey::Agent(id) => {
-                    let _ = core.interrupt(id, Duration::from_millis(1000)).await;
-                }
-                TargetKey::Terminal(id) => {
-                    let _ = core.pty_interrupt(id, Duration::from_millis(1000)).await;
+        let lock = self.dispatch_lock_for(main_addr);
+        loop {
+            if let Ok(guard) = lock.clone().try_lock_owned() {
+                return guard;
+            }
+            let active_targets: Vec<TargetKey> = {
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                inner
+                    .state
+                    .bindings
+                    .get(main_addr)
+                    .filter(|b| b.active_dispatch_id.is_some())
+                    .map(|b| {
+                        [b.sub_addr.as_deref(), b.reviewer_addr.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .filter_map(parse_sub_target)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            for tk in active_targets {
+                let working =
+                    {
+                        let st = core.lock();
+                        match tk {
+                            TargetKey::Agent(id) => st.reg.agents.get(&id).is_some_and(|a| {
+                                a.is_live() && a.status.as_ref().is_some_and(|s| s.state == "working")
+                            }),
+                            TargetKey::Terminal(id) => {
+                                st.pty_reg.terminals.get(&id).is_some_and(|t| {
+                                    t.is_live() && t.status.as_ref().is_some_and(|s| s.state != "idle")
+                                })
+                            }
+                        }
+                    };
+                if working {
+                    match tk {
+                        TargetKey::Agent(id) => {
+                            let _ = core.interrupt(id, Duration::from_millis(500)).await;
+                        }
+                        TargetKey::Terminal(id) => {
+                            let _ = core.pty_interrupt(id, Duration::from_millis(500)).await;
+                        }
+                    }
                 }
             }
+            tokio::select! {
+                guard = lock.clone().lock_owned() => return guard,
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+            }
         }
-        self.dispatch_lock_for(main_addr).lock_owned().await
     }
 
     pub async fn bind(&self, core: &Arc<Core>, p: PairBindParams) -> Result<PairBindingView, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, main_cwd) =
             resolve_main_target_checked(core, p.main.as_deref(), p.caller.as_deref(), true, true)?;
-        let _lifecycle_guard = self.interrupt_and_lock_main(core, &main_addr).await;
+        let reviewer_only = is_reviewer_only_bind(&p);
+        // A reviewer-only update on an existing binding must NEVER interrupt an active worker
+        // turn or wake up a lazy worker (#4). Only acquire the main lifecycle lock when the
+        // worker itself is being configured/changed or a review is currently in flight.
+        let reviewer_only_state = if reviewer_only {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.state.bindings.get(&main_addr).map(|b| (b.takeover.is_some(), b.status == PairStatus::Reviewing))
+        } else {
+            None
+        };
+        if let Some((true, _)) = reviewer_only_state {
+            return Err(RpcError::invalid_params("resolve the main takeover before rebinding"));
+        }
+        let skip_worker_lock = matches!(reviewer_only_state, Some((false, false)));
+        let _lifecycle_guard =
+            if skip_worker_lock { None } else { Some(self.interrupt_and_lock_main(core, &main_addr).await) };
         let explicit_cwd = p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
 
         let (binding, kill_old_sub, kill_old_reviewer, old_cwd_refs) = {
@@ -195,8 +293,10 @@ impl PairRuntime {
                 }
                 prev.cwd = effective_cwd;
                 prev.spec = spec;
-                prev.status = PairStatus::Ready;
-                prev.last_error = None;
+                if !skip_worker_lock {
+                    prev.status = PairStatus::Ready;
+                    prev.last_error = None;
+                }
                 prev.last_active_ms = now;
                 prev.updated_ms = now;
                 prev
@@ -242,6 +342,9 @@ impl PairRuntime {
             (updated, kill_old, kill_old_reviewer, old_cwd_refs)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        if !skip_worker_lock {
+            self.stage_clear(&main_addr);
+        }
 
         if let Some((old_cwd, refs)) = old_cwd_refs {
             spawn_delete_pair_refs(old_cwd, refs);
@@ -255,9 +358,12 @@ impl PairRuntime {
             terminate_sub_targets(core, &[old_rev_tk], true).await;
         }
 
-        self.finish_retirement(core, &main_addr).await;
+        if !skip_worker_lock {
+            self.finish_retirement(core, &main_addr).await;
+        }
         // Non-Git bindings remain idle. Dispatch reports the isolation error.
-        let binding = if binding.active_worktree.is_none()
+        let binding = if !skip_worker_lock
+            && binding.active_worktree.is_none()
             && let Ok((updated, _)) = self.prepare_checkout(binding.clone(), false).await
         {
             updated
@@ -265,9 +371,10 @@ impl PairRuntime {
             binding
         };
 
-        // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true`)
-        // so it immediately receives a dedicated ID and appears nested under its main agent.
-        let final_binding = if !p.lazy && binding.active_worktree.is_some() {
+        // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true` or a
+        // reviewer-only toggle on an existing binding, #4) so it immediately receives a dedicated
+        // ID and appears nested under its main agent.
+        let final_binding = if !p.lazy && !reviewer_only && binding.active_worktree.is_some() {
             match self.ensure_sub_agent(core, &binding).await {
                 Ok((sub_target, sub_addr, _, _)) => {
                     let main_still_open = is_main_open(core, &main_addr);
@@ -378,6 +485,12 @@ impl PairRuntime {
     pub async fn unbind(&self, core: &Arc<Core>, p: PairUnbindParams) -> Result<PairUnbindResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if p.kill_sub && !p.force {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(b) = inner.state.bindings.get(&main_addr) {
+                check_unbind_guard(b)?;
+            }
+        }
         let _lifecycle_guard = if p.kill_sub {
             self.interrupt_and_lock_main(core, &main_addr).await
         } else {
@@ -389,11 +502,18 @@ impl PairRuntime {
                 )
             })?
         };
+        if p.kill_sub && !p.force {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(b) = inner.state.bindings.get(&main_addr) {
+                check_unbind_guard(b)?;
+            }
+        }
         let removed = self.remove_binding(core, &main_addr, !p.kill_sub)?;
         let kept = removed.as_ref().filter(|_| !p.kill_sub);
         let kept_sub = kept.and_then(|b| b.sub_addr.clone());
         let retained_worktree = kept.and_then(|b| b.active_worktree.clone());
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        self.stage_clear(&main_addr);
 
         // Clear main's `pair.*` labels immediately BEFORE terminating sub-agent processes so
         // UI subscribers never see a dead sub-agent with lingering `pair.agent` (`pair-pending` flash).
@@ -468,6 +588,7 @@ impl PairRuntime {
             (old, old_rev, snapshot)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        self.stage_clear(&main_addr);
 
         let mut killed_sub = None;
         if let Some(sub_addr) = old_sub

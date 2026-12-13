@@ -200,6 +200,16 @@ impl PairRuntime {
         address: &str,
         explicit_user_close: bool,
     ) -> (Vec<u32>, Vec<u32>) {
+        self.on_session_closed_collect_inner(core, address, explicit_user_close, false)
+    }
+
+    fn on_session_closed_collect_inner(
+        &self,
+        core: &Core,
+        address: &str,
+        explicit_user_close: bool,
+        holds_dispatch_lock: bool,
+    ) -> (Vec<u32>, Vec<u32>) {
         let local = address.rsplit_once('/').map_or(address, |(_, tail)| tail);
         let mut bound_sub_addr: Option<String> = None;
         let mut sync_main_update: Option<(String, Option<PairBinding>)> = None;
@@ -256,18 +266,29 @@ impl PairRuntime {
 
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
         let mut gc_target: Option<(String, String)> = None;
+        let mut defer_locked_main: Option<String> = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let removed_notice = inner.state.pending_unbind_notices.remove(local);
-            if let Some(removed) = inner.state.bindings.remove(local) {
-                // The closed session was a Pair main: tear down its whole binding and children.
-                delete_binding_patch_files(&removed);
-                self.retire_checkout(&mut inner.state, &removed);
-                unbind_scan_main = Some(local.to_string());
-                bound_sub_addr = removed.sub_addr;
-                sync_main_update = Some((local.to_string(), None));
-                gc_target = Some((removed.cwd, local.to_string()));
-                self.persist_state_locked(&inner.state);
+            if inner.state.bindings.contains_key(local) {
+                // If an integration/rollback/finalize holds this binding's lifecycle lock (N4),
+                // defer binding removal until that operation finishes persisting its outcome.
+                let lock = self.dispatch_lock_for(local);
+                if !holds_dispatch_lock && lock.try_lock().is_err() {
+                    defer_locked_main = Some(local.to_string());
+                    unbind_scan_main = Some(local.to_string());
+                    bound_sub_addr = inner.state.bindings.get(local).and_then(|b| b.sub_addr.clone());
+                } else if let Some(removed) = inner.state.bindings.remove(local) {
+                    // The closed session was a Pair main: tear down its whole binding and children.
+                    delete_binding_patch_files(&removed);
+                    self.retire_checkout(&mut inner.state, &removed);
+                    self.stage_clear(local);
+                    unbind_scan_main = Some(local.to_string());
+                    bound_sub_addr = removed.sub_addr;
+                    sync_main_update = Some((local.to_string(), None));
+                    gc_target = Some((removed.cwd, local.to_string()));
+                    self.persist_state_locked(&inner.state);
+                }
             } else {
                 let mut matched_by_sub = inner
                     .state
@@ -307,19 +328,24 @@ impl PairRuntime {
                     matched_by_reviewer = Some(main_local.clone());
                 }
                 if let Some(main_addr) = matched_by_sub {
-                    if explicit_user_close || closed_is_trashed {
-                        if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                    let in_takeover = inner.state.bindings.get(&main_addr).is_some_and(|b| b.takeover.is_some());
+                    if (explicit_user_close || closed_is_trashed) && !in_takeover {
+                        let lock = self.dispatch_lock_for(&main_addr);
+                        if !holds_dispatch_lock && lock.try_lock().is_err() {
+                            defer_locked_main = Some(main_addr);
+                        } else if let Some(removed) = inner.state.bindings.remove(&main_addr) {
                             self.retire_checkout(&mut inner.state, &removed);
                             delete_binding_patch_files(&removed);
+                            self.stage_clear(&main_addr);
                             if removed.full_spec_injected_epoch > 0 {
                                 inner.state.pending_unbind_notices.insert(main_addr.clone());
                             }
                             gc_target = Some((removed.cwd, main_addr.clone()));
+                            self.persist_state_locked(&inner.state);
+                            sync_main_update = Some((main_addr.clone(), None));
+                            unbound_from_sub = true;
+                            unbind_scan_main = Some(main_addr);
                         }
-                        self.persist_state_locked(&inner.state);
-                        sync_main_update = Some((main_addr.clone(), None));
-                        unbound_from_sub = true;
-                        unbind_scan_main = Some(main_addr);
                     } else if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
                         // Unexpected sub-agent exit/crash: keep the PairBinding intact so the next dispatch
                         // transparently spawns a fresh sub-agent without losing history or checkpoints.
@@ -404,6 +430,25 @@ impl PairRuntime {
         }
         if let Some((cwd, main_addr)) = gc_target {
             spawn_delete_all_pair_refs(core.pair.clone(), cwd, main_addr);
+        }
+        if let Some(locked_main) = defer_locked_main
+            && let Some(core_arc) = core.arc()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let addr_owned = address.to_string();
+            handle.spawn(async move {
+                let lock = core_arc.pair.dispatch_lock_for(&locked_main);
+                let _guard = lock.lock_owned().await;
+                let (acp_ids, pty_ids) =
+                    core_arc.pair.on_session_closed_collect_inner(&core_arc, &addr_owned, explicit_user_close, true);
+                drop(_guard);
+                if !acp_ids.is_empty() {
+                    core_arc.kill(&acp_ids).await;
+                }
+                if !pty_ids.is_empty() {
+                    core_arc.pty_kill(&pty_ids).await;
+                }
+            });
         }
         self.schedule_retirement(core);
         (kill_acp_ids, kill_pty_ids)

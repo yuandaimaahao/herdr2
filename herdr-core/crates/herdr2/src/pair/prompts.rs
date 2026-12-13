@@ -69,9 +69,9 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let how_to_call = if is_acp {
-        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `task`, `files_hint` (all coupled files in one verifiable slice), `acceptance`, `constraints`, and `verify_cmd` (use `action: \"diff\"` or `\"rollback\"` as needed)."
+        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `compact: true`, `task`, `files_hint`, `acceptance`, `constraints`, `verify_cmd`. For details use `action: \"result\"`, `dispatch_id` and `section`."
     } else {
-        "Run `h2 pair dispatch --stdin --files 'a,b' --acceptance '...' --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; use `h2 pair diff` / `h2 pair rollback` as needed)."
+        "Run `h2 pair dispatch --stdin --compact --files 'a,b' --acceptance '...' --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; details via `h2 pair result --id ID --section SECTION`)."
     };
     let last_note = b
         .history
@@ -91,12 +91,12 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     format!(
         "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
          {sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
-         1. EXPLORE LOCALLY FIRST: Use your own read/search tools first to locate target files, types, and interfaces. Never blind-dispatch vague research.\n\
-         2. DELEGATION GATE (before editing files):\n\
-            - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
+         1. Identify the contract and relevant paths. Let the worker trace implementation details.\n\
+         2. DELEGATION GATE (before editing files): Use pair plan for unclear risk, pair explore for read-only ACP investigation (sandbox + bwrap), independent review for high risk.\n\
+            - KEEP LOCAL: Q&A, planning, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
             - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair verify.{reviewer_attr}{last_note}{notice_line}\n\
+         4. REVIEW & 2-ROUND BREAKER: Check verify and review. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair verify.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
         main = b.main_addr,
         status = b.status.as_str(),
@@ -164,11 +164,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
     }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
-    let call_hint = if is_acp {
-        "MCP `h2_pair` (`action: \"dispatch\"`)"
-    } else {
-        "`h2 pair dispatch --stdin` (single-quote CLI flags)"
-    };
+    let call_hint = if is_acp { "`h2_pair` (dispatch, compact=true)" } else { "`h2 pair dispatch --stdin --compact`" };
     let blocked_note =
         if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
     let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
@@ -184,7 +180,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}: explore locally first; keep Q&A and small (<15-line, 1-file) edits local; delegate >=2-file edits, >=20-line implementations/refactors, test writing, and compile/test/fix loops (1 complete verifiable slice per dispatch — keep coupled interface/call-site/test files together; spec interfaces/invariants/files + the exact verify command, never full implementation code) via {call_hint}; review `diffExcerpt` & `verify`, resolve pending work via merge, merged or reject, and stop delegating after 2 failed dispatches on the same subtask.{review_note}{notice_line}\n\
+         Pair sub-agent active{blocked_note}{breaker_note}. Keep small edits local. Delegate 1 complete verifiable slice via {call_hint} with contract, files and exact check, never full implementation code. Check verify, findings and cumulative diff before merge. Take over after 2 failures.{review_note}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
@@ -207,7 +203,7 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
         )
     } else {
         format!(
-            " An independent reviewer (`{}`, max {} rounds) audits every completed local or remote/multi-repo dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for zero-diff dispatches).",
+            " Reviewer `{}`, max {} rounds. --review skip for low risk, --review force for zero diff.",
             reviewer_brief(rev),
             rev.max_rounds
         )
@@ -546,6 +542,9 @@ mod tests {
         let micro_ctx = build_micro_pair_anchor(&binding, false, None);
         assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
         assert!(micro_ctx.contains("1 complete verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
+        assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
+        assert!(micro_ctx.contains("--compact") && micro_ctx.contains("cumulative diff"), "{micro_ctx}");
+        assert!(micro_ctx.len() < 400, "idle reminder grew to {} bytes", micro_ctx.len());
         // Anti-overspec guidance: spec the contract, never paste implementation code.
         assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
         assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");

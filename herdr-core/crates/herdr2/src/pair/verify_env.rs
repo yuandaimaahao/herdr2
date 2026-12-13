@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Checkout(Option<OwnedWorktree>);
+pub(super) struct Checkout(Option<OwnedWorktree>);
 
 impl Checkout {
     fn remove(&mut self) -> Result<(), String> {
@@ -18,7 +18,7 @@ impl Checkout {
         worktree::discard_owned_worktree(&w.repo_root, &w.dir)
     }
 
-    fn inspect(mut self) -> Result<Vec<String>, String> {
+    pub(super) fn inspect(mut self) -> Result<Vec<String>, String> {
         let w = self.0.as_ref().unwrap();
         let (tree, _) = worktree::pin_tree(&w.dir, &w.base_commit)?;
         let changes = worktree::changed_files_between(&w.dir, &w.base_commit, &tree)?;
@@ -36,6 +36,28 @@ impl Drop for Checkout {
     }
 }
 
+/// Extracts the owner repo root recorded in `<dir>/.git` -> `<gitdir>/herdr2-owned` (`repo=...`),
+/// allowing `sweep` to clean up orphaned verification checkouts even after their binding unbound (#12).
+fn marker_repo_root(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dir.is_symlink() || dot.is_symlink() || !dot.is_file() {
+        return None;
+    }
+    let pointer = std::fs::read_to_string(&dot).ok()?;
+    let admin = pointer.trim_end().strip_prefix("gitdir: ")?;
+    let marker = dir.join(admin).join(worktree::OWNERSHIP_MARKER);
+    if marker.is_symlink() || !marker.is_file() {
+        return None;
+    }
+    let body = std::fs::read_to_string(&marker).ok()?;
+    for line in body.lines() {
+        if let Some(repo) = line.strip_prefix("repo=").map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(repo));
+        }
+    }
+    None
+}
+
 /// Only sweep this daemon's verification directory before accepting requests.
 /// Git registration and the ownership marker must both match a known repository.
 pub(super) fn sweep(parent: &Path, state: &PairStateFile) {
@@ -43,14 +65,31 @@ pub(super) fn sweep(parent: &Path, state: &PairStateFile) {
         return;
     }
     let Ok(dirs) = parent.read_dir() else { return };
+    let mut known_owners: Vec<PathBuf> = Vec::new();
+    for cwd in state
+        .bindings
+        .values()
+        .map(|b| b.cwd.as_str())
+        .chain(state.retired_worktrees.values().map(|r| r.owner.as_str()))
+    {
+        if let Ok(owner) = worktree::normalize_owner(Path::new(cwd))
+            && !known_owners.contains(&owner.repo_root)
+        {
+            known_owners.push(owner.repo_root);
+        }
+    }
     for entry in dirs.flatten() {
         if !entry.file_name().to_string_lossy().starts_with("herdr2-wt-") {
             continue;
         }
-        for b in state.bindings.values() {
-            if let Ok(owner) = worktree::normalize_owner(Path::new(&b.cwd))
-                && worktree::discard_owned_worktree(&owner.repo_root, &entry.path()).is_ok()
-            {
+        let path = entry.path();
+        if let Some(marker_repo) = marker_repo_root(&path)
+            && worktree::discard_owned_worktree(&marker_repo, &path).is_ok()
+        {
+            continue;
+        }
+        for repo_root in &known_owners {
+            if worktree::discard_owned_worktree(repo_root, &path).is_ok() {
                 break;
             }
         }
@@ -58,14 +97,23 @@ pub(super) fn sweep(parent: &Path, state: &PairStateFile) {
 }
 
 fn prepare(iso: &IsolationCtx, parent: &Path, commit: &str) -> Result<(Checkout, PathBuf), String> {
+    prepare_at(&iso.repo_root, &iso.exec_subdir, parent, commit)
+}
+
+pub(super) fn prepare_at(
+    root: &Path,
+    subdir: &str,
+    parent: &Path,
+    commit: &str,
+) -> Result<(Checkout, PathBuf), String> {
     if parent.is_symlink() {
         return Err("verification directory is a symlink".into());
     }
-    let w = worktree::create_at(&iso.repo_root, parent, commit)?;
+    let w = worktree::create_at(root, parent, commit)?;
     let mut cwd = w.dir.clone();
     let checkout = Checkout(Some(w));
     // Git does not reproduce empty directories. Never traverse a candidate symlink.
-    for part in Path::new(&iso.exec_subdir).components() {
+    for part in Path::new(subdir).components() {
         let std::path::Component::Normal(name) = part else { return Err("invalid verification subdirectory".into()) };
         cwd.push(name);
         if cwd.is_symlink() {
@@ -115,8 +163,13 @@ async fn execute(
         "failed"
     };
     if !changed_files.is_empty() {
+        // Preserve an existing `"timeout"` or `"failed"` failure reason so auto-fix and
+        // diagnostics still see why the verify command failed (#12); only switch `reason` to
+        // `"workspace_changed"` when the command itself would otherwise have passed.
+        if ok || matches!(reason, "passed" | "zero_tests") {
+            reason = "workspace_changed";
+        }
         ok = false;
-        reason = "workspace_changed";
         text.push_str(&format!("\nVerification changed files in the temporary checkout: {}", changed_files.join(", ")));
     }
     let (output, truncated) = verify::head_and_tail_truncate_utf8(text.trim(), MAX_VERIFY_OUTPUT_BYTES);

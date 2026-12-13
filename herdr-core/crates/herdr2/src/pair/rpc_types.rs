@@ -120,6 +120,9 @@ pub struct PairUnbindParams {
     /// Also terminate any live paired sub-agent process (default true).
     #[serde(default = "default_true")]
     pub kill_sub: bool,
+    /// Allow destructive unbind even when a Main takeover or pending unmerged candidate is active.
+    #[serde(default)]
+    pub force: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -605,4 +608,79 @@ pub struct PairMainVerifyResult {
     pub dispatch_id: String,
     #[serde(flatten)]
     pub record: PairDispatchRecord,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairExploreParams {
+    pub main: Option<String>,
+    pub caller: Option<String>,
+    pub task: String,
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairCitation {
+    pub path: String,
+    pub line: usize,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairFindings {
+    pub summary: String,
+    pub call_chain: Vec<String>,
+    pub evidence: Vec<PairCitation>,
+    pub open_questions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairExploreResult {
+    pub main_addr: String,
+    pub base_commit: String,
+    pub findings: PairFindings,
+    pub usage: Option<PairTokenUsage>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairInspectParams {
+    pub main: Option<String>,
+    pub caller: Option<String>,
+    pub dispatch_id: String,
+    /// Optional acknowledgement of reading this exact candidate, never approval.
+    pub candidate: Option<String>,
+    pub evidence_digest: Option<String>,
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairReadReceipt {
+    pub task_id: String,
+    pub dispatch_id: String,
+    pub base_commit: String,
+    pub commit: String,
+    pub tree: String,
+    pub evidence_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairInspectResult {
+    pub identity: PairReadReceipt,
+    pub recorded: bool,
+    /// full, incremental or unchanged. Never permits integration on its own.
+    pub scope: String,
+    pub reason: String,
+    pub previous_dispatch_id: Option<String>,
+    pub files: Vec<String>,
+    pub external_repos: Vec<String>,
+    pub cumulative_files: usize,
+    pub patch: String,
+    pub truncated: bool,
 }

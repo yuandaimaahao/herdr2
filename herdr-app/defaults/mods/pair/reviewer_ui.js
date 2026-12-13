@@ -223,6 +223,8 @@ export function hydrateReviewerState(spec, prev = {}) {
       reviewerAgent: String(rev.agent || "claude"),
       reviewerModel: String(rev.model || ""),
       reviewerEffort: String(rev.effort || ""),
+      hadReviewerModel: Boolean(String(rev.model || "").trim()),
+      hadReviewerEffort: Boolean(String(rev.effort || "").trim()),
       reviewerFast: Boolean(rev.fast),
       reviewerMaxRounds: clampReviewRounds(rev.maxRounds),
     };
@@ -235,6 +237,8 @@ export function hydrateReviewerState(spec, prev = {}) {
     reviewerAgent: String(prev.reviewerAgent || "claude"),
     reviewerModel: String(prev.reviewerModel || ""),
     reviewerEffort: String(prev.reviewerEffort || ""),
+    hadReviewerModel: false,
+    hadReviewerEffort: false,
     reviewerFast: Boolean(prev.reviewerFast),
     reviewerMaxRounds: 2,
   };
@@ -263,7 +267,11 @@ export function buildReviewerBindArgs(s, catalog, cliArgs = "") {
     args.push("--reviewer-access", s.reviewerAccess);
   }
   if (s.reviewerModel) args.push("--reviewer-model", s.reviewerModel);
-  if (!caps.disableEffort && s.reviewerEffort) args.push("--reviewer-effort", s.reviewerEffort);
+  else if (s.hadReviewerModel) args.push("--reviewer-model", "");
+  if (!caps.disableEffort) {
+    if (s.reviewerEffort) args.push("--reviewer-effort", s.reviewerEffort);
+    else if (s.hadReviewerEffort) args.push("--reviewer-effort", "");
+  }
   if (!revIsCli && !caps.disableFast) args.push("--reviewer-fast", String(Boolean(s.reviewerFast)));
   if (revIsCli) {
     const extra = String(cliArgs ?? "").trim().split(/\s+/).filter(Boolean);

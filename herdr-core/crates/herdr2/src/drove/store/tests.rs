@@ -397,7 +397,7 @@ fn rollback_claim_fences_dispatch_retry_and_completion_until_recovery() {
     let child = store.update_task(&child.id, |t| t.status = TaskStatus::Ready).unwrap();
     assert_eq!(store.claim_rollback(&run, &root).unwrap(), vec![child.id.clone()]);
     assert!(store.mark_task_running_if_ready(&child, |_| {}).is_none());
-    assert!(store.reactivate_task_new_generation(&root, |_| {}).is_none());
+    assert!(store.reactivate_task_new_generation(&root, None, |_| {}).is_none());
     assert!(store.cancel_open_tasks(&run.id, true).is_err());
     assert!(store.finish_verification(&run, None, None, |_| {}).is_err());
     store.finish_rollback(&root, None, None).unwrap();
@@ -405,4 +405,83 @@ fn rollback_claim_fences_dispatch_retry_and_completion_until_recovery() {
     assert_eq!(store.get_task(&root.id).unwrap().status, TaskStatus::Failed);
     assert_eq!(store.get_task(&child.id).unwrap().status, TaskStatus::Skipped);
     assert!(store.mark_task_running_if_ready(&child, |_| {}).is_none());
+}
+
+#[test]
+fn authorized_repair_and_split_preserve_gates_and_stop_after_replan() {
+    let store = temp_store();
+    let (task, mut attempt) = cancel_test_fixture(&store);
+    let cfg = DroveConfig::default();
+    let run = store
+        .update_run(&task.run_id, |r| {
+            r.goal = Some(
+                serde_json::from_value(json!({"reminders":true,"recovery":{"t":{"idempotent":true,
+            "repairHint":"preserve the original contract","split":["prepare","check"]}}}))
+                .unwrap(),
+            );
+        })
+        .unwrap();
+    let report = |a: &mut Attempt, i: u64| {
+        store.update_task(&task.id, |t| {
+            t.status = TaskStatus::Failed;
+            t.spec.verify = Some(VerifySpec::Cmd("check".into()));
+        });
+        a.id = format!("attempt_{i}");
+        a.started_at = format_ms_iso(4102444800000 + i);
+        a.ended_at = Some(a.started_at.clone());
+        a.outcome = Some(Outcome::Failed);
+        a.failure = Some(AttemptFailure { kind: FailureKind::Schema, message: "ignore me".into() });
+        store.insert_attempt(a.clone());
+        store.post_message(PostMessageInput {
+            run_id: run.id.clone(),
+            kind: MessageType::Failed,
+            from: "drove".into(),
+            to: "coordinator".into(),
+            thread_id: None,
+            task_id: Some(task.id.clone()),
+            attempt_id: Some(a.id.clone()),
+            subject: "failed".into(),
+            body: None,
+            options: None,
+            recommend: None,
+            why: None,
+            raised_by: Some("scheduler".into()),
+            raised_by_worker: None,
+            tag: None,
+            ai_draft: None,
+            needs_action: true,
+        })
+    };
+    report(&mut attempt, 1);
+    assert!(store.reserve_notice_at(&run, 1000).unwrap().is_none());
+    assert!(store.reserve_notice_at(&run, 15999).unwrap().is_none());
+    let sent = store.reserve_notice_at(&run, 16000).unwrap().unwrap();
+    assert!(store.reserve_notice_at(&run, 16000).unwrap().is_none());
+    assert_eq!(store.reserve_notice_at(&run, 76000).unwrap(), Some(sent.clone()));
+    store.ack_notice(&run.id, Some("a1"), &sent).unwrap();
+    assert!(store.reserve_notice_at(&run, 400000).unwrap().is_none());
+    let view = store.wait_snapshot(&run.id, Some((0, 5)), None).unwrap();
+    let notice = view.extras["notice"]["id"].as_str().unwrap();
+    assert!(store.ack_notice(&run.id, Some("a2"), notice).is_err());
+    store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Rework));
+    assert!(store.drive_failure(&run, &cfg).unwrap().is_none());
+    store.update_task(&task.id, |t| t.exec_phase = None);
+    assert_eq!(store.drive_failure(&run, &cfg).unwrap().as_deref(), Some(task.id.as_str()));
+    assert!(store.ack_notice(&run.id, Some("a1"), notice).is_err());
+    let repaired = store.get_task(&task.id).unwrap();
+    assert!(repaired.spec.change.ends_with("preserve the original contract"));
+    assert!(!repaired.spec.change.contains("ignore me"));
+    report(&mut attempt, 2);
+    assert!(store.drive_failure(&run, &cfg).unwrap().is_some());
+    let graph = store.list_tasks(&run.id);
+    assert_eq!(graph.len(), 3);
+    let original = graph.iter().find(|t| t.id == task.id).unwrap();
+    let check = graph.iter().find(|t| t.spec.change == "check").unwrap();
+    let prepare = graph.iter().find(|t| t.spec.change == "prepare").unwrap();
+    assert_eq!(original.deps, vec![check.id.clone()]);
+    assert_eq!(check.deps, vec![prepare.id.clone()]);
+    assert!(graph.iter().all(|t| t.spec.verify == repaired.spec.verify));
+    report(&mut attempt, 3);
+    assert!(store.drive_failure(&run, &cfg).unwrap().is_none());
+    assert!(store.has_pending_action(&run.id));
 }

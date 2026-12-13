@@ -2,17 +2,83 @@
 //! plus the tool definition advertised via `tools/list`. Extracted from `mcp.rs` so the generic
 //! stdio MCP server stays small; sub-agents AND reviewers are blocked from recursive orchestration.
 
+use super::report::{self, Section};
 use crate::pair::is_pair_child_role;
+use crate::rpc::RpcError;
 use serde_json::{Value, json};
 
-/// Routes an `h2_pair` `tools/call` invocation to its `pair.*` RPC method + params.
-/// Returns `Err(text)` for tool-level rejections (unknown action, recursion guard).
-pub(crate) fn route(me: Option<&str>, args: &Value) -> Result<(&'static str, Value), String> {
+/// Consume display options locally, including when connected to an older daemon.
+pub(crate) fn invoke(
+    me: Option<&str>,
+    mut args: Value,
+    call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
+) -> Result<Value, RpcError> {
+    let obj = args.as_object_mut().ok_or_else(|| RpcError::invalid_params("expected pair arguments"))?;
+    let compact = match obj.remove("compact") {
+        None => false,
+        Some(Value::Bool(flag)) => flag,
+        _ => return Err(RpcError::invalid_params("compact must be boolean")),
+    };
+    let action = obj.get("action").and_then(Value::as_str).unwrap_or_default();
+    if compact && !matches!(action, "status" | "get" | "dispatch") {
+        return Err(RpcError::invalid_params("compact requires status or dispatch"));
+    }
+    if matches!(action, "plan" | "stats") {
+        let role = std::env::var("H2_PAIR_ROLE").ok();
+        let (method, params) = route_with_role(me, &args, role.as_deref()).map_err(RpcError::invalid_params)?;
+        let response = call(method, json!({"main":params["main"],"caller":params["caller"],"on":params["on"]}))?;
+        if args["action"] == "stats" {
+            let task = params
+                .get("taskId")
+                .map(|id| id.as_str().ok_or_else(|| RpcError::invalid_params("task_id must be a string")))
+                .transpose()?;
+            return super::insights::stats(&response, task).map_err(RpcError::invalid_params);
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Advice {
+            risk: super::insights::Risk,
+            files_hint: Vec<String>,
+            verify_cmd: Option<String>,
+            new_task: bool,
+        }
+        let a: Advice = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        return Ok(super::insights::plan(&response, a.risk, &a.files_hint, a.verify_cmd.as_deref(), a.new_task));
+    }
+    let detail = if action == "result" {
+        let id = obj
+            .remove("dispatch_id")
+            .or_else(|| obj.remove("dispatchId"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| RpcError::invalid_params("result requires dispatch_id"))?;
+        let section = obj
+            .remove("section")
+            .map(serde_json::from_value::<Section>)
+            .transpose()
+            .map_err(|e| RpcError::invalid_params(e.to_string()))?
+            .unwrap_or(Section::Summary);
+        obj.insert("action".into(), json!("status"));
+        Some((id, section))
+    } else {
+        if obj.contains_key("section") {
+            return Err(RpcError::invalid_params("section requires result"));
+        }
+        None
+    };
     let role = std::env::var("H2_PAIR_ROLE").ok();
-    route_with_role(me, args, role.as_deref())
+    let (method, params) = route_with_role(me, &args, role.as_deref()).map_err(RpcError::invalid_params)?;
+    let response = call(method, params)?;
+    if let Some((id, section)) = detail {
+        return report::result(&response, &id, section).map_err(RpcError::invalid_params);
+    }
+    Ok(match (compact, method) {
+        (true, "pair.dispatch") => report::summary(&response),
+        (true, "pair.get") => report::status(&response),
+        _ => response,
+    })
 }
 
-/// Role-injected variant of [`route`] so the recursion guard is unit-testable.
 pub(crate) fn route_with_role(
     me: Option<&str>,
     args: &Value,
@@ -39,6 +105,7 @@ pub(crate) fn route_with_role(
         ("strict_files", "strictFiles"),
         ("auto_fix", "autoFix"),
         ("task_id", "taskId"),
+        ("evidence_digest", "evidenceDigest"),
         ("external_repo", "externalRepo"),
         ("expected_tree", "expectedTree"),
         ("dispatch_id", "dispatchId"),
@@ -68,8 +135,13 @@ pub(crate) fn route_with_role(
             obj.insert(camel.into(), v);
         }
     }
+    if action == "dispatch"
+        && (obj.contains_key("mode") || obj.contains_key("read_only") || obj.contains_key("readOnly"))
+    {
+        return Err("dispatch is writable. For a read-only investigation use action=explore".into());
+    }
     let method = match action.as_str() {
-        "status" | "get" => "pair.get",
+        "status" | "get" | "plan" | "stats" => "pair.get",
         "list" | "ls" => "pair.list",
         "bind"
             if obj.get("reviewerAccess").is_some_and(|v| v == "restricted")
@@ -80,9 +152,11 @@ pub(crate) fn route_with_role(
         "bind" => "pair.bind",
         "unbind" if obj.get("killSub") == Some(&Value::Bool(false)) => "pair.unbind.keep",
         "unbind" => "pair.unbind",
+        "explore" => "pair.explore",
         "dispatch" => "pair.dispatch",
         "steer" if obj.contains_key("dispatchId") => "pair.steer.active",
         "steer" => "pair.steer",
+        "inspect" => "pair.inspect",
         "diff" => "pair.diff",
         "rollback" => {
             // Previews route through the dedicated RPC method so a legacy remote core can never
@@ -107,7 +181,7 @@ pub(crate) fn route_with_role(
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, list, bind, unbind, dispatch, steer, diff, takeover, verify, merge, merged, reject, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, verify, merge, merged, reject, rollback, reset, config)"
             ));
         }
     };
@@ -119,7 +193,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "verify", "merge", "merged", "reject", "rollback", "reset", "config"]
+            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "verify", "merge", "merged", "reject", "rollback", "reset", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -140,7 +214,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "reviewer_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
         "reviewer_fast": { "type": "boolean" },
         "reviewer_max_rounds": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Review rounds per subtask (default 2)" },
-        "task": { "type": "string", "description": "Actionable task spec for dispatch" },
+        "task": { "type": "string", "description": "Task for dispatch or question for read-only explore" },
         "title": { "type": "string" },
         "files_hint": { "type": "array", "items": { "type": "string" } },
         "acceptance": { "type": "string" },
@@ -161,12 +235,17 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"plan only. Supply files_hint, verify_cmd and risk to get a recommendation without dispatching."});
+    props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});
+    props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence"],"description":"result only, requires dispatch_id"});
+    props["evidence_digest"] = json!({"type":"string","description":"inspect with candidate for external patches"});
     props["external_repo"] = json!({"type":"string","description":"diff only the named external repository"});
     props["reviewer_access"] = json!({"type":"string","enum":["prompt","restricted"],"description":"restricted requires ACP and Linux bwrap, rejects non-read permission requests"});
     props["strict_files"] = json!({ "type": "boolean", "description": "Restrict this round to relative files_hint paths. Earlier work is preserved." });
     props["auto_fix"] =
         json!({ "type": "boolean", "description": "Allow one repair after a failed verify with no workspace drift" });
-    props["task_id"] = json!({"type":"string","description":"Task returned by takeover. Required for verify."});
+    props["task_id"] =
+        json!({"type":"string","description":"Task ID for stats or required for verify after takeover."});
     props["attempt"] = json!({"type":"boolean","description":"Show only changes in this worker rework round."});
     props["expected_tree"] =
         json!({"type":"string","description":"Fingerprint from the latest checkout preview. Include dispatch_id."});
@@ -175,7 +254,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "1-to-1 paired sub-agent orchestration (status, list, bind, unbind, dispatch, steer, diff, takeover, verify, merge, merged, reject, rollback, reset, config). Sub-agents are headless ACP agents by default or background PTY CLI sessions (kind='cli'). Delegate implementation/tests/build-fix via `dispatch`, then review `diffExcerpt`, `verify`, and the independent reviewer `review` verdict when a reviewer is bound.",
+        "description": "Use plan for risk advice, explore for read-only ACP investigation, dispatch for coding, inspect for read receipts and stats for usage. Check verify, review and cumulative diff before explicit merge. Read retained details with result by dispatch_id.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
@@ -192,6 +271,30 @@ pub(crate) fn is_pair_child_env() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_and_result_use_existing_methods_without_forwarding_display_options() {
+        let call = |method: &str, params: Value| {
+            assert_eq!(method, "pair.get");
+            assert_eq!(params, json!({"caller":"a7","main":"t2"}));
+            Ok(json!({"bound":true,"binding":{"history":[{"id":"dp","verify":{"ok":true,"output":"test log"}}]}}))
+        };
+        let args = json!({"action":"result","main":"t2","dispatch_id":"dp","section":"verify"});
+        let part = invoke(Some("a7"), args, &call).unwrap();
+        assert_eq!(part["verify"]["output"], "test log");
+        let brief = invoke(Some("a7"), json!({"action":"status","main":"t2","compact":true}), &call).unwrap();
+        assert!(brief["binding"].get("history").is_none());
+        assert_eq!(brief["binding"]["latest"]["verify"]["ok"], true);
+        let never = |_: &str, _: Value| panic!("invalid display options must fail before RPC");
+        for invalid in [
+            json!({"action":"result"}),
+            json!({"action":"result","dispatch_id":"dp","section":"other"}),
+            json!({"action":"dispatch","section":"files"}),
+            json!({"action":"merge","compact":true}),
+        ] {
+            assert!(invoke(None, invalid, &never).is_err());
+        }
+    }
 
     #[test]
     fn restricted_binds_and_external_diffs_route_without_downgrade() {

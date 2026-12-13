@@ -1,10 +1,13 @@
 //! Thread-safe Drove store backed by atomic `state.json` and append-only `items/<worker>.jsonl`.
 
+pub(super) mod drive;
+pub(super) mod journal;
 mod plan;
 mod rollback;
 #[cfg(test)]
 mod tests;
 mod transitions;
+pub(super) mod wait;
 
 use super::config::DrovePaths;
 use super::crypto;
@@ -36,6 +39,8 @@ pub enum StoreEvent {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedState {
+    #[serde(default)]
+    journals: BTreeMap<String, journal::Journal>,
     next_msg_seq: u64,
     next_event_id: u64,
     next_item_id: u64,
@@ -380,9 +385,18 @@ impl Store {
     }
 
     pub fn update_run(&self, id: &str, f: impl FnOnce(&mut Run)) -> Option<Run> {
+        self.change_run(id, |_| true, f)
+    }
+
+    pub(super) fn change_run(
+        &self,
+        id: &str,
+        check: impl FnOnce(&Run) -> bool,
+        f: impl FnOnce(&mut Run),
+    ) -> Option<Run> {
         let (updated, snapshot) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let run = g.data.runs.get_mut(id)?;
+            let run = g.data.runs.get_mut(id).filter(|r| check(r))?;
             f(run);
             run.updated_at = now_iso();
             let cloned = run.clone();
@@ -421,6 +435,7 @@ impl Store {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let Some(run) = g.data.runs.remove(id) else { return false };
             owner = run.cwd;
+            g.data.journals.remove(id);
             receipts = g
                 .data
                 .tasks
@@ -479,14 +494,7 @@ impl Store {
 
     pub fn list_tasks(&self, run_id: &str) -> Vec<Task> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let mut list: Vec<Task> = g.data.tasks.values().filter(|t| t.run_id == run_id).cloned().collect();
-        list.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.plan_order.cmp(&b.plan_order))
-                .then_with(|| a.key.cmp(&b.key))
-        });
-        list
+        g.data.sorted_tasks(run_id)
     }
 
     pub fn get_task(&self, id: &str) -> Option<Task> {
@@ -519,6 +527,16 @@ impl Store {
 
     pub fn update_task(&self, id: &str, f: impl FnOnce(&mut Task)) -> Option<Task> {
         self.change_task(id, |_| true, f)
+    }
+
+    pub(super) fn interrupted_integrations(&self) -> Vec<Task> {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.data.tasks.values().filter(|t| t.exec_phase == Some(TaskPhase::Integrating)).cloned().collect()
+    }
+
+    pub(super) fn approval_current(&self, run: &Run, task: &Task) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.data.tasks.get(&task.id) == Some(task) && g.data.can_approve(run)
     }
 
     pub fn change_task(&self, id: &str, check: impl FnOnce(&Task) -> bool, f: impl FnOnce(&mut Task)) -> Option<Task> {
@@ -1343,4 +1361,13 @@ pub enum CancelStatus {
     /// Merge writeback started (Integrating, after the run merge lock was taken):
     /// refusing so the irreversible merge is never half-acknowledged.
     RejectedMerging,
+}
+
+impl PersistedState {
+    fn can_approve(&self, expected: &Run) -> bool {
+        self.runs.get(&expected.id).is_some_and(|run| super::approval::can_apply(run, expected))
+            && !self.rolling_back(&expected.id)
+            && !self.has_pending_action(&expected.id)
+            && super::review_patch::validate_run_review_completion_guard(&self.sorted_tasks(&expected.id)).is_ok()
+    }
 }

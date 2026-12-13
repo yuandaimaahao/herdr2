@@ -56,10 +56,10 @@ fn default_reviewer_max_rounds() -> u32 {
     DEFAULT_REVIEWER_MAX_ROUNDS
 }
 
-/// `true` when `role` marks a Pair Mode child session (`sub` or `reviewer`) that must never
+/// `true` when `role` marks a Pair Mode child session (`sub`, `reviewer` or `explorer`) that must never
 /// act as a Pair main agent or invoke pair orchestration recursively.
 pub fn is_pair_child_role(role: Option<&str>) -> bool {
-    role.is_some_and(|v| matches!(v, "sub" | "reviewer"))
+    role.is_some_and(|v| matches!(v, "sub" | "reviewer" | "explorer"))
 }
 
 /// Label-map variant of [`is_pair_child_role`] reading `labels["pair.role"]`.
@@ -431,10 +431,34 @@ pub struct PairVerifyResult {
     pub digest: Option<String>,
 }
 
+/// Coverage is scoped to a dispatch, or to the enclosing ACP main turn.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PairMeter {
+    pub delivery: Option<String>,
+    pub main_turn: Option<u64>,
+    pub main_started_ms: Option<u64>,
+    pub main_turn_ms: Option<u64>,
+    pub worker_wait_ms: Option<u64>,
+    pub main_turn_closed: bool,
+    pub main_context_before: Option<u64>,
+    pub main_usage: Option<PairTokenUsage>,
+    pub core_ai_calls: u64,
+    pub core_ai_ms: u64,
+    pub core_ai_usage: Option<PairTokenUsage>,
+}
+
 /// Historical record of one delegated task execution.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<PairMeter>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub taken_over: bool,
+    /// Only a reading bookmark. No approval or change to task state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<PairReadReceipt>,
     /// Immutable tree at worker handoff for a rework round, retained by preRef.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_base: Option<String>,

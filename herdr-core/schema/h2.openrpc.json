@@ -6452,6 +6452,27 @@
         ],
         "type": "object"
       },
+      "PairCitation": {
+        "properties": {
+          "line": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line",
+          "reason"
+        ],
+        "type": "object"
+      },
       "PairConfig": {
         "description": "Persistent user configuration stored in `~/.config/herdr2/pair.json`.",
         "properties": {
@@ -6605,6 +6626,17 @@
           "id": {
             "type": "string"
           },
+          "inspection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReadReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a reading bookmark. No approval or change to task state."
+          },
           "landed": {
             "anyOf": [
               {
@@ -6615,6 +6647,16 @@
               }
             ],
             "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
+          },
+          "meter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairMeter"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "patchFile": {
             "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
@@ -6683,6 +6725,9 @@
           },
           "summary": {
             "type": "string"
+          },
+          "takenOver": {
+            "type": "boolean"
           },
           "task": {
             "type": "string"
@@ -6964,6 +7009,41 @@
         ],
         "type": "object"
       },
+      "PairExploreResult": {
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "elapsedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "findings": {
+            "$ref": "#/components/schemas/PairFindings"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mainAddr",
+          "baseCommit",
+          "findings",
+          "elapsedMs"
+        ],
+        "type": "object"
+      },
       "PairExternalPatch": {
         "properties": {
           "base": {
@@ -7010,6 +7090,38 @@
         ],
         "type": "object"
       },
+      "PairFindings": {
+        "properties": {
+          "callChain": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/PairCitation"
+            },
+            "type": "array"
+          },
+          "openQuestions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "callChain",
+          "evidence",
+          "openQuestions"
+        ],
+        "type": "object"
+      },
       "PairGetResult": {
         "properties": {
           "binding": {
@@ -7042,6 +7154,64 @@
         "required": [
           "mainAddr",
           "bound"
+        ],
+        "type": "object"
+      },
+      "PairInspectResult": {
+        "properties": {
+          "cumulativeFiles": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "externalRepos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/PairReadReceipt"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "previousDispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "scope": {
+            "description": "full, incremental or unchanged. Never permits integration on its own.",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "identity",
+          "recorded",
+          "scope",
+          "reason",
+          "files",
+          "externalRepos",
+          "cumulativeFiles",
+          "patch",
+          "truncated"
         ],
         "type": "object"
       },
@@ -7137,6 +7307,17 @@
           "id": {
             "type": "string"
           },
+          "inspection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReadReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only a reading bookmark. No approval or change to task state."
+          },
           "landed": {
             "anyOf": [
               {
@@ -7150,6 +7331,16 @@
           },
           "mainAddr": {
             "type": "string"
+          },
+          "meter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairMeter"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "patchFile": {
             "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
@@ -7218,6 +7409,9 @@
           },
           "summary": {
             "type": "string"
+          },
+          "takenOver": {
+            "type": "boolean"
           },
           "task": {
             "type": "string"
@@ -7387,6 +7581,133 @@
           "landedCommit",
           "targetBranch",
           "exact"
+        ],
+        "type": "object"
+      },
+      "PairMeter": {
+        "description": "Coverage is scoped to a dispatch, or to the enclosing ACP main turn.",
+        "properties": {
+          "coreAiCalls": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "coreAiMs": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "coreAiUsage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "delivery": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainContextBefore": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mainStartedMs": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mainTurn": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mainTurnClosed": {
+            "default": false,
+            "type": "boolean"
+          },
+          "mainTurnMs": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mainUsage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "workerWaitMs": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PairReadReceipt": {
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "evidenceDigest": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "tree": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "dispatchId",
+          "baseCommit",
+          "commit",
+          "tree",
+          "evidenceDigest"
         ],
         "type": "object"
       },
@@ -23545,6 +23866,16 @@
           }
         },
         {
+          "description": "Allow destructive unbind even when a Main takeover or pending unmerged candidate is active.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Allow destructive unbind even when a Main takeover or pending unmerged candidate is active.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Also terminate any live paired sub-agent process (default true).",
           "name": "killSub",
           "required": false,
@@ -23625,6 +23956,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Allow destructive unbind even when a Main takeover or pending unmerged candidate is active.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Allow destructive unbind even when a Main takeover or pending unmerged candidate is active.",
+            "type": "boolean"
           }
         },
         {
@@ -23774,6 +24115,107 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairListResult"
+        }
+      }
+    },
+    {
+      "description": "Investigate the owner baseline with a fresh restricted ACP agent. Never creates a candidate.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.explore",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "task",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairExploreResult"
         }
       }
     },
@@ -24258,6 +24700,122 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairSteerResult"
+        }
+      }
+    },
+    {
+      "description": "Review changes since an earlier read or acknowledge the current candidate without granting approval.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.inspect",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional acknowledgement of reading this exact candidate, never approval.",
+          "name": "candidate",
+          "required": false,
+          "schema": {
+            "description": "Optional acknowledgement of reading this exact candidate, never approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "evidenceDigest",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairInspectResult"
         }
       }
     },

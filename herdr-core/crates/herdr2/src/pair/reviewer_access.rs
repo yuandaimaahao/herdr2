@@ -28,6 +28,7 @@ pub(crate) fn wrap(
     cwd: &str,
     enabled: bool,
     owner: Option<&str>,
+    explorer: bool,
 ) -> Result<Vec<String>, RpcError> {
     let paths = &core.drove.paths;
     let Some(owner) = owner else {
@@ -53,5 +54,18 @@ pub(crate) fn wrap(
     // Mount the owner before the checkout so a subdirectory bind protects both full trees.
     let mount = wrapped.windows(3).position(|args| args == ["--ro-bind", checkout, checkout]).ok_or_else(fail)?;
     wrapped.splice(mount..mount, ["--ro-bind".into(), root.into(), root.into()]);
+    if explorer {
+        // A fresh investigator has no mutable cache or ambient local RPC access.
+        let root_mount = wrapped.windows(3).position(|a| a == ["--dev-bind", "/", "/"]).ok_or_else(fail)?;
+        wrapped[root_mount] = "--ro-bind".into();
+        let mut extras = vec!["--dev".to_owned(), "/dev".to_owned()];
+        for socket in [&core.paths.socket, &core.paths.holder_socket] {
+            if socket.exists() {
+                extras.extend(["--ro-bind".into(), "/dev/null".into(), socket.to_str().ok_or_else(fail)?.into()]);
+            }
+        }
+        let end = wrapped.iter().position(|a| a == "--").ok_or_else(fail)?;
+        wrapped.splice(end..end, extras);
+    }
     Ok(wrapped)
 }

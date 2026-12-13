@@ -159,8 +159,36 @@ pub struct VerifySpecObj {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryRule {
+    pub idempotent: bool,
+    #[serde(default)]
+    pub retry_once: bool,
+    #[serde(default)]
+    pub repair_hint: Option<String>,
+    #[serde(default)]
+    pub split: Vec<String>,
+    #[serde(default)]
+    pub after: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalPolicy {
+    /// Additional repository-relative files or directory trees that always require individual review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub individual_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recovery: BTreeMap<String, RecoveryRule>,
+    /// Retry unacknowledged decision notices across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<bool>,
+    /// Opt in to running the configured Run verification once the graph settles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_complete: Option<bool>,
+    /// Highest risk a coordinator may explicitly approve in a reviewed batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_approval: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_repair: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1573,6 +1601,9 @@ pub struct Delivery {
     pub harness_hash: Option<String>,
     #[serde(default)]
     pub refresh_required: bool,
+    /// Core restarted after the write claim, before a landing was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration_interrupted: Option<bool>,
     pub landed: Option<crate::worktree::LandedRecord>,
     pub reverted: Option<String>,
 }

@@ -401,15 +401,16 @@ async fn dispatch_http_inner(
 
     // Live data can contain unsubmitted files. Fence before forwarding to another daemon.
     let live = query.get("live").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
-    if method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs")) {
+    let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"]);
+    if candidates || (method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs"))) {
         if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
-            return Err(ApiErr::new(403, "forbidden", "Worker token cannot read live worktrees"));
+            return Err(ApiErr::new(403, "forbidden", "Worker token cannot inspect or approve coordinator deliveries"));
         }
         if !internal_admin
             && !header(&req.headers, "x-drove-coordinator-secret", "x-co-coordinator-secret")
                 .is_some_and(|sec| crypto::secure_eq(sec, &core.drove.coordinator_secret))
         {
-            return Err(ApiErr::new(401, "unauthorized", "Live worktrees require coordinator access"));
+            return Err(ApiErr::new(401, "unauthorized", "This operation requires coordinator access"));
         }
     }
 
@@ -565,6 +566,10 @@ async fn dispatch_http_inner(
         ("POST", ["api", "runs", id, "trash"]) => trash_run_http(core, id).await,
         ("POST", ["api", "runs", id, "restore"]) => restore_run_http(&core.drove, id),
         ("POST", ["api", "runs", id, "pause"]) => pause_run_http(&core.drove, id),
+        ("POST", ["api", "runs", id, "takeover"]) => {
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator").unwrap_or_default();
+            super::coordinator::takeover(core, id, session).await
+        }
         ("POST", ["api", "runs", id, "resume"]) => resume_run_http(&core.drove, id),
         ("DELETE", ["api", "runs", id]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
@@ -637,8 +642,8 @@ async fn dispatch_http_inner(
             )
             .await
         }
-        ("GET", ["api", "runs", id, "wait"]) => wait_run_http(core, id, &query).await,
-        ("POST", ["api", "runs", id, "complete"]) => complete_run_http(core, id, &body).await,
+        ("GET", ["api", "runs", id, "wait"]) => super::wait::wait_run_http(core, id, &query).await,
+        ("POST", ["api", "runs", id, "complete"]) => super::coordinator::complete_run_http(core, id, &body).await,
         ("POST", ["api", "runs", id, "cancel"]) => cancel_run_http(core, id).await,
         ("GET", ["api", "runs", id, "verify-log"]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
@@ -738,6 +743,14 @@ async fn dispatch_http_inner(
             core.drove.message_reply_wake.notify_waiters();
             Ok(json!(reply))
         }
+        ("POST", ["api", "runs", id, "ack"]) => {
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
+            core.drove.store.ack_notice(id, session, body["noticeId"].as_str().unwrap_or_default())
+        }
+        ("GET" | "POST", ["api", "runs", id, "candidates"]) => {
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
+            super::approval::candidates(core, id, session, &query, (method == "POST").then_some(&body)).await
+        }
         ("GET", ["api", "runs", id, "diff"]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
             let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
@@ -764,7 +777,10 @@ async fn dispatch_http_inner(
             }
             super::delivery::action(core, id, action, &body).await
         }
-        ("POST", ["api", "tasks", id, "retry"]) => {
+        ("POST", ["api", "tasks", id, op @ ("retry" | "retry-attempt")]) => {
+            if *op == "retry-attempt" && body["fromAttempt"].as_str().is_none_or(str::is_empty) {
+                return Err(ApiErr::new(400, "invalid_attempt", "Missing failed attempt ID"));
+            }
             retry_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
         }
         ("PATCH", ["api", "tasks", id]) => {
@@ -840,186 +856,8 @@ async fn dispatch_http_inner(
     }
 }
 
-fn patch_run_http(
-    drove: &DroveRuntime,
-    headers: &BTreeMap<String, String>,
-    id: &str,
-    body: &Value,
-    internal_admin: bool,
-) -> Result<Value, ApiErr> {
-    let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    let obj = body.as_object().ok_or_else(|| ApiErr::new(400, "bad_request", "body must be an object"))?;
-    if !internal_admin
-        && (obj.contains_key("verify")
-            || obj.contains_key("goal")
-            || obj.contains_key("budget")
-            || obj.contains_key("maxConcurrency"))
-    {
-        let sec = header(headers, "x-drove-coordinator-secret", "x-co-coordinator-secret").unwrap_or("");
-        if !crypto::secure_eq(sec, &drove.coordinator_secret) {
-            return Err(ApiErr::new(401, "unauthorized", "missing coordinator secret"));
-        }
-    }
-    let mut budget_updated = false;
-    let updated = drove.store.update_run(&run.id, |r| {
-        if let Some(name_val) = obj.get("name") {
-            if let Some(s) = name_val.as_str() {
-                let t = s.trim();
-                r.name = (!t.is_empty()).then(|| t.to_string());
-            } else if name_val.is_null() {
-                r.name = None;
-            }
-        }
-        if let Some(v) = obj.get("verify") {
-            if v.is_null() {
-                r.verify = None;
-            } else if let Ok(parsed) = serde_json::from_value(v.clone()) {
-                r.verify = Some(parsed);
-            }
-        }
-        if let Some(g) = obj.get("goal") {
-            if g.is_null() {
-                r.goal = None;
-            } else if let Ok(parsed) = serde_json::from_value(g.clone()) {
-                r.goal = Some(parsed);
-            }
-        }
-        if let Some(b) = obj.get("budget") {
-            budget_updated = true;
-            if b.is_null() {
-                r.budget = None;
-            } else if let Ok(parsed) = serde_json::from_value(b.clone()) {
-                r.budget = Some(parsed);
-            }
-        }
-        if let Some(mc) = obj.get("maxConcurrency").and_then(Value::as_u64)
-            && (1..=16).contains(&mc)
-        {
-            r.max_concurrency = mc as u32;
-        }
-    });
-    if budget_updated {
-        drove.clear_budget_state(&run.id);
-    }
-    drove.wake_scheduler();
-    Ok(json!(updated))
-}
-
-async fn preflight_worktree_http(core: &Arc<Core>, body: &Value) -> Result<Value, ApiErr> {
-    let cwd = body["cwd"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiErr::new(400, "bad_request", "cwd is required"))?
-        .to_string();
-    let raw_tasks: Vec<Value> = body["tasks"].as_array().cloned().unwrap_or_default();
-    let force = body["force"].as_bool() == Some(true);
-    let cfg = core.drove.config_snapshot();
-    let max_concurrency = body["maxConcurrency"].as_u64().map(|v| v as u32);
-    let needed = force || super::routes::tasks_need_worktree_preflight(&cfg, &[], &raw_tasks, max_concurrency);
-    if !needed {
-        return Ok(json!({ "ok": true, "checked": false }));
-    }
-    let cwd_clone = cwd.clone();
-    let check =
-        tokio::task::spawn_blocking(move || super::integrate::check_drove_worktree_ready(&cwd_clone).map_err(Box::new))
-            .await
-            .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
-    match check {
-        Ok(ok) => Ok(json!({
-            "ok": true,
-            "checked": true,
-            "isAosp": ok.is_aosp,
-            "dirtyFiles": ok.dirty_files,
-            "totalDirty": ok.total_dirty,
-            "dirtyWarning": ok.dirty_warning,
-        })),
-        Err(blocker) => {
-            Err(ApiErr::new(422, "worktree_not_ready", format!("{} | 建议处理：{}", blocker.message, blocker.fix_hint)))
-        }
-    }
-}
-
-async fn trash_run_http(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
-    let drove = &core.drove;
-    let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    if run.trashed_at.as_ref().is_some_and(|s| !s.is_empty()) {
-        return Err(ApiErr::new(409, "invalid_state", "Run is already in trash"));
-    }
-    if drove
-        .store
-        .list_tasks(id)
-        .iter()
-        .any(|t| super::delivery::reserved(t) || t.exec_phase == Some(TaskPhase::Integrating))
-    {
-        return Err(ApiErr::new(409, "invalid_state", "Resolve or cancel pending deliveries before trashing this run"));
-    }
-    if drove.store.list_tasks(id).iter().any(|t| t.status == TaskStatus::Running)
-        || drove.store.list_workers(Some(id)).iter().any(|w| w.state == WorkerState::Busy)
-    {
-        return Err(ApiErr::new(409, "invalid_state", "stop active tasks before trashing"));
-    }
-    super::pool::stop_run_workers(core, id).await;
-    core.ai.evict_session_prefix(&format!("drove:run:{id}"));
-    drove.cleanup_run(id);
-    let _ = std::fs::remove_dir_all(drove.paths.state_dir.join("worktrees").join(id));
-    let prev = run.status;
-    let updated = drove.store.update_run(id, |r| {
-        r.status_before_trash = Some(prev);
-        r.status = RunStatus::Paused;
-        r.trashed_at = Some(now_iso());
-    });
-    Ok(json!(updated))
-}
-
-fn restore_run_http(drove: &DroveRuntime, id: &str) -> Result<Value, ApiErr> {
-    let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    if run.trashed_at.as_ref().is_none_or(String::is_empty) {
-        return Err(ApiErr::new(409, "invalid_state", "Run is not in trash"));
-    }
-    let restore = run.status_before_trash.unwrap_or(RunStatus::Active);
-    let updated = drove.store.update_run(id, |r| {
-        r.status = restore;
-        r.trashed_at = None;
-        r.status_before_trash = None;
-    });
-    Ok(json!(updated))
-}
-
-fn pause_run_http(drove: &DroveRuntime, id: &str) -> Result<Value, ApiErr> {
-    let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    if run.trashed_at.is_some() || matches!(run.status, RunStatus::Done | RunStatus::Archived | RunStatus::Paused) {
-        return Err(ApiErr::new(409, "invalid_state", "Run cannot be paused in its current state"));
-    }
-    let updated = drove.store.update_run(id, |r| {
-        r.status = RunStatus::Paused;
-        r.pause_reason = Some("user".into());
-    });
-    drove.wake_scheduler();
-    Ok(json!(updated))
-}
-
-fn resume_run_http(drove: &DroveRuntime, id: &str) -> Result<Value, ApiErr> {
-    let run = drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    if run.trashed_at.is_some() || run.status != RunStatus::Paused {
-        return Err(ApiErr::new(409, "invalid_state", "Run is not paused"));
-    }
-    if run.pause_reason.as_deref() == Some("budget_exceeded") {
-        let (toks, cost) = super::scheduler::compute_run_usage(&drove.store, &run);
-        drove.ack_budget_pause(&run.id, toks, cost);
-        for msg in drove.store.list_messages(&run.id, Some(true), true, None) {
-            if msg.kind == MessageType::Budget {
-                let _ = drove.store.mark_handled(&msg.id);
-            }
-        }
-    }
-    let updated = drove.store.update_run(id, |r| {
-        r.status = RunStatus::Active;
-        r.pause_reason = None;
-    });
-    drove.wake_scheduler();
-    Ok(json!(updated))
-}
+mod run;
+use run::*;
 
 pub(super) fn is_local_session_bound(core: &Core, host_session: &str) -> Option<bool> {
     (super::pool::local_session_part(core, host_session).is_some()
@@ -1397,8 +1235,12 @@ fn extract_machine_target(segs: &[&str]) -> Option<(String, String)> {
             if machine.is_empty() || remote_id.is_empty() {
                 return None;
             }
-            let suffix = if tail.is_empty() { String::new() } else { format!("/{}", tail.join("/")) };
-            Some((machine.to_string(), format!("/api/{res}/{remote_id}{suffix}")))
+            let mut path = format!("/api/{res}/{}", percent_encode(remote_id));
+            for part in tail {
+                path.push('/');
+                path.push_str(&percent_encode(part));
+            }
+            Some((machine.to_string(), path))
         }
         _ => None,
     }
@@ -1869,4 +1711,13 @@ mod tests {
         assert_eq!(embedded_web_asset("runs/r1", true).map(|(k, _)| k), Some("index.html"));
         assert_eq!(embedded_web_asset("../secret", false).map(|(k, _)| k), Some("index.html"));
     }
+}
+
+#[test]
+fn federation_keeps_decoded_slashes_inside_the_authorized_segment() {
+    let (_, path) = extract_machine_target(&["api", "runs", "linux/run_id", "candidates"]).unwrap();
+    assert_eq!(path, "/api/runs/run_id/candidates");
+    let (_, path) = extract_machine_target(&["api", "runs", "linux/run_id/candidates"]).unwrap();
+    assert_eq!(path, "/api/runs/run_id%2Fcandidates");
+    assert_eq!(split_and_decode_segments(&path).unwrap().len(), 3);
 }

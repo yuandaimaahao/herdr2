@@ -227,6 +227,51 @@ h2 pair merge --id "$NEW_DISPATCH_ID" --candidate "$CANDIDATE_SHA"
 
 放弃接管前，先运行 `h2 pair rollback --dry-run`，核对尚未固定的改动，再用 `h2 pair rollback --id "$DISPATCH_ID" --expected-tree "$TREE"` 确认。预览后若文件发生变化，需要重新预览。
 
+#### 减少主会话读取的内容
+
+给副手派发编码任务时，加上 `--compact` 可以省去副手长回复、补丁和验证日志。轮询时用 `h2 pair status --compact` 查看 `binding.activeTask` 和 `binding.latest`，避免重复读取历史。原命令不加参数时输出保持不变。需要副手的原始回复时，派发时就要使用完整输出，历史记录不保存该回复。
+
+```bash
+h2 pair dispatch --compact --verify 'cargo test rate_limit' '补充 rate_limit 的边界测试'
+h2 pair status --compact
+# ID 取自本次返回的 dispatchId，返工后要使用新 ID
+h2 pair result --id "$ID" --section verify
+h2 pair result --id "$ID" --section review
+h2 pair result --id "$ID" --section files
+h2 pair result --id "$ID" --section evidence
+h2 pair diff --id "$ID"
+```
+
+`result` 只读取当前绑定保留的指定派单，默认返回摘要。记录已淘汰、解绑或 ID 错误时会报错。ACP 主会话在 `h2_pair` 的 `dispatch` 或 `status` 中传 `compact: true`，读取详情时传 `action: "result"`、`dispatch_id` 和 `section`。
+
+`verify` 或 `review` 为 `null` 表示没有相应结果。出现越界计数时查 `files`，涉及外部仓库时查 `evidence` 并逐仓库核对补丁。返工可先看 `diff --attempt`，合入前仍须审阅累计差异。大改动可先查文件列表，再用 `diff --id "$ID" --path 路径` 逐个检查。
+
+#### 选择分工和只读调查
+
+```bash
+h2 pair plan --risk normal --files src/lib.rs,tests/check.rs --verify 'cargo test check'
+h2 pair explore '请求经过哪些函数到达限流判断？请列出入口和关键分支。'
+```
+
+`plan` 仅读取状态并建议下一步。单文件小改动可标为 `low`。风险未知或没有检查办法时，先定位接口和验证条件。权限、迁移、并发等高风险变更显式标为 `high`，文件名提示可能漏判。高风险任务和返工建议独立审查，`needsReviewer` 表示还需配置审查员。优先处理权限请求、待验收成果和接管。只有无关任务才传 `--new-task`。
+
+`explore` 要求目标机为 Linux、可用 bwrap、绑定 ACP 副手且开启 `--sandbox true`。Core 临时创建独立进程和只读工作树，按仓库基线策略读取主工作区，禁止申请写入或执行命令。调查不会读入副手历史或替换候选。报告含 `baseCommit`、摘要、调用链、相对当前目录的文件与行号、依据和未决问题。Core 校验引用位置，不判断结论是否正确。只读挂载不能限制外部服务，远端凭据仍须只读。需要写本地缓存的适配器可能无法启动。不可用时主会话自行只读查询。
+
+#### 记住已读范围和查看消耗
+
+```bash
+h2 pair inspect --id "$ID"
+# 核对后使用 identity.commit，存在外部补丁时再加 --evidence-digest "$DIGEST"
+h2 pair inspect --id "$ID" --candidate "$SHA"
+h2 pair stats --task-id "$TASK_ID"
+```
+
+`inspect` 面向最新未合入的本地候选。首次返回 `full`。已读标记只绑定该任务、派单、基线、候选提交、树和外部证据摘要。返工后用新 ID 查询，`incremental` 对比上次读过的树，包含撤销的改动。同一候选再查为 `unchanged`。跨任务、基线或外部证据变化、旧树不可用时回到全量。发现工作树漂移或证据不完整时停止确认。若 `truncated` 为真，按路径查 `pair diff`，外部仓库用 `--external-repo` 单独检查。合入前仍核对累计差异、验证 SHA 和审查结论，按最新 ID 和 SHA 显式合入。
+
+`stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，自动修复归入原派单，主会话多次重验只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。独立调查用量随调查返回。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
+
+MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`、`verify_cmd`，`explore` 用 `task`，`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
+
 ### 6.3 常用 `h2 pair` CLI 命令参考
 
 ```bash
@@ -285,6 +330,8 @@ Herdr2 内置了标准 MCP 服务器 **`h2 mcp`**。当 `inject_mcp = true`（�
 
 > [!TIP]
 > **为什么在左侧边栏暂时没看到新派生的子智能体或 Pair 副手？**
+> 左侧「工作区」会隐藏副手单独使用或与审查员共用的工作区。只要其中还有普通终端或其他窗格，该工作区就会显示。
+>
 > Herdr2 会自动识别 `parent` 血缘关系，把子智能体折叠归类在父节点下方（显示子代计数），**点击父节点左侧的展开箭头**即可展开完整的父子智能体树；点击任意子智能体即可速览其结构化对话。
 
 ---

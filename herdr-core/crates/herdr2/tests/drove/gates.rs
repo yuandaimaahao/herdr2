@@ -390,3 +390,236 @@ fn rollback_never_reuses_expanded_commands_for_changed_inputs() {
     assert!(second["tasks"].as_array().unwrap().iter().skip(2).all(|t| t["status"] != "succeeded"));
     assert!(!s.h2(&["drove", "complete", &id]).status.success());
 }
+
+#[test]
+fn auto_complete_is_opt_in_requires_verification_and_waits_for_approval() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("auto");
+    init_git_repo_with_file(&repo, "input", "original");
+    let task = json!({"key":"write","kind":"exec","exec":{"cmd":"cp input output"}});
+    let plan = s.root.join("invalid-goal.json");
+    for invalid in [Value::Null, json!("   "), json!({"cmd":""})] {
+        std::fs::write(&plan, json!({"verify":invalid,"goal":{"autoComplete":true},"tasks":[task]}).to_string())
+            .unwrap();
+        let out =
+            s.h2(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", repo.to_str().unwrap(), "--dry-run"]);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("verify_required"), "{out:?}");
+    }
+    let counter = s.root.join("checks");
+    let cmd = format!("echo checked >> {} && test -f output", counter.display());
+    let id = submit(&s, &repo, json!({"verify":cmd,"goal":{"autoComplete":true},"tasks":[task]}));
+    let pending = wait(&s, &id);
+    let action = &pending["nextActions"][0];
+    assert_eq!(action["kind"], "inspect_candidate", "{pending}");
+    assert_eq!(action["candidate"], delivery::candidate(&pending["tasks"][0]));
+    assert!(!counter.exists() && !repo.join("output").exists());
+    assert!(s.cmd().args(["server", "stop"]).output().unwrap().status.success());
+    let recovered = s.json(&["drove", "wait", &id, "--now"]);
+    assert_eq!(recovered["nextActions"], pending["nextActions"]);
+    assert_eq!(recovered["timedOut"], false);
+    s.json(&[
+        "drove",
+        "merge",
+        action["taskId"].as_str().unwrap(),
+        "--candidate",
+        action["candidate"].as_str().unwrap(),
+    ]);
+    let done = wait(&s, &id);
+    assert_eq!(done["run"]["status"], "done", "{done}");
+    assert_eq!(done["nextActions"], json!([{"kind":"done"}]));
+    assert_eq!(done["run"]["finalization"]["generation"], 1);
+    assert!(done["run"]["finalization"]["verifiedTreeSha"].is_string());
+    assert_eq!(std::fs::read_to_string(&counter).unwrap(), "checked\n");
+    let manual =
+        submit(&s, &repo, json!({"verify":cmd,"tasks":[{"key":"read","kind":"exec","exec":{"cmd":"test -f output"}}]}));
+    let state = wait(&s, &manual);
+    assert_eq!(state["nextActions"], json!([{"kind":"complete"}]));
+    assert_eq!(state["run"]["status"], "active");
+    assert_eq!(std::fs::read_to_string(&counter).unwrap(), "checked\n");
+    let port = wait_web_port(&s);
+    let path = format!("/api/runs/{manual}/wait?onTaskDone=1&now=1");
+    assert!(http_get_json(port, &path)["newlyCompleted"].is_null());
+    let first = http_get_json(port, &format!("{path}&knownDone="));
+    assert_eq!(first["newlyCompleted"], json!(["read"]), "{first}");
+}
+
+#[test]
+fn auto_complete_runs_without_wait_and_surfaces_failure_without_repeating() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("automatic");
+    init_git_repo_with_file(&repo, "input", "original");
+    let count = s.root.join("counter");
+    let release = s.root.join("release");
+    let cmd = format!(
+        "echo checked >> {} && while ! test -f {}; do sleep 0.05; done; exit 7",
+        count.display(),
+        release.display()
+    );
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":{"cmd":cmd,"timeoutSec":15},"goal":{"autoComplete":true},
+        "tasks":[{"key":"read","kind":"exec","exec":{"cmd":"true"}}]}),
+    );
+    wait_until("verification without a waiter", || count.exists());
+    let state = s.json(&["drove", "wait", &id, "--now"]);
+    assert_eq!(state["settled"], false);
+    assert_eq!(state["nextActions"], json!([{"kind":"verifying"}]));
+    let dup = s.h2(&["drove", "complete", &id]);
+    assert!(String::from_utf8_lossy(&dup.stderr).contains("completion_in_progress"));
+    std::fs::write(&release, "done").unwrap();
+    let failed = wait(&s, &id);
+    assert_eq!(failed["nextActions"][0]["kind"], "inspect_verification", "{failed}");
+    assert_eq!(failed["needsAttention"], true);
+    assert_eq!(failed["run"]["finalization"]["state"], "verify_failed");
+    assert!(failed["nextActions"][0]["logArtifactId"].is_string());
+    assert!(s.cmd().args(["server", "stop"]).output().unwrap().status.success());
+    assert_eq!(wait(&s, &id)["run"]["finalization"], failed["run"]["finalization"]);
+    assert_eq!(std::fs::read_to_string(count).unwrap(), "checked\n");
+}
+
+#[test]
+fn auto_complete_repair_returns_to_approval_and_then_verifies_again() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("repair-auto");
+    init_git_repo_with_file(&repo, "input", "original");
+    let reviews = s.root.join("reviews.json");
+    std::fs::write(&reviews, "[]").unwrap();
+    configure_drove_roles(&s, &reviews);
+    // The fake ACP fixture executes the SH line from the failure log.
+    let cmd = "test -f fixed || { echo 'SH:cp input fixed && herdr2 drove worker done --outcome done --summary repaired'; exit 1; }";
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":cmd,"goal":{"autoComplete":true,"autoRepair":true,"maxRounds":1},
+        "tasks":[{"key":"probe","kind":"exec","exec":{"cmd":"true"}}]}),
+    );
+    let state = wait(&s, &id);
+    assert_eq!(state["run"]["finalization"]["state"], "repairing", "{state}");
+    assert_eq!(state["nextActions"][0]["kind"], "inspect_candidate", "{state}");
+    assert!(!repo.join("fixed").exists());
+    let repair = &state["tasks"][1];
+    s.json(&["drove", "merge", repair["id"].as_str().unwrap(), "--candidate", delivery::candidate(repair)]);
+    let done = wait(&s, &id);
+    assert_eq!(done["run"]["status"], "done", "{done}");
+    assert_eq!(done["run"]["finalization"]["repairsUsed"], 1);
+    assert_eq!(done["run"]["finalization"]["generation"], 2);
+}
+
+#[test]
+fn coordinator_wait_surfaces_blocking_question_and_continues_after_reply() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("ask-auto");
+    init_git_repo_with_file(&repo, "input", "original");
+    let reviews = s.root.join("reviews.json");
+    std::fs::write(&reviews, "[]").unwrap();
+    configure_drove_roles(&s, &reviews);
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":"test -f input","goal":{"autoComplete":true},"tasks":[{
+        "key":"ask","role":"coder","spec":{"target":"input","change":"SH:herdr2 drove worker ask 'Use input?' && herdr2 drove worker done --outcome done --no-changes --summary answered","acceptance":"answered"}}]}),
+    );
+    let question = wait(&s, &id);
+    assert_eq!(question["nextActions"][0]["kind"], "reply", "{question}");
+    let msg = question["messages"][0]["id"].as_str().unwrap();
+    assert_eq!(question["nextActions"][0]["messageId"], msg);
+    s.json(&["drove", "reply", msg, "yes"]);
+    let done = wait(&s, &id);
+    assert_eq!(done["run"]["status"], "done", "{done}");
+    assert_eq!(done["needsAttention"], false);
+}
+
+#[test]
+fn stale_automatic_verification_cannot_publish_proof_or_spawn_repair() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("auto-stale");
+    init_git_repo_with_file(&repo, "input", "original");
+    let started = s.root.join("started");
+    let release = s.root.join("release");
+    let cmd = format!(
+        "echo check >> {} && while ! test -f {}; do sleep 0.05; done; exit 7",
+        started.display(),
+        release.display()
+    );
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":{"cmd":cmd,"timeoutSec":15},"goal":{"autoComplete":true,"autoRepair":true},
+        "tasks":[{"key":"read","kind":"exec","exec":{"cmd":"true"}}]}),
+    );
+    wait_until("automatic check started", || started.exists());
+    let plan = s.root.join("append.json");
+    std::fs::write(&plan, json!([{"key":"added","kind":"exec","exec":{"cmd":"true"}}]).to_string()).unwrap();
+    s.json(&["drove", "add", "--run", &id, "--file", plan.to_str().unwrap()]);
+    std::fs::write(&release, "done").unwrap();
+    let state = wait(&s, &id);
+    assert_eq!(state["run"]["finalization"]["state"], "verify_failed", "{state}");
+    assert_eq!(state["tasks"].as_array().unwrap().len(), 2);
+    assert!(state["run"]["verifiedAt"].is_null());
+    assert_eq!(state["run"]["finalization"]["repairsUsed"], 0);
+    assert_eq!(std::fs::read_to_string(started).unwrap(), "check\n");
+}
+
+#[test]
+fn auto_completion_does_not_certify_cancelled_work() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("auto-cancel");
+    init_git_repo_with_file(&repo, "input", "original");
+    let marker = s.root.join("should_not_verify");
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":format!("touch {}",marker.display()),"goal":{"autoComplete":true},
+        "tasks":[{"key":"ready","kind":"exec","exec":{"cmd":"true"}},
+        {"key":"pending","kind":"exec","deps":["ready"],"exec":{"cmd":"cp input output"}}]}),
+    );
+    let state = wait(&s, &id);
+    let t = &state["tasks"][1];
+    s.json(&["drove", "rollback", t["id"].as_str().unwrap(), "--candidate", delivery::candidate(t)]);
+    let result = wait(&s, &id);
+    assert_eq!(result["nextActions"][0]["kind"], "inspect_run", "{result}");
+    assert_eq!(result["run"]["status"], "active");
+    assert_eq!(result["needsAttention"], true);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn recovered_verification_claim_needs_explicit_retry() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("recovery");
+    init_git_repo_with_file(&repo, "input", "original");
+    let count = s.root.join("counter");
+    let release = s.root.join("release");
+    let cmd =
+        format!("echo checked >> {} && while ! test -f {}; do sleep 0.05; done", count.display(), release.display());
+    let id = submit(
+        &s,
+        &repo,
+        json!({"verify":{"cmd":cmd,"timeoutSec":15},"goal":{"autoComplete":true},
+        "tasks":[{"key":"read","kind":"exec","exec":{"cmd":"true"}}]}),
+    );
+    wait_until("automatic verification claim", || count.exists());
+    // Restore the exact durable state from the middle of a check, without
+    // killing a running process or leaking the verification worktree.
+    let path = s.root.join("state/herdr2/test/drove/state.json");
+    let claim = std::fs::read(&path).unwrap();
+    std::fs::write(release, "done").unwrap();
+    assert_eq!(wait(&s, &id)["run"]["status"], "done");
+    assert!(s.cmd().args(["server", "stop"]).output().unwrap().status.success());
+    std::fs::write(&path, claim).unwrap();
+    let state = wait(&s, &id);
+    assert_eq!(state["nextActions"][0]["kind"], "inspect_verification", "{state}");
+    assert!(state["run"]["finalization"]["lastFailure"].as_str().unwrap().contains("restarted"));
+    assert_eq!(std::fs::read_to_string(&count).unwrap(), "checked\n");
+    let done = s.json(&["drove", "complete", &id]);
+    assert_eq!(done["run"]["status"], "done");
+    assert_eq!(std::fs::read_to_string(count).unwrap(), "checked\nchecked\n");
+}

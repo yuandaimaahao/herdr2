@@ -73,6 +73,100 @@ h2 drove plan --file plan.yaml
 - 重复键、未知角色、引用不存在或循环依赖都会让整批提交失败。循环报错会列出路径，例如 `build -> test -> build`。批量 `drove add` 也会校验已有任务和新增任务组成的图，失败时保留原计划。
 - 为 `kind: exec` 声明 `outputSchema` 时，标准输出必须是符合约定的 JSON。校验失败会阻止后续验证和候选提交。命令任务可以配置内联 `review`。审查器会收到候选补丁和最多 4096 个字符的标准输出，请避免输出密钥。审查拒绝或审查器不可用时，任务失败，依赖它的任务不会按成功分支继续。修复问题后可用 `h2 drove retry <任务键>` 重试。命令任务不能启用 `keepRegressionTests`，需要保留回归测试时可单独安排测试任务。
 
+#### 让 Core 在任务结束后自动验收
+
+默认由主控执行 `h2 drove complete RUN`。如果希望最后一个任务通过后立即验收，在计划顶层配置 Run 验证命令并开启自动验收。
+
+```yaml
+verify: npm test
+goal:
+  autoComplete: true
+  autoRepair: true
+  maxRounds: 2
+```
+
+- `autoComplete` 和 `autoRepair` 可以单独开启。启用自动验收必须提供非空的 Run 级 `verify`。只有任务级测试命令时，计划会被拒绝。
+- 主控无需保持 `wait` 运行。Core 在 Run 活跃、至少一个实际任务成功、其余任务成功或按条件跳过，且没有待处理消息、审查分歧、审批或合入操作时启动验证。取消过任务或全部跳过时，请主控核对结果。自动验收不会接受候选、答复问题或强制完成。
+- 启用自动修复后，验证失败可生成修复任务，默认最多两轮。修复产生的新候选仍需审批。修复额度耗尽、验证中断或执行期间任务图发生变化时，先检查 `lastFailure` 和验证日志，再执行 `h2 drove complete RUN`。Core 重启后不会自动重放中断的验证命令。
+- `h2 drove wait RUN` 会等到需要决策、验收结束或超时。处理完待办后再次等待即可。重连后使用 `h2 drove wait RUN --now --json` 立即读取当前状态。任务已结束时仍要核对 `run.status`、`run.pauseReason` 和 `run.verifiedAt`，仅凭 `settled` 无法判断验收是否通过。
+
+| `nextActions[].kind` | 主控操作 |
+| --- | --- |
+| `reply`、`inspect_message` | 用 `messageId` 查看消息、回复提问或处理通知 |
+| `inspect_integration` | 合入中断。检查 HEAD、工作区和候选差异，确认先前写入是否已经生效，逐项处理 |
+| `inspect_candidate` | 先执行 `h2 drove diff TASK`，核对工作区和候选后再决定是否合入 |
+| `takeover`、`resolve_review`、`user_decision` | 接管返工、处理审查意见或请求用户裁决 |
+| `inspect_task`、`retry_reverted`、`inspect_run` | 排查失败任务、已回滚的交付或取消记录 |
+| `inspect_verification` | 查看验收失败原因，处理后显式重新验收 |
+| `wait`、`verifying` | 继续等待任务或验收结束 |
+| `complete` | 手动验收，执行 `h2 drove complete RUN` |
+| `paused`、`inactive`、`done` | 检查暂停原因、取消或归档状态、最终结果 |
+
+#### 恢复长任务和处理失败
+
+使用 `h2 drove recap RUN --limit 12 --json` 读取目标、任务摘要、提问、验证状态和下一步动作。每类列表默认最多 12 项，范围为 1 至 50。需要用户裁决和主控接管的任务会排在前面。`omitted` 给出省略数量。存在遗漏时执行 `h2 drove wait RUN --now --json` 查看全部待办。Web 主控的目标页也可按需加载和刷新快照。
+
+失败动作会附带可用的 `attemptId`、`failureKind`、摘要和验证日志标识。主控根据 `recommendation` 选择下一步。
+
+| 建议 | 处理方式 |
+| --- | --- |
+| `retry` | 对超时、进程意外退出等先核实副作用，再执行 `h2 drove retry TASK --from-attempt ATTEMPT`。旧执行记录会被拒绝 |
+| `repair` | 查看验证或输出格式错误。可用 `--hint` 说明 Worker 需要修复的内容。Exec 任务需先处理命令或前置条件 |
+| `replan` | 同类失败连续发生、额度不足或 Worker 报告阻塞时，检查依赖和分工，再用 `edit`、`add` 或切换模型处理 |
+| `inspect` | 检查保留的工作区、冲突和已发生的副作用 |
+
+默认只给建议。收到 `takeover` 或 `user_decision` 时优先按审查流程处理。不要从 Worker 输出复制命令直接运行。
+
+#### 持续调度与恢复授权
+
+Core 在后台调度，退出 `wait` 不会取消 Run。要让主控在失联后收到提醒，或允许调度器处理指定失败，可在提交前配置以下选项。示例假设 `build` 是可安全重复的 Exec 任务，`fix` 是 Agent 任务，`prepare` 已在计划中定义。
+
+```yaml
+goal:
+  reminders: true
+  recovery:
+    build:
+      idempotent: true
+      retryOnce: true
+    fix:
+      idempotent: true
+      repairHint: "先检查接口约束，再修复校验失败的字段。"
+      after: [prepare]
+      split:
+        - "复现失败并补回归测试。"
+        - "修复字段映射。"
+```
+
+- 初次通知后，未确认的待办会在约 15 秒后收到提醒，随后间隔逐步增加到 5 分钟。Core 重启后按记录补发。查看 `recap` 后用 `h2 drove ack-notice RUN NOTICE` 确认这一组待办。确认不代替审批、答复或消息处理。待办或主控变化后需要重新确认。
+- 原主控关闭且 Run 因 `coordinator_closed` 暂停时，在新本地会话执行 `h2 drove resume RUN --takeover`。接管保留待办，旧主控的确认和批次失效。手动暂停、取消、额度暂停和仍有在线主控的 Run 不适用。
+- 只有显式声明幂等的任务可以使用恢复规则。常规 Worker 重试结束后，调度器可为进程退出、超时或执行错误追加一次重试。Agent 可按预写的 `repairHint` 修复一次，再按 `after` 和 `split` 重排一次。每项规则最多 4 个串行子任务，继承原任务的范围、验证和审查要求。原任务在子任务之后重新执行，下游仍依赖原任务。Exec 只支持 `retryOnce` 和 `after`。
+- 用 `plan --dry-run` 检查恢复依赖。循环依赖、未知任务或不支持的条件分支会被拒绝。未决问题、审批、保留现场、冲突、额度不足或审查熔断需人工处理。Worker 主动报告失败还要求任务设置 `retryOnWorkerReported`。Core 不会从失败消息提取命令。
+- `h2 drove recap RUN --since-ms 0 --budget-bytes 32768 --json` 的 `cursorMs` 可作为下次查询起点，包含相同毫秒的更新。只过滤任务和历史，待办保持当前状态。查看 `truncated` 和 `omitted` 后再推进游标，必要时用 `wait --now` 或 `show --full` 补全。预算为紧凑 JSON 的字节数，范围 4096 到 131072。`metrics` 汇总耗时、P95、重试、依赖等待、排队、用量与已知成本。缺少价格时检查 `pricedAttempts`，未知费用不按免费处理。
+
+#### 批量审查和审批
+
+`h2 drove candidates RUN --json` 每页展示至多 8 份固定候选，包括差异、风险原因和可审批状态。用 `--offset` 传入返回的 `nextOffset` 继续翻页。候选列表变化后从第一页重新检查。Run 计划中的 `goal.batchApproval` 控制批量审批上限。
+
+| 配置 | 可显式批量审批的范围 |
+| --- | --- |
+| `off`（默认） | 可集中查看差异，逐项决定 |
+| `low` | 通过任务验证、路径在 `files` 中明确列出的普通 Markdown 或文本改动 |
+| `medium` | 也包含允许的常见源码类型，如 Rust、TypeScript 和 Python |
+
+用 `goal.individualPaths: [finance, docs/release.md]` 可将目录树或单个文件限定为逐项审查。路径相对仓库根目录，不加尾斜线，不使用通配符。该策略只能收紧审批范围。
+
+风险按路径、变更形式、增删行内容和验证记录估计。疑似凭证、权限、破坏性命令或动态执行变更需单独审查。规则可能误判或漏报，仍需阅读补丁。删除、敏感路径、Agent 指令文件（如 `AGENTS.md` 和 `CLAUDE.md`）、二进制、文件模式变化、未验证、超出声明范围、非 Git 候选以及超过 8 个文件或 64 KiB 的补丁都需逐项处理。仅选择已阅读完整补丁且 `eligible` 为真的条目，取每条的三个字段写入主控自己创建的 `reviewed.json`。
+
+```json
+[
+  {"taskId": "tsk_example", "candidate": "<已审查的提交>", "reviewId": "<本次审查标识>"}
+]
+```
+
+执行 `h2 drove approve RUN --file reviewed.json`，每次明确选择 1 至 8 项。Core 会重新检查策略、归属、候选和审查标识。任务重复、所选文件重叠、目标路径自候选基线以来已有新改动、候选过期或仍有待处理决策时，整批预检失败。Core 重启后须重新审查。若重启时某项正在合入，Core 会标记 `integration_interrupted`，保留属主工作区，禁止再次批量合入。
+
+预检通过后按文件中的顺序逐项合入。执行中失败会立即停止，保留此前已合入的改动。此时 CLI 退出码非零，标准输出中的 `merged`、`failed` 和 `remaining` 记录各项结果。最近 32 个批次的进度保存在 Run 中。`recap` 显示最近至多 4 个批次及 `batch.id`、`completed` 和 `items`。处理失败原因后重新获取候选，按原顺序只把未完成项的新审查标识写入文件，再运行 `h2 drove approve RUN --resume BATCH --file remaining.json`。已合入项不会重复执行。主控、策略、执行记录或候选变化后，旧批次不能续办。
+
 #### 验证在哪个工作区执行
 
 任务验证使用已固定的候选版本。并行任务合并前需要重放时，会验证合并后的版本。Run 验证会读取当前分支以及快照策略允许的未提交改动，包括尚未提交的已验收改动。三种验证都会在独立的临时 Git 工作树中执行，保留原来的项目子目录。

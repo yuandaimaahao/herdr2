@@ -5,7 +5,43 @@ use super::super::{
 };
 use super::*;
 
+impl PersistedState {
+    pub(super) fn has_pending_action(&self, id: &str) -> bool {
+        self.messages.iter().any(|m| m.run_id == id && m.needs_action && m.handled_at.is_none())
+    }
+}
+
 impl Store {
+    pub(in crate::drove) fn has_pending_action(&self, id: &str) -> bool {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).data.has_pending_action(id)
+    }
+
+    /// Persist the claim before touching the owner checkout. Recovery must be
+    /// able to signal an uncertain landing even after an abrupt Core exit.
+    pub(in crate::drove) fn claim_integration(&self, task: &Task, batch: Option<&Run>) -> Result<(), ApiErr> {
+        let mut flushed = self.flush_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if g.data.tasks.get(&task.id) != Some(task)
+            || task.status != TaskStatus::AwaitingApproval
+            || task.exec_phase == Some(TaskPhase::Integrating)
+            || batch.is_some_and(|r| !g.data.can_approve(r))
+        {
+            return Err(ApiErr::new(409, "stale_attempt", "Task or approval changed during integration"));
+        }
+        let mut claimed = task.clone();
+        claimed.updated_at = now_iso();
+        claimed.exec_phase = Some(TaskPhase::Integrating);
+        g.data.tasks.insert(task.id.clone(), claimed);
+        if let Err(error) = g.commit_graph(&mut flushed) {
+            g.data.tasks.insert(task.id.clone(), task.clone());
+            return Err(error);
+        }
+        drop(g);
+        drop(flushed);
+        self.emit_change("tasks", json!(task.id), Some(task.run_id.clone()));
+        Ok(())
+    }
+
     pub(in crate::drove) fn prepare_run(input: CreateRunInput) -> Run {
         let now = now_iso();
         Run {
@@ -105,6 +141,7 @@ impl Store {
         let create = matches!(mode, Submission::New | Submission::Preview);
         if create {
             resolve_graph(&[], tasks)?;
+            super::drive::validate_graph(run.goal.as_ref(), tasks)?;
             if matches!(mode, Submission::Preview) {
                 return Ok(());
             }
@@ -206,6 +243,10 @@ impl Store {
         {
             return Err(changed());
         }
+        if before.is_some() && crate::drove::coordinator::automatic(expected) && g.data.has_pending_action(&expected.id)
+        {
+            return Err(ApiErr::new(409, "pending_action", "Resolve pending coordinator messages before completion"));
+        }
         let existing: Vec<_> = g.data.tasks.values().filter(|t| t.run_id == expected.id).collect();
         if existing.iter().any(|t| {
             !crate::drove::scheduler::is_terminal_status(t.status) || t.exec_phase == Some(TaskPhase::Integrating)
@@ -219,6 +260,8 @@ impl Store {
                         cur.status != t.status
                             || cur.execution_version != t.execution_version
                             || cur.delivery != t.delivery
+                            || cur.review_circuit != t.review_circuit
+                            || cur.result != t.result
                     })
                 }))
         {

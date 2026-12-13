@@ -1,6 +1,72 @@
 use super::*;
 
 impl AppWindow {
+    /// Suppresses stale `pair.*` / `pair.reviewer.*` snapshots while an async unbind or
+    /// reviewer-off RPC is in flight, clearing suppression as soon as a fresh child appears.
+    pub(super) fn reconcile_pending_pair_closes(&mut self, now_pending: Instant) {
+        self.pending_pair_unbind.retain(|addr, (closed_sub, at)| {
+            let Some(rec) = self.live.get(addr) else {
+                return false;
+            };
+            let has_pair_agent = rec
+                .pointer("/labels/pair.agent")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let live_sub = rec
+                .pointer("/labels/pair.sub")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| qualify_peer_addr(s, addr));
+            if !has_pair_agent && live_sub.is_none() {
+                return false;
+            }
+            if let Some(cur) = live_sub.as_deref()
+                && closed_sub.as_deref() != Some(cur)
+            {
+                return false;
+            }
+            let has_new_live_sub = self.live.iter().any(|(sub_a, sub_r)| {
+                !self.closing_terminals.contains_key(sub_a)
+                    && is_pair_sub_record(sub_r)
+                    && is_sub_agent_of(sub_a, sub_r, addr)
+                    && closed_sub.as_deref() != Some(sub_a.as_str())
+            });
+            if has_new_live_sub {
+                return false;
+            }
+            now_pending.saturating_duration_since(*at) < Duration::from_secs(3)
+        });
+        for addr in self.pending_pair_unbind.keys() {
+            clear_pair_labels_on_record(self.live.get_mut(addr));
+        }
+        self.pending_pair_reviewer_off.retain(|addr, (closed_rev, at)| {
+            let Some(rec) = self.live.get(addr) else {
+                return false;
+            };
+            let has_rev_agent = rec
+                .pointer("/labels/pair.reviewer.agent")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let live_rev = rec
+                .pointer("/labels/pair.reviewer")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| qualify_peer_addr(s, addr));
+            if !has_rev_agent && live_rev.is_none() {
+                return false;
+            }
+            if let Some(cur) = live_rev.as_deref()
+                && closed_rev.as_deref() != Some(cur)
+            {
+                return false;
+            }
+            now_pending.saturating_duration_since(*at) < Duration::from_secs(3)
+        });
+        for addr in self.pending_pair_reviewer_off.keys() {
+            clear_pair_reviewer_labels_on_record(self.live.get_mut(addr));
+        }
+    }
+
     /// Resolves the qualified main-agent address that owns paired sub-agent `sub_addr`.
     pub(super) fn resolve_pair_main_addr(&self, sub_addr: &str, rec: Option<&Value>) -> Option<String> {
         if let Some(m) = rec
@@ -20,17 +86,34 @@ impl AppWindow {
             return Some(qualify_peer_addr(p, sub_addr));
         }
         for (addr, candidate) in &self.live {
-            if candidate
-                .pointer("/labels/pair.sub")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some_and(|s| qualify_peer_addr(s, addr) == sub_addr)
-            {
-                return Some(addr.clone());
+            for key in ["/labels/pair.sub", "/labels/pair.reviewer"] {
+                if candidate
+                    .pointer(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some_and(|s| qualify_peer_addr(s, addr) == sub_addr)
+                {
+                    return Some(addr.clone());
+                }
             }
         }
         None
+    }
+
+    fn main_has_unresolved_pair_work(&self, main_addr: &str) -> bool {
+        let Some(rec) = self.live.get(main_addr) else {
+            return false;
+        };
+        if rec.pointer("/labels/pair.takeover").and_then(Value::as_str) == Some("1") {
+            return true;
+        }
+        let phase = rec.pointer("/labels/pair.phase").and_then(Value::as_str).unwrap_or("");
+        if matches!(phase, "pending" | "taken_over" | "recovery_failed" | "dispatching" | "reviewing" | "blocked") {
+            return true;
+        }
+        let status = rec.pointer("/labels/pair.status").and_then(Value::as_str).unwrap_or("");
+        matches!(status, "dispatching" | "reviewing" | "blocked")
     }
 
     /// Terminates a paired sub-agent (`pair.role=sub`) or unbinds a pending placeholder (`pair-pending:<main>`),
@@ -97,6 +180,28 @@ impl AppWindow {
             (main, doomed, Some(addr.to_owned()))
         };
 
+        // Guard against silently destroying a pending unmerged candidate, active Main takeover,
+        // or in-flight dispatch from the sidebar close button (#3): route through PairDialog.
+        if let Some(ref main) = main_addr
+            && self.main_has_unresolved_pair_work(main)
+        {
+            if let Some(win) = window {
+                self.open_overlay(
+                    mods::new_overlay_id(),
+                    json!({
+                        "mod": "pair",
+                        "kind": "dialog",
+                        "width": 540,
+                        "props": { "main": main }
+                    }),
+                    win,
+                    cx,
+                );
+                return Ok(());
+            }
+            return Err("resolve pending candidate, active dispatch, or main takeover before unbinding".into());
+        }
+
         let doomed_targets: Vec<(String, bool)> = doomed
             .iter()
             .map(|a| {
@@ -131,6 +236,11 @@ impl AppWindow {
             }
         }
 
+        let saved_main_labels = main_addr
+            .as_ref()
+            .and_then(|m| self.live.get(m))
+            .and_then(|r| r.get("labels"))
+            .cloned();
         if let Some(ref main) = main_addr {
             self.pending_pair_unbind.insert(main.clone(), (closed_sub, Instant::now()));
             clear_pair_labels_on_record(self.live.get_mut(main));
@@ -149,7 +259,7 @@ impl AppWindow {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        let (machine, local_main) = match main_rpc.split_once('/') {
+                        let (machine, local_main) = match main_rpc.rsplit_once('/') {
                             Some((m, tail)) => (Some(m.to_owned()), tail.to_owned()),
                             None => (None, main_rpc),
                         };
@@ -164,7 +274,26 @@ impl AppWindow {
                     .await;
                 match res {
                     Ok(_) => unbind_ok = true,
-                    Err(e) => tracing::warn!("pair.unbind {main}: {e:#}"),
+                    Err(e) => {
+                        tracing::warn!("pair.unbind {main}: {e:#}");
+                        // Never bypass a Core refusal (e.g. pending candidate / takeover) by
+                        // falling through to force-killing the sub-agent (#3).
+                        let _ = this.update(cx, |this, cx| {
+                            this.pending_pair_unbind.remove(main);
+                            if let Some(ref labels) = saved_main_labels
+                                && let Some(rec) = this.live.get_mut(main).and_then(Value::as_object_mut)
+                            {
+                                rec.insert("labels".into(), labels.clone());
+                            }
+                            for (a, _) in &doomed_targets {
+                                this.closing_terminals.remove(a);
+                            }
+                            if mods::publish_terminals(this.ordered_live_values()) {
+                                this.refresh_snapshot_mods(cx);
+                            }
+                        });
+                        return;
+                    }
                 }
             }
 
@@ -272,7 +401,18 @@ impl AppWindow {
             }
         }
 
+        let saved_rev_labels = main_addr
+            .as_ref()
+            .and_then(|m| self.live.get(m))
+            .and_then(|r| r.get("labels"))
+            .cloned();
+        let closed_rev = if addr.starts_with("pair-reviewer-pending:") {
+            doomed.first().cloned()
+        } else {
+            Some(addr.to_owned())
+        };
         if let Some(ref main) = main_addr {
+            self.pending_pair_reviewer_off.insert(main.clone(), (closed_rev, Instant::now()));
             clear_pair_reviewer_labels_on_record(self.live.get_mut(main));
         }
 
@@ -289,11 +429,12 @@ impl AppWindow {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        let (machine, local_main) = match main_rpc.split_once('/') {
+                        let (machine, local_main) = match main_rpc.rsplit_once('/') {
                             Some((m, tail)) => (Some(m.to_owned()), tail.to_owned()),
                             None => (None, main_rpc),
                         };
-                        let mut params = json!({ "main": local_main, "reviewerEnabled": false });
+                        // Pass `lazy: true` so disabling the reviewer never wakes a lazy worker (#4).
+                        let mut params = json!({ "main": local_main, "reviewerEnabled": false, "lazy": true });
                         if let Some(m) = machine
                             && let Some(obj) = params.as_object_mut()
                         {
@@ -304,7 +445,24 @@ impl AppWindow {
                     .await;
                 match res {
                     Ok(_) => bind_ok = true,
-                    Err(e) => tracing::warn!("pair.bind reviewer-off {main}: {e:#}"),
+                    Err(e) => {
+                        tracing::warn!("pair.bind reviewer-off {main}: {e:#}");
+                        let _ = this.update(cx, |this, cx| {
+                            this.pending_pair_reviewer_off.remove(main);
+                            if let Some(ref labels) = saved_rev_labels
+                                && let Some(rec) = this.live.get_mut(main).and_then(Value::as_object_mut)
+                            {
+                                rec.insert("labels".into(), labels.clone());
+                            }
+                            for a in &doomed {
+                                this.closing_terminals.remove(a);
+                            }
+                            if mods::publish_terminals(this.ordered_live_values()) {
+                                this.refresh_snapshot_mods(cx);
+                            }
+                        });
+                        return;
+                    }
                 }
             }
 

@@ -5,13 +5,13 @@ use super::http::ApiErr;
 use super::notify::notify_coordinator;
 use super::pool::{mark_worker_idle, send_to_task_worker, stop_run_workers, stop_worker};
 use super::roles::{diff_touched_paths, find_scope_violations};
-use super::store::{NewDaemonEvent, PostMessageInput, empty_task_counts};
+use super::store::{NewDaemonEvent, PostMessageInput};
 use super::types::*;
 use crate::runtime::Core;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct AskGuard {
     drove: Arc<DroveRuntime>,
@@ -831,7 +831,6 @@ pub(super) async fn worker_done_http(
         core.drove.wake_scheduler();
         return Ok(json!({"ok":true,"task":upd_task,"attempt":upd_att,"awaitingApproval":true}));
     }
-    let mut review_escalated = false;
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
         if let Some(verdict) = super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
         {
@@ -857,7 +856,6 @@ pub(super) async fn worker_done_http(
                     super::review::ReviewCircuitOutcome::HandoffToCoordinator
                         | super::review::ReviewCircuitOutcome::AwaitingUserDecision
                 ) {
-                    review_escalated = true;
                     super::review::emit_review_circuit_escalation(
                         core,
                         &run,
@@ -906,27 +904,6 @@ pub(super) async fn worker_done_http(
         cost: None,
     });
     core.drove.wake_scheduler();
-
-    // If all tasks (including templates) in this run are now terminal (and we didn't just emit a review circuit escalation),
-    // notify coordinator (keeping idle workers warm for reuse).
-    let all_tasks = core.drove.store.list_tasks(&run.id);
-    if !review_escalated
-        && !all_tasks.is_empty()
-        && all_tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status))
-    {
-        notify_coordinator(
-            core,
-            &run,
-            "run_ready",
-            "All tasks finished",
-            &format!("[drove] All tasks in run `{}` finished; inspect or run `h2 drove complete {}`", run.id, run.id),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
-    }
 
     Ok(json!({ "ok": true, "attempt": upd_att, "task": upd_task }))
 }
@@ -1015,289 +992,6 @@ pub(super) async fn reactivate_run_if_needed(
     }
 }
 
-use super::review_patch::{extract_review_circuits, extract_review_verdicts};
-pub(crate) fn compact_task_summary(t: &Task) -> Value {
-    let mut obj = json!({
-        "id": t.id,
-        "key": t.key,
-        "title": t.title,
-        "status": t.status,
-        "deps": t.deps,
-        "isolation": t.isolation,
-        "failures": t.failures,
-        "updatedAt": t.updated_at,
-    });
-    if let Some(p) = &t.phase {
-        obj["phase"] = Value::String(p.clone());
-    }
-    if let Some(d) = &t.delivery {
-        obj["delivery"] = json!(d);
-    }
-    if let Some(ei) = t.effective_isolation {
-        obj["effectiveIsolation"] = json!(ei);
-    }
-    if let Some(ir) = &t.isolation_reason {
-        obj["isolationReason"] = Value::String(ir.clone());
-    }
-    if let Some(a) = &t.assign {
-        obj["assign"] = json!(a);
-    }
-    if let Some(ep) = t.exec_phase {
-        obj["execPhase"] = json!(ep);
-    }
-    if let Some(rc) = &t.review_circuit {
-        obj["reviewCircuit"] = json!(rc);
-    }
-    if let Some(res) = &t.result {
-        obj["result"] = json!(res);
-    }
-    obj
-}
-
-pub(super) async fn wait_run_http(
-    core: &Arc<Core>,
-    run_id: &str,
-    query: &BTreeMap<String, String>,
-) -> Result<Value, ApiErr> {
-    let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    let timeout_sec = query.get("timeoutSec").and_then(|s| s.parse::<u64>().ok()).unwrap_or(20).clamp(1, 25);
-    let since_seq = query.get("sinceSeq").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let compact = query.get("compact").is_some_and(|v| v == "1" || v == "true");
-    let on_task_done = query.get("onTaskDone").is_some_and(|v| v == "1" || v == "true");
-    let baseline_done: BTreeSet<String> = if let Some(raw) = query.get("knownDone").filter(|s| !s.is_empty()) {
-        raw.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-    } else if on_task_done {
-        core.drove
-            .store
-            .list_tasks(run_id)
-            .into_iter()
-            .filter(|t| t.template != Some(true) && super::scheduler::is_terminal_status(t.status))
-            .map(|t| t.id)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    let _ = run;
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
-    loop {
-        let notified = core.drove.store.changed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        let cur_run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-        let tasks = core.drove.store.list_tasks(run_id);
-        let pending: Vec<Message> = core
-            .drove
-            .store
-            .list_messages(run_id, Some(true), true, None)
-            .into_iter()
-            .filter(|m| m.seq > since_seq)
-            .collect();
-        let all_failed_msg_tasks: std::collections::HashSet<String> = core
-            .drove
-            .store
-            .list_messages(run_id, None, false, None)
-            .into_iter()
-            .filter(|m| matches!(m.kind, MessageType::Failed | MessageType::Escalation))
-            .filter_map(|m| m.task_id)
-            .collect();
-        let has_unreported_failure =
-            tasks.iter().any(|t| t.status == TaskStatus::Failed && !all_failed_msg_tasks.contains(&t.id));
-        let all_terminal = !tasks.is_empty() && tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status));
-        let newly_completed: Vec<String> = if on_task_done {
-            tasks
-                .iter()
-                .filter(|t| {
-                    t.template != Some(true)
-                        && super::scheduler::is_terminal_status(t.status)
-                        && !baseline_done.contains(&t.id)
-                })
-                .map(|t| t.key.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let settling_attempt = core.drove.store.list_workers(Some(run_id)).into_iter().any(|w| {
-            w.state == WorkerState::Busy
-                && w.current_attempt_id
-                    .as_deref()
-                    .and_then(|aid| core.drove.store.get_attempt(aid))
-                    .is_some_and(|a| a.ended_at.is_some())
-        });
-        let awaiting = tasks.iter().any(|t| t.status == TaskStatus::AwaitingApproval);
-        let should_return = awaiting
-            || !settling_attempt
-                && (!pending.is_empty()
-                    || cur_run.status != RunStatus::Active
-                    || all_terminal
-                    || has_unreported_failure
-                    || !newly_completed.is_empty());
-        let timed_out = !should_return && Instant::now() >= deadline;
-
-        if should_return || timed_out {
-            let counts = core.drove.store.count_tasks_by_run().remove(run_id).unwrap_or_else(empty_task_counts);
-            let review_verdicts = extract_review_verdicts(&tasks);
-            let review_circuits = extract_review_circuits(&tasks);
-            let any_failed = tasks.iter().any(|t| t.template != Some(true) && t.status == TaskStatus::Failed);
-            let any_circuit_attention = tasks.iter().any(|t| {
-                t.template != Some(true)
-                    && t.review_circuit.as_ref().is_some_and(|rc| {
-                        matches!(
-                            rc.stage,
-                            ReviewCircuitStage::HandoffToCoordinator | ReviewCircuitStage::AwaitingUserDecision
-                        )
-                    })
-            });
-            let needs_attention =
-                awaiting || !pending.is_empty() || any_failed || !review_verdicts.is_empty() || any_circuit_attention;
-            let tasks_json: Value =
-                if compact { Value::Array(tasks.iter().map(compact_task_summary).collect()) } else { json!(tasks) };
-            let settled = !timed_out && !awaiting && (all_terminal || cur_run.status != RunStatus::Active);
-            let mut out = json!({
-                "settled": settled,
-                "timedOut": timed_out,
-                "needsAttention": needs_attention,
-                "taskCounts": counts,
-                "messages": if timed_out { Value::Array(Vec::new()) } else { json!(pending) },
-                "run": cur_run,
-                "tasks": tasks_json,
-            });
-            if !review_verdicts.is_empty() {
-                out["reviewVerdicts"] = Value::Array(review_verdicts);
-            }
-            if !review_circuits.is_empty() {
-                out["reviewCircuits"] = Value::Array(review_circuits);
-            }
-            if !newly_completed.is_empty() {
-                out["newlyCompleted"] = json!(newly_completed);
-            }
-            return Ok(out);
-        }
-        let _ = tokio::time::timeout(Duration::from_millis(500), notified).await;
-    }
-}
-
-pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Value) -> Result<Value, ApiErr> {
-    let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    let _permit = core
-        .drove
-        .try_complete_run(run_id)
-        .ok_or_else(|| ApiErr::new(409, "completion_in_progress", "Another completion is in progress"))?;
-    if run.status != RunStatus::Active {
-        return Err(ApiErr::new(409, "invalid_state", "Only an active run can complete"));
-    }
-    let force = body["force"].as_bool() == Some(true);
-    let tasks = core.drove.store.list_tasks(run_id);
-    let active_left = tasks.iter().any(|t| {
-        matches!(t.status, TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Running | TaskStatus::Blocked)
-    });
-    if active_left && !force {
-        return Err(ApiErr::new(
-            409,
-            "tasks_incomplete",
-            "run still has non-terminal tasks (pass force=true to complete anyway)",
-        ));
-    }
-    if !force
-        && tasks
-            .iter()
-            .any(|t| t.status == TaskStatus::Cancelled && t.delivery.as_ref().is_some_and(|d| d.reverted.is_some()))
-    {
-        return Err(ApiErr::new(
-            409,
-            "delivery_reverted",
-            "Retry the rolled back task or explicitly complete with --force",
-        ));
-    }
-    let failed_left = tasks.iter().any(|t| t.status == TaskStatus::Failed);
-    if failed_left && !force {
-        return Err(ApiErr::new(
-            409,
-            "tasks_failed",
-            "run has failed tasks (retry/cancel them or pass force=true / --force to complete anyway)",
-        ));
-    }
-    if !force {
-        super::review_patch::validate_run_review_completion_guard(&tasks)?;
-    }
-
-    if tasks.iter().any(|t| t.status == TaskStatus::AwaitingApproval || t.exec_phase == Some(TaskPhase::Integrating)) {
-        return Err(ApiErr::new(409, "awaiting_approval", "Resolve pending candidates before completion"));
-    }
-    if force {
-        let (cancelled, workers) = core
-            .drove
-            .store
-            .cancel_open_tasks(&run.id, false)
-            .map_err(|_| ApiErr::new(409, "merge_in_progress", "Wait for the merge result"))?;
-        for t in cancelled {
-            core.drove.fire_task_cancel(&t.id);
-        }
-        for worker in workers {
-            stop_worker(core, &worker).await;
-        }
-    }
-    let proof = if !force {
-        let (proof, repair_task) =
-            super::verify::run_level_verify_gate(core, &run, &tasks, core.drove.run_cancel_rx(&run.id)).await?;
-        if let Some(rt) = repair_task {
-            return Ok(
-                json!({ "ok": false, "repairing": true, "repairTask": rt, "run": core.drove.store.get_run(&run.id) }),
-            );
-        }
-        proof
-    } else {
-        None
-    };
-
-    // A run cancelled while its verification ran never finalizes.
-    if *core.drove.run_cancel_rx(&run.id).borrow() {
-        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled during completion"));
-    }
-
-    // Shares the store lock with `Integrating` flips and run cancellation: a run cancelled
-    // while its verify ran never finalizes (and vice versa, cancellation never splits a run
-    // that just completed).
-    let updated = core.drove.store.finish_verification(&run, (!force).then_some(tasks.as_slice()), None, |r| {
-        r.status = RunStatus::Done;
-        r.verified_at = proof.as_ref().map(|_| now_iso());
-        r.finalization = Some(RunFinalization {
-            state: "done".into(),
-            generation: r.finalization.as_ref().map(|f| f.generation + 1).unwrap_or(1),
-            tree_sha: proof.as_ref().map(|p| p.tree.clone()),
-            verified_tree_sha: proof.as_ref().map(|p| p.tree.clone()),
-            command_id: proof.as_ref().map(|p| p.command_id.clone()),
-            repairs_used: r.finalization.as_ref().map(|f| f.repairs_used).unwrap_or(0),
-            last_failure: None,
-            log_artifact_id: proof.map(|p| p.log_id),
-        });
-    })?;
-    // Healthy idle workers and their tokens remain available for a later add/retry.
-    let _ = core.drove.store.post_message(PostMessageInput {
-        run_id: run.id.clone(),
-        kind: MessageType::RunDone,
-        from: "drove".into(),
-        to: "coordinator".into(),
-        thread_id: None,
-        task_id: None,
-        attempt_id: None,
-        subject: format!("Run `{}` completed", run.id),
-        body: body["summary"].as_str().map(String::from),
-        options: None,
-        recommend: None,
-        why: None,
-        raised_by: Some("drove".into()),
-        raised_by_worker: None,
-        tag: None,
-        ai_draft: None,
-        needs_action: false,
-    });
-    super::ai::spawn_run_narrator(core.clone(), run.id.clone());
-    core.drove.wake_scheduler();
-    Ok(json!({ "ok": true, "run": updated }))
-}
-
 pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Value, ApiErr> {
     let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
 
@@ -1363,6 +1057,26 @@ pub(super) async fn retry_task_http(
     }
     if task.status == TaskStatus::Running && has_live_running_attempt(core, &task) {
         return Err(ApiErr::new(409, "invalid_state", "cannot retry a running task"));
+    }
+    let from_attempt = match body.get("fromAttempt") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+        _ => return Err(ApiErr::new(400, "invalid_attempt", "Expected a failed attempt ID")),
+    };
+    if let Some(att) = from_attempt {
+        let latest = core.drove.store.list_attempts(None, Some(id), None);
+        if task.status != TaskStatus::Failed
+            || task.exec_phase == Some(TaskPhase::Rework)
+            || body["userOverride"] == true
+            || body["noReview"] == true
+            || !latest
+                .iter()
+                .rev()
+                .find(|a| a.kind.as_deref() != Some("review"))
+                .is_some_and(|a| a.id == att && a.failure.is_some())
+        {
+            return Err(ApiErr::new(409, "stale_attempt", "Inspect the latest failed attempt before retrying"));
+        }
     }
     let user_override = body["userOverride"].as_bool() == Some(true);
     let override_reason = body["overrideReason"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
@@ -1514,96 +1228,103 @@ pub(super) async fn retry_task_http(
         }
     }
 
-    if let Some(hint) = body["hint"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        core.drove.set_task_hint(&task.id, hint.to_string());
-    }
+    let hint = body["hint"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let all_tasks_before = core.drove.store.list_tasks(&task.run_id);
     let initial_status = initial_retried_task_status(&all_tasks_before, &task);
     let no_review_req = body["noReview"].as_bool() == Some(true);
     // Explicit retry is the ONLY reactivation path: it opens a new `execution_version`
     // generation (staling every in-flight callback of the previous one) and clears any
     // lingering task cancellation signal.
-    core.drove.clear_task_cancel(&task.id);
-    let updated = core.drove.store.reactivate_task_new_generation(&task, |t| {
-        t.status = initial_status;
-        if t.template == Some(true) {
-            t.expansion_state = Some("pending".into());
-            t.result = None;
-        }
-        t.failures = 0;
-        if t.exec_phase != Some(TaskPhase::Rework) {
-            t.exec_phase = None;
-        }
-        t.review_state = None;
-        if no_review_req {
-            t.review = None;
-            if let Some(rc) = t.review_circuit.as_mut() {
-                rc.stage = ReviewCircuitStage::Cleared;
-                rc.awaiting_user_decision = false;
+    let updated = {
+        // Publish cancellation and hint changes only for a successful generation claim.
+        let mut tracking = core.drove.lock_tracking();
+        core.drove.store.reactivate_task_new_generation(&task, from_attempt, |t| {
+            core.drove.clear_task_cancel(&task.id);
+            if let Some(hint) = hint {
+                tracking.task_hints.insert(task.id.clone(), hint.to_owned());
+            } else {
+                tracking.task_hints.remove(&task.id);
             }
-        } else {
-            if let Some(rc) = t.review_circuit.as_mut() {
-                match circuit_transition {
-                    Some("post_handoff_review") => {
-                        rc.stage = ReviewCircuitStage::PostHandoffReview;
-                        rc.post_handoff_review_used = true;
-                        rc.awaiting_user_decision = false;
+            t.status = initial_status;
+            if t.template == Some(true) {
+                t.expansion_state = Some("pending".into());
+                t.result = None;
+            }
+            t.failures = 0;
+            if t.exec_phase != Some(TaskPhase::Rework) {
+                t.exec_phase = None;
+            }
+            t.review_state = None;
+            if no_review_req {
+                t.review = None;
+                if let Some(rc) = t.review_circuit.as_mut() {
+                    rc.stage = ReviewCircuitStage::Cleared;
+                    rc.awaiting_user_decision = false;
+                }
+            } else {
+                if let Some(rc) = t.review_circuit.as_mut() {
+                    match circuit_transition {
+                        Some("post_handoff_review") => {
+                            rc.stage = ReviewCircuitStage::PostHandoffReview;
+                            rc.post_handoff_review_used = true;
+                            rc.awaiting_user_decision = false;
+                        }
+                        Some("user_override") => {
+                            rc.user_overrides = rc.user_overrides.saturating_add(1);
+                            rc.stage = ReviewCircuitStage::PostHandoffReview;
+                            rc.post_handoff_review_used = true;
+                            rc.awaiting_user_decision = false;
+                        }
+                        _ => {}
                     }
-                    Some("user_override") => {
-                        rc.user_overrides = rc.user_overrides.saturating_add(1);
-                        rc.stage = ReviewCircuitStage::PostHandoffReview;
-                        rc.post_handoff_review_used = true;
-                        rc.awaiting_user_decision = false;
+                }
+                let rev_agent = body["reviewAgent"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let rev_model = body["reviewModel"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                if rev_agent.is_some() || rev_model.is_some() {
+                    let rev = t.review.get_or_insert_with(|| ReviewSpec { max_rounds: Some(2), ..Default::default() });
+                    if let Some(ra) = rev_agent {
+                        rev.agent = Some(ra.to_string());
                     }
-                    _ => {}
+                    if let Some(rm) = rev_model {
+                        rev.model = Some(rm.to_string());
+                    }
                 }
             }
-            let rev_agent = body["reviewAgent"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let rev_model = body["reviewModel"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            if rev_agent.is_some() || rev_model.is_some() {
-                let rev = t.review.get_or_insert_with(|| ReviewSpec { max_rounds: Some(2), ..Default::default() });
-                if let Some(ra) = rev_agent {
-                    rev.agent = Some(ra.to_string());
-                }
-                if let Some(rm) = rev_model {
-                    rev.model = Some(rm.to_string());
-                }
+            let mut a = t.assign.clone().unwrap_or_default();
+            let req_agent = body["agent"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let req_model = body["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let req_effort: Option<Effort> =
+                body.get("effort").filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v.clone()).ok());
+            let req_role = body["role"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let has_explicit_target = req_agent.is_some() || req_model.is_some() || req_effort.is_some();
+            if let Some(role) = req_role {
+                a.role = Some(role.to_string());
             }
-        }
-        let mut a = t.assign.clone().unwrap_or_default();
-        let req_agent = body["agent"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let req_model = body["model"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let req_effort: Option<Effort> =
-            body.get("effort").filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v.clone()).ok());
-        let req_role = body["role"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let has_explicit_target = req_agent.is_some() || req_model.is_some() || req_effort.is_some();
-        if let Some(role) = req_role {
-            a.role = Some(role.to_string());
-        }
-        if !has_explicit_target && (req_role.is_some() || a.source.as_deref() == Some("router")) {
-            a.source = None;
-            a.agent = None;
-            a.model = None;
-            a.effort = None;
-            a.fast = None;
-        }
-        if let Some(agent) = req_agent {
-            a.agent = Some(agent.to_string());
-        }
-        if let Some(model) = req_model {
-            a.model = Some(model.to_string());
-        }
-        if let Some(eff) = req_effort {
-            a.effort = Some(eff);
-        }
-        if has_explicit_target {
-            a.source = Some("user".into());
-        }
-        if body["fresh"].as_bool() == Some(true) || has_explicit_target || req_role.is_some() {
-            a.worker = None;
-        }
-        t.assign = Some(a);
-    });
+            if !has_explicit_target && (req_role.is_some() || a.source.as_deref() == Some("router")) {
+                a.source = None;
+                a.agent = None;
+                a.model = None;
+                a.effort = None;
+                a.fast = None;
+            }
+            if let Some(agent) = req_agent {
+                a.agent = Some(agent.to_string());
+            }
+            if let Some(model) = req_model {
+                a.model = Some(model.to_string());
+            }
+            if let Some(eff) = req_effort {
+                a.effort = Some(eff);
+            }
+            if has_explicit_target {
+                a.source = Some("user".into());
+            }
+            if body["fresh"].as_bool() == Some(true) || has_explicit_target || req_role.is_some() {
+                a.worker = None;
+            }
+            t.assign = Some(a);
+        })
+    };
     if updated.is_none() {
         return Err(ApiErr::new(409, "task_changed", "Task changed or rollback is in progress. Refresh and retry."));
     }
@@ -2274,7 +1995,8 @@ mod tests {
             history: Vec::new(),
         });
 
-        let circuits = extract_review_circuits(&[stale_post, cancelled_await, live_handoff]);
+        let circuits =
+            crate::drove::review_patch::extract_review_circuits(&[stale_post, cancelled_await, live_handoff]);
         assert_eq!(circuits.len(), 1);
         assert_eq!(circuits[0]["taskKey"], "final_review");
         assert_eq!(circuits[0]["stage"], "handoff_to_coordinator");

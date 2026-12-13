@@ -1,10 +1,12 @@
 //! Drove: native Rust multi-agent orchestration inside `herdr2`.
 
 pub mod ai;
+mod approval;
 pub(crate) mod cancel;
 pub(crate) mod child;
 pub mod cli;
 pub mod config;
+mod coordinator;
 pub mod crypto;
 mod delivery;
 pub mod diagnose;
@@ -33,6 +35,7 @@ pub mod store;
 pub(crate) mod tracking;
 pub mod types;
 pub mod verify;
+mod wait;
 pub mod worker_patch;
 pub mod yaml;
 
@@ -772,6 +775,12 @@ impl DroveRuntime {
 /// Starts the background Drove HTTP/SSE service, store flush loop, pool signal loop, and DAG scheduler.
 pub fn start_background(core: &Arc<Core>) {
     core.drove.attach_core(core);
+    // Resolve claims from the previous process before accepting the first RPC
+    // or HTTP snapshot. Worker reconciliation may await external processes.
+    coordinator::recover_interrupted(core);
+    if let Err(e) = core.drove.store.recover_batches() {
+        eprintln!("drove: batch recovery: {}", e.message);
+    }
     tokio::spawn(store::run_flush_loop(core.drove.store.clone(), core.drove.http_stop.clone()));
     tokio::spawn(http::serve_http(core.clone()));
     if let Some(rx) = core.drove.take_pool_rx() {

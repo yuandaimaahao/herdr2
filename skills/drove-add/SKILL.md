@@ -34,6 +34,7 @@ h2 drove add --file /tmp/more-tasks.yaml
 ```
 
 After appending tasks:
-- Run `h2 drove wait` (if not already waiting) to block until the newly added tasks settle or ask questions.
+- Before appending to a long Run, use `h2 drove recap RUN` and check omitted counts. Repeated failures may require a new dependency or smaller tasks. Preserve the Run's approval policy and re-read `h2 drove candidates RUN` after any change. Approve only explicitly reviewed selections.
+- Run `h2 drove wait RUN` between decisions. Use `h2 drove wait RUN --now --json` to recover outstanding `nextActions`. If tasks changed during automatic Run verification, inspect the invalidated check and run `h2 drove complete RUN` after resolving all decisions.
 - Run `h2 drove show` to see current task statuses, review circuit-breaker stages, and warm worker states.
 - **Review Circuit-Breaker Guard**: Do NOT use `h2 drove add` to spawn duplicate `role: reviewer` tasks in order to bypass a tripped `handoff_to_coordinator` or `awaiting_user_decision` review circuit breaker; follow the Coordinator takeover (1 post-handoff review) -> user decision escalation protocol instead.

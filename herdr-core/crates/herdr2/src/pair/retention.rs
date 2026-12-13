@@ -6,7 +6,7 @@ use crate::{runtime::State, worktree};
 #[serde(rename_all = "camelCase")]
 pub(super) struct RetiredCheckout {
     main: String,
-    owner: String,
+    pub(super) owner: String,
     marker: String,
     base: Option<String>,
     kept: Option<Worker>,

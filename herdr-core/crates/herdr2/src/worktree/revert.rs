@@ -190,7 +190,16 @@ pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<Str
                 files.push(name.as_str());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => input.push(b'-'),
-            _ => return Err(format!("cannot safely preview {name}")),
+            Ok(m) if m.is_dir() => {
+                return Err(format!(
+                    "cannot safely preview {name} (directory or nested git repository in worktree; inspect or remove it manually before discarding)"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "cannot safely preview {name} (special file in worktree; inspect or remove it manually before discarding)"
+                ));
+            }
         }
         input.push(0);
     }

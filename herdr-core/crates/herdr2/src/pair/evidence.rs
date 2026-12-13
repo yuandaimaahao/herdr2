@@ -126,6 +126,8 @@ pub(super) struct Evidence {
 pub(super) fn collect(id: &str, local: Option<&Path>, repos: &mut Vec<String>, files: &mut Vec<String>) -> Evidence {
     let mut result = Evidence::default();
     let mut seen = files.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    // Serialize against concurrent `pair patch export` writers before reading the manifest (#13).
+    let _lock = export_lock(id).ok();
     let batches = match load(id) {
         Ok(Some(v)) => v,
         Ok(None) => read_patch_file_bounded_with_status(&dispatch_patch_path(id))
@@ -207,18 +209,18 @@ pub(super) fn check(patches: &[PairExternalPatch]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn review_material(patches: &[PairExternalPatch]) -> String {
+pub(super) fn review_material(patches: &[PairExternalPatch]) -> Result<String, String> {
     let mut text = String::new();
     let budget = MAX_DIFF_EXCERPT_BYTES / patches.len().max(1);
     for p in patches {
-        let body = read(p).unwrap_or_else(|e| e);
+        let body = read(p)?;
         let (excerpt, truncated) = verify::head_and_tail_truncate_utf8(&body, budget);
         text.push_str(&format!(
             "\nExternal repo {:?}, batch {}, base {:?}, SHA256 {}, file {:?}, excerpt truncated={}\n{}\n",
             p.repo, p.batch, p.base, p.sha256, p.patch_file, truncated, excerpt
         ));
     }
-    text
+    Ok(text)
 }
 
 pub(super) fn diff(

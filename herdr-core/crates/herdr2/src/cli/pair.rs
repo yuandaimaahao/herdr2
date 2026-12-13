@@ -4,6 +4,7 @@
 use super::Out;
 use super::pair_fmt::{format_config, format_dispatch, format_list, format_status, spec_display};
 use crate::client;
+use crate::pair::report;
 use crate::pair::types::{PairReviewMode, PairSubKind, PairSubSpec};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
@@ -16,6 +17,10 @@ use std::time::Duration;
 #[path = "pair_args.rs"]
 mod pair_args;
 pub use pair_args::*;
+
+fn report_output(json: Value) -> Out {
+    Out { human: serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string()), json }
+}
 
 fn external_reminder(r: &Value, mut text: String) -> String {
     if let Some(repos) = r["externalRepos"].as_array().filter(|rs| !rs.is_empty()) {
@@ -218,7 +223,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 if let Some(m) = on {
                     cur_params["on"] = json!(m);
                 }
-                let cur = rpc_call(paths, "pair.config.get", cur_params).unwrap_or_else(|_| json!({}));
+                let cur = rpc_call(paths, "pair.config.get", cur_params)?;
                 let norm_ws = workspace.as_deref().map(crate::pair::store::normalize_workspace_key);
                 let base_val = if let Some(ref wk) = norm_ws {
                     cur.get("workspaces").and_then(|w| w.get(wk)).or_else(|| cur.get("defaultSub"))
@@ -430,8 +435,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             Ok(Out { json: r, human })
         }
-        PairSub::Unbind { main, keep_sub, on } => {
+        PairSub::Unbind { main, keep_sub, force, on } => {
             let mut params = json!({ "killSub": !keep_sub });
+            if force {
+                params["force"] = json!(true);
+            }
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -459,7 +467,19 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Status { main, on } => {
+        PairSub::Plan { main, on, risk, files, verify, new_task } => {
+            let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
+            Ok(report_output(crate::pair::insights::plan(&r, risk, &files, verify.as_deref(), new_task)))
+        }
+        PairSub::Stats { main, on, task_id } => {
+            let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
+            Ok(report_output(crate::pair::insights::stats(&r, task_id.as_deref()).map_err(RpcError::invalid_params)?))
+        }
+        PairSub::Result { main, on, dispatch_id, section } => {
+            let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
+            Ok(report_output(report::result(&r, &dispatch_id, section).map_err(RpcError::invalid_params)?))
+        }
+        PairSub::Status { main, on, compact } => {
             let mut params = json!({});
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -471,6 +491,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.get", params)?;
+            if compact {
+                return Ok(report_output(report::status(&r)));
+            }
             let human = format_status(&r);
             Ok(Out { json: r, human })
         }
@@ -483,7 +506,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_list(&r);
             Ok(Out { json: r, human })
         }
+        PairSub::Explore { main, on, task } => {
+            let r = rpc_call(paths, "pair.explore", json!({"main":main,"caller":caller,"on":on,"task":task}))?;
+            Ok(report_output(r))
+        }
         PairSub::Dispatch {
+            compact,
             task,
             stdin,
             main,
@@ -630,6 +658,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 let _ = t.join();
             }
             let r = result?;
+            if compact {
+                return Ok(report_output(report::summary(&r)));
+            }
             let human = format_dispatch(&r);
             Ok(Out { json: r, human })
         }
@@ -655,6 +686,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working"));
             Ok(Out { json: r, human })
         }
+        PairSub::Inspect { main, on, dispatch_id, candidate, evidence_digest } => Ok(report_output(rpc_call(
+            paths,
+            "pair.inspect",
+            json!({"main":main,"caller":caller,"on":on,"dispatchId":dispatch_id,"candidate":candidate,"evidenceDigest":evidence_digest}),
+        )?)),
         PairSub::Diff { attempt, main, dispatch_id, live, path, on, external_repo } => {
             let mut params = json!({});
             if let Some(m) = main {

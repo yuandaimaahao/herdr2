@@ -135,8 +135,8 @@ impl PairRuntime {
 
     /// Produces the invisible per-turn Pair Mode context block to inject into `main_addr` right before
     /// a user turn enters the LLM:
-    /// - First turn after `bind` / `rebind` / `/clear` / `/compact`: full onboarding protocol (~210 tokens).
-    /// - Every subsequent turn while bound: compact per-turn micro-anchor (~45 tokens) so long conversations
+    /// - First turn after `bind` / `rebind` / `/clear` / `/compact`: full onboarding protocol.
+    /// - Every subsequent turn while bound: compact per-turn micro-anchor so long conversations
     ///   and background compactions never lose awareness of the paired sub-agent.
     /// - First turn after `unbind`: one-shot unbind notice so the main agent stops calling `pair.dispatch`.
     fn pair_turn_context(

@@ -174,7 +174,10 @@ pub async fn handle_task_failure(
             why: None,
             raised_by: Some("scheduler".into()),
             raised_by_worker: None,
-            tag: None,
+            // Persist explicit worker consent across scheduler ticks and restarts.
+            // A --no-retry conclusion cannot be overridden by a Run recovery rule.
+            tag: (kind == FailureKind::WorkerReported && max_retries > 0 && !preserve)
+                .then(|| "worker_retry_authorized".into()),
             ai_draft: None,
             needs_action: true,
         });

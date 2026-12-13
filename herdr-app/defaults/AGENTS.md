@@ -103,6 +103,9 @@ Mod pane props are stored as given, never machine-qualified. Space order is loca
 machine first, then machines by name; `space.move` stays inside its machine's block.
 In the expanded Spaces sidebar, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
+The Spaces sidebar hides a space used solely by a Pair worker and its optional
+reviewer. Expand the main session in Agents to see the worker. `spaces()` and
+`herdr2 ls` still include the space.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines

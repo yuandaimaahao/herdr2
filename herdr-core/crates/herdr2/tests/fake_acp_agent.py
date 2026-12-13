@@ -248,6 +248,12 @@ def handle_review_plan(rpc_id, params: dict) -> bool:
             p_title = parts[2] if len(parts) > 2 else "mcp__buildlink__server_read"
             out = request_permission(f"tc-perm-{idx}-{len(outputs)}", p_title, p_kind)
             outputs.append(f"perm:{p_title}={out.get('outcome')}:{out.get('optionId', '')}")
+        elif step.startswith("SLEEP:"):
+            ms = int(step.split(":", 1)[1])
+            if cancel_event.wait(timeout=ms / 1000.0):
+                reply_ok(rpc_id, {"stopReason": "cancelled"})
+                return True
+            outputs.append(f"rev_slept:{ms}")
         elif step.startswith("SH:"):
             cmd = step.split(":", 1)[1]
             sh_env = os.environ.copy()
@@ -279,6 +285,24 @@ def handle_prompt(rpc_id, params: dict) -> None:
         reply_err(rpc_id, -32602, "image content blocks rejected by adapter")
         return
     raw = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+    if os.environ.get("H2_PAIR_ROLE") == "explorer":
+        owner = raw.split("Question: ")[-1].splitlines()[0].strip()
+        decisions = [request_permission("probe-" + k, k, k).get("optionId")
+                     for k in ("read", "edit", "execute", "other")]
+        blocked = 0
+        for root in (last_cwd, owner):
+            try:
+                with open(os.path.join(root, "hello.txt"), "a") as f:
+                    f.write("bad")
+            except OSError:
+                blocked += 1
+        with open(os.path.join(last_cwd, "hello.txt")) as f:
+            contents = f.read().strip()
+        emit_text(json.dumps({"summary": contents, "callChain": decisions,
+                              "evidence": [{"path": "hello.txt", "line": 1, "reason": str(blocked)}],
+                              "openQuestions": []}))
+        reply_ok(rpc_id, {"stopReason": "end_turn"})
+        return
     if "· Patch Missing]" in raw and last_cwd:
         hook = os.path.join(last_cwd, ".test_on_nudge.sh")
         if os.path.isfile(hook):

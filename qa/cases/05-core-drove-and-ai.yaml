@@ -9,7 +9,7 @@ cases:
     platforms: [linux, macos, windows]
     covers:
       rpc: [drove.subscribe]
-      cli: ["h2 drove plan", "h2 drove show", "h2 drove wait", "h2 drove complete", "h2 drove runs"]
+      cli: ["h2 drove ack-notice", "h2 drove resume", "h2 drove recap", "h2 drove candidates", "h2 drove approve", "h2 drove retry", "h2 drove plan", "h2 drove show", "h2 drove wait", "h2 drove complete", "h2 drove runs"]
       app_commands: []
       mods: []
       frames: []
@@ -20,8 +20,16 @@ cases:
       - "Preview a forward reference with `h2 drove plan --file plan.yaml --dry-run`. Try a duplicate key, missing dependency, cyclic when and exec review with unsupported keepRegressionTests."
       - "Submit a conditional branch without explicit deps, a dynamic foreach and an exec with invalid structured output. Race two additions sharing a key."
       - "Open a framed connection and call `drove.subscribe`, then submit a 2-step DAG via `h2 drove plan --file plan.yaml`."
+      - "Test explicit takeover, acknowledgement across restart, one authorized retry and a dependency cycle in recovery. Resume a stopped batch with fresh selections. Run the 257-node DAG and parallel ACP waves in drove_reviewer."
+      - "Use recap --limit 1 after reconnect. Retry with stale and current --from-attempt IDs and repeat the failure."
+      - "Inspect candidates across pages. Exercise off, low and medium batchApproval policies. Submit stale, duplicated, overlapping and valid selections. Fail replay of the second candidate. Pause during replay, then simulate a separate restart with an integrating candidate."
+      - "Enable goal.autoComplete with and without a Run verify command. Recover approvals with wait --now, answer a question, approve a repair and change the graph during verification."
       - "Wait via `h2 drove wait` and finalize with `h2 drove complete` using the verification command in the plan."
     oracles:
+      - "Only closed owners can be replaced. Stale reminders fail. Replans preserve gates. A resumed batch skips landed items. Compact recaps respect the byte limit and report the actual attempt count."
+      - "Recap retains the highest priority blocker and counts omitted items. Stale retries leave the task unchanged. Repeated failures suggest replanning."
+      - "Only selected verified candidates inside the policy can merge. Preflight failures leave all items untouched. Partial execution returns nonzero with merged, failed and remaining IDs. An interrupted write requires inspection and cannot be batch-approved again."
+      - "Missing Run verification rejects opt-in. nextActions preserves decision IDs. Eligible Runs verify once without a waiter. Cancelled tasks, open decisions and stale checks prevent automatic completion."
       - "Preview and invalid plans leave no Run or task. A conflicting add publishes only the winning batch."
       - "False conditions skip execution. Wait accounts for template expansion. Invalid exec output fails before verification."
       - "`drove.subscribe` streams ordered task/worker/attempt transitions and item events."
@@ -310,6 +318,7 @@ cases:
       - "Live ACP agents and configured Core AI endpoint in isolated environment."
     steps:
       - "Run a small read-only `h2 drove quick` task and `h2 ai briefing`."
+      - "For live concurrency set H2_TEST_DRIVE_ACP to an absolute ACP wrapper with its own isolated credentials. In herdr-core run H2_TEST_WATCHDOG_S=600 H2_TEST_DRIVE_WAVES=2 cargo test --locked -p herdr2 --test drove_reviewer live_read_only_acp_waves -- --ignored. This sends eight synthetic read-only tasks. For offline load testing use H2_TEST_WATCHDOG_S=600 H2_TEST_DRIVE_WAVES=100 cargo test --locked -p herdr2 --test drove_reviewer multi_worker_soak."
     oracles:
       - "Real LLM worker calls `h2 drove worker done`, passes verification, and `ai.briefing` summarizes accurately."
     ai_probe_hints:

@@ -863,6 +863,7 @@ pub struct AppWindow {
     pending_trash: HashMap<String, (String, Instant)>,
     /// Recently unbound main agents awaiting Core echo so in-flight listings don't flash stale `pair.*` labels / `pair-pending` rows.
     pending_pair_unbind: HashMap<String, (Option<String>, Instant)>,
+    pending_pair_reviewer_off: HashMap<String, (Option<String>, Instant)>,
     /// Cached async semantic arbitration verdicts for non-OSC-7501 PTY CLI agents.
     ai_terminal_states: HashMap<String, AiTerminalVerdict>,
     /// Last `output_at` timestamp already acknowledged as seen by the user per terminal, preventing late AI `"done"` verdicts from re-marking read turns.
@@ -1044,6 +1045,7 @@ impl AppWindow {
             pending_names: HashMap::new(),
             pending_trash: HashMap::new(),
             pending_pair_unbind: HashMap::new(),
+            pending_pair_reviewer_off: HashMap::new(),
             ai_terminal_states: HashMap::new(),
             acknowledged_output_at: HashMap::new(),
             pending_ai_alerts: Vec::new(),
@@ -3797,46 +3799,7 @@ impl AppWindow {
             }
         }
         let closed_spaces = self.reconcile_closed_agents_after_listing(prev_workspace_agents, cx);
-        self.pending_pair_unbind.retain(|addr, (closed_sub, at)| {
-            let Some(rec) = self.live.get(addr) else {
-                return false;
-            };
-            let has_pair_agent = rec
-                .pointer("/labels/pair.agent")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let live_sub = rec
-                .pointer("/labels/pair.sub")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(|s| qualify_peer_addr(s, addr));
-            if !has_pair_agent && live_sub.is_none() {
-                return false;
-            }
-            // A newly bound live sub-agent (`pair.sub`) always supersedes a pending unbind,
-            // whether the unbind closed a live sub-agent (`Some(old)`) or a `pair-pending`
-            // placeholder (`None`).
-            if let Some(cur) = live_sub.as_deref()
-                && closed_sub.as_deref() != Some(cur)
-            {
-                return false;
-            }
-            // Likewise, if a brand-new live `pair.role=sub` child of `addr` already appeared in
-            // `self.live` (and is not being closed), the user has re-bound a fresh sub-agent.
-            let has_new_live_sub = self.live.iter().any(|(sub_a, sub_r)| {
-                !self.closing_terminals.contains_key(sub_a)
-                    && is_pair_sub_record(sub_r)
-                    && is_sub_agent_of(sub_a, sub_r, addr)
-                    && closed_sub.as_deref() != Some(sub_a.as_str())
-            });
-            if has_new_live_sub {
-                return false;
-            }
-            now_pending.saturating_duration_since(*at) < Duration::from_secs(3)
-        });
-        for addr in self.pending_pair_unbind.keys() {
-            clear_pair_labels_on_record(self.live.get_mut(addr));
-        }
+        self.reconcile_pending_pair_closes(now_pending);
         self.ai_terminal_states.retain(|a, _| self.live.contains_key(a));
         self.acknowledged_output_at.retain(|a, _| self.live.contains_key(a));
         self.pending_ai_alerts.retain(|(a, _)| self.live.contains_key(a));
@@ -9505,6 +9468,8 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.fast",
     "pair.sub",
     "pair.status",
+    "pair.phase",
+    "pair.takeover",
     "pair.last_dispatch",
     "pair.last_files",
     "pair.reviewer.agent",

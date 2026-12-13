@@ -29,8 +29,20 @@ export interface VerifySpec {
 }
 /** Terminal goal gate policy for a Run (`Run.verify` self-healing loop). */
 export interface GoalPolicy {
+  reminders?: boolean;
+  individualPaths?: string[];
+  recovery?: Record<string, {
+    idempotent: true;
+    retryOnce?: boolean;
+    repairHint?: string;
+    after?: string[];
+    split?: string[];
+  }>;
+  /** Verify and finish after approved tasks settle. Requires Run.verify. */
+  autoComplete?: boolean;
+  batchApproval?: "off" | "low" | "medium";
   autoRepair?: boolean;
-  /** Default 3. */
+  /** Default 2. */
   maxRounds?: number;
 }
 /** Current Core states plus legacy values from saved runs. */
@@ -779,4 +791,29 @@ export interface VerifyLogSlice {
   totalBytes: number;
   truncated: boolean;
   offset: number;
+}
+
+/** Read-only subset consumed by the coordinator panel. */
+export interface RunRecapSnapshot {
+  cursorMs?: number;
+  truncated?: boolean;
+  notice?: { id: string; attempts: number; acknowledgedAt: string | null } | null;
+  history?: { action: string; taskId?: string; at: string }[];
+  batches?: { id: string; state: string; completed: number; items: { taskId: string }[] }[];
+  metrics?: {
+    attempts: number; retries: number; tokens: number; cost: number | null; controlCost?: number | null; pricedAttempts: number;
+    p95AttemptMs: number | null; elapsedMs: number | null; oldestReadyMs: number | null;
+    running: number; ready: number; maxConcurrency: number;
+    bottleneck: { taskId: string; waiting: number } | null;
+  };
+  recap: true;
+  run: { id: string };
+  tasks: { id: string; key: string; status: TaskStatus; summary: string | null }[];
+  nextActions: {
+    kind: string;
+    taskId?: string;
+    recommendation?: "retry" | "repair" | "replan" | "inspect";
+    failureSummary?: string;
+  }[];
+  omitted: { tasks: number; actions: number; messages: number };
 }

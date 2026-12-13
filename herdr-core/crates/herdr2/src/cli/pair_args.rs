@@ -91,7 +91,7 @@ pub enum PairSub {
         /// Reviewer model override.
         #[arg(long)]
         reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
         #[arg(long)]
         reviewer_effort: Option<String>,
         /// Reviewer fast execution mode.
@@ -193,7 +193,7 @@ pub enum PairSub {
         /// Reviewer model override.
         #[arg(long)]
         reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
         #[arg(long)]
         reviewer_effort: Option<String>,
         /// Reviewer fast execution mode.
@@ -223,6 +223,9 @@ pub enum PairSub {
         /// Detach the live worker and keep its checkout until exit. Stops the reviewer.
         #[arg(long)]
         keep_sub: bool,
+        /// Force destructive unbind even if a pending candidate or Main takeover is unresolved.
+        #[arg(long)]
+        force: bool,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -230,10 +233,61 @@ pub enum PairSub {
     /// Show the paired sub-agent status, config, and recent dispatch history for a main session.
     #[command(visible_alias = "get")]
     Status {
+        /// Show the active task and latest summary without history or logs.
+        #[arg(long)]
+        compact: bool,
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
         main: Option<String>,
         /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Recommend direct work, investigation, implementation, review or takeover without dispatching.
+    Plan {
+        /// Use low for a tiny localized edit. Unknown requests scope discovery.
+        #[arg(long, value_enum, default_value = "unknown")]
+        risk: crate::pair::insights::Risk,
+        /// Comma-separated paths for estimating scope and risk.
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+        /// Proposed verification command (never executed).
+        #[arg(long)]
+        verify: Option<String>,
+        /// Plan an unrelated task without inheriting rework.
+        #[arg(long)]
+        new_task: bool,
+        /// Main agent or terminal. Defaults to the current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Report retained task attempts, usage coverage, cost and verification outcomes.
+    Stats {
+        /// Limit the report to one retained task, including all its attempts.
+        #[arg(long)]
+        task_id: Option<String>,
+        /// Main agent or terminal. Defaults to the current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Read one section of a retained dispatch without rerunning the task.
+    Result {
+        /// Exact dispatch ID in this binding.
+        #[arg(long = "id")]
+        dispatch_id: String,
+        /// Select the summary, verification log, review, file list or external evidence.
+        #[arg(long, value_enum, default_value = "summary")]
+        section: crate::pair::report::Section,
+        /// Main agent or terminal. Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
@@ -244,8 +298,22 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required).
+    Explore {
+        /// Question for the investigator. Returns source citations and open questions.
+        task: String,
+        /// Main agent or terminal. Defaults to the current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
     /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result.
     Dispatch {
+        /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
+        #[arg(long)]
+        compact: bool,
         /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
         task: Option<String>,
         /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
@@ -314,6 +382,24 @@ pub enum PairSub {
         #[arg(long)]
         no_interrupt: bool,
         /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Show changes since the last recorded read. Does not approve or merge.
+    Inspect {
+        /// Latest dispatch ID.
+        #[arg(long = "id")]
+        dispatch_id: String,
+        /// Record that you have examined this exact candidate commit.
+        #[arg(long)]
+        candidate: Option<String>,
+        /// Required with --candidate when there are external patches.
+        #[arg(long)]
+        evidence_digest: Option<String>,
+        /// Main agent or terminal. Defaults to the current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },

@@ -5,13 +5,11 @@
 
 import { taskUi } from "./task_ui.js";
 import { renderRollbackPreview } from "./rollback_ui.js";
+import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState } from "gpui-base";
 import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
 import {
-  ACP_PRESETS,
-  CLI_PRESETS,
-  EFFORT_LABELS,
   resolvePairModelCapabilities,
   clampReviewRounds,
   pickHeterogeneousReviewerAgent,
@@ -28,16 +26,6 @@ export { resolvePairModelCapabilities, modelHasEmbeddedEffort, modelHasEmbeddedF
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
-
-const PERMS = [
-  { id: "approve-all", en: "Approve All (Sandbox)", zh: "全放行（配合沙盒）" },
-  { id: "approve-reads", en: "Approve Reads", zh: "仅放行只读" },
-  { id: "ask", en: "Ask Every Time", zh: "每次确认" },
-];
-const CLI_PERMS = [
-  { id: "approve-all", en: "Auto-Approve (YOLO + Sandbox)", zh: "自主放行（YOLO + 沙盒）" },
-  { id: "ask", en: "Interactive Confirm", zh: "交互确认" },
-];
 
 function splitRemoteAddress(raw) {
   const s = String(raw ?? "").trim();
@@ -92,6 +80,8 @@ export default class PairDialog extends View {
     this.agent = "codex";
     this.model = "";
     this.effort = "";
+    this.hadModel = false;
+    this.hadEffort = false;
     this.fast = false;
     this.permissions = "approve-all";
     this.sandbox = true;
@@ -170,7 +160,17 @@ export default class PairDialog extends View {
     });
     cx.timer?.every(2400, (tcx) => {
       if (this.busy || this.loading || this.readingTask || this.rollbackPreview || !this.binding) return;
-      if (!this.binding.activeDispatchId && !this.binding.pendingPermission && !this.binding.pendingQuestion) return;
+      // Keep refreshing while an active dispatch, pending permission/question, pending candidate,
+      // or Main takeover exists so external CLI/MCP state transitions reflect promptly (#14).
+      const last = taskUi.latest(this.binding);
+      const hasLiveWork = Boolean(
+        this.binding.activeDispatchId
+        || this.binding.pendingPermission
+        || this.binding.pendingQuestion
+        || this.binding.takeover
+        || (last && ["pending", "dispatching", "reviewing", "blocked", "changes_requested"].includes(last.status)),
+      );
+      if (!hasLiveWork) return;
       this.readingTask = true;
       taskUi.refresh(this, tcx).finally(() => { this.readingTask = false; });
     });
@@ -340,6 +340,8 @@ export default class PairDialog extends View {
         this.agent = String(spec.agent || "codex");
         this.model = String(spec.model || "");
         this.effort = String(spec.effort || "");
+        this.hadModel = Boolean(this.model);
+        this.hadEffort = Boolean(this.effort);
         this.fast = Boolean(spec.fast);
         this.permissions = String(spec.permissions || "approve-all");
         if (this.kind === "cli" && this.permissions === "approve-reads") {
@@ -358,6 +360,10 @@ export default class PairDialog extends View {
       // Reviewer config rides on the same spec (`spec.reviewer`); off when absent.
       Object.assign(this, hydrateReviewerState(spec, this));
       this.reviewerCustomModelInput?.set_value?.("");
+      // Backfill reviewer CLI custom args so saving/updating never wipes existing reviewer argv (#9).
+      this.reviewerCustomArgsInput?.set_value?.(
+        Array.isArray(spec?.reviewer?.argv) ? spec.reviewer.argv.join(" ") : "",
+      );
       const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
       if (revCaps.disableEffort) this.reviewerEffort = "";
       if (revCaps.disableFast) this.reviewerFast = false;
@@ -380,26 +386,7 @@ export default class PairDialog extends View {
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       const model = String(this.model ?? "").trim();
       const isCli = this.kind === "cli";
-      const common = [
-        "--kind", isCli ? "cli" : "acp",
-        "--agent", this.agent,
-        "--permissions", this.permissions,
-        "--sandbox", String(this.sandbox),
-        "--auto-checkpoint", String(this.autoCheckpoint),
-        "--auto-sync-context", String(this.autoSyncContext),
-      ];
-      if (model) common.push("--model", model);
-      if (!caps.disableEffort && this.effort) common.push("--effort", this.effort);
-      if (!isCli && !caps.disableFast) common.push("--fast", String(Boolean(this.fast)));
-      if (isCli) {
-        const rawArgs = String(this.customArgsInput?.value?.() ?? "").trim();
-        const extraArgs = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [];
-        if (extraArgs.length > 0) {
-          for (const a of extraArgs) common.push("--arg", a);
-        } else {
-          common.push("--clear-args");
-        }
-      }
+      const common = buildSubBindArgs(this, caps);
       // Reviewer flags (`--no-reviewer` when the toggle is off, keeping earlier config explicit).
       common.push(
         ...buildReviewerBindArgs(this, this.catalog, String(this.reviewerCustomArgsInput?.value?.() ?? "")),
@@ -408,7 +395,7 @@ export default class PairDialog extends View {
       const kindBadge = isCli ? " [CLI]" : "";
       const fastTag = !isCli && !caps.disableFast && this.fast ? " ⚡Fast" : "";
       const revTag = this.reviewerEnabled
-        ? ` + ${tr("审", "审")}:${this.reviewerAgent} (${clampReviewRounds(this.reviewerMaxRounds)}${tr("rounds", "轮")})`
+        ? ` + ${tr("Rev", "审")}:${this.reviewerAgent} (${clampReviewRounds(this.reviewerMaxRounds)}${tr("rounds", "轮")})`
         : "";
       if (saveMode === "save_default" || saveMode === true) {
         await this.callPair(["config-set", "--auto-bind", String(this.autoBindNew), ...common]);
@@ -712,124 +699,6 @@ export default class PairDialog extends View {
     });
   }
 
-  renderEffortAndFastRow(t, caps) {
-    const accent = t.accent ?? "#3b82f6";
-    const effortLabels = EFFORT_LABELS();
-    const effortChoices = ["", ...caps.efforts];
-    const fastActive = !caps.disableFast && Boolean(this.fast);
-
-    return h_flex()
-      .gap(10)
-      .items_end()
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w(0)
-          .gap(5)
-          .child(
-            h_flex()
-              .items_center()
-              .gap(6)
-              .child(div().text_size(12).text_color(caps.disableEffort ? t.dim : t.muted).child(tr("Reasoning Effort", "思考强度")))
-              .when(caps.disableEffort, (el) =>
-                el.child(
-                  div()
-                    .text_size(10.5)
-                    .text_color(t.dim)
-                    .child(tr("(decided by model)", "（由模型本身决定）")),
-                ),
-              ),
-          )
-          .child(
-            h_flex()
-              .id("pair-effort-group")
-              .w_full()
-              .h(28)
-              .p(2)
-              .gap(2)
-              .items_center()
-              .rounded(7)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.raised)
-              .when(caps.disableEffort, (el) =>
-                el.opacity(0.35).tooltip(caps.disabledEffortTip),
-              )
-              .children(
-                effortChoices.map((ef) => {
-                  const active = !caps.disableEffort && this.effort === ef;
-                  return div()
-                    .id(`pair-ef-${ef || "def"}`)
-                    .flex_1()
-                    .min_w(0)
-                    .h(22)
-                    .px(4)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(5)
-                    .bg(active ? accent : "#00000000")
-                    .text_size(11.2)
-                    .when(active, (s) => s.font_semibold())
-                    .text_color(caps.disableEffort ? t.dim : (active ? (t.solid_foreground ?? "#ffffff") : t.muted))
-                    .when(!caps.disableEffort, (el) =>
-                      el
-                        .cursor_pointer()
-                        .when(!active, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
-                        .on_click((_e, cx) => {
-                          this.effort = ef;
-                          cx.notify();
-                        }),
-                    )
-                    .child(effortLabels[ef] ?? ef);
-                }),
-              ),
-          ),
-      )
-      .child(
-        v_flex()
-          .w(104)
-          .flex_none()
-          .gap(5)
-          .child(
-            div()
-              .text_size(12)
-              .text_color(caps.disableFast ? t.dim : t.muted)
-              .child(tr("Fast Mode", "Fast 加速")),
-          )
-          .child(
-            h_flex()
-              .id("pair-fast-toggle")
-              .w_full()
-              .h(28)
-              .px(8)
-              .rounded(7)
-              .border_1()
-              .border_color(fastActive ? accent : t.border)
-              .bg(fastActive ? accent : t.raised)
-              .items_center()
-              .justify_center()
-              .text_size(11.5)
-              .when(fastActive, (s) => s.font_semibold())
-              .text_color(caps.disableFast ? t.dim : (fastActive ? (t.solid_foreground ?? "#ffffff") : t.muted))
-              .when(caps.disableFast, (el) =>
-                el.opacity(0.35).tooltip(caps.disabledFastTip),
-              )
-              .when(!caps.disableFast, (el) =>
-                el
-                  .cursor_pointer()
-                  .when(!fastActive, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
-                  .tooltip(tr("Enable Fast mode for faster execution (uses more quota)", "开启 Fast 加速模式（速度更快，消耗更多额度）"))
-                  .on_click((_e, cx) => {
-                    this.fast = !this.fast;
-                    cx.notify();
-                  }),
-              )
-              .child(caps.fastEmbedded ? tr("⚡ Built-in", "⚡ 模型自带") : "⚡ Fast"),
-          ),
-      );
-  }
-
   render(_cx) {
     const t = theme();
     const curTerm = terminals().find((x) => x.address === this.mainFull);
@@ -975,157 +844,7 @@ export default class PairDialog extends View {
               .gap(12)
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
-              .child(
-                v_flex()
-                  .gap(6)
-                  .child(div().text_size(12).text_color(t.muted).child(tr("Sub-Agent Execution Mode", "副手运行形态")))
-                  .child(
-                    h_flex()
-                      .gap(6)
-                      .child(
-                        this.pill(
-                          "pair-kind-acp",
-                          tr("Headless ACP (Recommended)", "无头 ACP（推荐）"),
-                          this.kind !== "cli",
-                          (_e, cx) => {
-                            this.kind = "acp";
-                            if (!ACP_PRESETS.includes(this.agent)) {
-                              this.selectAgent("codex");
-                            }
-                            cx.notify();
-                          },
-                        ),
-                      )
-                      .child(
-                        this.pill(
-                          "pair-kind-cli",
-                          tr("Background CLI (PTY)", "后台 CLI（PTY）"),
-                          this.kind === "cli",
-                          (_e, cx) => {
-                            this.kind = "cli";
-                            if (this.permissions === "approve-reads") {
-                              this.permissions = "ask";
-                            }
-                            cx.notify();
-                          },
-                        ),
-                      ),
-                  ),
-              )
-              .child(
-                v_flex()
-                  .gap(6)
-                  .child(
-                    div()
-                      .text_size(12)
-                      .text_color(t.muted)
-                      .child(this.kind === "cli" ? tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设") : tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")),
-                  )
-                  .child(
-                    h_flex()
-                      .flex_wrap()
-                      .gap(6)
-                      .children(
-                        (this.kind === "cli" ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
-                          const inst = this.catalog?.[preset]?.installed;
-                          const label = inst ? `${preset} ●` : preset;
-                          return this.pill(`pair-ag-${preset}`, label, this.agent === preset, (_e, cx) => {
-                            this.selectAgent(preset);
-                            cx.notify();
-                          });
-                        }),
-                      ),
-                  ),
-              )
-              .child(this.renderModelDropdown(t, caps))
-              .child(this.renderEffortAndFastRow(t, caps))
-              .when(this.kind === "cli", (el) =>
-                el.child(
-                  v_flex()
-                    .gap(5)
-                    .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
-                    .child(
-                      Input.new(this.customArgsInput)
-                        .id("pair-cli-args-input")
-                        .w_full()
-                        .h(28)
-                        .px(9)
-                        .rounded(7)
-                        .border_1()
-                        .border_color(t.input ?? t.border)
-                        .bg(t.raised)
-                        .text_size(11.8)
-                        .text_color(t.foreground),
-                    ),
-                ),
-              )
-              .child(
-                v_flex()
-                  .gap(6)
-                  .child(div().text_size(12).text_color(t.muted).child(tr("Permissions", "权限策略")))
-                  .child(
-                    h_flex()
-                      .flex_wrap()
-                      .gap(6)
-                      .children(
-                        (this.kind === "cli" ? CLI_PERMS : PERMS).map((pm) =>
-                          this.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), this.permissions === pm.id, (_e, cx) => {
-                            this.permissions = pm.id;
-                            cx.notify();
-                          }),
-                        ),
-                      ),
-                  ),
-              )
-              .child(
-                v_flex()
-                  .gap(6)
-                  .child(
-                    this.toggleRow(
-                      "pair-tg-cp",
-                      tr("Auto Checkpoint & Diff", "派发前后自动快照与增量 Diff"),
-                      tr("Capture hidden Git Refs around every dispatch for clean review & 1-click rollback.", "每次委派自动记录隐藏 Git Ref，返回精准 Diff 并支持一键回滚。"),
-                      this.autoCheckpoint,
-                      (_e, cx) => { this.autoCheckpoint = !this.autoCheckpoint; cx.notify(); },
-                    ),
-                  )
-                  .child(
-                    this.toggleRow(
-                      "pair-tg-sync",
-                      tr("Auto Sync Main Context on First Turn", "首次委派自动同步主会话上下文"),
-                      tr("Distill recent main-agent decisions into the sub-agent on first dispatch.", "首次派发时自动蒸馏主会话近期设计结论，避免副手冷启动失忆。"),
-                      this.autoSyncContext,
-                      (_e, cx) => { this.autoSyncContext = !this.autoSyncContext; cx.notify(); },
-                    ),
-                  )
-                  .child(
-                    this.toggleRow(
-                      "pair-tg-sb",
-                      tr("OS Process Sandbox", "OS 级进程沙盒隔离"),
-                      tr("Isolate daemon secrets while keeping the current workspace writable.", "屏蔽敏感密钥与后台状态目录写入，同时保留当前工作区可写。"),
-                      this.sandbox,
-                      (_e, cx) => { this.sandbox = !this.sandbox; cx.notify(); },
-                    ),
-                  )
-                  .child(
-                    this.toggleRow(
-                      "pair-tg-autobind",
-                      tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
-                      tr("Lazily bind your default sub-agent to new supported ACP & CLI sessions (spawns on first dispatch).", "新启动的受支持主会话自动关联默认副手（首次派发时按需拉起）。"),
-                      this.autoBindNew,
-                      (_e, cx) => { this.toggleAutoBindNew(cx); },
-                    ),
-                  )
-                  .child(
-                    this.toggleRow(
-                      "pair-tg-reviewer",
-                      tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
-                      tr("Review the work before integration. Choose access below.", "合入前独立审查副手产出，可在下方选择权限。"),
-                      this.reviewerEnabled,
-                      (_e, cx) => { this.toggleReviewer(cx); },
-                    ),
-                  ),
-              )
+              .child(renderSubConfigFields(this, t, caps))
               .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
               .when(usageRow !== null, (el) => el.child(usageRow))
               .when(historySection !== null, (el) => el.child(historySection))
@@ -1169,10 +888,10 @@ export default class PairDialog extends View {
                   }),
                 ),
               )
-              .when(this.rollbackConflictId === "__latest__", (el) =>
+              .when(Boolean(this.rollbackConflictId && (this.rollbackConflictId === "__latest__" || this.rollbackConflictId === latest?.id)), (el) =>
                 el.child(
                   this.pill("pair-act-rbf", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {
-                    this.doRollbackDispatch(cx, latest?.id, true);
+                    this.doRollbackDispatch(cx, this.rollbackConflictId === "__latest__" ? latest?.id : this.rollbackConflictId, true);
                   }, "#ef4444"),
                 ),
               )

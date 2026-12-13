@@ -1187,22 +1187,6 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
     let mut recovered_any = false;
     for run in core.drove.store.list_runs() {
         for task in core.drove.store.list_tasks(&run.id) {
-            if task.status == TaskStatus::Succeeded && task.exec_phase == Some(TaskPhase::Integrating) {
-                if let Err(e) = core.drove.store.finish_rollback(&task, None, None) {
-                    eprintln!("drove: cannot recover interrupted rollback {}: {}", task.id, e.message);
-                }
-                continue;
-            }
-            // The previous process cannot still hold an integration lock. Never replay a
-            // write here. A coordinator can inspect HEAD and register an existing landing.
-            if task.status == TaskStatus::AwaitingApproval && task.exec_phase == Some(TaskPhase::Integrating) {
-                core.drove.store.change_task(
-                    &task.id,
-                    |t| t.status == TaskStatus::AwaitingApproval && t.exec_phase == Some(TaskPhase::Integrating),
-                    |t| t.exec_phase = None,
-                );
-                continue;
-            }
             if task.status != TaskStatus::Running || task.template == Some(true) {
                 continue;
             }
@@ -1351,6 +1335,12 @@ pub fn is_coordinator_closed(core: &Core, run: &Run) -> bool {
 
 /// Stops all workers of `run` after its Coordinator exits or is trashed, and transitions an Active Run out of Active.
 pub async fn close_run_for_coordinator(core: &Arc<Core>, run: &Run) {
+    if !core.drove.store.get_run(&run.id).is_some_and(|r| {
+        r.coordinator.generation == run.coordinator.generation
+            && r.coordinator.host_session == run.coordinator.host_session
+    }) {
+        return;
+    }
     let workers = core.drove.store.list_workers(Some(&run.id));
     stop_run_workers(core, &run.id).await;
     for w in workers {
@@ -1361,20 +1351,19 @@ pub async fn close_run_for_coordinator(core: &Arc<Core>, run: &Run) {
     {
         let tasks = core.drove.store.list_tasks(&run.id);
         let has_unhandled = !core.drove.store.list_messages(&run.id, Some(true), true, None).is_empty();
-        let can_auto_done = !tasks.is_empty()
-            && cur.verify.is_none()
-            && !has_unhandled
-            && tasks
-                .iter()
-                .all(|t| matches!(t.status, TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Cancelled));
-        let _ = core.drove.store.update_run(&run.id, |r| {
-            if can_auto_done {
-                r.status = RunStatus::Done;
-            } else {
-                r.status = RunStatus::Paused;
-                r.pause_reason = Some("coordinator_closed".into());
-            }
-        });
+        let can_auto_done = cur.verify.is_none() && !has_unhandled && super::coordinator::eligible(&tasks);
+        let _ = core.drove.store.change_run(
+            &run.id,
+            |r| r == &cur && r.coordinator.generation == run.coordinator.generation,
+            |r| {
+                if can_auto_done {
+                    r.status = RunStatus::Done;
+                } else {
+                    r.status = RunStatus::Paused;
+                    r.pause_reason = Some("coordinator_closed".into());
+                }
+            },
+        );
     }
     core.drove.wake_scheduler();
 }

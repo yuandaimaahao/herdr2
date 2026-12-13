@@ -43,7 +43,19 @@ pub fn load_state(path: &Path) -> PairStateFile {
     let Ok(raw) = fs::read_to_string(path) else {
         return PairStateFile::default();
     };
-    let mut state: PairStateFile = serde_json::from_str(&raw).unwrap_or_default();
+    let mut state: PairStateFile = match serde_json::from_str(&raw) {
+        Ok(s) => s,
+        Err(e) => {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let backup = path.with_extension(format!("json.corrupt.{ts}"));
+            let backup_note = match fs::copy(path, &backup) {
+                Ok(_) => format!("backed up corrupt file to {}", backup.display()),
+                Err(copy_err) => format!("failed to back up corrupt file: {copy_err}"),
+            };
+            eprintln!("core: pair state.json corrupt ({e}); {backup_note}");
+            return PairStateFile::default();
+        }
+    };
     for b in state.bindings.values_mut() {
         migrate_legacy_spec_timeout(&mut b.spec);
     }
@@ -177,6 +189,27 @@ mod tests {
         assert_eq!(cfg.workspaces["/work/app"].dispatch_timeout_sec, 120, "custom timeout preserved");
         assert_eq!(state.bindings["a1"].spec.dispatch_timeout_sec, 0, "state binding migrates too");
         assert_eq!(state.bindings["a1"].spec.kind, PairSubKind::Acp);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_state_backs_up_corrupt_file_instead_of_silently_discarding() {
+        let dir = std::env::temp_dir().join(format!(
+            "h2-pair-corrupt-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("state.json");
+        fs::write(&state_path, "{ not valid json").unwrap();
+        let loaded = load_state(&state_path);
+        assert!(loaded.bindings.is_empty());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("state.json.corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1, "corrupt state.json must be backed up");
         let _ = fs::remove_dir_all(&dir);
     }
 }

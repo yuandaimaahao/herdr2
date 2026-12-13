@@ -1,17 +1,18 @@
 //! Pair Mode sub-agent liveness & post-turn telemetry: stall watchdog, CLI extraction, token accounting.
 
-use super::types::PairTokenUsage;
+use super::cli_telemetry::{
+    cli_supports_turn_end_marker, parse_cli_turn_token_usage_since, resolve_cli_jsonl_path, slice_cli_turn_entries,
+    wait_for_cli_transcript_flush,
+};
 use super::{
     DEAD_STALL_WATCHDOG_SECS, DispatchFinalizeCtx, LIVENESS_HEARTBEAT_SECS, SubTurnOutcome, is_pty_sub_healthy,
     is_sub_target_live,
 };
 use crate::permissions::{PublicPermission, PublicPermissionOption, PublicQuestion, PublicQuestionItem};
+use crate::platform::descendants::{pid_has_active_children, sample_descendant_activity};
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::Entry;
 use crate::wait::{WaitResult, WaitSpec};
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -99,47 +100,153 @@ fn sample_sub_activity(core: &Core, target: TargetKey, after_turn: u64) -> (SubA
     }
 }
 
-fn pid_has_active_children(pid: Option<u32>) -> bool {
-    let Some(root_pid) = pid.filter(|&p| p > 0) else {
-        return false;
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let tasks_dir = format!("/proc/{root_pid}/task");
-        if let Ok(entries) = std::fs::read_dir(tasks_dir) {
-            for ent in entries.flatten() {
-                if let Ok(children) = std::fs::read_to_string(ent.path().join("children"))
-                    && children.split_whitespace().next().is_some()
-                {
-                    return true;
-                }
-            }
-        }
-        false
+fn is_sub_blocked(core: &Core, target: TargetKey, wait_res: &WaitResult) -> bool {
+    if wait_res.status.as_deref() == Some("blocked") {
+        return true;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = root_pid;
-        false
+    let st = core.lock();
+    match target {
+        TargetKey::Agent(id) => {
+            st.reg.agents.get(&id).is_some_and(|a| a.pending_permission.is_some() || a.pending_question.is_some())
+                || st.pending_perms.contains_key(&id)
+                || st.pending_questions.contains_key(&id)
+        }
+        TargetKey::Terminal(id) => st
+            .pty_reg
+            .terminals
+            .get(&id)
+            .is_some_and(|t| t.pending_permission.is_some() || t.pending_question.is_some()),
+    }
+}
+
+enum CloseAttempt {
+    Closed,
+    SteerAdopted,
+    InboxPending,
+}
+
+/// Drains any in-flight steer (no wall-clock cap), adopts unseen steer generations, and
+/// atomically closes the steerable stage so every live-worker exit path (normal finish,
+/// unreported-PTY quiet-settle, or stall timeout) cannot race with a delayed steer.
+async fn drain_and_try_close(
+    ctx: &DispatchFinalizeCtx,
+    seen_steer_gen: &mut u64,
+    current_after_turn: &mut u64,
+    prev_mark: &mut SubActivityWatermark,
+    initial_pty_seq: &mut u64,
+    last_progress_at: &mut Instant,
+    check_inbox: bool,
+) -> CloseAttempt {
+    loop {
+        // Wait out any in-flight steer with NO time cap: the RAII guard always lands (complete or
+        // drop), and a slow `pty_send` must never deliver after pin/verify starts.
+        loop {
+            let (in_flight, _, _) = ctx.core.pair.steer_state(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target);
+            if in_flight == 0 || !is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (_, steer_gen, steer_turn) = ctx.core.pair.steer_state(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target);
+        if steer_gen != *seen_steer_gen && is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
+            *seen_steer_gen = steer_gen;
+            if let Some(t) = steer_turn {
+                *current_after_turn = (*current_after_turn).max(t);
+            }
+            // Wider resume window (hooked CLIs take ~2s to surface the steered turn).
+            let resume_deadline = Instant::now() + Duration::from_millis(3000);
+            while Instant::now() < resume_deadline {
+                let (working_now, turn_now) = {
+                    let st = ctx.core.lock();
+                    match ctx.sub_target {
+                        TargetKey::Terminal(tid) => {
+                            let t = st.pty_reg.terminals.get(&tid);
+                            (
+                                t.and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working"),
+                                t.map_or(*current_after_turn, |t| t.turn),
+                            )
+                        }
+                        TargetKey::Agent(aid) => {
+                            let x = st.reg.agents.get(&aid);
+                            (
+                                x.and_then(|x| x.status.as_ref()).is_some_and(|s| s.state == "working"),
+                                x.map_or(*current_after_turn, |x| x.turn),
+                            )
+                        }
+                    }
+                };
+                if working_now || turn_now > *current_after_turn {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let (cur_mark, _) = sample_sub_activity(&ctx.core, ctx.sub_target, *current_after_turn);
+            *prev_mark = cur_mark;
+            *initial_pty_seq = prev_mark.pty_printed;
+            *last_progress_at = Instant::now();
+            return CloseAttempt::SteerAdopted;
+        }
+        if !is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
+            ctx.core.pair.stage_set_steerable(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target, false);
+            return CloseAttempt::Closed;
+        }
+        let inbox_busy = if check_inbox {
+            match ctx.sub_target {
+                TargetKey::Agent(aid) => ctx.core.lock().inboxes.get(&aid).is_some_and(|q| !q.is_empty()),
+                TargetKey::Terminal(_) => false,
+            }
+        } else {
+            false
+        };
+        if ctx.core.pair.try_close_steerable(
+            &ctx.main_addr,
+            &ctx.dispatch_id,
+            &ctx.sub_target,
+            *seen_steer_gen,
+            inbox_busy,
+        ) {
+            return CloseAttempt::Closed;
+        }
+        // Failed to close: either a new steer arrived concurrently (loop back to drain/adopt it),
+        // or an ACP inbox item is still waiting to be popped by the actor.
+        let (in_flight, gen_now, turn_now) =
+            ctx.core.pair.steer_state(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target);
+        if in_flight > 0 || gen_now != *seen_steer_gen {
+            continue;
+        }
+        if let Some(t) = turn_now {
+            *current_after_turn = (*current_after_turn).max(t);
+        }
+        return CloseAttempt::InboxPending;
     }
 }
 
 /// Pair liveness waiter: no total cap while actively working (stall clock resets on any activity;
 /// `--timeout` is an inactivity window; default mode waits `DEAD_STALL_WATCHDOG_SECS` of dead silence).
-pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitResult {
+///
+/// Never registers a `waiter`, so messages sent to `main_addr` are neither consumed here nor able
+/// to end the wait with `reason == "message"` (#1). Every live-worker exit (normal completion,
+/// unreported-PTY quiet settlement, or stall timeout) routes through `drain_and_try_close` so no
+/// admitted steer can deliver after pin/verify begins. The updated turn watermark is written back
+/// into `ctx.after_turn` (#2).
+pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> WaitResult {
     let explicit_stall = (ctx.stall_timeout_secs > 0.0).then(|| Duration::from_secs_f64(ctx.stall_timeout_secs));
     let stall_limit = explicit_stall.unwrap_or(Duration::from_secs(DEAD_STALL_WATCHDOG_SECS));
     let base_slice = match explicit_stall {
         Some(d) => d.min(Duration::from_secs(LIVENESS_HEARTBEAT_SECS)),
         None => Duration::from_secs(LIVENESS_HEARTBEAT_SECS),
     };
-    let waiter = TargetKey::parse(&ctx.main_addr);
-    let (mut prev_mark, _) = sample_sub_activity(&ctx.core, ctx.sub_target, ctx.after_turn);
-    let mut initial_pty_seq = prev_mark.pty_printed;
-    let mut last_progress_at = Instant::now();
     let mut current_after_turn = ctx.after_turn;
     let mut ai_working_continuations = 0u32;
-    let (_, mut seen_steer_gen, _) = ctx.core.pair.steer_state(&ctx.main_addr);
+    let (mut seen_steer_gen, prior_turn) =
+        ctx.core.pair.stage_open_wait(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target).unwrap_or((0, None));
+    if let Some(t) = prior_turn {
+        current_after_turn = current_after_turn.max(t);
+    }
+    let (mut prev_mark, initial_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
+    let mut prev_desc = sample_descendant_activity(initial_pid);
+    let mut initial_pty_seq = prev_mark.pty_printed;
+    let mut last_progress_at = Instant::now();
 
     loop {
         let unreported_pty = match ctx.sub_target {
@@ -152,67 +259,19 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
             .wait(
                 ctx.sub_target,
                 WaitSpec { output: None, timeout: Some(slice_dur), after_turn: Some(current_after_turn) },
-                waiter,
+                None,
             )
             .await;
 
-        if wait_res.ended || wait_res.reason != "timeout" {
-            // Wait out any in-flight interrupt-mode steer instead of finalizing prematurely.
-            let (mut steer_in_flight, mut steer_gen, mut steer_turn) = ctx.core.pair.steer_state(&ctx.main_addr);
-            if steer_in_flight > 0 {
-                let steer_deadline = Instant::now() + Duration::from_secs(5);
-                while steer_in_flight > 0 && Instant::now() < steer_deadline {
-                    if !is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    (steer_in_flight, steer_gen, steer_turn) = ctx.core.pair.steer_state(&ctx.main_addr);
-                }
-            }
-            if steer_gen != seen_steer_gen && is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv) {
-                seen_steer_gen = steer_gen;
-                if let Some(t) = steer_turn {
-                    current_after_turn = current_after_turn.max(t);
-                }
-                // Wider resume window (hooked CLIs take ~2s to surface the steered turn).
-                let resume_deadline = Instant::now() + Duration::from_millis(3000);
-                while Instant::now() < resume_deadline {
-                    let (working_now, turn_now) = {
-                        let st = ctx.core.lock();
-                        match ctx.sub_target {
-                            TargetKey::Terminal(tid) => {
-                                let t = st.pty_reg.terminals.get(&tid);
-                                (
-                                    t.and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working"),
-                                    t.map_or(current_after_turn, |t| t.turn),
-                                )
-                            }
-                            TargetKey::Agent(aid) => {
-                                let x = st.reg.agents.get(&aid);
-                                (
-                                    x.and_then(|x| x.status.as_ref()).is_some_and(|s| s.state == "working"),
-                                    x.map_or(current_after_turn, |x| x.turn),
-                                )
-                            }
-                        }
-                    };
-                    if working_now || turn_now > current_after_turn {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                let (cur_mark, _) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
-                prev_mark = cur_mark;
-                initial_pty_seq = prev_mark.pty_printed;
-                last_progress_at = Instant::now();
-                continue;
-            }
-
-            // False-idle arbitration: Nano AI verdict for a briefly-silent unhooked CLI.
+        // Defensive: a `message` wake (impossible without a waiter) must never finalize the wait.
+        if wait_res.ended || (wait_res.reason != "timeout" && wait_res.reason != "message") {
+            // Perform false-idle arbitration BEFORE closing the steerable stage so a continuation
+            // keeps steering open for the remainder of the active worker turn.
             if let TargetKey::Terminal(tid) = ctx.sub_target
                 && wait_res.status.as_deref() == Some("idle")
                 && ai_working_continuations < 6
                 && ctx.core.ai.status_arbitration_enabled()
+                && is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv)
             {
                 let (unhooked, raw_title, tail_lines, cur_turn) = {
                     let st = ctx.core.lock();
@@ -257,22 +316,58 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
                     .await;
                     if verdict.accepted && verdict.state.as_deref() == Some("working") {
                         ai_working_continuations += 1;
-                        current_after_turn = cur_turn;
+                        current_after_turn = current_after_turn.max(cur_turn);
                         last_progress_at = Instant::now();
                         tokio::time::sleep(Duration::from_millis(800)).await;
                         continue;
                     }
                 }
             }
-            return wait_res;
+
+            // Blocked turns (pending permission/question) cannot start a queued non-interrupt
+            // prompt until the block is resolved; exit cleanly for finalize_dispatch / auto-answer
+            // instead of spinning on `inbox_busy`.
+            let blocked = is_sub_blocked(&ctx.core, ctx.sub_target, &wait_res);
+            match drain_and_try_close(
+                ctx,
+                &mut seen_steer_gen,
+                &mut current_after_turn,
+                &mut prev_mark,
+                &mut initial_pty_seq,
+                &mut last_progress_at,
+                !blocked,
+            )
+            .await
+            {
+                CloseAttempt::Closed => {
+                    ctx.after_turn = current_after_turn;
+                    return wait_res;
+                }
+                CloseAttempt::SteerAdopted => continue,
+                CloseAttempt::InboxPending => {
+                    // Advance watermark past the completed turn and yield briefly while the ACP
+                    // actor pops the queued prompt; preserve `last_progress_at` so stall_limit
+                    // still bounds a wedged actor.
+                    current_after_turn = current_after_turn.max(wait_res.turn);
+                    if last_progress_at.elapsed() >= stall_limit {
+                        ctx.core.pair.stage_set_steerable(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target, false);
+                        ctx.after_turn = current_after_turn;
+                        return ctx.core.wait_result(ctx.sub_target, false, "timeout", None);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            }
         }
 
         let live = is_sub_target_live(&ctx.core.lock(), ctx.sub_target, ctx.custom_argv);
         if !live {
+            ctx.core.pair.stage_set_steerable(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target, false);
+            ctx.after_turn = current_after_turn;
             return wait_res;
         }
 
-        let (cur_mark, sub_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, ctx.after_turn);
+        let (cur_mark, sub_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
 
         // Unhooked CLI PTY sub-agents never emit OSC 7501: settle after output + 2.2s quiet + no children.
         if let TargetKey::Terminal(tid) = ctx.sub_target
@@ -319,7 +414,24 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
                     }
                 }
             }
-            return ctx.core.wait_result(ctx.sub_target, true, "status", Some(Some("idle".into())));
+            // Route quiet-settlement through atomic close so a delayed steer cannot land post-pin.
+            match drain_and_try_close(
+                ctx,
+                &mut seen_steer_gen,
+                &mut current_after_turn,
+                &mut prev_mark,
+                &mut initial_pty_seq,
+                &mut last_progress_at,
+                false,
+            )
+            .await
+            {
+                CloseAttempt::Closed => {
+                    ctx.after_turn = current_after_turn;
+                    return ctx.core.wait_result(ctx.sub_target, true, "status", Some(Some("idle".into())));
+                }
+                CloseAttempt::SteerAdopted | CloseAttempt::InboxPending => continue,
+            }
         }
 
         let pty_recently_printed =
@@ -332,20 +444,48 @@ pub(crate) async fn wait_while_sub_working(ctx: &DispatchFinalizeCtx) -> WaitRes
             || cur_mark.pty_printed != prev_mark.pty_printed
             || pty_recently_printed;
 
+        let cur_desc = sample_descendant_activity(sub_pid);
         if mark_advanced {
             prev_mark = cur_mark;
+            prev_desc = cur_desc;
             last_progress_at = Instant::now();
             continue;
         }
 
-        // Default mode: a live child subprocess (quiet `cargo test`) counts as active work.
-        if explicit_stall.is_none() && pid_has_active_children(sub_pid) {
+        // Default mode: a live child subprocess counts as progress ONLY when descendants
+        // actually consume CPU or spawn/exit (so quiet `cargo test` stays alive, while a
+        // deadlocked `bwrap` wrapper or idle persistent MCP child cannot defeat the watchdog, #6).
+        let desc_advanced = match (&prev_desc, &cur_desc) {
+            (Some(prev), Some(cur)) => cur != prev,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        prev_desc = cur_desc;
+        if explicit_stall.is_none() && desc_advanced {
             last_progress_at = Instant::now();
             continue;
         }
 
         if last_progress_at.elapsed() >= stall_limit {
-            return wait_res;
+            // Drain any already-admitted steer before timing out; if a steer just landed, continue
+            // waiting instead of timing out over a live steer.
+            match drain_and_try_close(
+                ctx,
+                &mut seen_steer_gen,
+                &mut current_after_turn,
+                &mut prev_mark,
+                &mut initial_pty_seq,
+                &mut last_progress_at,
+                false,
+            )
+            .await
+            {
+                CloseAttempt::Closed => {
+                    ctx.after_turn = current_after_turn;
+                    return wait_res;
+                }
+                CloseAttempt::SteerAdopted | CloseAttempt::InboxPending => continue,
+            }
         }
     }
 }
@@ -436,33 +576,34 @@ pub(crate) async fn extract_cli_sub_post_turn(
     let tok_kind = pinned_kind.clone();
     let tok_snap = snap_opt.clone();
     if snap_opt.is_some() || pinned_tr_path.is_some() {
-        let created_floor = ctx.created_ms.saturating_sub(2_000);
+        let boundary = ctx.cli_boundary.clone();
         let agent_name_fallback = ctx.sub_agent_name.clone();
         // Claude's `Stop` hook (and Codex's `notify` hook) can wake `wait_while_sub_working` a few
         // milliseconds before the CLI flushes its final assistant message + turn-end marker to the
-        // session JSONL. Wait briefly for the turn-end marker so `sub_reply` never misses the tail.
+        // session JSONL. Wait briefly for a marker appended AFTER `boundary` so prior stop markers
+        // (even timeless or within the same second) can never satisfy the wait.
         if !is_timeout && sub_live {
             let flush_kind = pinned_kind
                 .clone()
                 .or_else(|| snap_opt.as_ref().and_then(|s| s.agent_hint.clone()))
                 .unwrap_or_else(|| agent_name_fallback.clone());
-            if cli_supports_turn_end_marker(&flush_kind) {
-                let flush_path = pinned_tr_path.clone().map(PathBuf::from).or_else(|| {
-                    let snap = snap_opt.as_ref()?;
-                    let k = flush_kind.trim().to_ascii_lowercase();
-                    crate::pty_transcript::discover_cli_transcript(
-                        &k,
-                        &snap.cwd,
-                        snap.started_ms,
-                        snap.fg_pid,
-                        snap.resumed,
-                    )
-                });
-                if let Some(fp) = flush_path {
-                    wait_for_cli_transcript_flush(&fp, &flush_kind, created_floor).await;
-                }
+            if cli_supports_turn_end_marker(&flush_kind)
+                && let Some(fp) = resolve_cli_jsonl_path(
+                    pinned_tr_path.as_deref(),
+                    Some(flush_kind.as_str()),
+                    snap_opt.as_ref(),
+                    &agent_name_fallback,
+                )
+            {
+                wait_for_cli_transcript_flush(&fp, &flush_kind, &boundary).await;
             }
         }
+        let resolved_for_slice = resolve_cli_jsonl_path(
+            pinned_tr_path.as_deref(),
+            pinned_kind.as_deref(),
+            snap_opt.as_ref(),
+            &agent_name_fallback,
+        );
         if let Ok((entries, meta)) = tokio::task::spawn_blocking(move || {
             if let Some(ref tp) = pinned_tr_path {
                 let p = Path::new(tp);
@@ -484,16 +625,15 @@ pub(crate) async fn extract_cli_sub_post_turn(
             if let Some(m) = meta {
                 post_ctx_usage = m.context_usage;
             }
-            let recent_assistant: Vec<&str> = entries
+            // Slice strictly to records appended after `boundary` so neither rapid follow-ups nor
+            // timeless prior-task edit entries can bleed into this turn.
+            let sliced = slice_cli_turn_entries(entries, resolved_for_slice.as_deref(), &boundary);
+            let recent_assistant: Vec<&str> = sliced
                 .iter()
                 .rev()
                 .take_while(|e| !matches!(e, Entry::User { .. }))
                 .filter_map(|e| match e {
-                    Entry::Assistant { text, ts_ms, .. }
-                        if !text.trim().is_empty() && (*ts_ms == 0 || *ts_ms >= created_floor) =>
-                    {
-                        Some(text.trim())
-                    }
+                    Entry::Assistant { text, .. } if !text.trim().is_empty() => Some(text.trim()),
                     _ => None,
                 })
                 .collect();
@@ -504,7 +644,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
                 chronological.reverse();
                 transcript_reply = Some(chronological.join("\n\n"));
             }
-            turn_entries = entries;
+            turn_entries = sliced;
         }
     }
 
@@ -627,15 +767,13 @@ pub(crate) async fn extract_cli_sub_post_turn(
     let mut outcome = SubTurnOutcome { summary_reply: summary_reply_hint, ..SubTurnOutcome::default() };
 
     // 3b. Deterministic CLI JSONL token telemetry (Claude chunk dedupe / Codex token_count), merged in.
-    let token_path: Option<PathBuf> = tok_tr_path.map(PathBuf::from).or_else(|| {
-        let snap = tok_snap.as_ref()?;
-        let kind = tok_kind.or_else(|| snap.agent_hint.clone())?;
-        let kind = kind.trim().to_ascii_lowercase();
-        crate::pty_transcript::discover_cli_transcript(&kind, &snap.cwd, snap.started_ms, snap.fg_pid, snap.resumed)
-    });
+    let token_path: Option<PathBuf> =
+        resolve_cli_jsonl_path(tok_tr_path.as_deref(), tok_kind.as_deref(), tok_snap.as_ref(), &ctx.sub_agent_name);
     if let Some(tp) = token_path {
-        let floor = ctx.created_ms.saturating_sub(2_000);
-        if let Ok(cli_usage) = tokio::task::spawn_blocking(move || parse_cli_turn_token_usage(&tp, floor)).await {
+        let boundary = ctx.cli_boundary.clone();
+        if let Ok(cli_usage) =
+            tokio::task::spawn_blocking(move || parse_cli_turn_token_usage_since(&tp, &boundary)).await
+        {
             outcome.usage.accumulate(&cli_usage);
         }
     }
@@ -646,9 +784,9 @@ pub(crate) async fn extract_cli_sub_post_turn(
     {
         let cwd_for_ah = snap.cwd.clone();
         let term_started = snap.started_ms;
-        let floor = ctx.created_ms.saturating_sub(2_000);
+        let boundary = ctx.cli_boundary.clone();
         if let Ok(Some((ah_usage, ah_ctx))) = tokio::task::spawn_blocking(move || {
-            super::live_status::collect_agent_host_turn_usage(&home, &cwd_for_ah, term_started, floor)
+            super::live_status::collect_agent_host_turn_usage_since(&home, &cwd_for_ah, term_started, &boundary)
         })
         .await
         {
@@ -661,14 +799,19 @@ pub(crate) async fn extract_cli_sub_post_turn(
     if post_ctx_usage.is_none() {
         post_ctx_usage = super::live_status::parse_tui_screen_context_usage(&raw_screen);
     }
-    // Detect external interrupt cancellation (excluding internal `pair steer` interrupts).
+    // Detect external interrupt cancellation (excluding internal `pair steer` interrupts),
+    // matched against the exact (main, dispatch, target) stage's interrupt marker.
     if !is_timeout
         && sub_live
         && pending_perm.is_none()
         && pending_q.is_none()
         && let Some(int_ms) = last_interrupt_ms
         && int_ms >= ctx.created_ms
-        && ctx.core.pair.last_steer_interrupt_ms(&ctx.main_addr).is_none_or(|s| int_ms > s.saturating_add(200))
+        && ctx
+            .core
+            .pair
+            .last_steer_interrupt_ms(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target)
+            .is_none_or(|s| int_ms > s.saturating_add(200))
     {
         outcome.cancelled = true;
     }
@@ -706,253 +849,4 @@ pub(crate) async fn extract_cli_sub_post_turn(
     }
 
     (final_reply, pending_perm, pending_q, sub_live, post_ctx_usage, outcome, turn_entries)
-}
-
-/// CLI JSONL token telemetry: Claude chunks deduped per `message.id`; Codex `token_count` summed.
-pub(crate) fn parse_cli_turn_token_usage(path: &Path, created_floor_ms: u64) -> PairTokenUsage {
-    let tok_triple = |u: &Value| {
-        (
-            u["input_tokens"].as_u64().unwrap_or(0),
-            u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-            u["output_tokens"].as_u64().unwrap_or(0),
-        )
-    };
-    let Ok(file) = std::fs::File::open(path) else {
-        return PairTokenUsage::default();
-    };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = std::io::BufReader::new(file);
-    if len > 8 * 1024 * 1024 {
-        use std::io::{Seek, SeekFrom};
-        if reader.seek(SeekFrom::Start(len - 8 * 1024 * 1024)).is_ok() {
-            let mut sink = String::new();
-            let _ = reader.read_line(&mut sink);
-        }
-    }
-    let mut per_msg: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    let mut anon = (0u64, 0u64, 0u64);
-    let mut codex_total: Option<u64> = None;
-    let mut codex_sum = (0u64, 0u64, 0u64);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let ts = v.get("timestamp").and_then(Value::as_str).map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
-        if ts != 0 && ts < created_floor_ms {
-            continue;
-        }
-        match v.get("type").and_then(Value::as_str) {
-            Some("assistant") => {
-                let Some(msg) = v.get("message") else { continue };
-                let (input, cache, output) = tok_triple(&msg["usage"]);
-                match msg.get("id").and_then(Value::as_str) {
-                    Some(id) => {
-                        let e = per_msg.entry(id.to_string()).or_default();
-                        e.0 = e.0.max(input);
-                        e.1 = e.1.max(cache);
-                        e.2 = e.2.max(output);
-                    }
-                    None => anon = (anon.0 + input, anon.1 + cache, anon.2 + output),
-                }
-            }
-            Some("event_msg") if v["payload"]["type"] == "token_count" => {
-                let total = v["payload"]["info"]["total_token_usage"]["total_tokens"]
-                    .as_u64()
-                    .or_else(|| v["payload"]["total_token_usage"]["total_tokens"].as_u64());
-                if total.is_some() && total == codex_total {
-                    continue;
-                }
-                codex_total = total;
-                codex_sum.0 += v["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64().unwrap_or(0);
-                codex_sum.1 += v["payload"]["info"]["last_token_usage"]["cached_input_tokens"].as_u64().unwrap_or(0);
-                codex_sum.2 += v["payload"]["info"]["last_token_usage"]["output_tokens"].as_u64().unwrap_or(0);
-            }
-            _ => {}
-        }
-    }
-    let mut sum = anon;
-    for e in per_msg.values() {
-        sum.0 += e.0;
-        sum.1 += e.1;
-        sum.2 += e.2;
-    }
-    if sum == (0, 0, 0) {
-        sum = codex_sum;
-    }
-    PairTokenUsage { input_tokens: sum.0, cached_read_tokens: sum.1, output_tokens: sum.2, ..Default::default() }
-}
-
-fn cli_supports_turn_end_marker(kind: &str) -> bool {
-    matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code" | "codex")
-}
-
-/// Checks whether a Claude (`stop_hook_summary`/`turn_duration`) or Codex (`task_complete`)
-/// turn-end marker with `timestamp >= created_floor_ms` has been flushed to the JSONL tail.
-pub(crate) fn cli_transcript_turn_flushed(path: &Path, kind: &str, created_floor_ms: u64) -> bool {
-    let is_claude = matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code");
-    let is_codex = kind.trim().eq_ignore_ascii_case("codex");
-    if !is_claude && !is_codex {
-        return true;
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = std::io::BufReader::new(file);
-    if len > 32 * 1024 {
-        use std::io::{Seek, SeekFrom};
-        if reader.seek(SeekFrom::Start(len - 32 * 1024)).is_ok() {
-            let mut sink = String::new();
-            let _ = reader.read_line(&mut sink);
-        }
-    }
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let ts = v.get("timestamp").and_then(Value::as_str).map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
-        if ts != 0 && ts < created_floor_ms {
-            continue;
-        }
-        if is_claude
-            && v.get("type").and_then(Value::as_str) == Some("system")
-            && matches!(v.get("subtype").and_then(Value::as_str), Some("stop_hook_summary" | "turn_duration"))
-        {
-            return true;
-        }
-        if is_codex
-            && v.get("type").and_then(Value::as_str) == Some("event_msg")
-            && v["payload"]["type"] == "task_complete"
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Polls briefly (up to 600ms) for a CLI turn-end marker to flush to disk after a Stop/notify hook.
-async fn wait_for_cli_transcript_flush(path: &Path, kind: &str, created_floor_ms: u64) {
-    let deadline = Instant::now() + Duration::from_millis(600);
-    loop {
-        let p = path.to_path_buf();
-        let k = kind.to_string();
-        let flushed = tokio::task::spawn_blocking(move || cli_transcript_turn_flushed(&p, &k, created_floor_ms))
-            .await
-            .unwrap_or(true);
-        if flushed || Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_cli_turn_token_usage_claude_dedupe_and_codex_sum() {
-        let dir = std::env::temp_dir().join(format!("h2-pair-tok-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("t.jsonl");
-        let floor: u64 = 1_700_000_000_000; // numeric-string timestamps outside this window are filtered
-        let claude = concat!(
-            r#"{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"cache_read_input_tokens":10,"cache_creation_input_tokens":5,"output_tokens":40}}}"#,
-            "\n",
-            r#"{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":120,"cache_read_input_tokens":20,"cache_creation_input_tokens":8,"output_tokens":90}}}"#,
-            "\n",
-            r#"{"type":"assistant","message":{"usage":{"input_tokens":7,"output_tokens":3}}}"#,
-            "\n",
-        );
-        std::fs::write(&p, claude).unwrap();
-        // `m1` keeps the per-field max across chunks (120, 20+8, 90); the id-less line sums per line.
-        let u = parse_cli_turn_token_usage(&p, floor);
-        assert_eq!((u.input_tokens, u.cached_read_tokens, u.output_tokens), (127, 28, 93));
-        let past = r#"{"type":"assistant","timestamp":"1699999999999","message":{"id":"m9","usage":{"input_tokens":999,"output_tokens":999}}}"#;
-        std::fs::write(&p, format!("{claude}{past}\n")).unwrap();
-        assert_eq!(parse_cli_turn_token_usage(&p, floor).input_tokens, 127);
-
-        let codex = concat!(
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":4,"output_tokens":11}},"total_token_usage":{"total_tokens":65}}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":60,"cached_input_tokens":5,"output_tokens":12}},"total_token_usage":{"total_tokens":65}}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":70,"cached_input_tokens":6,"output_tokens":13}},"total_token_usage":{"total_tokens":89}}}"#,
-            "\n",
-        );
-        std::fs::write(&p, codex).unwrap();
-        // The middle event repeats cumulative total 65 and is deduplicated away.
-        let u3 = parse_cli_turn_token_usage(&p, floor);
-        assert_eq!((u3.input_tokens, u3.cached_read_tokens, u3.output_tokens), (120, 10, 24));
-
-        // Real Codex CLI JSONL nests `total_token_usage` inside `payload.info`.
-        let codex_nested = concat!(
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":4,"output_tokens":11},"total_token_usage":{"total_tokens":65}}}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":4,"output_tokens":11},"total_token_usage":{"total_tokens":65}}}}"#,
-            "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":70,"cached_input_tokens":6,"output_tokens":13},"total_token_usage":{"total_tokens":148}}}}"#,
-            "\n",
-        );
-        std::fs::write(&p, codex_nested).unwrap();
-        let u4 = parse_cli_turn_token_usage(&p, floor);
-        assert_eq!((u4.input_tokens, u4.cached_read_tokens, u4.output_tokens), (120, 10, 24));
-
-        let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_dir(&dir);
-    }
-
-    #[test]
-    fn cli_transcript_turn_flushed_detects_claude_and_codex_turn_end_markers() {
-        let dir = std::env::temp_dir().join(format!("h2-pair-flush-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("claude.jsonl");
-        let floor: u64 = 1_700_000_000_000;
-        std::fs::write(
-            &p,
-            concat!(
-                r#"{"type":"system","subtype":"turn_duration","timestamp":"1699999999000"}"#,
-                "\n",
-                r#"{"type":"assistant","timestamp":"1700000001000","message":{"content":[{"type":"thinking","thinking":"..."}]}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        assert!(!cli_transcript_turn_flushed(&p, "claude-code", floor));
-        std::fs::write(
-            &p,
-            concat!(
-                r#"{"type":"assistant","timestamp":"1700000002000","message":{"content":[{"type":"text","text":"done"}]}}"#,
-                "\n",
-                r#"{"type":"system","subtype":"stop_hook_summary","timestamp":"1700000002010"}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        assert!(cli_transcript_turn_flushed(&p, "claude", floor));
-
-        let cp = dir.join("codex.jsonl");
-        std::fs::write(&cp, r#"{"type":"response_item","timestamp":"1700000001000","payload":{"type":"message"}}"#)
-            .unwrap();
-        assert!(!cli_transcript_turn_flushed(&cp, "codex", floor));
-        std::fs::write(&cp, r#"{"type":"event_msg","timestamp":"1700000002000","payload":{"type":"task_complete"}}"#)
-            .unwrap();
-        assert!(cli_transcript_turn_flushed(&cp, "codex", floor));
-
-        let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_file(&cp);
-        let _ = std::fs::remove_dir(&dir);
-    }
 }

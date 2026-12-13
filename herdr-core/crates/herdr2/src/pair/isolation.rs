@@ -66,7 +66,14 @@ pub(crate) fn worktrees_root(state_dir: &std::path::Path) -> PathBuf {
 pub(super) fn repairable_status(status: &str) -> bool {
     matches!(
         status,
-        "workspace_changed" | "verify_failed" | "changes_requested" | "blocked" | "rejected" | "timeout" | "error"
+        "workspace_changed"
+            | "verify_failed"
+            | "changes_requested"
+            | "blocked"
+            | "rejected"
+            | "timeout"
+            | "error"
+            | "recovery_failed"
     )
 }
 

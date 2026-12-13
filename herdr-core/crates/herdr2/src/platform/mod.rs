@@ -2,6 +2,7 @@
 //! surface: connections, terminals, agent processes, process trees, the console, files.
 //! Everything above it is shared.
 
+pub(crate) mod descendants;
 pub mod memory;
 mod session;
 pub use memory::{SystemMemory, is_memory_abundant, system_memory, trim_process_heap};

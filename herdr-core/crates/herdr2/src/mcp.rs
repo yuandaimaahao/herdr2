@@ -302,19 +302,17 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
             };
             (method, Value::Object(obj))
         }
-        "h2_pair" => {
-            let (method, params) = match crate::pair::mcp_tool::route(me.as_deref(), &args) {
-                Ok(routed) => routed,
-                Err(text) => return tool_error(text),
-            };
-            (method, params)
-        }
+        "h2_pair" => return tool_response(crate::pair::mcp_tool::invoke(me.as_deref(), args, call)),
         other => {
             return tool_error(format!("unknown tool {other:?}"));
         }
     };
 
-    match call(rpc.0, rpc.1) {
+    tool_response(call(rpc.0, rpc.1))
+}
+
+fn tool_response(response: Result<Value, RpcError>) -> Value {
+    match response {
         Ok(res) => {
             let text = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
             json!({ "content": [{ "type": "text", "text": text }], "isError": false })

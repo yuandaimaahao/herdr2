@@ -6,14 +6,18 @@ import { join } from "node:path";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
-type Space = { id: string; folder: string; machine?: string | null; active?: boolean };
+type Space = { id: string; folder: string; machine?: string | null; active?: boolean; tabs?: { id: string; panes: number }[] };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
   const calls: string[][] = [];
   const tasks: Promise<unknown>[] = [];
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown };
+  const env = {
+    layout: null as unknown,
+    panes: [] as { tab: string; terminal: string | null }[],
+    terminals: [] as { address: string; labels?: Record<string, string> }[],
+  };
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
   const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
@@ -23,7 +27,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "track_scroll") tracked.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "terminals", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -32,7 +36,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       return reply ?? { code: 0, stdout: "{}", stderr: "" };
     },
     { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
-    () => snapshot, () => [],
+    () => snapshot, () => env.panes, () => env.terminals,
     (name: string, args: { id: string; index: number }) => {
       expect(name).toBe("space.move");
       moves.push(args);
@@ -303,6 +307,49 @@ function orderedHarness(ids: string[]) {
   return { ...h, git, flush, rows, order };
 }
 
+test("Spaces hides dedicated ACP and remote CLI Pair workspaces but keeps shared tabs and ordinary panes", () => {
+  const h = orderedHarness(["main", "sub", "mixed", "remote"]);
+  h.snapshot[3].machine = "cloud";
+  for (const s of h.snapshot) s.tabs = [{ id: s.id, panes: 1 }];
+  h.snapshot[2].tabs!.push({ id: "shell", panes: 1 });
+  h.env.panes = [
+    { tab: "main", terminal: "t1" }, { tab: "sub", terminal: "a1" },
+    { tab: "mixed", terminal: "a2" }, { tab: "shell", terminal: "t2" },
+    { tab: "remote", terminal: "cloud/t1" },
+  ];
+  h.env.terminals = [
+    { address: "t1", labels: { "pair.sub": "a1" } },
+    ...["a1", "a2", "cloud/t1"].map(address => ({ address, labels: { "pair.role": "sub" } })),
+  ];
+  const visible = () => h.rows().map((r: any) => r.w.id);
+  expect(visible()).toEqual(["main", "mixed"]);
+  expect(h.moves).toEqual([]);
+  h.snapshot[1].tabs![0].panes = 2;
+  h.env.panes.push({ tab: "sub", terminal: null });
+  expect(visible()).toEqual(["main", "sub", "mixed"]);
+  h.env.panes.at(-1)!.terminal = "a3";
+  h.env.terminals.push({ address: "a3", labels: { "pair.role": "reviewer" } });
+  expect(visible()).toEqual(["main", "mixed"]);
+  h.env.terminals[1].labels = {};
+  expect(visible()).toEqual(["main", "sub", "mixed"]);
+});
+
+test("Pair worktrees do not participate in nesting or shift the move index of a visible checkout", () => {
+  const h = orderedHarness(["sub", "topic", "main"]);
+  h.snapshot[0].tabs = [{ id: "child", panes: 1 }];
+  h.env.panes.push({ tab: "child", terminal: "t2" });
+  h.env.terminals.push({ address: "t2", labels: { "pair.role": "sub" } });
+  h.git("main", "repo", false);
+  h.git("topic", "repo", true);
+  h.git("sub", "repo", true);
+  expect(h.rows().map((r: any) => [r.w.id, r.tree])).toEqual([["main", null], ["topic", "└─"]]);
+  expect(h.moves).toEqual([{ id: "main", index: 2 }]);
+  h.flush();
+  h.rows();
+  expect(h.order()).toEqual(["sub", "main", "topic"]);
+  expect(h.moves).toEqual([]);
+});
+
 test("the sidebar reconciles a full batch once, then the core echo is a no-op", () => {
   const h = orderedHarness(["other", "a", "main", "tail", "b"]);
   h.git("main", "repo", false);
@@ -477,6 +524,20 @@ function scrollHarness(spaces: Space[]) {
 const withHandle = (h: ReturnType<typeof harness>) => { h.view.scroll = { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); } }; return h; };
 const spaceList = (ids: string[], active: string, remote: string[] = []): Space[] =>
   ids.map(id => ({ id, folder: "/" + id, active: id === active, ...(remote.includes(id) ? { machine: "cloud" } : {}) }));
+
+test.each([100, 240])("the %ipx sidebar skips Pair spaces when revealing the active row", (px) => {
+  const h = withHandle(scrollHarness(spaceList(["main", "worker", "other"], "worker")));
+  h.env.layout = { id: "sidebar", size: { px } };
+  h.snapshot[1].tabs = [{ id: "child", panes: 1 }];
+  h.env.panes.push({ tab: "child", terminal: "a1" });
+  h.env.terminals.push({ address: "a1", labels: { "pair.role": "sub" } });
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([]);
+  h.snapshot[1].active = false;
+  h.snapshot[2].active = true;
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([1]);
+});
 
 test("the active space is brought into view once, and left alone while it stays put", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "c")));

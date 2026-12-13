@@ -39,7 +39,7 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
 }
 
 impl PairRuntime {
-    fn owner_binding(
+    pub(super) fn owner_binding(
         &self,
         core: &Core,
         main: Option<&str>,
@@ -144,6 +144,7 @@ impl PairRuntime {
             .filter_map(|a| a.as_deref().and_then(parse_sub_target))
             .collect();
         self.publish_owner(core, &b, &rec.id, |current| {
+            current.history.last_mut().unwrap().taken_over = true;
             current.takeover = Some(takeover.clone());
             current.sub_addr = None;
             current.reviewer_addr = None;
@@ -212,7 +213,8 @@ impl PairRuntime {
         let mut attempt = attempt::Attempt::begin(core, &b, guard, record.clone())?;
         let core = core.clone();
         tokio::spawn(async move {
-            let result = core.pair.finish_main(&core, &b, iso, record, cmd, timeout).await;
+            let result =
+                meter::scope(&core, &b.main_addr, core.pair.finish_main(&core, &b, iso, record, cmd, timeout)).await;
             match &result {
                 Ok(_) => attempt.complete(),
                 Err(e) => attempt.finish(PairStatus::Error, &e.message),
@@ -280,8 +282,15 @@ impl PairRuntime {
         record.files = candidate.map(isolation::candidate_file_stats).unwrap_or_default();
         record.candidate = candidate.cloned();
         record.elapsed_ms = now_ms().saturating_sub(record.created_ms);
-        self.publish_owner(core, b, &record.id, |current| {
-            *current.history.last_mut().unwrap() = record.clone();
+        let cli_usage = meter::cli_end(core, &b.main_addr).await;
+        let expected = record.id.clone();
+        self.publish_owner(core, b, &expected, |current| {
+            let last = current.history.last_mut().unwrap();
+            record.meter = last.meter.take().map(|mut m| {
+                m.finish(status, cli_usage);
+                m
+            });
+            *last = record.clone();
             current.status = PairStatus::Ready;
             current.active_dispatch_id = None;
             current.total_dispatches = current.total_dispatches.saturating_add(1);

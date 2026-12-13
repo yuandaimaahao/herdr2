@@ -58,6 +58,7 @@ pub async fn tick_once(core: &Arc<Core>) {
             super::pool::close_run_for_coordinator(core, &run).await;
             continue;
         }
+        super::notify::retry_deferred(core, &run);
         if run.status != RunStatus::Active {
             if run.status == RunStatus::Paused {
                 for w in core.drove.store.list_workers(Some(&run.id)) {
@@ -88,7 +89,22 @@ pub async fn tick_once(core: &Arc<Core>) {
             continue;
         }
 
+        if run.goal.as_ref().is_some_and(|g| !g.recovery.is_empty())
+            && tasks.iter().any(|t| t.status == TaskStatus::Failed)
+        {
+            match core.drove.store.drive_failure(&run, &cfg) {
+                Ok(Some(id)) => {
+                    core.drove.clear_task_cancel(&id);
+                    core.drove.wake_scheduler();
+                    continue;
+                }
+                Err(e) => eprintln!("drove recovery: {}", e.message),
+                _ => {}
+            }
+        }
+
         if !tasks.is_empty() && tasks.iter().all(|t| is_terminal_status(t.status)) {
+            super::coordinator::on_settled(core, &run, tasks);
             continue;
         }
 
@@ -417,11 +433,16 @@ pub(super) fn promote_pending_tasks(core: &Arc<Core>, tasks: &[Task]) {
 }
 
 fn promote_pending_tasks_in_store(store: &super::store::Store, tasks: &[Task]) {
+    let mut by_id = std::collections::HashMap::with_capacity(tasks.len() * 2);
+    for t in tasks {
+        by_id.entry(t.id.as_str()).or_insert(t);
+        by_id.entry(t.key.as_str()).or_insert(t);
+    }
     for task in tasks {
         if task.template == Some(true) || !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready) {
             continue;
         }
-        let status = readiness(task, tasks);
+        let status = readiness_with(task, tasks, |id| by_id.get(id).copied());
         if task.status != status {
             store.change_task(
                 &task.id,
@@ -434,13 +455,16 @@ fn promote_pending_tasks_in_store(store: &super::store::Store, tasks: &[Task]) {
 
 /// Re-evaluate legacy Ready rows as well as newly submitted and retried work.
 pub(super) fn readiness(task: &Task, tasks: &[Task]) -> TaskStatus {
+    readiness_with(task, tasks, |id| tasks.iter().find(|t| t.id == id || t.key == id))
+}
+fn readiness_with<'a>(task: &Task, tasks: &'a [Task], find: impl Fn(&str) -> Option<&'a Task>) -> TaskStatus {
     let mut statuses = Vec::new();
     for dep in &task.deps {
         // A successful condition source alone cannot satisfy any_success.
         if task.implicit_deps.contains(dep) {
             continue;
         }
-        if let Some(parent) = tasks.iter().find(|d| &d.id == dep || &d.key == dep) {
+        if let Some(parent) = find(dep) {
             if parent.template == Some(true) && task.expanded_from.as_ref() != Some(&parent.id) {
                 if !is_terminal_status(parent.status) {
                     return TaskStatus::Pending;
@@ -474,7 +498,7 @@ pub(super) fn readiness(task: &Task, tasks: &[Task]) -> TaskStatus {
         return TaskStatus::Pending;
     }
     if let Some(when) = &task.when
-        && !tasks.iter().any(|t| (t.key == when.task || t.id == when.task) && is_terminal_status(t.status))
+        && !find(&when.task).is_some_and(|t| is_terminal_status(t.status))
     {
         return TaskStatus::Pending;
     }

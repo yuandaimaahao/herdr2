@@ -927,8 +927,14 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         resolved.argv = effective_argv;
     }
 
-    let mut wrapped_argv =
-        crate::pair::reviewer_access::wrap(core, &resolved.argv, &req.cwd, req.sandbox, req.review_owner.as_deref())?;
+    let mut wrapped_argv = crate::pair::reviewer_access::wrap(
+        core,
+        &resolved.argv,
+        &req.cwd,
+        req.sandbox,
+        req.review_owner.as_deref(),
+        req.labels.get("pair.role").is_some_and(|r| r == "explorer"),
+    )?;
 
     let skip_permissions = req.permissions == crate::permissions::PermissionMode::ApproveAll;
     if skip_permissions {

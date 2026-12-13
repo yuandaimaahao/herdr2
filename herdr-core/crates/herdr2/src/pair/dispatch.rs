@@ -8,6 +8,15 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
+        meter::scope(core, &main_addr, self.dispatch_inner(core, p, main_addr.clone())).await
+    }
+
+    async fn dispatch_inner(
+        &self,
+        core: &Arc<Core>,
+        p: PairDispatchParams,
+        main_addr: String,
+    ) -> Result<PairDispatchResult, RpcError> {
         let lock = self.dispatch_lock_for(&main_addr);
         let guard = lock.try_lock_owned().map_err(|_| {
             RpcError::new(
@@ -216,6 +225,15 @@ impl PairRuntime {
             inferred_acceptance.as_deref(),
             true,
         );
+        // ACP reply/extraction floor: only transcript entries appended from here on belong to
+        // this dispatch (prior-task assistant blocks and edit tool calls stay out, N9). The
+        // cursor is monotonic across `evict_old`, so a full warm transcript never loses the
+        // new turn's entries (finding 4).
+        let start_transcript_cursor = match sub_target {
+            TargetKey::Agent(sub_id) => acp_transcript_cursor(core, sub_id),
+            TargetKey::Terminal(_) => 0,
+        };
+        let mut cli_boundary = cli_telemetry::CliTurnBoundary { sent_ms: created_ms, ..Default::default() };
         let after_turn = match sub_target {
             TargetKey::Agent(sub_id) => match core.send(sub_id, &prompt, false, None, Some(&main_addr)).await {
                 Ok(s) => s.after_turn,
@@ -346,6 +364,7 @@ impl PairRuntime {
                 if !bracketed && prompt.contains('\n') {
                     prompt = flatten_prompt_for_line_cli(&prompt);
                 }
+                cli_boundary = cli_telemetry::capture_cli_turn_boundary(core, sub_tid, &binding.spec.agent).await;
                 match core.pty_send(sub_tid, &prompt, false, None).await {
                     Ok(s) => s.turn,
                     Err(err) => {
@@ -413,6 +432,8 @@ impl PairRuntime {
             checkpoint_skipped,
             pre_context_used,
             after_turn,
+            start_transcript_cursor,
+            cli_boundary,
             stall_timeout_secs,
             verify_timeout_secs,
             created_ms,
@@ -427,7 +448,7 @@ impl PairRuntime {
         };
 
         // Core owns completion even when the waiting client disconnects.
-        let completion = tokio::spawn(attempt.run(fin_ctx, start));
+        let completion = tokio::spawn(meter::inherit(attempt.run(fin_ctx, start)));
         if !p.wait {
             let async_elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
             return Ok(PairDispatchResult {

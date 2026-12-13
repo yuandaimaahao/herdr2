@@ -947,3 +947,8 @@ mod integration;
 
 #[path = "pair/lifecycle.rs"]
 mod lifecycle;
+#[path = "pair/steer.rs"]
+mod steer;
+
+#[path = "pair/insights.rs"]
+mod insights;

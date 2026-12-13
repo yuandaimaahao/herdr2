@@ -251,6 +251,9 @@ fn remote_confirmed_discard_and_keep_run_on_the_worker_machine() {
         pv["expectedTree"].as_str().unwrap(),
     ]);
     assert_eq!(result["mode"], "v2-discard");
+    // N7 (R12): Remote pair.get must NOT rewrite preset `spec.agent` to `"rohan/fake"`.
+    let remote_status = local.json(&["pair", "status", "--on", "rohan", "--main", &main]);
+    assert_eq!(remote_status["binding"]["spec"]["agent"], "fake", "remote preset agent corrupted: {remote_status}");
     let out = local.json(&["pair", "unbind", "--on", "rohan", "--main", &main, "--keep-sub"]);
     assert_eq!(out["retainedWorktree"], b["activeWorktree"]);
     assert_eq!(out["keptSub"], b["subAddr"]);
@@ -258,4 +261,125 @@ fn remote_confirmed_discard_and_keep_run_on_the_worker_machine() {
     assert!(path.is_dir() && !path.join("new.txt").exists());
     rpc_ok(&remote, "agent.kill", serde_json::json!({"agent":out["keptSub"]}));
     wait_until("remote checkout released", || !path.exists());
+}
+
+fn rpc_err(s: &Session, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let mut c = s.connect();
+    let _ = c.call(1, "hello", serde_json::json!({ "generation": 1 }));
+    c.call(2, method, params)
+}
+
+#[test]
+fn rollback_rejects_unrelated_caller_and_unbind_guards_pending_and_takeover() {
+    let s = Session::new();
+    let (repo, main) = setup(&s);
+    let other_main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "bystander"]);
+    wait_until("bystander ready", || get(&s, &other_main)["turn"].as_u64().is_some_and(|t| t >= 1));
+
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo work >> hello.txt"]);
+    assert_eq!(d["status"], "pending", "{d}");
+
+    // #8 (R11): An unrelated caller session cannot roll back another main's pending candidate.
+    let err_rb = rpc_err(&s, "pair.rollback", serde_json::json!({ "caller": other_main, "main": main }));
+    assert_eq!(err_rb["error"]["data"]["kind"], "invalid_params", "unrelated caller must be rejected: {err_rb}");
+
+    // #3: Destructive unbind refuses while a pending unmerged candidate exists (unless --force).
+    let (_, err_unbind) = s.err(&["--json", "pair", "unbind", "--main", &main]);
+    assert_eq!(err_unbind["error"]["kind"], "invalid_state", "pending candidate must block unbind: {err_unbind}");
+
+    // Takeover also blocks destructive unbind without --force, and survives sub-agent closure.
+    let dp_id = d["dispatchId"].as_str().unwrap();
+    s.json(&["pair", "reject", "--main", &main, "--id", dp_id]);
+    let tk = s.json(&["pair", "takeover", "--main", &main, "--id", dp_id]);
+    assert!(tk["active"].as_bool() == Some(true) || tk["worktree"].is_string(), "{tk}");
+    let (_, err_tk_unbind) = s.err(&["--json", "pair", "unbind", "--main", &main]);
+    assert_eq!(err_tk_unbind["error"]["kind"], "invalid_state", "takeover must block unbind: {err_tk_unbind}");
+
+    // Explicit --force succeeds and cleans up.
+    let forced = s.json(&["pair", "unbind", "--main", &main, "--force"]);
+    assert_eq!(forced["unbound"], true, "{forced}");
+}
+
+#[test]
+fn reviewer_only_bind_never_interrupts_active_worker_or_wakes_lazy_worker() {
+    let s = Session::new();
+    let (_, main) = setup(&s);
+
+    // 1. Lazy bind with reviewer: disabling reviewer without --lazy must NOT spawn the lazy worker (#4).
+    let lazy_b = s.json(&[
+        "pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fake", "--sandbox", "false", "--lazy",
+    ]);
+    assert!(lazy_b["subAddr"].is_null(), "lazy bind starts without sub: {lazy_b}");
+    let off = s.json(&["pair", "bind", "--main", &main, "--no-reviewer"]);
+    assert!(off["spec"]["reviewer"].is_null(), "{off}");
+    assert!(off["subAddr"].is_null(), "disabling reviewer must NOT wake lazy worker: {off}");
+
+    // 2. While worker is actively dispatching, enabling/disabling reviewer must NOT interrupt the worker.
+    let d = s.json(&[
+        "pair", "dispatch", "--main", &main, "--no-wait", "--sync-context", "false",
+        "--verify", "grep -q finished-ok hello.txt",
+        "SLEEP:900\nSH:echo finished-ok >> hello.txt",
+    ]);
+    let dp_id = d["dispatchId"].as_str().unwrap().to_owned();
+    let sub_a = d["subAddr"].as_str().unwrap().to_owned();
+    wait_until("worker mid-turn", || get(&s, &sub_a)["status"]["state"] == "working");
+
+    let rev_on = s.json(&["pair", "bind", "--main", &main, "--reviewer", "fake"]);
+    assert_eq!(rev_on["status"], "dispatching", "active worker status must be preserved: {rev_on}");
+    let rev_off = s.json(&["pair", "bind", "--main", &main, "--no-reviewer"]);
+    assert_eq!(rev_off["status"], "dispatching", "disabling reviewer must not reset active dispatch: {rev_off}");
+
+    wait_until("dispatch completes uninterrupted", || {
+        s.json(&["pair", "status", "--main", &main])["binding"]["status"] == "ready"
+    });
+    let st = s.json(&["pair", "status", "--main", &main]);
+    let rec = st["binding"]["history"].as_array().unwrap().iter().find(|r| r["id"] == dp_id).unwrap();
+    assert_eq!(rec["status"], "pending", "worker must complete uninterrupted: {rec}");
+    assert_eq!(rec["verify"]["ok"], true, "{rec}");
+}
+
+#[test]
+fn cancelled_dispatch_with_uncovered_edits_retains_worktree_and_merge_preserves_ref_on_state_error() {
+    let s = Session::new();
+    let (_, main) = setup(&s);
+    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let wt = std::path::PathBuf::from(b["activeWorktree"].as_str().unwrap());
+
+    // N1 (R08): Worker creates a sensitive `.env` file (excluded from reuse::save) then gets cancelled.
+    let d = s.json(&[
+        "pair", "dispatch", "--main", &main, "--no-wait", "--sync-context", "false",
+        "SH:echo SECRET=1 > .env\nSLEEP:8000",
+    ]);
+    let dp_id = d["dispatchId"].as_str().unwrap().to_owned();
+    let sub_a = d["subAddr"].as_str().unwrap().to_owned();
+    wait_until("sensitive edit created", || wt.join(".env").is_file());
+    s.json(&["interrupt", &sub_a]);
+    wait_until("cancelled dispatch settled", || {
+        s.json(&["pair", "status", "--main", &main])["binding"]["status"] == "ready"
+    });
+    let st = s.json(&["pair", "status", "--main", &main]);
+    let rec = st["binding"]["history"].as_array().unwrap().iter().find(|r| r["id"] == dp_id).unwrap();
+    assert_eq!(rec["status"], "recovery_failed", "uncovered cancelled edits must enter recovery_failed: {rec}");
+    // Next normal dispatch continues in the retained worktree instead of silently wiping `.env`!
+    let d2 = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo ok >> hello.txt"]);
+    assert_eq!(d2["status"], "pending", "{d2}");
+    assert!(wt.join(".env").is_file(), "uncovered .env must NOT have been wiped by refresh");
+
+    // N5: If state.json cannot be persisted during merge, merge returns an error and preserves candidate ref.
+    let state_file = wt.parent().unwrap().parent().unwrap().parent().unwrap().join("state.json");
+    let backup = state_file.with_extension("bak");
+    std::fs::rename(&state_file, &backup).unwrap();
+    std::fs::create_dir(&state_file).unwrap();
+    let merge_out = s.h2(&["--json", "pair", "merge", "--main", &main]);
+    std::fs::remove_dir(&state_file).unwrap();
+    std::fs::rename(&backup, &state_file).unwrap();
+    assert!(!merge_out.status.success(), "merge must fail when state.json cannot persist");
+    let cand_sha = d2["candidate"]["commit"].as_str().unwrap();
+    let ref_check = Command::new("git")
+        .current_dir(&wt)
+        .args(["rev-parse", "--verify", &format!("refs/herdr2/candidates/{cand_sha}")])
+        .output()
+        .unwrap();
+    assert!(ref_check.status.success(), "candidate ref must be preserved when state persistence fails");
 }

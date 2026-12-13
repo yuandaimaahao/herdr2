@@ -41,10 +41,21 @@ const reviewerUi = await loadStripped(
   ],
 ) as any;
 
-const taskGlobals = { div: element, v_flex: element, h_flex: element, Input: {new: () => element()}, settings: () => ({ language: "en" }), statusMeta: reviewerUi.statusMeta };
+const taskGlobals = {
+  div: element,
+  v_flex: element,
+  h_flex: element,
+  Input: { new: () => element() },
+  settings: () => ({ language: "en" }),
+  statusMeta: reviewerUi.statusMeta,
+  ACP_PRESETS: reviewerUi.ACP_PRESETS,
+  CLI_PRESETS: reviewerUi.CLI_PRESETS,
+  EFFORT_LABELS: reviewerUi.EFFORT_LABELS,
+};
 Object.assign(reviewerUi,
   await loadStripped("../defaults/mods/pair/task_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["taskUi"]),
   await loadStripped("../defaults/mods/pair/rollback_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["renderRollbackPreview"]),
+  await loadStripped("../defaults/mods/pair/form_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["buildSubBindArgs", "renderSubConfigFields", "renderEffortAndFastRow"]),
 );
 
 test("statusMeta covers reviewer lifecycle statuses with dedicated colors", () => {
@@ -878,11 +889,49 @@ test("reviewer access preserves restricted binds and sends explicit downgrades",
   expect(reviewerUi.hydrateReviewerState({ reviewer: { agent: "claude" } }).reviewerAccess).toBe("prompt");
 });
 
-test("Pair composer keeps reviewer access and external repository filters", () => {
+test("Pair composer keeps reviewer access, = syntax, diff flags, and unbind --force", () => {
   const bind = parsePairSlashCommand("/pair codex --reviewer claude --reviewer-access restricted");
   expect(bind.reviewerAccess).toBe("restricted");
+  expect(parsePairSlashCommand("/pair codex --reviewer=claude --reviewer-access=restricted --review-rounds=3")).toMatchObject({
+    action: "bind", agent: "codex", reviewer: "claude", reviewerAccess: "restricted", reviewRounds: 3,
+  });
   expect(parsePairSlashCommand("/pair codex --reviewer-access unknown").action).toBe("invalid");
   expect(parsePairSlashCommand("/pair diff dp_1 --external-repo api --path hello.txt")).toEqual({
     action: "diff", dispatchId: "dp_1", externalRepo: "api", path: "hello.txt",
   });
+  expect(parsePairSlashCommand("/pair diff --id dp_2 --external-repo=api --live --attempt")).toEqual({
+    action: "diff", dispatchId: "dp_2", externalRepo: "api", live: true, attempt: true,
+  });
+  expect(parsePairSlashCommand("/pair unbind --force")).toEqual({ action: "unbind", force: true });
+});
+
+test("takeover suppresses synthetic pair-pending rows and model/effort resets emit empty clear flags", () => {
+  const mainInTakeover = {
+    address: "t10",
+    labels: {
+      "pair.agent": "codex",
+      "pair.reviewer.agent": "claude",
+      "pair.takeover": "1",
+      "pair.phase": "taken_over",
+      "pair.status": "ready",
+    },
+  };
+  expect(pairHelpers.synthesizePairPendingKids([mainInTakeover], "t10", [])).toEqual([]);
+
+  // #9: Clearing previously set model/effort emits explicit empty strings so Core clears overrides.
+  const subArgs = reviewerUi.buildSubBindArgs(
+    { kind: "acp", agent: "codex", model: "", effort: "", hadModel: true, hadEffort: true, fast: false, permissions: "approve-all", sandbox: true, autoCheckpoint: true, autoSyncContext: true },
+    { disableEffort: false, disableFast: false },
+  );
+  expect(subArgs).toContain("--model");
+  expect(subArgs[subArgs.indexOf("--model") + 1]).toBe("");
+  expect(subArgs).toContain("--effort");
+  expect(subArgs[subArgs.indexOf("--effort") + 1]).toBe("");
+
+  const revState = reviewerUi.hydrateReviewerState({ reviewer: { agent: "codex", model: "gpt-5.3", effort: "high" } });
+  revState.reviewerModel = "";
+  revState.reviewerEffort = "";
+  const revArgs = reviewerUi.buildReviewerBindArgs(revState, { codex: { defaultModel: "", models: [], efforts: ["low", "high"] } }, "");
+  expect(revArgs[revArgs.indexOf("--reviewer-model") + 1]).toBe("");
+  expect(revArgs[revArgs.indexOf("--reviewer-effort") + 1]).toBe("");
 });

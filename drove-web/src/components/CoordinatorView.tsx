@@ -6,6 +6,7 @@ import { parseReviewerNodeId } from "../review";
 import { clockTime, relTime } from "../time";
 import type { Run, RunSnapshot } from "../types";
 import { buildCoordinatorAttention, type CoordSection } from "../workbench";
+import { RunRecap } from "./RunRecap";
 import { Estimate } from "./Estimate";
 import { HostTranscript } from "./HostTranscript";
 import { MessageThread, type MessageFocusRequest } from "./MessageThread";
@@ -349,8 +350,16 @@ export function CoordinatorView({
             )}
           </div>
 
+          <RunRecap key={run.id} run={run} onOpenTask={onOpenTask} />
           <div className="wb-card">
             <h3 className="wb-card__title">{t("wb.finalizationTitle")}</h3>
+            {run.status === "active" && (
+              <p className="hint">
+                {t(run.finalization?.state === "verify_failed"
+                  ? "final.retryHint"
+                  : run.goal?.autoComplete ? "final.autoHint" : "final.manualHint")}
+              </p>
+            )}
             {run.finalization ? (
               <>
                 <div className="wb-chips">
@@ -380,9 +389,7 @@ export function CoordinatorView({
                   <VerifyLogViewer runId={run.id} artifactId={run.finalization.logArtifactId} />
                 )}
               </>
-            ) : (
-              <p className="hint">{t("panel.none")}</p>
-            )}
+            ) : null}
 
             {run.verify && (
               <div className="panel-field">

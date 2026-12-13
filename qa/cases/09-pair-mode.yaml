@@ -18,6 +18,8 @@ cases:
         - pair.unbind.keep
         - pair.get
         - pair.list
+        - pair.explore
+        - pair.inspect
         - pair.dispatch
         - pair.steer
         - pair.steer.active
@@ -38,6 +40,11 @@ cases:
         - "h2 pair bind"
         - "h2 pair unbind"
         - "h2 pair status"
+        - "h2 pair plan"
+        - "h2 pair stats"
+        - "h2 pair explore"
+        - "h2 pair inspect"
+        - "h2 pair result"
         - "h2 pair ls"
         - "h2 pair dispatch"
         - "h2 pair steer"
@@ -59,6 +66,10 @@ cases:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
       - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "Try pair plan across low and high risk, missing verification, pending, reviewer handoff and takeover. Compare pair stats against ACP main and worker usage, missing costs and repeated dispatch IDs."
+      - "Run pair explore while a candidate is pending. Probe writes to both checkouts, forbidden tools and invalid citations. Repeat without sandbox or bwrap."
+      - "Inspect a pinned SHA, acknowledge it, reject it and revert part of it in rework. Repeat with another base, new task, stale SHA and changed external evidence."
+      - "Use --compact for dispatch and status and compact=true in h2_pair. Reject and repair, then use pair result --id with summary, verify, review, files and evidence for each ID. Try an expired ID and inspect the cumulative diff before merge."
       - "Use pair.config.set.restricted and pair.bind.restricted on a Linux sandbox. Probe read, edit, command, unknown tools and direct writes in both checkouts. Repeat with CLI or sandbox disabled."
       - "Dispatch a local edit plus two --source imports sharing the same path. Append another batch and compare pair diff with --external-repo. Test missing and modified evidence, then successful local merge and rollback."
       - "After binding, edit tracked and untracked source files. Dispatch, merge, then cancel another task and dispatch again. Check stable worker and reviewer addresses, inherited inputs, delta-only diff and unchanged owner index."
@@ -71,6 +82,10 @@ cases:
       - "Stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
+      - "Plan is advisory. Pending or blocked work takes priority. Stats sum distinct attempts, show shared turns separately and leave unknown costs null."
+      - "Explore reads the owner baseline without replacing the pending worker, checkout or history. Missing controls fail closed."
+      - "Inspect lists reversions. Changed task, evidence or baseline requires a full read. Acknowledging a candidate never authorizes merge."
+      - "Compact output omits the worker reply, logs, diff and history. Candidate SHA, check results, review handoff, pending requests and scope or evidence counts remain visible. Section reads use the exact ID, preserve history and never dispatch or merge. Missing IDs fail."
       - "Restricted mode allows the read probe, denies the other requests and protects both mounts. Unsupported configurations fail without fallback."
       - "External batches retain separate digests and paths. Missing or edited evidence prevents approval. Local merge and rollback list external repositories for manual checks."
       - "Verify runs in a fresh checkout, reports its commit, removes the directory and rejects non-cache edits even on exit zero. The worker and owner retain their files."

@@ -75,6 +75,8 @@ impl NarratorTracking {
 
 #[derive(Default)]
 pub(crate) struct RunTracking {
+    pub ready_notice: Option<String>,
+    pub deferred_notice: Option<(u32, Instant)>,
     pub budget_warned: bool,
     pub budget_ack_watermark: Option<(u64, u64)>,
     pub reviewer_semaphore: Option<Arc<tokio::sync::Semaphore>>,
@@ -85,7 +87,9 @@ pub(crate) struct RunTracking {
 
 impl RunTracking {
     pub fn is_empty(&self) -> bool {
-        !self.budget_warned
+        self.ready_notice.is_none()
+            && self.deferred_notice.is_none()
+            && !self.budget_warned
             && self.budget_ack_watermark.is_none()
             && self.reviewer_semaphore.is_none()
             && self.completion_lock.is_none()

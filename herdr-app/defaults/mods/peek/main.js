@@ -1326,6 +1326,16 @@ export default class Peek extends View {
         this.cx?.notify?.();
         return;
       }
+      // Guard destructive `/pair unbind` against unresolved pending/takeover/active work (#3).
+      if (pairCmd.action === "unbind" && !pairCmd.keepSub && !pairCmd.force) {
+        const lbl = curTerm?.labels || {};
+        const pPhase = String(lbl["pair.phase"] || lbl["pair.status"] || "").toLowerCase();
+        if (lbl["pair.takeover"] === "1" || ["pending", "taken_over", "recovery_failed", "dispatching", "reviewing", "blocked"].includes(pPhase)) {
+          openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: terminal } });
+          this.cx?.notify?.();
+          return;
+        }
+      }
       const machine = this.activeMachine();
       const localMain = terminal.includes("/") ? terminal.slice(terminal.lastIndexOf("/") + 1) : terminal;
       const args = ["pair", pairCmd.action];
@@ -1347,17 +1357,20 @@ export default class Peek extends View {
         if (pairCmd.reviewRounds) args.push("--review-rounds", String(pairCmd.reviewRounds));
       } else if (pairCmd.action === "unbind") {
         if (pairCmd.keepSub) args.push("--keep-sub");
+        if (pairCmd.force) args.push("--force");
       } else if (pairCmd.action === "diff") {
         if (pairCmd.dispatchId) args.push("--dispatch-id", pairCmd.dispatchId);
         if (pairCmd.externalRepo) args.push("--external-repo", pairCmd.externalRepo);
         if (pairCmd.path) args.push("--path", pairCmd.path);
+        if (pairCmd.live) args.push("--live");
+        if (pairCmd.attempt) args.push("--attempt");
       }
       if (machine) args.push("--on", machine);
       args.push("--json");
       this.busyAction = "pair";
       this.cx?.notify?.();
       try {
-        const res = await h2(args, { timeout: 30000 });
+        const res = await h2(args, { timeout: pairCmd.action === "bind" ? 60000 : 30000 });
         if (res?.code !== 0) {
           let msg = String(res?.stderr || res?.stdout || "").trim();
           try {
@@ -1381,7 +1394,17 @@ export default class Peek extends View {
             : pairCmd.action === "reset"
               ? tr("Reset paired sub-agent context", "已重置副手上下文")
                 : pairCmd.action === "diff"
-                  ? tr(`Diff ${parsed?.dispatchId || ""}: ${(parsed?.files || []).length} file(s) changed`, `派发 ${parsed?.dispatchId || ""} 变更了 ${(parsed?.files || []).length} 个文件`)
+                  ? (() => {
+                      const files = (parsed?.files || []).map((f) => f.path).filter(Boolean);
+                      const head = tr(
+                        `Diff ${parsed?.dispatchId || ""}: ${files.length} file(s) changed`,
+                        `派发 ${parsed?.dispatchId || ""} 变更了 ${files.length} 个文件`,
+                      );
+                      const fileList = files.length ? `\n${files.slice(0, 8).join(", ")}${files.length > 8 ? "…" : ""}` : "";
+                      const patchText = String(parsed?.patch || "").trim();
+                      const preview = patchText ? `\n${patchText.slice(0, 400)}${patchText.length > 400 ? "\n…" : ""}` : "";
+                      return `${head}${fileList}${preview}`;
+                    })()
                   : pairCmd.action === "ls"
                     ? tr(`${(parsed?.bindings || []).length} active pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃副手绑定`)
                     : pairCmd.action === "config"

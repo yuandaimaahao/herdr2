@@ -50,29 +50,56 @@ fn validate_dispatch_id(raw: &str) -> Result<String, String> {
     Ok(clean.to_string())
 }
 
-/// Ensures `<sys_temp>/herdr2-pair-diffs` exists (0700 on Unix) before a dispatch starts and
-/// clears any stale `<id>.patch` or ledger files from a previous run.
+/// Ensures `<sys_temp>/herdr2-pair-diffs` exists (0700 on Unix, owned by current UID, non-symlink)
+/// before a dispatch starts and clears any stale `<id>.patch`, external attachments, or ledger files.
 pub(crate) fn prepare_dispatch_patch_slot(dispatch_id: &str) -> PathBuf {
     let dir = dispatch_patch_dir();
     let _ = ensure_dir(&dir);
     let path = dir.join(format!("{dispatch_id}.patch"));
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(dispatch_ledger_path(dispatch_id));
+    super::evidence::cleanup(dispatch_id);
     let _ = fs::remove_file(std::env::temp_dir().join(format!("h2-pre-{dispatch_id}.tsv")));
     let _ = fs::remove_file(Path::new("/tmp").join(format!("h2-pre-{dispatch_id}.tsv")));
     path
 }
 
 fn ensure_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
-        fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("patch directory {} must be a real directory, not a symlink or file", dir.display()),
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let euid = unsafe { libc::geteuid() };
+                if meta.uid() != euid {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("patch directory {} is not owned by uid {euid}", dir.display()),
+                    ));
+                }
+                if (meta.mode() & 0o077) != 0 {
+                    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                }
+            }
+            Ok(())
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 /// Truncates raw patch bytes to at most `max_bytes` on a UTF-8 and line boundary.
@@ -851,6 +878,23 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
     )
 }
 
+/// Union of two `<pair-result>` receipts (initial turn + an appended answer/fix turn).
+pub(crate) fn merge_sub_receipts(base: Option<SubResultReceipt>, extra: SubResultReceipt) -> SubResultReceipt {
+    let mut merged = base.unwrap_or_default();
+    merged.changed |= extra.changed;
+    for rp in extra.repos {
+        if !merged.repos.contains(&rp) {
+            merged.repos.push(rp);
+        }
+    }
+    for tg in extra.targets {
+        if !merged.targets.contains(&tg) {
+            merged.targets.push(tg);
+        }
+    }
+    merged
+}
+
 /// Extracts the trailing standalone `<pair-result>{...}</pair-result>` line (if present) and
 /// strips it from the human-facing reply text. Ignores inline/quoted mentions in prose or echoed
 /// prompt instructions.
@@ -956,10 +1000,11 @@ pub(crate) async fn salvage_review_reply_ai(ai: &crate::ai::AiRuntime, raw_reply
         return None;
     }
     let lang = ai.preferred_prompt_lang();
+    let clipped = super::reviewer_parse::clip_head_and_tail_utf8(raw_reply, 4000);
     let user_prompt = crate::ai::prompts::format_op_user_message(
         "pair_review_parse",
         lang,
-        &json!({ "reply": raw_reply.trim().chars().take(4000).collect::<String>() }),
+        &json!({ "reply": clipped }),
     );
     let req = crate::ai::AiCompleteRequest {
         op: "pair_review_parse".into(),
@@ -973,7 +1018,7 @@ pub(crate) async fn salvage_review_reply_ai(ai: &crate::ai::AiRuntime, raw_reply
     let resp = ai.complete(req).await.ok()?;
     let obj = crate::ai::client::extract_json_object(&resp.content)?;
     let verdict = match obj.get("verdict").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("approved" | "approve" | "pass" | "ok") => "approved".to_string(),
+        Some("approved" | "approve") => "approved".to_string(),
         Some("changes_requested" | "request_changes" | "rejected" | "reject") => "changes_requested".to_string(),
         _ => return None,
     };

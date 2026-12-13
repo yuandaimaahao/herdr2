@@ -720,3 +720,258 @@ finally:
         "crashed CLI dispatch must preserve screen error diagnostic & exit_code in subReply: {d_crash}"
     );
 }
+
+/// N6: a CLI verify auto-fix round interrupted externally (`h2 interrupt`) must classify the
+/// dispatch as `cancelled` and never proceed to the re-verify round (which would burn another
+/// verify run and misreport `verify_failed` instead of `cancelled`).
+#[test]
+#[cfg(unix)]
+fn pair_cli_auto_fix_interrupted_externally_cancels_without_reverifying() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo-fix-cancel");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+    let verify_runs = s.root.join("verify_runs");
+
+    // Mock CLI: `CLI_CMD:bad-edit` writes a failing edit; the later `[Pair · verify auto-fix]`
+    // prompt parks in `working` until the external Esc interrupt arrives.
+    let bin_dir = s.root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mock_cli = bin_dir.join("mock-cli-fix-cancel.py");
+    let script = r#"#!/usr/bin/env python3
+import os, select, sys, termios, time, tty
+
+fd = sys.stdin.fileno()
+old_attrs = termios.tcgetattr(fd)
+
+def write_out(s):
+    os.write(1, s.encode("utf-8"))
+
+def read_chunk(timeout=0.05):
+    r, _, _ = select.select([0], [], [], timeout)
+    if not r:
+        return b""
+    return os.read(0, 4096)
+
+try:
+    tty.setraw(fd)
+    write_out("\x1b]7501;state=idle:app=claude\x1b\\")
+    line_buf = b""
+    while True:
+        chunk = read_chunk(0.05)
+        if not chunk:
+            continue
+        line_buf += chunk
+        while b"\r" in line_buf or b"\n" in line_buf:
+            idx_r = line_buf.find(b"\r")
+            idx_n = line_buf.find(b"\n")
+            cut = min(i for i in (idx_r, idx_n) if i >= 0)
+            raw_line = line_buf[:cut].decode("utf-8", errors="replace")
+            line_buf = line_buf[cut + 1:]
+            if not raw_line:
+                continue
+            if "CLI_CMD:bad-edit" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                with open("bad.txt", "w") as f:
+                    f.write("wrong\n")
+                write_out("\r\nWrote bad.txt\r\n\x1b]7501;state=idle:app=claude\x1b\\")
+            elif "verify auto-fix" in raw_line:
+                write_out("\x1b]7501;state=working:app=claude\x1b\\")
+                deadline = time.time() + 20.0
+                while time.time() < deadline:
+                    if b"\x1b" in line_buf:
+                        break
+                    c = read_chunk(0.05)
+                    if b"\x1b" in c:
+                        break
+                write_out("\r\nInterrupted during fix\r\n\x1b]7501;state=idle:app=claude\x1b\\")
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+"#;
+    std::fs::write(&mock_cli, script).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_cli, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock_cli.display().to_string(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    let sub_t =
+        s.json(&["pair", "status", "--main", &main_t])["binding"]["subAddr"].as_str().expect("CLI sub").to_owned();
+
+    // Failing verify triggers ONE auto-fix round; the fix turn is then interrupted externally.
+    let verify_cmd = format!("echo run >> {}; echo vrun; grep -q good bad.txt", verify_runs.display());
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "--verify",
+        &verify_cmd,
+        "CLI_CMD:bad-edit",
+    ]);
+    let dp_id = d["dispatchId"].as_str().unwrap().to_owned();
+
+    // Wait for the FIRST verify run (so the interrupt targets the auto-fix turn, not turn 1),
+    // then for the auto-fix prompt to park the CLI in `working`, then interrupt externally.
+    wait_until("first verify run recorded", || verify_runs.exists());
+    wait_until("auto-fix turn working", || {
+        rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }))["status"]["state"] == "working"
+    });
+    let int_out = s.h2(&["interrupt", &sub_t]);
+    assert!(int_out.status.success(), "interrupt failed: {:?}", String::from_utf8_lossy(&int_out.stderr));
+
+    wait_until("interrupted auto-fix dispatch settles", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["history"]
+            .as_array()
+            .is_some_and(|h| h.iter().any(|r| r["id"] == dp_id && r["status"] != "dispatching"))
+    });
+    let rec = s.json(&["pair", "status", "--main", &main_t])["binding"]["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == dp_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(rec["status"], "cancelled", "externally interrupted auto-fix must cancel: {rec}");
+    assert_ne!(rec["verify"]["autoRetried"], true, "cancelled fix must not re-verify: {rec}");
+    let runs = std::fs::read_to_string(&verify_runs).unwrap_or_default();
+    assert_eq!(runs.lines().count(), 1, "verify must have run exactly once (no re-verify after cancel): {runs:?}");
+}
+
+/// Findings 5 & 6: on a warm CLI worker with a structured JSONL transcript, the verify
+/// auto-fix follow-up must count ONLY the fix turn's tokens (floored at the fix send time) —
+/// never re-counting the original turn's JSONL usage — and its parsed entries stay scoped to
+/// the current send.
+#[test]
+#[cfg(unix)]
+fn pair_cli_auto_fix_usage_counts_each_turn_exactly_once() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo-fix-usage");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // Mock CLI writing a Claude-style JSONL transcript: distinct usage per turn, real
+    // timestamps, and a `checkpoint hook` call so Core discovers the transcript path.
+    let bin_dir = s.root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let tr_file = s.root.join("cli-usage-transcript.jsonl");
+    let mock_cli = bin_dir.join("mock-cli-usage.sh");
+    let script = format!(
+        r#"#!/bin/sh
+stty -echo 2>/dev/null || true
+H2_BIN={h2_bin:?}
+TR={tr:?}
+ts() {{ date -u +%Y-%m-%dT%H:%M:%S.000Z; }}
+emit_user() {{ printf '{{"type":"user","timestamp":"%s","message":{{"content":[{{"type":"text","text":"%s"}}]}}}}\n' "$(ts)" "$1" >> "$TR"; }}
+emit_asst() {{ printf '{{"type":"assistant","timestamp":"%s","message":{{"content":[{{"type":"text","text":"%s"}}],"usage":{{"input_tokens":%s,"output_tokens":%s}}}}}}\n' "$(ts)" "$1" "$2" "$3" >> "$TR"; }}
+hook() {{ "$H2_BIN" checkpoint hook --source claude --phase post <<EOF >/dev/null 2>&1 || true
+{{"session_id":"cli-usage-sid-1","transcript_path":"$TR"}}
+EOF
+}}
+printf '\033]7501;state=idle:app=claude\033\\'
+while IFS= read -r raw_line; do
+  line=$(printf '%s' "$raw_line" | tr -d '\r')
+  case "$line" in
+    *"verify auto-fix"*)
+      printf '\033]7501;state=working:app=claude\033\\'
+      emit_user "fix"
+      printf 'good\n' > bad.txt
+      emit_asst "fixed bad.txt" 500 50
+      hook
+      printf '\r\nFixed bad.txt\r\n'
+      printf '\033]7501;state=idle:app=claude\033\\'
+      ;;
+    *"[Pair Dispatch"*"CLI_CMD:bad"*)
+      printf '\033]7501;state=working:app=claude\033\\'
+      emit_user "bad"
+      printf 'wrong\n' > bad.txt
+      emit_asst "wrote bad.txt" 1000 100
+      hook
+      printf '\r\nWrote bad.txt\r\n'
+      printf '\033]7501;state=idle:app=claude\033\\'
+      ;;
+    *"[Pair Dispatch"*"CLI_CMD:warm"*)
+      printf '\033]7501;state=working:app=claude\033\\'
+      emit_user "warm"
+      emit_asst "warm ok" 700 70
+      hook
+      printf '\r\nWarm\r\n'
+      printf '\033]7501;state=idle:app=claude\033\\'
+      ;;
+  esac
+done
+"#,
+        h2_bin = s.bin.display().to_string(),
+        tr = tr_file.display().to_string(),
+    );
+    std::fs::write(&mock_cli, script).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_cli, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock_cli.display().to_string(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+
+    // Warm the CLI worker: dispatch 1 records exactly its own JSONL usage.
+    let d1 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:warm"]);
+    assert_eq!(d1["status"], "done", "{d1}");
+    assert_eq!(d1["usage"]["inputTokens"], 700, "{d1}");
+    assert_eq!(d1["usage"]["outputTokens"], 70, "{d1}");
+
+    // Immediately run dispatch 2 with zero sleep: byte-offset cursoring isolates both the
+    // warm->bad transition AND the sub-second verify->auto-fix transition with zero overlap.
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo verify-round; grep -q good bad.txt",
+        "CLI_CMD:bad",
+    ]);
+    assert_eq!(d2["status"], "pending", "{d2}");
+    assert_eq!(d2["verify"]["ok"], true, "{d2}");
+    assert_eq!(d2["verify"]["autoRetried"], true, "auto-fix round must have run: {d2}");
+    // 1000 (bad turn, counted once) + 500 (fix turn) — NOT 2500, which would re-count the bad
+    // turn's JSONL tokens across the follow-up extraction (finding 5).
+    assert_eq!(d2["usage"]["inputTokens"], 1500, "{d2}");
+    assert_eq!(d2["usage"]["outputTokens"], 150, "{d2}");
+}

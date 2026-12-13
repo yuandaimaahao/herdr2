@@ -280,7 +280,7 @@ pub(super) async fn run_level_verify_gate(
         return Ok((None, None));
     }
 
-    let generation = run.finalization.as_ref().map(|f| f.generation + 1).unwrap_or(1);
+    let generation = super::coordinator::generation(run);
     let artifact_id = format!("verify-run-{}-{generation}", run.id);
     let checked =
         run_logged(core, run, checkout::Source::Run, cmd_str, timeout_sec, cancel.clone(), &artifact_id).await?;

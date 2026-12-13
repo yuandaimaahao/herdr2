@@ -1,8 +1,14 @@
+#[path = "drove/batch.rs"]
+mod batch;
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[path = "drove/drive.rs"]
+mod drive;
 #[path = "drove/gates.rs"]
 mod gates;
+#[path = "drove/recap.rs"]
+mod recap;
 
 use common::*;
 use serde_json::{Value, json};

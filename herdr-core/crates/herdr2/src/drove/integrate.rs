@@ -1127,7 +1127,10 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
 
     let mut op = detect_in_progress_git_op(origin_cwd);
     let mut dirty: Vec<String> = Vec::new();
-    if let Ok(out) = git_cmd(origin_cwd).args(["status", "--porcelain=v1", "-z", "-unormal"]).output()
+    // Concurrent read-only preflights must not create an index.lock that a sibling
+    // interprets as an external Git writer. Still reject a real lock above.
+    if let Ok(out) =
+        git_cmd(origin_cwd).env("GIT_OPTIONAL_LOCKS", "0").args(["status", "--porcelain=v1", "-z", "-unormal"]).output()
         && out.status.success()
     {
         let mut iter = out.stdout.split(|b| *b == 0);

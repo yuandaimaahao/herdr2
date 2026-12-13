@@ -10,7 +10,7 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 ## 1. Division of Labor
 
 - **Keep in Main Agent (you)**:
-  - Requirement clarification, architecture/interface design, read-only codebase exploration.
+  - Requirement clarification, architecture/interface design, targeted exploration to identify the interface and important constraints. Leave implementation tracing to the worker.
   - Tiny 1–2 line edits where writing a delegation spec would cost more than editing directly.
   - Diff review, edge-case auditing, and final acceptance reporting to the user.
 - **Delegate to Paired Sub-Agent**:
@@ -21,20 +21,31 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 - **Spec the Contract, Not the Code**: in each dispatch specify interfaces, invariants, target files, and the **exact** verify command (e.g. the precise `cargo test <module>::` filter) — never paste full implementation code for the sub-agent to transcribe. An over-broad verify filter wastes a dispatch; a wrong filter that matches zero tests fails verification (`[zero-tests]`).
 - **No Hard Execution Time Limit**: Paired sub-agents have **no hard wall-clock execution timeout**—as long as the sub-agent is actively working (streaming tokens/thoughts, calling tools, printing output, or running child build/test processes), Herdr2 waits until completion.
 
+### Choosing a workflow
+
+Use `h2 pair plan --risk normal --files a,b --verify CMD` for advice. Reserve `low` for a tiny localized edit. Use `high` for changes to trust boundaries, data consistency or concurrency. An unclear scope or missing check calls for investigation. Handle an existing candidate, blocker or takeover first. Pass `--new-task` only for unrelated work. The recommendation never runs a command or changes reviewer settings. When `needsReviewer` is true, arrange independent review before relying on `--review force`.
+
+For a broad question, `h2 pair explore 'question'` returns a short answer, call chain, source citations and unresolved questions. It runs in a fresh ACP process against the owner baseline, independent of any pending worker candidate. It requires Linux bwrap and a sandboxed ACP binding. Use separate read-only credentials for remote services. If unavailable, investigate locally without edits.
+
+For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`, `files` and `patch`. After examining the code and any external patches, record the read with `h2 pair inspect --id ID --candidate SHA` and include `--evidence-digest DIGEST` from `identity.evidenceDigest` for external patches. Read receipts only narrow subsequent comparisons. Check the cumulative candidate and merge explicitly. Report retained costs with `h2 pair stats --task-id TASK`. Keep missing values separate and count shared main turns once. For MCP use `plan`, `explore`, `inspect` and `stats` with `risk`, `files_hint`, `verify_cmd`, `task`, `dispatch_id`, `candidate`, `evidence_digest` or `task_id` as applicable.
+
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | takeover | verify | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | result | bind | dispatch | steer | diff | takeover | verify | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
 - **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
-  h2 pair status                                   # Check current binding
+  h2 pair status --compact                         # Current task and latest summary
   h2 pair bind --agent codex                       # Bind headless ACP sub-agent (default)
   h2 pair bind --agent claude --cli                # Or bind background CLI PTY sub-agent (t*)
-  h2 pair dispatch --stdin \
+  h2 pair dispatch --stdin --compact \
     --files 'src/types.rs,src/rate_limit.rs,src/router.rs,tests/rate_limit_test.rs' \
     --acceptance 'All unit tests pass; no breaking signature changes' \
     --verify 'cargo test rate_limit' <<'EOF'
   Implement rate limiter middleware across router call sites and add unit tests.
   EOF
+  h2 pair result --id ID --section verify          # Check the retained log on failure
+  h2 pair result --id ID --section review          # Inspect findings before deciding on rework
+  h2 pair diff --id ID                             # Review the cumulative candidate
   h2 pair diff --live                              # Snapshot the active checkout, including untracked edits
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair diff --id ID --attempt                   # Rework delta when activeTask.nextActions includes attempt
@@ -50,10 +61,12 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
   ```
 
+Prefer `--compact` (MCP `compact: true`) for coding dispatches and status. For the exact dispatch, use `result` with `dispatch_id` and `section` in MCP. Check `files` for scope counts, `evidence` for any external changes or issues, `review` for findings and `verify` for diagnostics. Null checks did not report a result. Use full dispatch when you need the worker reply, which history does not retain. Never rerun a task just to read a log.
+
 ## 3. Mandatory Review & 2-Round Circuit-Breaker
 
-1. New tasks refresh the isolated checkout in place so healthy workers and reviewers stay warm. Rework keeps the existing baseline and edits. Git setting `herdr2.workspaceBase` defaults to `auto` (working files when dirty, otherwise HEAD). Choose `head` for committed inputs only or `snapshot` for unstaged integration even on clean trees. Snapshot diffs include only worker changes. Snapshot merge and rollback preserve HEAD and the real index. Inspect `files`, `diffExcerpt`, `verify` and the optional review verdict. A changed delivery stays `pending` until you decide. Choose `merge` only after inspecting owner edits. Git preserves unrelated changes. If the merge requires manual resolution, reconcile in the owner checkout yourself, verify the result and record the real commit with `merged`. Mixed commits require manual reversal.
-2. **Always review the returned diff and verification result** before reporting completion to the user.
+1. New tasks refresh the isolated checkout in place so healthy workers and reviewers stay warm. Rework keeps the existing baseline and edits. Git setting `herdr2.workspaceBase` defaults to `auto` (working files when dirty, otherwise HEAD). Choose `head` for committed inputs only or `snapshot` for unstaged integration even on clean trees. Snapshot diffs include only worker changes. Snapshot merge and rollback preserve HEAD and the real index. Check verification and reviewer decisions. On rework start with `diff --attempt` when available. Inspect the cumulative `diff --id ID` before merge, by path for large patches. A changed delivery stays `pending` until you decide. Choose `merge` only after inspecting owner edits. Git preserves unrelated changes. If the merge requires manual resolution, reconcile in the owner checkout yourself, verify the result and record the real commit with `merged`. Mixed commits require manual reversal.
+2. **Always review the actual diff and verification result** before reporting completion to the user.
 3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
 4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.
 
@@ -62,7 +75,7 @@ A new task uses its first dispatch ID as `taskId`. Each repair has a distinct `d
 ### Main takeover
 
 1. Use `h2 pair takeover --id ID` on the latest failed or rejected worker dispatch. For MCP use `action=takeover` and `dispatch_id`. This stops both paired agents and retains their worktree. Inspect the recovery ref and findings, then edit in `execCwd`.
-2. Read `binding.activeTask` from Pair status. Run `h2 pair verify --id ID --task-id TASK` or MCP `action=verify` with `dispatch_id` and `task_id`. Supply `--verify 'command'` or `verify_cmd` if the original task had no check. A failed check leaves Main in control. A successful check of changed files returns a new pending dispatch without a reviewer verdict.
+2. Read `binding.activeTask` from Pair status. Use full status for takeover and recovery details. Run `h2 pair verify --id ID --task-id TASK` or MCP `action=verify` with `dispatch_id` and `task_id`. Supply `--verify 'command'` or `verify_cmd` if the original task had no check. A failed check leaves Main in control. A successful check of changed files returns a new pending dispatch without a reviewer verdict.
 3. Inspect `h2 pair diff --id NEW_ID` before `h2 pair merge --id NEW_ID --candidate SHA`. To keep editing a pending candidate, reject it first. To discard the takeover, run `h2 pair rollback --dry-run` and confirm using the returned `--id ID --expected-tree TREE`. Check `binding.takeover` after reconnecting.
 
 A retry after a timeout or error continues in the retained checkout. Check `lastError` and the latest history record for failed background calls. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.

@@ -34,6 +34,9 @@ impl PairBinding {
         let now = now_ms();
         if let Some(r) = self.history.last_mut().filter(|r| r.id == id && r.status == "dispatching") {
             r.status = status.as_str().into();
+            if let Some(m) = &mut r.meter {
+                m.finish(&r.status, None);
+            }
             r.summary = message.into();
             r.elapsed_ms = now.saturating_sub(r.created_ms);
             self.total_dispatches = self.total_dispatches.saturating_add(1);
@@ -91,9 +94,10 @@ impl Attempt {
         core: &Arc<Core>,
         binding: &PairBinding,
         lock: tokio::sync::OwnedMutexGuard<()>,
-        record: PairDispatchRecord,
+        mut record: PairDispatchRecord,
     ) -> Result<Self, RpcError> {
         let main = binding.main_addr.clone();
+        record.meter = Some(meter::start(core, &main));
         let id = record.id.clone();
         let mut inner = core.pair.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner
@@ -116,6 +120,8 @@ impl Attempt {
             return Err(RpcError::internal(format!("cannot persist dispatch before sending: {e}")));
         }
         drop(inner);
+        // A new dispatch never inherits the previous worker's stage (turn floor, generation) (N3).
+        core.pair.stage_clear(&main);
         let attempt = Self { core: core.clone(), main, id, settled: false, _lock: lock };
         sync_main_labels(core, &attempt.main, Some(&snapshot));
         core.pair.notify_change(core);
@@ -137,16 +143,22 @@ impl Attempt {
 
     pub(super) fn attach_worker(&self, addr: &str, fresh: bool) -> Result<Vec<String>, RpcError> {
         let mut notices = None;
+        let mut bound_ms = 0u64;
         self.core.pair.update_binding_state(&self.core, &self.main, |b| {
             if b.active_dispatch_id.as_deref() == Some(&self.id)
                 && let Some(record) = b.history.last_mut().filter(|r| r.id == self.id)
             {
                 b.sub_addr = Some(addr.to_owned());
                 record.sub_addr = b.sub_addr.clone();
+                bound_ms = b.bound_ms;
                 notices = Some(std::mem::take(&mut b.pending_rollback_notices));
             }
         });
         let notices = notices.ok_or_else(|| RpcError::invalid_params("dispatch superseded while starting worker"))?;
+        // Fresh worker stage for this dispatch+worker: no inherited steer state (N3).
+        if let Some(target) = parse_sub_target(addr) {
+            self.core.pair.stage_open(&self.main, bound_ms, &self.id, target);
+        }
         Ok(if fresh { Vec::new() } else { notices })
     }
 
@@ -154,6 +166,7 @@ impl Attempt {
         self.core.pair.update_binding_state(&self.core, &self.main, |b| {
             b.finish_incomplete(&self.id, status, message);
         });
+        self.core.pair.stage_clear(&self.main);
         self.settled = true;
     }
 
@@ -177,6 +190,8 @@ impl Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
+        // The worker stage dies with its attempt: a later dispatch on this binding starts clean (N3).
+        self.core.pair.stage_clear(&self.main);
         if !self.settled {
             self.finish(PairStatus::Error, "dispatch interrupted before completion");
         }

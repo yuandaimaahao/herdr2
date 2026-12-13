@@ -1,5 +1,5 @@
 import { isMock, mockAgents, mockAiStatus, mockAssign, mockCoordinatorTranscript, mockDaemonEvents, mockDaemonHealth, mockDeleteRun, mockInspectTask, mockItems, mockListRuns, mockPauseRun, mockRenameRun, mockReorderRuns, mockRestoreRun, mockResumeRun, mockReviewDiff, mockSaveAiConfig, mockSaveProfile, mockSnapshot, mockStop, mockTestAiConnection, mockTrashRun, mockVerifyLog } from "./mock";
-import type { CoordinatorTranscriptSlice, DaemonAiConfigPatch, DaemonAiProbeResult, DaemonAiStatus, DaemonEvent, DaemonEventCategory, DaemonEventStatus, DaemonHealth, Diagnosis, Effort, Item, ModelAvailability, Profile, QuotaCard, ReviewDiffSlice, Run, RunSnapshot, RunSummary, StatsTable, Task, VerifyLogSlice } from "./types";
+import type { CoordinatorTranscriptSlice, DaemonAiConfigPatch, DaemonAiProbeResult, DaemonAiStatus, DaemonEvent, DaemonEventCategory, DaemonEventStatus, DaemonHealth, Diagnosis, Effort, Item, ModelAvailability, Profile, QuotaCard, ReviewDiffSlice, Run, RunRecapSnapshot, RunSnapshot, RunSummary, StatsTable, Task, VerifyLogSlice } from "./types";
 
 export interface AgentsResponse {
   profile: Profile | null;
@@ -464,4 +464,10 @@ export async function saveAgentsProfile(profile: Profile): Promise<AgentsRespons
     ...(body.quotas ? { quotas: body.quotas } : {}),
     ...(body.quotaError ? { quotaError: body.quotaError } : {}),
   };
+}
+
+export async function fetchRunRecap(runId: string, signal?: AbortSignal): Promise<RunRecapSnapshot> {
+  const result = await get<RunRecapSnapshot>(`/api/runs/${encodeURIComponent(runId)}/wait?now=1&recap=8`, signal);
+  if (result.recap !== true || result.run.id !== runId) throw new ApiError("Run recap unavailable", 409);
+  return result;
 }

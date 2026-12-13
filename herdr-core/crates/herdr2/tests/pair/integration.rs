@@ -214,3 +214,104 @@ fn pair_uses_whole_isolated_tree_including_edits_after_patch_export() {
     s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
 }
+
+#[test]
+fn compact_dispatch_retains_details_across_rework_and_explicit_merge() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-compact");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let dispatch = |task: &str| {
+        s.json(&[
+            "pair",
+            "dispatch",
+            "--main",
+            &main,
+            "--compact",
+            "--sync-context",
+            "false",
+            "--verify",
+            "grep first hello.txt && echo verify-marker",
+            task,
+        ])
+    };
+    let first = dispatch("SH:echo first >> hello.txt");
+    assert_eq!(first["status"], "pending", "{first}");
+    let id = first["dispatchId"].as_str().unwrap();
+    assert_eq!(first["verify"]["ok"], true);
+    assert_eq!(first["verify"]["verifiedCommit"], first["candidate"]["commit"]);
+    assert_eq!(first["filesChanged"], 1);
+    assert!(first.get("subReply").is_none() && first.get("diffExcerpt").is_none());
+    assert!(first["verify"].get("output").is_none());
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+    let result = |section: &str| s.json(&["pair", "result", "--main", &main, "--id", id, "--section", section]);
+    assert_eq!(result("files")["files"][0]["path"], "hello.txt");
+    s.json(&["pair", "reject", "--main", &main, "--id", id]);
+    let second = dispatch("SH:echo second >> hello.txt");
+    let next = second["dispatchId"].as_str().unwrap();
+    assert_ne!(id, next);
+    assert_eq!(second["taskId"], id);
+    let old = result("verify");
+    assert_eq!(old["dispatchId"], id);
+    assert_eq!(old["status"], "rejected");
+    assert!(old["verify"]["output"].as_str().unwrap().contains("verify-marker"));
+    assert_eq!(old["verify"]["verifiedCommit"], first["candidate"]["commit"]);
+    assert!(!s.h2(&["pair", "result", "--main", &main, "--id", "expired"]).status.success());
+    let state = s.json(&["pair", "status", "--main", &main, "--compact"]);
+    assert!(state["binding"].get("history").is_none());
+    assert_eq!(state["binding"]["latest"]["dispatchId"], next);
+    assert_eq!(state["binding"]["activeTask"]["phase"], "pending");
+    let delta = s.json(&["pair", "diff", "--main", &main, "--id", next, "--attempt"]);
+    assert!(!delta["patch"].as_str().unwrap().contains("+first"));
+    assert!(delta["patch"].as_str().unwrap().contains("+second"));
+    let full = s.json(&["pair", "diff", "--main", &main, "--id", next]);
+    assert!(full["patch"].as_str().unwrap().contains("+first"));
+    let sha = second["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(full["postRef"], sha);
+    s.json(&["pair", "merge", "--main", &main, "--id", next, "--candidate", sha]);
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\nfirst\nsecond\n");
+    let full_state = s.json(&["pair", "status", "--main", &main]);
+    assert_eq!(full_state["binding"]["history"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn compact_mcp_background_failure_can_be_inspected_without_redispatch() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-compact-mcp");
+    init_git_repo(&repo);
+    let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
+    wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let mcp = |args: Value| {
+        let msg = format!("MCP_CALL:h2_pair:{args}");
+        s.json(&["send", "--wait", &main, &msg]);
+        let last = s.json(&["read", "--last", &main]);
+        let text = last["text"].as_str().unwrap();
+        let (_, body) = text.split_once("MCP_RESULT:").unwrap_or_else(|| panic!("missing MCP response: {text}"));
+        serde_json::Deserializer::from_str(body).into_iter::<Value>().next().unwrap().unwrap()
+    };
+    let start = mcp(serde_json::json!({
+        "action":"dispatch", "compact":true, "wait":false, "sync_context":false,
+        "task":"SH:echo change >> hello.txt", "verify_cmd":"echo diagnostic && exit 1", "auto_fix":false
+    }));
+    assert_eq!(start["status"], "dispatching");
+    assert!(start.get("subReply").is_none());
+    let id = start["dispatchId"].as_str().unwrap();
+    wait_until("background verify failed", || {
+        s.json(&["pair", "status", "--compact", "--main", &main])["binding"]["latest"]["status"] == "verify_failed"
+    });
+    let state = mcp(serde_json::json!({"action":"status","compact":true}));
+    assert!(state["binding"].get("history").is_none());
+    let latest = &state["binding"]["latest"];
+    assert_eq!(latest["dispatchId"], id);
+    assert_eq!(latest["verify"]["ok"], false);
+    assert!(latest["verify"].get("output").is_none());
+    let detail = mcp(serde_json::json!({"action":"result","dispatch_id":id,"section":"verify"}));
+    assert_eq!(detail["dispatchId"], id);
+    assert!(detail["verify"]["output"].as_str().unwrap().contains("diagnostic"));
+    assert_eq!(s.json(&["pair", "status", "--main", &main])["binding"]["totalDispatches"], 1);
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+}

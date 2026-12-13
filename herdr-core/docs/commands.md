@@ -1139,6 +1139,10 @@ Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove sett
 Usage: h2 drove [OPTIONS] [COMMAND]
 
 Commands:
+  candidates       Review a page of pinned patches, risk reasons and batch eligibility
+  approve          Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
+  ack-notice       Acknowledge the current decision reminder without approving or answering anything
+  recap            Resume coordination from a bounded snapshot of blockers, outcomes and recovery options
   diff             Inspect a frozen candidate, a live worktree, or a run-wide file summary
   merge            Integrate the verified candidate on the coordinator branch
   merged           Register a manually integrated commit
@@ -1197,6 +1201,23 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 drove ack-notice
+
+```text
+Acknowledge the current decision reminder without approving or answering anything
+
+Usage: h2 drove ack-notice [OPTIONS] <RUN> <NOTICE>
+
+Arguments:
+  <RUN>     Run ID
+  <NOTICE>  Notice ID from recap
+
+Options:
+      --json     JSON output even in a terminal
+      --on <ON>  Target remote machine
+  -h, --help     Print help
+```
+
 ## h2 drove add
 
 ```text
@@ -1239,6 +1260,24 @@ Options:
   -h, --help           Print help
 ```
 
+## h2 drove approve
+
+```text
+Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
+
+Usage: h2 drove approve [OPTIONS] --file <FILE> <RUN>
+
+Arguments:
+  <RUN>  Run ID, optionally prefixed with machine/
+
+Options:
+      --file <FILE>      JSON file containing only the selected entries
+      --json             JSON output even in a terminal
+      --resume <RESUME>  Continue a batch with a fresh review file for its exact remaining items
+      --on <ON>          Target remote machine
+  -h, --help             Print help
+```
+
 ## h2 drove cancel
 
 ```text
@@ -1255,6 +1294,23 @@ Options:
       --run <RUN>     
       --on <MACHINE>  
   -h, --help          Print help
+```
+
+## h2 drove candidates
+
+```text
+Review a page of pinned patches, risk reasons and batch eligibility
+
+Usage: h2 drove candidates [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Run ID, optionally prefixed with machine/
+
+Options:
+      --json             JSON output even in a terminal
+      --offset <OFFSET>  Start at nextOffset from the previous page [default: 0]
+      --on <ON>          Target remote machine
+  -h, --help             Print help
 ```
 
 ## h2 drove complete
@@ -1512,6 +1568,25 @@ Options:
   -h, --help                Print help
 ```
 
+## h2 drove recap
+
+```text
+Resume coordination from a bounded snapshot of blockers, outcomes and recovery options
+
+Usage: h2 drove recap [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Run ID, optionally prefixed with machine/
+
+Options:
+      --json                         JSON output even in a terminal
+      --limit <LIMIT>                Maximum tasks, actions and messages per section (1–50) [default: 12]
+      --since-ms <SINCE_MS>          Include tasks and decision history updated at or after this cursor [default: 0]
+      --budget-bytes <BUDGET_BYTES>  Maximum compact JSON bytes (4096–131072) [default: 32768]
+      --on <ON>                      Target remote machine
+  -h, --help                         Print help
+```
+
 ## h2 drove reject
 
 ```text
@@ -1560,6 +1635,7 @@ Arguments:
 
 Options:
       --json          JSON output even in a terminal
+      --takeover      Bind this live local session to a Run paused when its coordinator closed
       --run <RUN>     Run ID (equivalent to positional `<RUN>`)
       --on <MACHINE>  
   -h, --help          Print help
@@ -1576,10 +1652,12 @@ Arguments:
   <TASK>  
 
 Options:
-      --hint <HINT>
-          
+      --from-attempt <FROM_ATTEMPT>
+          Retry only the failed attempt identified by recap. Reject stale decisions
       --json
           JSON output even in a terminal
+      --hint <HINT>
+          Supply repair guidance for the next worker
       --role <ROLE>
           
       --agent <AGENT>
@@ -1805,6 +1883,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID (equivalent to positional `<RUN>`)
       --timeout <TIMEOUT>      [default: 300]
+      --now                    Read the current decisions and progress immediately, including after reconnect
       --since-seq <SINCE_SEQ>  [default: 0]
       --on-task-done           Return as soon as any additional task reaches a terminal state (not only full Run settlement) [alias: --on-change]
       --full                   Return full task specs instead of compact task summaries
@@ -2942,9 +3021,14 @@ Commands:
   bind        Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
   unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
+  plan        Recommend direct work, investigation, implementation, review or takeover without dispatching
+  stats       Report retained task attempts, usage coverage, cost and verification outcomes
+  result      Read one section of a retained dispatch without rerunning the task
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
+  explore     Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required)
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
+  inspect     Show changes since the last recorded read. Does not approve or merge
   diff        Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
   takeover    Take over a failed or rejected dispatch in its original isolated checkout
   verify      Verify Main edits after takeover. A successful candidate still requires explicit merge
@@ -3075,7 +3159,7 @@ Options:
           Reviewer model override
 
       --reviewer-effort <REVIEWER_EFFORT>
-          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`)
+          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`)
 
       --reviewer-fast <REVIEWER_FAST>
           Reviewer fast execution mode
@@ -3229,7 +3313,7 @@ Options:
           Reviewer model override
 
       --reviewer-effort <REVIEWER_EFFORT>
-          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`)
+          Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`)
 
       --reviewer-fast <REVIEWER_FAST>
           Reviewer fast execution mode
@@ -3288,6 +3372,9 @@ Arguments:
           Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin)
 
 Options:
+      --compact
+          Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID
+
       --json
           JSON output even in a terminal
 
@@ -3353,6 +3440,40 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## h2 pair explore
+
+```text
+Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required)
+
+Usage: h2 pair explore [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Question for the investigator. Returns source citations and open questions
+
+Options:
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal. Defaults to the current session
+      --on <MACHINE>  Target remote machine
+  -h, --help          Print help
+```
+
+## h2 pair inspect
+
+```text
+Show changes since the last recorded read. Does not approve or merge
+
+Usage: h2 pair inspect [OPTIONS] --id <DISPATCH_ID>
+
+Options:
+      --id <DISPATCH_ID>                   Latest dispatch ID
+      --json                               JSON output even in a terminal
+      --candidate <CANDIDATE>              Record that you have examined this exact candidate commit
+      --evidence-digest <EVIDENCE_DIGEST>  Required with --candidate when there are external patches
+      --main <MAIN>                        Main agent or terminal. Defaults to the current session
+      --on <MACHINE>                       Target remote machine
+  -h, --help                               Print help
 ```
 
 ## h2 pair ls
@@ -3453,6 +3574,24 @@ Options:
   -h, --help     Print help
 ```
 
+## h2 pair plan
+
+```text
+Recommend direct work, investigation, implementation, review or takeover without dispatching
+
+Usage: h2 pair plan [OPTIONS]
+
+Options:
+      --json             JSON output even in a terminal
+      --risk <RISK>      Use low for a tiny localized edit. Unknown requests scope discovery [default: unknown] [possible values: low, normal, high, unknown]
+      --files <FILES>    Comma-separated paths for estimating scope and risk
+      --verify <VERIFY>  Proposed verification command (never executed)
+      --new-task         Plan an unrelated task without inheriting rework
+      --main <MAIN>      Main agent or terminal. Defaults to the current session
+      --on <MACHINE>     Target remote machine
+  -h, --help             Print help
+```
+
 ## h2 pair reject
 
 ```text
@@ -3482,6 +3621,22 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 pair result
+
+```text
+Read one section of a retained dispatch without rerunning the task
+
+Usage: h2 pair result [OPTIONS] --id <DISPATCH_ID>
+
+Options:
+      --id <DISPATCH_ID>   Exact dispatch ID in this binding
+      --json               JSON output even in a terminal
+      --section <SECTION>  Select the summary, verification log, review, file list or external evidence [default: summary] [possible values: summary, verify, review, files, evidence]
+      --main <MAIN>        Main agent or terminal. Defaults to current session
+      --on <MACHINE>       Target remote machine
+  -h, --help               Print help
+```
+
 ## h2 pair rollback
 
 ```text
@@ -3500,6 +3655,21 @@ Options:
   -h, --help                           Print help
 ```
 
+## h2 pair stats
+
+```text
+Report retained task attempts, usage coverage, cost and verification outcomes
+
+Usage: h2 pair stats [OPTIONS]
+
+Options:
+      --json               JSON output even in a terminal
+      --task-id <TASK_ID>  Limit the report to one retained task, including all its attempts
+      --main <MAIN>        Main agent or terminal. Defaults to the current session
+      --on <MACHINE>       Target remote machine
+  -h, --help               Print help
+```
+
 ## h2 pair status
 
 ```text
@@ -3508,6 +3678,7 @@ Show the paired sub-agent status, config, and recent dispatch history for a main
 Usage: h2 pair status [OPTIONS]
 
 Options:
+      --compact       Show the active task and latest summary without history or logs
       --json          JSON output even in a terminal
       --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
@@ -3559,6 +3730,7 @@ Options:
       --json          JSON output even in a terminal
       --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --keep-sub      Detach the live worker and keep its checkout until exit. Stops the reviewer
+      --force         Force destructive unbind even if a pending candidate or Main takeover is unresolved
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
 ```

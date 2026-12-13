@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -61,6 +61,26 @@ function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
+
+// A Pair worker and its reviewer can share a checkout. Keep the space visible
+// if it also holds a regular pane or the terminal snapshot is incomplete.
+function pairSubSpaces(sp, ps) {
+  const roles = new Map();
+  for (const t of terminals()) {
+    const role = t.labels?.["pair.role"];
+    if (role === "sub" || role === "reviewer") roles.set(t.address, role);
+  }
+  const subTabs = new Set();
+  const pairPanes = new Map();
+  for (const p of ps) {
+    const role = roles.get(p.terminal);
+    if (role === "sub") subTabs.add(p.tab);
+    if (role) pairPanes.set(p.tab, (pairPanes.get(p.tab) ?? 0) + 1);
+  }
+  return new Set(sp.filter(s => s.tabs?.some(tab => subTabs.has(tab.id))
+    && s.tabs.every(tab => tab.panes > 0 && pairPanes.get(tab.id) === tab.panes)).map(s => s.id));
+}
+
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const zoomScale = () => Math.max(0.25, Number(settings?.()?.zoom ?? 1) || 1);
 const RAIL_CELL = 32;
@@ -342,9 +362,14 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
-    for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
+    const hidden = pairSubSpaces(sp, ps);
+    const ready = (w) => where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const list = [];
+    for (const [i, w] of sp.entries()) {
+      const skip = hidden.has(w.id);
+      if (!this.shown.has(w.id) && (skip || ready(w))) this.shown.add(w.id);
+      if (!skip) list.push({ w, i, g: this.git[where(w, ps)] ?? null });
+    }
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     const out = [];
@@ -362,16 +387,20 @@ export default class Spaces extends View {
     const order = sp.map(w => w.id);
     const target = out.map(r => r.w.id);
     const key = JSON.stringify([order, target, machines()]);
-    if (order.every((id, i) => id === target[i])) {
+    if (list.every((r, i) => r.w.id === target[i])) {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
       const moved = new Set();
       this.ordering = { key, at: Date.now(), machines: [] };
-      for (let i = 0; i < out.length; i++) {
-        const from = order.indexOf(out[i].w.id);
+      // space.move takes an index in the full model, including hidden spaces.
+      let next = 0;
+      for (let i = 0; i < order.length; i++) {
+        if (hidden.has(order[i])) continue;
+        const w = out[next++].w;
+        const from = order.indexOf(w.id);
         if (from === i) continue;
-        run("space.move", { id: out[i].w.id, index: i + 1 });
-        moved.add(out[i].w.machine ?? null);
+        run("space.move", { id: w.id, index: i + 1 });
+        moved.add(w.machine ?? null);
         order.splice(i, 0, order.splice(from, 1)[0]);
       }
       this.ordering.machines = [...moved];

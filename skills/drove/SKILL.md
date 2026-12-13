@@ -28,6 +28,7 @@ When invoked, you act as the **Coordinator** for a single Drove Run inside `herd
   maxConcurrency: 3
   verify: "cargo test"
   goal:
+    autoComplete: true  # optional, requires Run verify
     autoRepair: true
     maxRounds: 2
   tasks:
@@ -95,7 +96,14 @@ Writers require a named Git branch with a commit or a supported isolated AOSP ha
 
 The coordinator gets a short worktree summary on new turns. Use `h2 drove diff --all --run RUN` for paths shared by workers or the coordinator and `h2 drove diff TASK --live` to see current edits. Overlaps are advisory. Live views never authorize a merge.
 
-1. Run `h2 drove wait`. At `awaiting_approval`, inspect `h2 drove diff TASK` and the coordinator branch. The task and its dependents remain unsettled. Choose one action and wait again.
+- For incremental updates use `h2 drove recap RUN --since-ms CURSOR --budget-bytes 32768`. Check omitted counts before advancing cursorMs. Review metrics, history and outstanding decisions. With `goal.reminders`, acknowledge the current notice using `h2 drove ack-notice RUN NOTICE`. This does not handle messages. Only a new live local session can use `h2 drove resume RUN --takeover` after coordinator closure.
+- Only authorize idempotent work under `goal.recovery.<taskKey>`. Optional retryOnce, repairHint and after/split each allow one bounded step after normal retries. Exec does not support repairHint or split. Use goal.individualPaths to require individual review of repository-relative files or directories. Review pending decisions manually. To resume a stopped batch, review the remaining candidates again in order and use `h2 drove approve RUN --resume BATCH --file remaining.json`. Inspect uncertain landings individually.
+
+For long runs use `h2 drove recap RUN --limit 12` to restore the objective, recent task summaries, blockers and review decisions. A nonzero omitted count means you need the full wait snapshot. For failed attempts, inspect the evidence and follow the recommendation only when appropriate. Use `h2 drove retry TASK --from-attempt ATTEMPT` for a safe retry, include `--hint` for a worker repair, or edit/add tasks when the cause recurs. Never retry a side-effectful command without checking what already happened.
+
+For multiple approvals use `h2 drove candidates RUN --json` and continue with `--offset` from nextOffset. Enable `goal.batchApproval` explicitly in the plan for low or medium risk. The default is off. Read each eligible patch, then select only reviewed entries by writing a JSON array of {taskId, candidate, reviewId} to a fresh coordinator-controlled file. Use `h2 drove approve RUN --file reviewed.json` with at most eight entries. Review high-risk items individually. Preflight errors block the entire selection. A runtime failure stops after previous successes, so read merged, failed and remaining and refresh candidates. Never pipe a page directly into approval. On `inspect_integration`, inspect HEAD and working files against the pinned diff before any individual decision. An interrupted write may already have landed.
+
+1. Run `h2 drove wait RUN` between decisions. After reconnect, use `h2 drove wait RUN --now --json` and follow `nextActions`. Answer `reply` by message ID, inspect failures and escalate `user_decision` to the user. At `awaiting_approval`, inspect `h2 drove diff TASK` and the coordinator branch. The task and its dependents remain unsettled. Choose one action and wait again.
    - `h2 drove merge TASK --candidate SHA` accepts the reviewed Git candidate. Unrelated dirty edits and staged changes stay intact.
    - Core can replay parallel candidates and rerun configured verification in isolation. On `manual_required`, resolve conflicts yourself and verify. Run `h2 drove merged TASK --candidate SHA --commit LANDED_SHA` with the real landed commit.
    - `h2 drove reject TASK --candidate SHA --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK --candidate SHA` discards pending work, reverses an applied snapshot delta or reverts a safe isolated Git landing. Mixed manual landings must be undone manually.
@@ -116,7 +124,7 @@ The coordinator gets a short worktree summary on new turns. Use `h2 drove diff -
    h2 drove cancel <task_key_or_id> [--skip-ok]
    h2 drove retry <task_key_or_id> --hint "Fix test assertion" [--role tester] [--fresh]
    ```
-4. Finalize the Run (runs Run-level `verify` + `goal.autoRepair` if enabled; healthy workers stay warm `idle` until the Coordinator closes or the Run is deleted in Drove Web):
+4. With `goal.autoComplete: true`, Core runs the required Run verification once decisions are clear, independently of the waiter. A repair task still requires normal candidate approval. Check `run.status`, `pauseReason` and `verifiedAt` before reporting success. A failed or interrupted check requires inspection and explicit completion. Without auto-completion, run the command below when `nextActions` includes `complete`.
    ```bash
    h2 drove complete --summary "Implemented and verified storage refactor"
    ```

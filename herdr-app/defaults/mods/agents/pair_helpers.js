@@ -60,6 +60,12 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
   const out = [];
   const parentRec = all.find((x) => x.address === addr);
   if (!parentRec) return out;
+  // During Main takeover Core deliberately stopped both sub-agent and reviewer and blocks
+  // rebinding until resolved: do NOT synthesize clickable pending rows that fail on click.
+  const parentPhase = String(parentRec.labels?.["pair.phase"] || "").trim().toLowerCase();
+  if (parentRec.labels?.["pair.takeover"] === "1" || parentPhase === "taken_over") {
+    return out;
+  }
 
   if (!kids.some((k) => k.labels?.["pair.role"] === "sub")) {
     const pairAgent = String(parentRec.labels?.["pair.agent"] || "").trim();
@@ -123,6 +129,10 @@ export function openPairDialogFor(k) {
 
 function launchPendingPairChild(k, ctx, cx, isReviewer) {
   const mainFull = String(k?.labels?.["pair.main"] || "");
+  if (k?.labels?.["pair.takeover"] === "1") {
+    openPairDialogFor(k);
+    return;
+  }
   const guardField = isReviewer ? "_spawningPairRev" : "_spawningPairMain";
   if (!mainFull || ctx[guardField] === mainFull) return;
   ctx[guardField] = mainFull;
