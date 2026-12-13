@@ -356,9 +356,9 @@ export function CoordinatorView({
                 <div className="wb-chips">
                   <StatusBadge
                     token={
-                      run.finalization.state === "passed"
+                      run.finalization.state === "passed" || run.finalization.state === "done"
                         ? "done"
-                        : run.finalization.state === "failed"
+                        : run.finalization.state === "failed" || run.finalization.state === "verify_failed"
                           ? "failed"
                           : run.finalization.state === "verifying" || run.finalization.state === "repairing"
                             ? "running"

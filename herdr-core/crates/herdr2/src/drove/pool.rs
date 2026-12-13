@@ -575,7 +575,7 @@ pub async fn dispatch_agent_task(
     workspace_notice: String,
     retry_of: Option<String>,
     hint: Option<String>,
-) -> Result<Attempt, String> {
+) -> Result<(), String> {
     let dep_tasks = resolved_dep_tasks(&core.drove.store.list_tasks(&run.id), task);
     let attempt_id = super::crypto::rand_id("att");
 
@@ -672,7 +672,7 @@ pub async fn dispatch_agent_task(
         core.drove.record_attempt_baseline(&attempt_id, baseline);
         let preserved_source = next_assign_source(task);
         let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
-        let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
+        let started = core.drove.store.mark_task_running_if_ready(task, |t| {
             t.delivery = delivery;
             t.assign = Some(Assign {
                 agent: Some(decision.agent.clone()),
@@ -697,7 +697,7 @@ pub async fn dispatch_agent_task(
             core.drove.cleanup_attempt(&attempt_id);
             mark_worker_idle(core, &warm.id);
             core.drove.release_task_reservation(&task.id);
-            return Err("task cancelled before start".into());
+            return Ok(());
         }
 
         let contracts = load_task_contracts(core, &run.id, task);
@@ -726,7 +726,7 @@ pub async fn dispatch_agent_task(
             return Err(err_msg);
         }
         super::ai::spawn_run_narrator(core.clone(), run.id.clone());
-        return Ok(attempt);
+        return Ok(());
     }
 
     // Retire any idle non-reviewer workers of the same role/agent whose context window exceeded
@@ -819,7 +819,7 @@ pub async fn dispatch_agent_task(
     core.drove.record_attempt_baseline(&attempt_id, baseline);
     let preserved_source = next_assign_source(task);
     let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
-    let started = core.drove.store.mark_task_running_if_ready(&task.id, |t| {
+    let started = core.drove.store.mark_task_running_if_ready(task, |t| {
         t.delivery = delivery;
         t.assign = Some(Assign {
             agent: Some(decision.agent.clone()),
@@ -843,7 +843,7 @@ pub async fn dispatch_agent_task(
         core.drove.cleanup_attempt(&attempt_id);
         core.drove.cleanup_worker(&worker_id);
         core.drove.release_task_reservation(&task.id);
-        return Err("task cancelled before start".into());
+        return Ok(());
     }
 
     let access = decision.role_config.access.unwrap_or(RoleAccessMode::Writable);
@@ -967,7 +967,7 @@ pub async fn dispatch_agent_task(
     }
 
     super::ai::spawn_run_narrator(core.clone(), run.id.clone());
-    Ok(attempt)
+    Ok(())
 }
 
 /// Transitions a live worker back to idle and updates its bottom-left `herdr-app` display label.
@@ -1187,6 +1187,12 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
     let mut recovered_any = false;
     for run in core.drove.store.list_runs() {
         for task in core.drove.store.list_tasks(&run.id) {
+            if task.status == TaskStatus::Succeeded && task.exec_phase == Some(TaskPhase::Integrating) {
+                if let Err(e) = core.drove.store.finish_rollback(&task, None, None) {
+                    eprintln!("drove: cannot recover interrupted rollback {}: {}", task.id, e.message);
+                }
+                continue;
+            }
             // The previous process cannot still hold an integration lock. Never replay a
             // write here. A coordinator can inspect HEAD and register an existing landing.
             if task.status == TaskStatus::AwaitingApproval && task.exec_phase == Some(TaskPhase::Integrating) {
@@ -1360,7 +1366,6 @@ pub async fn close_run_for_coordinator(core: &Arc<Core>, run: &Run) {
             && !has_unhandled
             && tasks
                 .iter()
-                .filter(|t| t.template != Some(true))
                 .all(|t| matches!(t.status, TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Cancelled));
         let _ = core.drove.store.update_run(&run.id, |r| {
             if can_auto_done {

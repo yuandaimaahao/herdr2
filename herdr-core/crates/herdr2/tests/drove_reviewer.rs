@@ -1,6 +1,8 @@
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[path = "drove/gates.rs"]
+mod gates;
 
 use common::*;
 use serde_json::{Value, json};

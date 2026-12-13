@@ -690,10 +690,9 @@ pub(super) async fn worker_done_http(
             )
             .await?;
         }
-        if !paths.is_empty()
-            && !(task.review_circuit.as_ref().is_some_and(|r| r.handoff_to_coordinator) && touched.is_empty())
-            && body["noChanges"].as_bool() == Some(true)
-        {
+        let coordinator_only =
+            touched.is_empty() && task.review_circuit.as_ref().is_some_and(|r| r.handoff_to_coordinator);
+        if !paths.is_empty() && !coordinator_only && body["noChanges"].as_bool() == Some(true) {
             return Err(ApiErr::new(422, "missing_patch", "--no-changes does not match the isolated worktree"));
         }
         paths
@@ -714,13 +713,7 @@ pub(super) async fn worker_done_http(
     }
 
     let data = body.get("data").filter(|v| !v.is_null()).cloned();
-    if let Some(schema) = &task.output_schema {
-        let data_val = data.as_ref().unwrap_or(&Value::Null);
-        let errs = validate_json_schema(schema, data_val, "data");
-        if !errs.is_empty() {
-            return Err(ApiErr::new(422, "schema_validation_failed", errs.join("; ")));
-        }
-    }
+    validate_task_output(&task, data.as_ref())?;
 
     let files_modified = if !patch_paths.is_empty() {
         Some(patch_paths)
@@ -731,7 +724,16 @@ pub(super) async fn worker_done_http(
     };
 
     // M3 Gate 1: Task `spec.verify` (aborts immediately on the task's cancellation signal).
-    let _ = super::verify::run_task_verify_gate(core, &run, &task, &worker, &att, work_cwd, cancel_rx.clone()).await?;
+    let _ = super::verify::run_task_verify_gate(
+        core,
+        &run,
+        &task,
+        Some(super::verify::Author { worker: &worker, cwd: work_cwd }),
+        &att,
+        delivery.as_ref(),
+        cancel_rx.clone(),
+    )
+    .await?;
     if core.drove.is_task_cancel_fired(&task.id) {
         return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during verification"));
     }
@@ -747,7 +749,7 @@ pub(super) async fn worker_done_http(
         core,
         &run,
         &refreshed_task,
-        &worker,
+        super::review::Author::Worker(&worker),
         &refreshed_att,
         work_cwd,
         cancel_rx.clone(),
@@ -905,12 +907,12 @@ pub(super) async fn worker_done_http(
     });
     core.drove.wake_scheduler();
 
-    // If all non-template tasks in this run are now terminal (and we didn't just emit a review circuit escalation),
+    // If all tasks (including templates) in this run are now terminal (and we didn't just emit a review circuit escalation),
     // notify coordinator (keeping idle workers warm for reuse).
     let all_tasks = core.drove.store.list_tasks(&run.id);
     if !review_escalated
         && !all_tasks.is_empty()
-        && all_tasks.iter().filter(|t| t.template != Some(true)).all(|t| super::scheduler::is_terminal_status(t.status))
+        && all_tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status))
     {
         notify_coordinator(
             core,
@@ -929,116 +931,6 @@ pub(super) async fn worker_done_http(
     Ok(json!({ "ok": true, "attempt": upd_att, "task": upd_task }))
 }
 
-pub(super) async fn add_tasks_http(
-    core: &Arc<Core>,
-    run_id: &str,
-    coord_header: Option<&str>,
-    body: &Value,
-) -> Result<Value, ApiErr> {
-    let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
-    if run.trashed_at.is_some() {
-        return Err(ApiErr::new(409, "invalid_state", "Run is in trash"));
-    }
-
-    let raw_list: Vec<Value> = if let Some(arr) = body["tasks"].as_array() {
-        arr.clone()
-    } else if body.is_array() {
-        body.as_array().cloned().unwrap_or_default()
-    } else if body.is_object() {
-        vec![body.clone()]
-    } else {
-        return Err(ApiErr::new(400, "bad_request", "expected task object or { tasks: [...] }"));
-    };
-    if raw_list.is_empty() {
-        return Err(ApiErr::new(400, "bad_request", "at least one task is required"));
-    }
-
-    let mut worktree_warning: Option<String> = None;
-    let skip_preflight = body["skipWorktreePreflight"].as_bool() == Some(true);
-    if !skip_preflight {
-        let cfg = core.drove.config_snapshot();
-        let existing_tasks = core.drove.store.list_tasks(&run.id);
-        if tasks_need_worktree_preflight(&cfg, &existing_tasks, &raw_list, Some(run.max_concurrency)) {
-            let cwd_check = run.cwd.clone();
-            let check = tokio::task::spawn_blocking(move || {
-                super::integrate::check_drove_worktree_ready(&cwd_check).map_err(Box::new)
-            })
-            .await
-            .map_err(|e| ApiErr::new(500, "internal", format!("preflight join error: {e}")))?;
-            match check {
-                Ok(ok) => worktree_warning = ok.dirty_warning,
-                Err(blocker) => {
-                    return Err(ApiErr::new(
-                        422,
-                        "worktree_not_ready",
-                        format!("{} | 建议处理：{}", blocker.message, blocker.fix_hint),
-                    ));
-                }
-            }
-        }
-    }
-
-    let existing_keys: BTreeSet<String> = core.drove.store.list_tasks(&run.id).into_iter().map(|t| t.key).collect();
-    let mut created = Vec::new();
-    let mut seen_keys = existing_keys;
-
-    for raw in raw_list {
-        let base_key = raw["key"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ApiErr::new(400, "bad_request", "each task must have a non-empty key"))?
-            .to_string();
-
-        if let Some(foreach_arr) = raw.get("foreach").and_then(Value::as_array) {
-            for (idx, item) in foreach_arr.iter().enumerate() {
-                let child_key = format!("{base_key}#{}", idx + 1);
-                if seen_keys.contains(&child_key) {
-                    return Err(ApiErr::new(409, "duplicate_key", format!("duplicate task key {child_key:?}")));
-                }
-                seen_keys.insert(child_key.clone());
-                let mut mutated = raw.clone();
-                let item_str = match item {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                if let Some(obj) = mutated.as_object_mut() {
-                    obj.insert("key".into(), Value::String(child_key));
-                    let t_base = obj.get("title").and_then(Value::as_str).unwrap_or(&base_key);
-                    obj.insert("title".into(), Value::String(format!("{t_base} [{}]", idx + 1)));
-                    obj.insert("context".into(), item.clone());
-                    apply_foreach_item_placeholders(obj, &item_str);
-                }
-                created.push(create_one_task(core, &run.id, &mutated)?);
-            }
-        } else {
-            if seen_keys.contains(&base_key) {
-                return Err(ApiErr::new(409, "duplicate_key", format!("duplicate task key {base_key:?}")));
-            }
-            seen_keys.insert(base_key);
-            created.push(create_one_task(core, &run.id, &raw)?);
-        }
-    }
-
-    normalize_run_task_deps(core, &run.id);
-    let all_after_add = core.drove.store.list_tasks(&run.id);
-    super::scheduler::promote_pending_tasks(core, &all_after_add);
-
-    reactivate_run_if_needed(core, &run, coord_header, body["hostSession"].as_str()).await;
-
-    let created: Vec<Task> = created.into_iter().filter_map(|t| core.drove.store.get_task(&t.id)).collect();
-    for t in &created {
-        super::ai::spawn_task_enrich(core.clone(), run.id.clone(), t.id.clone());
-    }
-
-    core.drove.wake_scheduler();
-    let mut out = json!({ "tasks": created });
-    if let Some(warn) = worktree_warning {
-        out["worktreeWarning"] = Value::String(warn);
-    }
-    Ok(out)
-}
-
 /// All writers require isolation, including a single sequential writer.
 pub(super) fn tasks_need_worktree_preflight(
     cfg: &DroveConfig,
@@ -1052,41 +944,6 @@ pub(super) fn tasks_need_worktree_preflight(
             || raw["isolation"] == "worktree"
             || super::config::role_spec_for(cfg, role).2 != RoleAccessMode::Readonly
     })
-}
-
-fn normalize_run_task_deps(core: &Arc<Core>, run_id: &str) {
-    let all_tasks = core.drove.store.list_tasks(run_id);
-    for task in &all_tasks {
-        let mut resolved = Vec::new();
-        for dep in &task.deps {
-            if let Some(target) = all_tasks.iter().find(|c| &c.id == dep || &c.key == dep) {
-                if !resolved.contains(&target.id) {
-                    resolved.push(target.id.clone());
-                }
-            } else {
-                let mut matched_foreach = false;
-                for child in &all_tasks {
-                    if child.key.strip_prefix(dep.as_str()).is_some_and(|rest| rest.starts_with('#')) {
-                        matched_foreach = true;
-                        if !resolved.contains(&child.id) {
-                            resolved.push(child.id.clone());
-                        }
-                    }
-                }
-                if !matched_foreach && !resolved.contains(dep) {
-                    resolved.push(dep.clone());
-                }
-            }
-        }
-        if resolved != task.deps {
-            let _ = core.drove.store.update_task(&task.id, |t| {
-                t.deps = resolved.clone();
-                if t.status == TaskStatus::Ready && !t.deps.is_empty() && t.template != Some(true) {
-                    t.status = TaskStatus::Pending;
-                }
-            });
-        }
-    }
 }
 
 pub(crate) fn replace_item_in_value(val: &mut Value, item_str: &str) {
@@ -1108,27 +965,7 @@ pub(crate) fn replace_item_in_value(val: &mut Value, item_str: &str) {
     }
 }
 
-fn apply_foreach_item_placeholders(obj: &mut serde_json::Map<String, Value>, item_str: &str) {
-    for k in [
-        "spec",
-        "exec",
-        "files",
-        "cache",
-        "target",
-        "change",
-        "prompt",
-        "acceptance",
-        "constraints",
-        "ownership",
-        "verify",
-    ] {
-        if let Some(v) = obj.get_mut(k) {
-            replace_item_in_value(v, item_str);
-        }
-    }
-}
-
-async fn reactivate_run_if_needed(
+pub(super) async fn reactivate_run_if_needed(
     core: &Arc<Core>,
     run: &Run,
     coord_header: Option<&str>,
@@ -1176,104 +1013,6 @@ async fn reactivate_run_if_needed(
             }
         });
     }
-}
-
-fn create_one_task(core: &Arc<Core>, run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
-    let key = raw["key"].as_str().unwrap().trim().to_string();
-    let title = raw["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&key).to_string();
-    let spec: Spec = if raw.get("spec").is_some_and(Value::is_object) {
-        serde_json::from_value(raw["spec"].clone())
-            .map_err(|e| ApiErr::new(400, "invalid_field", format!("invalid spec on {key}: {e}")))?
-    } else {
-        Spec {
-            target: raw["target"].as_str().unwrap_or("workspace").to_string(),
-            change: raw["change"].as_str().or_else(|| raw["prompt"].as_str()).unwrap_or(&title).to_string(),
-            constraints: raw["constraints"].as_str().map(String::from),
-            ownership: raw["ownership"].as_str().map(String::from),
-            acceptance: raw["acceptance"].as_str().unwrap_or("Complete cleanly").to_string(),
-            verify: raw.get("verify").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        }
-    };
-    let deps: Vec<String> = raw["deps"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let tags: Vec<String> = raw["tags"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let files: Vec<String> = raw["files"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let foreach_from: Option<ForeachFrom> = raw.get("foreachFrom").and_then(|v| serde_json::from_value(v.clone()).ok());
-    let is_template = foreach_from.is_some();
-
-    let mut assign: Option<Assign> = raw.get("assign").and_then(|v| serde_json::from_value(v.clone()).ok());
-    if let Some(role) = raw["role"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        let mut a = assign.unwrap_or_default();
-        if a.role.is_none() {
-            a.role = Some(role.to_string());
-        }
-        assign = Some(a);
-    }
-
-    let fork_from = raw["forkFrom"]
-        .as_str()
-        .or_else(|| raw["fork"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let fork_mode = raw["forkMode"]
-        .as_str()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| matches!(s.as_str(), "auto" | "native" | "package"));
-    let channels: Vec<String> = raw["channels"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim().trim_start_matches('#').to_string()))
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let initial_status = if is_template || !deps.is_empty() { TaskStatus::Pending } else { TaskStatus::Ready };
-
-    let task = core.drove.store.create_task(super::store::CreateTaskInput {
-        run_id: run_id.to_string(),
-        key,
-        title,
-        phase: raw["phase"].as_str().map(String::from),
-        spec,
-        tags,
-        files,
-        deps,
-        output_schema: raw.get("outputSchema").cloned(),
-        isolation: raw.get("isolation").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Isolation::None),
-        timeout_sec: raw["timeoutSec"].as_u64(),
-        stall_warn_sec: raw["stallWarnSec"].as_u64(),
-        stall_kill_sec: raw["stallKillSec"].as_u64(),
-        when: raw.get("when").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        assign,
-        status: initial_status,
-        result: None,
-        kind: raw["kind"].as_str().map(String::from),
-        trigger_rule: raw.get("triggerRule").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        context: raw.get("context").cloned(),
-        exec: raw.get("exec").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        foreach_from,
-        template: is_template.then_some(true),
-        expanded_from: None,
-        review: raw.get("review").and_then(|v| serde_json::from_value(v.clone()).ok()),
-        cache: raw.get("cache").cloned(),
-        cached_from: None,
-        retry_on_worker_reported: raw["retryOnWorkerReported"].as_bool(),
-        fork_from,
-        fork_mode,
-        channels,
-    });
-    Ok(task)
 }
 
 use super::review_patch::{extract_review_circuits, extract_review_verdicts};
@@ -1364,11 +1103,7 @@ pub(super) async fn wait_run_http(
             .collect();
         let has_unreported_failure =
             tasks.iter().any(|t| t.status == TaskStatus::Failed && !all_failed_msg_tasks.contains(&t.id));
-        let all_terminal = !tasks.is_empty()
-            && tasks
-                .iter()
-                .filter(|t| t.template != Some(true))
-                .all(|t| super::scheduler::is_terminal_status(t.status));
+        let all_terminal = !tasks.is_empty() && tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status));
         let newly_completed: Vec<String> = if on_task_done {
             tasks
                 .iter()
@@ -1445,11 +1180,17 @@ pub(super) async fn wait_run_http(
 
 pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Value) -> Result<Value, ApiErr> {
     let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
+    let _permit = core
+        .drove
+        .try_complete_run(run_id)
+        .ok_or_else(|| ApiErr::new(409, "completion_in_progress", "Another completion is in progress"))?;
+    if run.status != RunStatus::Active {
+        return Err(ApiErr::new(409, "invalid_state", "Only an active run can complete"));
+    }
     let force = body["force"].as_bool() == Some(true);
     let tasks = core.drove.store.list_tasks(run_id);
     let active_left = tasks.iter().any(|t| {
-        t.template != Some(true)
-            && matches!(t.status, TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Running | TaskStatus::Blocked)
+        matches!(t.status, TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Running | TaskStatus::Blocked)
     });
     if active_left && !force {
         return Err(ApiErr::new(
@@ -1458,7 +1199,18 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             "run still has non-terminal tasks (pass force=true to complete anyway)",
         ));
     }
-    let failed_left = tasks.iter().any(|t| t.template != Some(true) && t.status == TaskStatus::Failed);
+    if !force
+        && tasks
+            .iter()
+            .any(|t| t.status == TaskStatus::Cancelled && t.delivery.as_ref().is_some_and(|d| d.reverted.is_some()))
+    {
+        return Err(ApiErr::new(
+            409,
+            "delivery_reverted",
+            "Retry the rolled back task or explicitly complete with --force",
+        ));
+    }
+    let failed_left = tasks.iter().any(|t| t.status == TaskStatus::Failed);
     if failed_left && !force {
         return Err(ApiErr::new(
             409,
@@ -1486,15 +1238,15 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
             stop_worker(core, &worker).await;
         }
     }
-    let verify_log_id = if !force {
-        let (log_id, repair_task) =
-            super::verify::run_level_verify_gate(core, &run, core.drove.run_cancel_rx(&run.id)).await?;
+    let proof = if !force {
+        let (proof, repair_task) =
+            super::verify::run_level_verify_gate(core, &run, &tasks, core.drove.run_cancel_rx(&run.id)).await?;
         if let Some(rt) = repair_task {
             return Ok(
                 json!({ "ok": false, "repairing": true, "repairTask": rt, "run": core.drove.store.get_run(&run.id) }),
             );
         }
-        log_id
+        proof
     } else {
         None
     };
@@ -1507,23 +1259,20 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
     // Shares the store lock with `Integrating` flips and run cancellation: a run cancelled
     // while its verify ran never finalizes (and vice versa, cancellation never splits a run
     // that just completed).
-    let updated = core.drove.store.finalize_run_if_active(&run.id, |r| {
+    let updated = core.drove.store.finish_verification(&run, (!force).then_some(tasks.as_slice()), None, |r| {
         r.status = RunStatus::Done;
-        r.verified_at = verify_log_id.as_ref().map(|_| now_iso());
+        r.verified_at = proof.as_ref().map(|_| now_iso());
         r.finalization = Some(RunFinalization {
             state: "done".into(),
             generation: r.finalization.as_ref().map(|f| f.generation + 1).unwrap_or(1),
-            tree_sha: None,
-            verified_tree_sha: None,
-            command_id: None,
+            tree_sha: proof.as_ref().map(|p| p.tree.clone()),
+            verified_tree_sha: proof.as_ref().map(|p| p.tree.clone()),
+            command_id: proof.as_ref().map(|p| p.command_id.clone()),
             repairs_used: r.finalization.as_ref().map(|f| f.repairs_used).unwrap_or(0),
             last_failure: None,
-            log_artifact_id: verify_log_id,
+            log_artifact_id: proof.map(|p| p.log_id),
         });
-    });
-    let Some(updated) = updated else {
-        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled before completion could finalize"));
-    };
+    })?;
     // Healthy idle workers and their tokens remain available for a later add/retry.
     let _ = core.drove.store.post_message(PostMessageInput {
         run_id: run.id.clone(),
@@ -1775,10 +1524,11 @@ pub(super) async fn retry_task_http(
     // generation (staling every in-flight callback of the previous one) and clears any
     // lingering task cancellation signal.
     core.drove.clear_task_cancel(&task.id);
-    let updated = core.drove.store.reactivate_task_new_generation(&task.id, |t| {
+    let updated = core.drove.store.reactivate_task_new_generation(&task, |t| {
         t.status = initial_status;
         if t.template == Some(true) {
             t.expansion_state = Some("pending".into());
+            t.result = None;
         }
         t.failures = 0;
         if t.exec_phase != Some(TaskPhase::Rework) {
@@ -1854,6 +1604,9 @@ pub(super) async fn retry_task_http(
         }
         t.assign = Some(a);
     });
+    if updated.is_none() {
+        return Err(ApiErr::new(409, "task_changed", "Task changed or rollback is in progress. Refresh and retry."));
+    }
     if !no_review_req && let Some(kind) = circuit_transition {
         let (event_kind, status, title, detail) = if kind == "user_override" {
             let n = updated.as_ref().and_then(|t| t.review_circuit.as_ref()).map_or(1, |rc| rc.user_overrides);
@@ -1907,68 +1660,11 @@ fn initial_retried_task_status(tasks: &[Task], task: &Task) -> TaskStatus {
     if task.template == Some(true) {
         return TaskStatus::Pending;
     }
-    if task.deps.is_empty() {
-        return TaskStatus::Ready;
-    }
-    let rule = task.trigger_rule.unwrap_or(TriggerRule::AllSuccess);
-    let mut dep_statuses = Vec::new();
-    let mut has_non_terminal = false;
-    for dep_ref in &task.deps {
-        if let Some(d) = tasks.iter().find(|t| &t.id == dep_ref || &t.key == dep_ref) {
-            if d.template == Some(true) && task.expanded_from.as_deref() != Some(d.id.as_str()) {
-                if d.expansion_state.as_deref() != Some("done") {
-                    has_non_terminal = true;
-                }
-                let mut child_count = 0usize;
-                for child in tasks.iter().filter(|c| c.expanded_from.as_deref() == Some(d.id.as_str())) {
-                    child_count += 1;
-                    if !super::scheduler::is_terminal_status(child.status) {
-                        has_non_terminal = true;
-                    }
-                    dep_statuses.push(child.status);
-                }
-                if child_count == 0 {
-                    if !super::scheduler::is_terminal_status(d.status) {
-                        has_non_terminal = true;
-                    }
-                    dep_statuses.push(d.status);
-                }
-            } else {
-                if !super::scheduler::is_terminal_status(d.status) {
-                    has_non_terminal = true;
-                }
-                dep_statuses.push(d.status);
-            }
-        } else {
-            for child in
-                tasks.iter().filter(|c| c.key.strip_prefix(dep_ref.as_str()).is_some_and(|r| r.starts_with('#')))
-            {
-                if !super::scheduler::is_terminal_status(child.status) {
-                    has_non_terminal = true;
-                }
-                dep_statuses.push(child.status);
-            }
-        }
-    }
-    match rule {
-        TriggerRule::AllSuccess => {
-            if !has_non_terminal
-                && !dep_statuses
-                    .iter()
-                    .any(|s| matches!(s, TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped))
-            {
-                TaskStatus::Ready
-            } else {
-                TaskStatus::Pending
-            }
-        }
-        TriggerRule::AnySuccess => {
-            if !has_non_terminal && dep_statuses.contains(&TaskStatus::Succeeded) {
-                TaskStatus::Ready
-            } else {
-                TaskStatus::Pending
-            }
-        }
+    // Retry is a fresh scheduling request. Non-ready work returns to Pending
+    // until the scheduler evaluates it against the latest upstream snapshot.
+    match super::scheduler::readiness(task, tasks) {
+        TaskStatus::Ready => TaskStatus::Ready,
+        _ => TaskStatus::Pending,
     }
 }
 
@@ -1989,7 +1685,8 @@ fn reopen_skipped_dependents(core: &Arc<Core>, root: &Task) {
             }
             let depends_on_reopened = t.deps.iter().any(|d| reopened.contains(d))
                 || t.deps.iter().any(|d| root.key.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('#')))
-                || t.foreach_from.as_ref().is_some_and(|ff| reopened.contains(&ff.task));
+                || t.foreach_from.as_ref().is_some_and(|ff| reopened.contains(&ff.task))
+                || t.when.as_ref().is_some_and(|w| reopened.contains(&w.task));
             if depends_on_reopened && !reopened.contains(&t.id) {
                 let _ = core.drove.store.update_task(&t.id, |upd| {
                     if upd.status == TaskStatus::Skipped {
@@ -2035,47 +1732,6 @@ pub(super) async fn edit_task_http(
     }
     let obj = body.as_object().ok_or_else(|| ApiErr::new(400, "bad_request", "patch body must be a JSON object"))?;
 
-    // Validate potential dependency cycles before mutating stored deps.
-    if let Some(deps_val) = obj.get("deps") {
-        let raw_deps: Vec<String> = deps_val
-            .as_array()
-            .ok_or_else(|| ApiErr::new(400, "invalid_field", "`deps` must be an array of task keys or IDs"))?
-            .iter()
-            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-            .collect();
-        let all_tasks = core.drove.store.list_tasks(&task.run_id);
-        let mut resolved_new_deps = Vec::new();
-        for dep in &raw_deps {
-            if dep == &task.id || dep == &task.key {
-                return Err(ApiErr::new(
-                    422,
-                    "dependency_cycle",
-                    format!("task `{}` cannot depend on itself", task.key),
-                ));
-            }
-            if let Some(target) = all_tasks.iter().find(|c| &c.id == dep || &c.key == dep) {
-                resolved_new_deps.push(target.id.clone());
-            } else {
-                let matched_children: Vec<String> = all_tasks
-                    .iter()
-                    .filter(|c| c.key.strip_prefix(dep.as_str()).is_some_and(|r| r.starts_with('#')))
-                    .map(|c| c.id.clone())
-                    .collect();
-                if matched_children.is_empty() {
-                    return Err(ApiErr::new(400, "unknown_dep", format!("unknown dependency task {dep:?}")));
-                }
-                resolved_new_deps.extend(matched_children);
-            }
-        }
-        if has_dep_cycle(&all_tasks, &task.id, &resolved_new_deps) {
-            return Err(ApiErr::new(
-                422,
-                "dependency_cycle",
-                format!("updating `deps` on `{}` would introduce a cycle in the Run DAG", task.key),
-            ));
-        }
-    }
-
     // Run worktree preflight if switching task isolation to `worktree`.
     if obj.get("isolation").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("worktree"))
         && let Some(run) = core.drove.store.get_run(&task.run_id)
@@ -2095,132 +1751,125 @@ pub(super) async fn edit_task_http(
         }
     }
 
-    let mut deps_changed = false;
-    let updated = core
-        .drove
-        .store
-        .update_task(&task.id, |t| {
-            if let Some(title) = obj.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                t.title = title.to_string();
+    let deps_changed = ["deps", "when", "triggerRule"].iter().any(|key| obj.contains_key(*key));
+    let mut proposed = task.clone();
+    {
+        let t = &mut proposed;
+        if let Some(title) = obj.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            t.title = title.to_string();
+        }
+        if let Some(phase_val) = obj.get("phase") {
+            t.phase = phase_val.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(spec_obj) = obj.get("spec").and_then(Value::as_object) {
+            if let Some(v) = spec_obj.get("target").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                t.spec.target = v.to_string();
             }
-            if let Some(phase_val) = obj.get("phase") {
-                t.phase = phase_val.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+            if let Some(v) = spec_obj.get("change").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                t.spec.change = v.to_string();
             }
-            if let Some(spec_obj) = obj.get("spec").and_then(Value::as_object) {
-                if let Some(v) = spec_obj.get("target").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                {
-                    t.spec.target = v.to_string();
-                }
-                if let Some(v) = spec_obj.get("change").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                {
-                    t.spec.change = v.to_string();
-                }
-                if let Some(v) =
-                    spec_obj.get("acceptance").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                {
-                    t.spec.acceptance = v.to_string();
-                }
-                if let Some(c) = spec_obj.get("constraints") {
-                    t.spec.constraints = c.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-                }
-                if let Some(o) = spec_obj.get("ownership") {
-                    t.spec.ownership = o.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-                }
-                if let Some(ver) = spec_obj.get("verify") {
-                    t.spec.verify = if ver.is_null() { None } else { serde_json::from_value(ver.clone()).ok() };
-                }
+            if let Some(v) = spec_obj.get("acceptance").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
+                t.spec.acceptance = v.to_string();
             }
-            // Also accept top-level shorthand fields (`target`, `change`, `acceptance`, `constraints`, `ownership`, `verify`).
-            for (k, setter) in [("target", 0u8), ("change", 1u8), ("acceptance", 2u8)] {
-                if let Some(v) = obj.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                    match setter {
-                        0 => t.spec.target = v.to_string(),
-                        1 => t.spec.change = v.to_string(),
-                        _ => t.spec.acceptance = v.to_string(),
-                    }
-                }
-            }
-            if let Some(c) = obj.get("constraints") {
+            if let Some(c) = spec_obj.get("constraints") {
                 t.spec.constraints = c.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
             }
-            if let Some(o) = obj.get("ownership") {
+            if let Some(o) = spec_obj.get("ownership") {
                 t.spec.ownership = o.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
             }
-            if let Some(ver) = obj.get("verify") {
-                t.spec.verify = if ver.is_null() { None } else { serde_json::from_value(ver.clone()).ok() };
+            if spec_obj.contains_key("verify") {
+                t.spec.verify = super::plan::field(&body["spec"], "verify")?;
             }
-            if let Some(files) = obj.get("files").and_then(Value::as_array) {
-                t.files = files
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-                    .collect();
-            }
-            if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
-                t.tags = tags
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-                    .collect();
-            }
-            if let Some(deps) = obj.get("deps").and_then(Value::as_array) {
-                t.deps = deps
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
-                    .collect();
-                deps_changed = true;
-            }
-            if let Some(iso_val) = obj.get("isolation")
-                && let Ok(iso) = serde_json::from_value::<Isolation>(iso_val.clone())
-            {
-                t.isolation = iso;
-                t.effective_isolation = None;
-                t.isolation_reason = None;
-            }
-            if let Some(ts) = obj.get("timeoutSec") {
-                t.timeout_sec = ts.as_u64();
-            }
-            if let Some(sw) = obj.get("stallWarnSec") {
-                t.stall_warn_sec = sw.as_u64();
-            }
-            if let Some(sk) = obj.get("stallKillSec") {
-                t.stall_kill_sec = sk.as_u64();
-            }
-            if let Some(tr) = obj.get("triggerRule") {
-                t.trigger_rule = if tr.is_null() { None } else { serde_json::from_value(tr.clone()).ok() };
-            }
-            if let Some(wh) = obj.get("when") {
-                t.when = if wh.is_null() { None } else { serde_json::from_value(wh.clone()).ok() };
-            }
-            if obj.get("noReview").and_then(Value::as_bool) == Some(true) {
-                t.review = None;
-            } else if let Some(rv) = obj.get("review") {
-                t.review = if rv.is_null() { None } else { serde_json::from_value(rv.clone()).ok() };
-            }
-            if let Some(os) = obj.get("outputSchema") {
-                t.output_schema = if os.is_null() { None } else { Some(os.clone()) };
-            }
-            if let Some(role) = obj.get("role").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                let mut a = t.assign.clone().unwrap_or_default();
-                a.role = Some(role.to_string());
-                if a.source.as_deref() == Some("router") {
-                    a.agent = None;
-                    a.model = None;
-                    a.effort = None;
-                    a.worker = None;
-                    a.source = None;
+        }
+        // Also accept top-level shorthand fields (`target`, `change`, `acceptance`, `constraints`, `ownership`, `verify`).
+        for (k, setter) in [("target", 0u8), ("change", 1u8), ("acceptance", 2u8)] {
+            if let Some(v) = obj.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                match setter {
+                    0 => t.spec.target = v.to_string(),
+                    1 => t.spec.change = v.to_string(),
+                    _ => t.spec.acceptance = v.to_string(),
                 }
-                t.assign = Some(a);
             }
-            if deps_changed
-                && matches!(t.status, TaskStatus::Ready | TaskStatus::Skipped | TaskStatus::Blocked)
-                && t.template != Some(true)
-            {
-                t.status = if t.deps.is_empty() { TaskStatus::Ready } else { TaskStatus::Pending };
+        }
+        if let Some(c) = obj.get("constraints") {
+            t.spec.constraints = c.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if let Some(o) = obj.get("ownership") {
+            t.spec.ownership = o.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        }
+        if obj.contains_key("verify") {
+            t.spec.verify = super::plan::field(body, "verify")?;
+        }
+        if let Some(files) = obj.get("files").and_then(Value::as_array) {
+            t.files = files
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .collect();
+        }
+        if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+            t.tags = tags
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .collect();
+        }
+        if let Some(deps) = obj.get("deps") {
+            t.deps = super::plan::dependencies(deps)?;
+        } else {
+            t.deps.retain(|id| !t.implicit_deps.contains(id));
+        }
+        if let Some(iso_val) = obj.get("isolation")
+            && let Ok(iso) = serde_json::from_value::<Isolation>(iso_val.clone())
+        {
+            t.isolation = iso;
+            t.effective_isolation = None;
+            t.isolation_reason = None;
+        }
+        if let Some(ts) = obj.get("timeoutSec") {
+            t.timeout_sec = ts.as_u64();
+        }
+        if let Some(sw) = obj.get("stallWarnSec") {
+            t.stall_warn_sec = sw.as_u64();
+        }
+        if let Some(sk) = obj.get("stallKillSec") {
+            t.stall_kill_sec = sk.as_u64();
+        }
+        if obj.contains_key("triggerRule") {
+            t.trigger_rule = super::plan::field(body, "triggerRule")?;
+        }
+        if obj.contains_key("when") {
+            t.when = super::plan::field(body, "when")?;
+        }
+        if obj.get("noReview").and_then(Value::as_bool) == Some(true) {
+            t.review = None;
+        } else if obj.contains_key("review") {
+            t.review = super::plan::field(body, "review")?;
+        }
+        if let Some(os) = obj.get("outputSchema") {
+            t.output_schema = if os.is_null() { None } else { Some(os.clone()) };
+        }
+        if let Some(role) = obj.get("role").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let mut a = t.assign.clone().unwrap_or_default();
+            a.role = Some(role.to_string());
+            if a.source.as_deref() == Some("router") {
+                a.agent = None;
+                a.model = None;
+                a.effort = None;
+                a.worker = None;
+                a.source = None;
             }
-        })
-        .ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
-
+            t.assign = Some(a);
+        }
+        if deps_changed
+            && matches!(t.status, TaskStatus::Ready | TaskStatus::Skipped | TaskStatus::Blocked)
+            && t.template != Some(true)
+        {
+            t.status = TaskStatus::Pending;
+        }
+    }
+    super::plan::validate_task_contract(&proposed, &core.drove.config_snapshot())?;
+    let updated = core.drove.store.edit_plan_task(&task, proposed)?;
     if deps_changed {
-        normalize_run_task_deps(core, &updated.run_id);
         let all = core.drove.store.list_tasks(&updated.run_id);
         super::scheduler::promote_pending_tasks(core, &all);
     }
@@ -2234,44 +1883,21 @@ pub(super) async fn edit_task_http(
     Ok(json!(refreshed))
 }
 
-fn has_dep_cycle(tasks: &[Task], edited_id: &str, new_deps: &[String]) -> bool {
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for t in tasks {
-        if t.id == edited_id {
-            adj.insert(t.id.as_str(), new_deps.iter().map(String::as_str).collect());
-        } else {
-            let resolved: Vec<&str> = t
-                .deps
-                .iter()
-                .filter_map(|d| tasks.iter().find(|c| &c.id == d || &c.key == d).map(|c| c.id.as_str()))
-                .collect();
-            adj.insert(t.id.as_str(), resolved);
-        }
-    }
-    // Check if `edited_id` is reachable from any node in `new_deps`.
-    let mut stack: Vec<&str> = new_deps.iter().map(String::as_str).collect();
-    let mut visited = BTreeSet::new();
-    while let Some(cur) = stack.pop() {
-        if cur == edited_id {
-            return true;
-        }
-        if !visited.insert(cur) {
-            continue;
-        }
-        if let Some(nexts) = adj.get(cur) {
-            stack.extend(nexts.iter().copied());
-        }
-    }
-    false
-}
-
 pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+    cancel_task_snapshot(core, task, body).await
+}
+
+pub(super) async fn cancel_task_snapshot(core: &Arc<Core>, task: Task, body: &Value) -> Result<Value, ApiErr> {
     let skip_ok = body["skipOk"].as_bool() == Some(true);
 
     // Atomic, generation-guarded cancellation: settles active attempts (including reviewer
     // attempts tied to the task) as Failed/Cancelled in ONE store transaction.
-    let cancel_res = core.drove.store.cancel_task_atomic(&task.id);
+    let cancel_res = core
+        .drove
+        .store
+        .cancel_task_atomic(&task)
+        .ok_or_else(|| ApiErr::new(409, "stale_attempt", "Task changed before cancellation. Inspect it again."))?;
     match cancel_res.status {
         super::store::CancelStatus::RejectedSucceeded => {
             return Err(ApiErr::new(
@@ -2380,6 +2006,18 @@ pub(super) fn post_message_http(drove: &DroveRuntime, body: &Value) -> Result<Va
         needs_action: false,
     });
     Ok(json!(msg))
+}
+
+pub(super) fn validate_task_output(task: &Task, data: Option<&Value>) -> Result<(), ApiErr> {
+    if let Some(schema) = &task.output_schema {
+        let data_val = data.unwrap_or(&Value::Null);
+        let errs = validate_json_schema(schema, data_val, "data");
+        if !errs.is_empty() {
+            return Err(ApiErr::new(422, "schema_validation_failed", errs.join("; ")));
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_json_schema(schema: &Value, value: &Value, path: &str) -> Vec<String> {

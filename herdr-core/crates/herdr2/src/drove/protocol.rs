@@ -561,6 +561,8 @@ mod tests {
             exec: None,
             foreach_from: None,
             template: None,
+            implicit_deps: vec![],
+            plan_order: None,
             expansion_state: None,
             expanded_from: None,
             review: None,

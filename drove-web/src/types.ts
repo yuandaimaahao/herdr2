@@ -33,9 +33,9 @@ export interface GoalPolicy {
   /** Default 3. */
   maxRounds?: number;
 }
-/** Single-flight finalization state machine; any task mutation bumps `generation`. */
+/** Current Core states plus legacy values from saved runs. */
 export interface RunFinalization {
-  state: "idle" | "verifying" | "repairing" | "passed" | "failed";
+  state: "idle" | "verifying" | "repairing" | "passed" | "failed" | "active" | "done" | "verify_failed" | "invalidated";
   generation: number;
   treeSha?: string;
   verifiedTreeSha?: string;
@@ -422,6 +422,7 @@ export interface TaskResult {
 export interface Task {
   id: string; runId: string; key: string; title: string; phase?: string;
   spec: Spec; tags: string[]; files: string[]; deps: string[];
+  implicitDeps?: string[]; planOrder?: number;
   outputSchema?: object; isolation: Isolation;
   effectiveIsolation?: Isolation;
   isolationReason?: string;

@@ -17,9 +17,13 @@ cases:
       - "Isolated `herdr2` daemon with `drove.json` roles wired to fake ACP agent."
     steps:
       - "Test `drove.subscribe` without `framed: true` -> expect `needs_framed`."
+      - "Preview a forward reference with `h2 drove plan --file plan.yaml --dry-run`. Try a duplicate key, missing dependency, cyclic when and exec review with unsupported keepRegressionTests."
+      - "Submit a conditional branch without explicit deps, a dynamic foreach and an exec with invalid structured output. Race two additions sharing a key."
       - "Open a framed connection and call `drove.subscribe`, then submit a 2-step DAG via `h2 drove plan --file plan.yaml`."
-      - "Wait via `h2 drove wait` and finalize with `h2 drove complete --verify 'true'`."
+      - "Wait via `h2 drove wait` and finalize with `h2 drove complete` using the verification command in the plan."
     oracles:
+      - "Preview and invalid plans leave no Run or task. A conflicting add publishes only the winning batch."
+      - "False conditions skip execution. Wait accounts for template expansion. Invalid exec output fails before verification."
       - "`drove.subscribe` streams ordered task/worker/attempt transitions and item events."
       - "`h2 drove complete` executes Run-level verify gate and marks Run completed."
     ai_probe_hints:
@@ -161,19 +165,23 @@ cases:
     platforms: [linux, macos, windows]
     covers:
       rpc: []
-      cli: ["h2 drove plan", "h2 drove worker done", "h2 drove inspect"]
+      cli: ["h2 drove plan", "h2 drove worker done", "h2 drove inspect", "h2 drove merge", "h2 drove merged", "h2 drove reject", "h2 drove rollback"]
       app_commands: []
       mods: []
       frames: []
     preconditions:
       - "Temp Git repo with clean commit."
     steps:
+      - "Try merge, merged, reject and rollback without a candidate and with a stale ID. Revert a verified dependency chain with an independent sibling. Repeat with pending and landed descendants."
+      - "Verify in a nested Git directory with unstaged inputs. Create temporary files during verification, change source during completion, race two completions and cancel another one."
       - "Run a task with failing `verify` command twice producing identical output -> confirm stagnant output hash detection."
       - "Run two writers without requesting isolation. Confirm both worktrees differ from each other and the coordinator checkout."
       - "Start with local edits. Check a shared snapshot, merge disjoint changes and make a dependent task read both results. Repeat with incompatible changes."
       - "Generate an unexpected file during verification. Repeat done without cleaning or exporting and then retry after cleaning."
     oracles:
-      - "Failing `verify` blocks completion and writes `verify-*.log` under `<state>/drove/artifacts/`; identical consecutive failure hashes are flagged stagnant."
+      - "Missing or stale IDs leave the candidate untouched. Active or landed descendants block rollback. A successful revert invalidates only dependent results and the Run proof. A failed revert preserves both."
+      - "Verify scratch files never reach the worker or owner. Stale and cancelled results cannot set verifiedAt. Only one completion runs at once. A successful Run records verifiedTreeSha."
+      - "Failing `verify` blocks completion and writes `verify-*` under `<state>/drove/artifacts/`; identical consecutive failure hashes are flagged stagnant."
       - "The target remains unchanged until coordinator approval and dependencies wait. Changed bases require a clean replay and successful configured verification. Conflicts return manual_required."
       - "Verify drift blocks repeated submission and reports changed paths. Cache-only changes are ignored."
       - "Cancellation before the write prevents integration. During integration it returns merge_in_progress and the caller waits."
@@ -196,11 +204,13 @@ cases:
     preconditions:
       - "Temp Git repo and fake ACP reviewer configured for R1/R2 rejection, post-handoff review, and approval."
     steps:
+      - "Give an exec task a structured result, a file change and inline review. Exercise approval, rejection and an unavailable reviewer. Fail verification separately."
       - "Run a task with `review: { required: true, maxRounds: 2 }` and verify R1 Full diff -> rework -> R2 Delta diff approval."
       - "Run both a standalone reviewer task and an adversarial review-gated task where R1 and R2 fail -> verify transition to `handoff_to_coordinator` with `review_handoff` escalation."
       - "Trigger the single post-handoff review via `h2 drove retry <task>` (`post_handoff_review` 1/1) and reject again -> verify hard `awaiting_user_decision` trip with `review_circuit_open` escalation."
       - "Verify plain `h2 drove retry` and `h2 drove complete` fail with `review_circuit_open`, then verify `h2 drove retry --user-override --override-reason '...'` grants 1 controlled pass and `h2 drove complete --force` closes cleanly."
     oracles:
+      - "The reviewer sees the exec patch and bounded stdout. Verification failure prevents review. Only approval allows a candidate to reach awaiting_approval."
       - "Immutable candidate patches (`review-*.patch`) contain full diff in R1 and delta diff in R2."
       - "Circuit breaker enforces 2 normal rounds -> `handoff_to_coordinator` -> 1 post-handoff review -> `awaiting_user_decision` hard stop; `diagnose`/`show`/`wait` surface stage-specific guidance."
       - "Passing review transitions circuit to `cleared`; `--user-override` increments `userOverrides` and permits only 1 round before re-tripping on rejection."

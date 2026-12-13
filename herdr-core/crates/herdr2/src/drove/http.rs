@@ -531,8 +531,11 @@ async fn dispatch_http_inner(
                 .collect();
             Ok(json!({ "runs": summaries }))
         }
+        ("POST", ["api", "plans"]) => super::plan::submit(core, &req.headers, &body, internal_admin).await,
         ("POST", ["api", "runs"]) => {
-            let run = create_run_http(core, &req.headers, &body, internal_admin).await?;
+            let run = super::plan::prepare_run(core, &req.headers, &body, internal_admin).await?;
+            core.drove.store.publish_plan(&run, &mut [], super::plan::Submission::New)?;
+            let run = json!(run);
             if run["name"].is_null()
                 && let Some(id) = run["id"].as_str()
                 && let Some(obj) = run["objective"].as_str()
@@ -626,7 +629,13 @@ async fn dispatch_http_inner(
             }))
         }
         ("POST", ["api", "runs", id, "tasks"]) => {
-            add_tasks_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
+            super::plan::add_tasks_http(
+                core,
+                id,
+                header(&req.headers, "x-drove-coordinator", "x-co-coordinator"),
+                &body,
+            )
+            .await
         }
         ("GET", ["api", "runs", id, "wait"]) => wait_run_http(core, id, &query).await,
         ("POST", ["api", "runs", id, "complete"]) => complete_run_http(core, id, &body).await,
@@ -831,58 +840,6 @@ async fn dispatch_http_inner(
     }
 }
 
-async fn create_run_http(
-    core: &Arc<Core>,
-    headers: &BTreeMap<String, String>,
-    body: &Value,
-    internal_admin: bool,
-) -> Result<Value, ApiErr> {
-    let host_session = body["hostSession"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiErr::new(400, "bad_request", "hostSession must be a non-empty string"))?;
-    if !internal_admin && header(headers, "x-drove-coordinator", "x-co-coordinator") != Some(host_session) {
-        return Err(ApiErr::new(409, "fenced", "coordinator session mismatch"));
-    }
-    let objective = body["objective"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiErr::new(400, "bad_request", "objective must be non-empty"))?;
-    let cwd = body["cwd"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiErr::new(400, "bad_request", "cwd must be non-empty"))?;
-    let host = body["host"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("herdr2");
-    let max_conc = body["maxConcurrency"].as_u64().unwrap_or(4);
-    if !(1..=16).contains(&max_conc) {
-        return Err(ApiErr::new(400, "bad_request", "maxConcurrency must be 1..16"));
-    }
-    let (detected_agent, detected_model, detected_pid, _, _) =
-        resolve_session_meta_and_entries(core, host_session, true, false).await;
-    let session_bound = is_local_session_bound(core, host_session);
-    let agent = body["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).or(detected_agent);
-    let model = body["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).or(detected_model);
-    let host_pid = body["hostPid"].as_u64().and_then(|v| u32::try_from(v).ok()).or(detected_pid);
-    let run = core.drove.store.create_run(super::store::CreateRunInput {
-        objective: objective.into(),
-        cwd: cwd.into(),
-        host: host.into(),
-        host_session: host_session.into(),
-        agent,
-        model,
-        host_pid,
-        session_bound,
-        max_concurrency: max_conc as u32,
-        budget: serde_json::from_value(body["budget"].clone()).ok().flatten(),
-        verify: serde_json::from_value(body["verify"].clone()).ok().flatten(),
-        goal: serde_json::from_value(body["goal"].clone()).ok().flatten(),
-    });
-    Ok(json!(run))
-}
-
 fn patch_run_http(
     drove: &DroveRuntime,
     headers: &BTreeMap<String, String>,
@@ -1062,71 +1019,6 @@ fn resume_run_http(drove: &DroveRuntime, id: &str) -> Result<Value, ApiErr> {
     });
     drove.wake_scheduler();
     Ok(json!(updated))
-}
-
-fn normalize_snapshot_deps(tasks: &mut [Task]) {
-    let snapshot: Vec<Task> = tasks.to_vec();
-    for task in tasks.iter_mut() {
-        let mut resolved = Vec::new();
-        let mut push_unique = |id: String| {
-            if !resolved.contains(&id) {
-                resolved.push(id);
-            }
-        };
-        let parent_tpl = task.expanded_from.as_deref().and_then(|pid| snapshot.iter().find(|c| c.id == pid));
-        let parent_dep_ids: std::collections::HashSet<String> = parent_tpl
-            .map(|tpl| {
-                tpl.deps
-                    .iter()
-                    .filter_map(|pd| snapshot.iter().find(|c| &c.id == pd || &c.key == pd))
-                    .map(|c| c.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        for dep in &task.deps {
-            if let Some(target) = snapshot.iter().find(|c| &c.id == dep || &c.key == dep) {
-                if parent_dep_ids.contains(&target.id) {
-                    continue;
-                }
-                if target.template == Some(true)
-                    && task.expanded_from.as_deref() != Some(target.id.as_str())
-                    && target.expansion_state.as_deref() == Some("done")
-                {
-                    let children: Vec<String> = snapshot
-                        .iter()
-                        .filter(|c| c.expanded_from.as_deref() == Some(target.id.as_str()))
-                        .map(|c| c.id.clone())
-                        .collect();
-                    if !children.is_empty() {
-                        for cid in children {
-                            push_unique(cid);
-                        }
-                    } else {
-                        push_unique(target.id.clone());
-                    }
-                } else {
-                    push_unique(target.id.clone());
-                }
-            } else {
-                let mut matched_foreach = false;
-                for child in snapshot
-                    .iter()
-                    .filter(|c| c.key.strip_prefix(dep.as_str()).is_some_and(|rest| rest.starts_with('#')))
-                {
-                    matched_foreach = true;
-                    push_unique(child.id.clone());
-                }
-                if !matched_foreach {
-                    push_unique(dep.clone());
-                }
-            }
-        }
-        if let Some(tpl) = parent_tpl {
-            push_unique(tpl.id.clone());
-        }
-        task.deps = resolved;
-    }
 }
 
 pub(super) fn is_local_session_bound(core: &Core, host_session: &str) -> Option<bool> {
@@ -1354,7 +1246,7 @@ async fn build_snapshot(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
     let (agent, model, pid, _, _) = resolve_coordinator_meta_and_entries(core, &run, false).await;
     let run = sync_coordinator_meta(&core.drove, run, agent, model, pid);
     let mut tasks = core.drove.store.list_tasks(id);
-    normalize_snapshot_deps(&mut tasks);
+    super::plan::normalize_snapshot_deps(&mut tasks);
     let workers = core.drove.store.list_workers(Some(id));
     let attempts = core.drove.store.list_attempts(Some(id), None, None);
     let messages = core.drove.store.list_messages(id, None, false, None);

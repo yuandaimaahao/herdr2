@@ -4,6 +4,12 @@
 
 ### 中文
 
+- Drove 的 `merge`、`merged`、`reject` 和 `rollback` 现在必须传入检查差异时的 `--candidate`。回滚已合入任务后，Core 会清除旧验收记录、列出失效的下游任务并保留独立任务的结果。
+
+- Drove 支持 `plan --dry-run` 预览依赖。计划与批量追加会先校验整张图，重复任务、缺失引用或循环依赖会阻止整批提交。`when` 和 `foreachFrom` 自动等待来源任务。`exec` 会校验结构化输出，并支持内联 `review`。
+
+- Drove 在临时 Git 工作树中验证任务、合并前重放结果和整个 Run。新增的临时文件会随工作树清理。验证期间源文件变化时，Run 保持未完成。
+
 - Pair 对话框分开展示副手状态和任务进度。可对比累计、本轮和实时差异，接管后重新验证，并区分已应用但未提交的改动与已合入的提交。聊天中的 `/pair rollback` 会先显示预览。
 
 - Pair 回滚预览会列出当前隔离目录的改动和已知撤销冲突。桌面确认丢弃时会再次比对预览。用 `pair unbind --keep-sub` 解绑后，副手可以继续使用原工作目录，审查员会停止。
@@ -20,6 +26,12 @@
 - Verify 每轮独立执行。验证或审查后的额外改动会阻止合入。Drove 等待确认期间暂停依赖任务，写回开始后拒绝取消。
 
 ### English
+
+- Drove now requires the reviewed `--candidate` on `merge`, `merged`, `reject` and `rollback`. Reverting a landing clears the Run verification proof and lists invalidated dependents while preserving independent results.
+
+- Preview a Drove graph with `plan --dry-run`. Plans and batch additions reject duplicate keys, missing references and cycles before publishing any tasks. Both `when` and `foreachFrom` wait for their sources. Exec tasks validate structured output and support inline review.
+
+- Drove verifies tasks, replayed candidates and Runs in disposable Git worktrees. Temporary build products are discarded. A source change during verification prevents Run completion.
 
 - The Pair dialog separates worker status from task progress. Compare cumulative, per-round and live changes, verify Main edits after takeover and distinguish uncommitted changes from landed commits. Chat opens a preview for `/pair rollback`.
 

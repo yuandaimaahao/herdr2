@@ -1,4 +1,4 @@
-//! DAG scheduler, foreachFrom expansion, exec task runner, and stall watchdog.
+//! DAG scheduler, foreachFrom expansion, and stall watchdog.
 
 use super::notify::notify_coordinator;
 use super::pool::dispatch_agent_task;
@@ -88,8 +88,7 @@ pub async fn tick_once(core: &Arc<Core>) {
             continue;
         }
 
-        if !tasks.is_empty() && tasks.iter().filter(|t| t.template != Some(true)).all(|t| is_terminal_status(t.status))
-        {
+        if !tasks.is_empty() && tasks.iter().all(|t| is_terminal_status(t.status)) {
             continue;
         }
 
@@ -137,7 +136,7 @@ pub async fn tick_once(core: &Arc<Core>) {
                 task.isolation = Isolation::Worktree;
                 core.drove.store.change_task(
                     &task.id,
-                    |t| t.status == TaskStatus::Ready,
+                    |t| t.status == TaskStatus::Ready && t.execution_version == task.execution_version,
                     |t| {
                         t.isolation = Isolation::Worktree;
                         t.effective_isolation = Some(Isolation::Worktree);
@@ -150,7 +149,7 @@ pub async fn tick_once(core: &Arc<Core>) {
                 let r = run.clone();
                 let batch = batch.clone();
                 tokio::spawn(async move {
-                    run_exec_task(c, r, task, batch).await;
+                    super::exec::run_exec_task(c, r, task, batch).await;
                 });
                 continue;
             }
@@ -275,32 +274,54 @@ pub async fn tick_once(core: &Arc<Core>) {
 
 fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
     for tpl in tasks {
-        if tpl.template != Some(true) || tpl.expansion_state.as_deref() == Some("done") {
+        if tpl.template != Some(true)
+            || !matches!(tpl.status, TaskStatus::Pending | TaskStatus::Ready)
+            || tpl.expansion_state.as_deref() == Some("done")
+        {
             continue;
         }
         let Some(ff) = &tpl.foreach_from else { continue };
         let Some(src) = tasks.iter().find(|t| t.key == ff.task || t.id == ff.task) else {
             continue;
         };
-        if !is_terminal_status(src.status) {
+        let ready = readiness(tpl, tasks);
+        if ready == TaskStatus::Pending || !is_terminal_status(src.status) {
             continue;
         }
-        if src.status != TaskStatus::Succeeded {
-            let _ = core.drove.store.update_task(&tpl.id, |t| {
-                t.expansion_state = Some("done".into());
-                t.status = TaskStatus::Skipped;
-            });
-            continue;
-        }
-        let arr = extract_foreach_array(src, ff.path.as_deref()).unwrap_or_default();
+        let arr = if ready == TaskStatus::Ready && src.status == TaskStatus::Succeeded {
+            extract_foreach_array(src, ff.path.as_deref()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if arr.is_empty() {
-            let _ = core.drove.store.update_task(&tpl.id, |t| {
-                t.expansion_state = Some("done".into());
-                t.status = TaskStatus::Skipped;
+            let _ = core.drove.store.change_task(
+                &tpl.id,
+                |t| t == tpl,
+                |t| {
+                    t.expansion_state = Some("done".into());
+                    t.status = TaskStatus::Skipped;
+                },
+            );
+            continue;
+        }
+        // Expanded tasks embed {{item}} in the command, spec and file set.
+        // A retry may reuse an ID only if it still describes the same input.
+        if tasks.iter().filter(|t| t.expanded_from.as_ref() == Some(&tpl.id)).any(|child| {
+            let index =
+                child.key.rsplit_once('#').and_then(|(_, n)| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1));
+            index.and_then(|i| arr.get(i)).is_none_or(|item| Some(item) != child.context.as_ref())
+        }) {
+            core.drove.store.change_task(&tpl.id, |t| t == tpl, |t| {
+                t.status = TaskStatus::Failed;
+                t.result = Some(TaskResult {
+                    summary: "foreachFrom inputs changed after expansion. Restore the inputs or submit a new template with a different key.".into(),
+                    ..Default::default()
+                });
             });
             continue;
         }
         let existing: HashSet<String> = tasks.iter().map(|t| t.key.clone()).collect();
+        let mut children = Vec::new();
         for (idx, item) in arr.into_iter().enumerate() {
             let child_key = format!("{}#{}", tpl.key, idx + 1);
             if existing.contains(&child_key) {
@@ -337,7 +358,7 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
             });
             let files: Vec<String> = tpl.files.iter().map(|f| f.replace("{{item}}", &item_str)).collect();
 
-            core.drove.store.create_task(super::store::CreateTaskInput {
+            children.push(super::store::Store::prepare_task(super::store::CreateTaskInput {
                 run_id: run.id.clone(),
                 key: child_key,
                 title,
@@ -369,12 +390,11 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
                 fork_from: tpl.fork_from.clone(),
                 fork_mode: tpl.fork_mode.clone(),
                 channels: tpl.channels.clone(),
-            });
+            }));
         }
-        let _ = core.drove.store.update_task(&tpl.id, |t| {
-            t.expansion_state = Some("done".into());
-            t.status = TaskStatus::Succeeded;
-        });
+        if let Err(e) = core.drove.store.publish_plan(run, &mut children, super::plan::Submission::Expansion(tpl)) {
+            eprintln!("drove: failed to expand {}: {}", tpl.key, e.message);
+        }
     }
 }
 
@@ -398,79 +418,72 @@ pub(super) fn promote_pending_tasks(core: &Arc<Core>, tasks: &[Task]) {
 
 fn promote_pending_tasks_in_store(store: &super::store::Store, tasks: &[Task]) {
     for task in tasks {
-        if task.status != TaskStatus::Pending || task.template == Some(true) {
+        if task.template == Some(true) || !matches!(task.status, TaskStatus::Pending | TaskStatus::Ready) {
             continue;
         }
-        let rule = task.trigger_rule.unwrap_or(TriggerRule::AllSuccess);
-        let mut dep_statuses = Vec::with_capacity(task.deps.len());
-        let mut unresolved = false;
-        for dep_ref in &task.deps {
-            if let Some(d) = tasks.iter().find(|t| &t.id == dep_ref || &t.key == dep_ref) {
-                if d.template == Some(true) && task.expanded_from.as_deref() != Some(d.id.as_str()) {
-                    if d.expansion_state.as_deref() != Some("done") {
-                        unresolved = true;
-                    }
-                    let mut child_count = 0usize;
-                    for child in tasks.iter().filter(|c| c.expanded_from.as_deref() == Some(d.id.as_str())) {
-                        child_count += 1;
-                        if !is_terminal_status(child.status) {
-                            unresolved = true;
-                        }
-                        dep_statuses.push(child.status);
-                    }
-                    if child_count == 0 {
-                        if !is_terminal_status(d.status) {
-                            unresolved = true;
-                        }
-                        dep_statuses.push(d.status);
-                    }
-                } else {
-                    if !is_terminal_status(d.status) {
-                        unresolved = true;
-                    }
-                    dep_statuses.push(d.status);
+        let status = readiness(task, tasks);
+        if task.status != status {
+            store.change_task(
+                &task.id,
+                |t| t.status == task.status && t.execution_version == task.execution_version,
+                |t| t.status = status,
+            );
+        }
+    }
+}
+
+/// Re-evaluate legacy Ready rows as well as newly submitted and retried work.
+pub(super) fn readiness(task: &Task, tasks: &[Task]) -> TaskStatus {
+    let mut statuses = Vec::new();
+    for dep in &task.deps {
+        // A successful condition source alone cannot satisfy any_success.
+        if task.implicit_deps.contains(dep) {
+            continue;
+        }
+        if let Some(parent) = tasks.iter().find(|d| &d.id == dep || &d.key == dep) {
+            if parent.template == Some(true) && task.expanded_from.as_ref() != Some(&parent.id) {
+                if !is_terminal_status(parent.status) {
+                    return TaskStatus::Pending;
                 }
-            } else {
-                for child in
-                    tasks.iter().filter(|c| c.key.strip_prefix(dep_ref.as_str()).is_some_and(|r| r.starts_with('#')))
-                {
-                    if !is_terminal_status(child.status) {
-                        unresolved = true;
-                    }
-                    dep_statuses.push(child.status);
+                let before = statuses.len();
+                statuses
+                    .extend(tasks.iter().filter(|c| c.expanded_from.as_ref() == Some(&parent.id)).map(|t| t.status));
+                if statuses.len() != before {
+                    continue;
                 }
             }
-        }
-        let (should_skip, should_ready) = match rule {
-            TriggerRule::AllSuccess => {
-                if dep_statuses
+            statuses.push(parent.status);
+        } else {
+            let before = statuses.len();
+            statuses.extend(
+                tasks
                     .iter()
-                    .any(|s| matches!(s, TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Skipped))
-                {
-                    (true, false)
-                } else if !unresolved {
-                    if when_matches(task.when.as_ref(), tasks) { (false, true) } else { (true, false) }
-                } else {
-                    (false, false)
-                }
+                    .filter(|c| c.key.strip_prefix(dep.as_str()).is_some_and(|tail| tail.starts_with('#')))
+                    .map(|c| c.status),
+            );
+            if statuses.len() == before {
+                return TaskStatus::Pending;
             }
-            TriggerRule::AnySuccess => {
-                if !unresolved {
-                    if dep_statuses.contains(&TaskStatus::Succeeded) && when_matches(task.when.as_ref(), tasks) {
-                        (false, true)
-                    } else {
-                        (true, false)
-                    }
-                } else {
-                    (false, false)
-                }
-            }
-        };
-        if should_skip {
-            let _ = store.update_task(&task.id, |t| t.status = TaskStatus::Skipped);
-        } else if should_ready {
-            let _ = store.update_task(&task.id, |t| t.status = TaskStatus::Ready);
         }
+    }
+    let any = task.trigger_rule == Some(TriggerRule::AnySuccess);
+    if !any && statuses.iter().any(|s| matches!(s, TaskStatus::Skipped | TaskStatus::Failed | TaskStatus::Cancelled)) {
+        return TaskStatus::Skipped;
+    }
+    if statuses.iter().any(|s| !is_terminal_status(*s)) {
+        return TaskStatus::Pending;
+    }
+    if let Some(when) = &task.when
+        && !tasks.iter().any(|t| (t.key == when.task || t.id == when.task) && is_terminal_status(t.status))
+    {
+        return TaskStatus::Pending;
+    }
+    if (any && !statuses.is_empty() && !statuses.contains(&TaskStatus::Succeeded))
+        || !when_matches(task.when.as_ref(), tasks)
+    {
+        TaskStatus::Skipped
+    } else {
+        TaskStatus::Ready
     }
 }
 
@@ -716,283 +729,6 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
             .await;
         }
     }
-}
-
-async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: super::integrate::WorktreeBatch) {
-    let attempt_id = super::crypto::rand_id("att");
-    let attempt = Attempt {
-        id: attempt_id.clone(),
-        task_id: task.id.clone(),
-        run_id: run.id.clone(),
-        worker_id: "exec".into(),
-        agent: "exec".into(),
-        model: None,
-        effort: None,
-        fast: None,
-        route_reason: "exec".into(),
-        reused: false,
-        retry_of: None,
-        hint: None,
-        started_at: now_iso(),
-        ended_at: None,
-        awaiting_late_done: None,
-        tokens: TokenCounts::default(),
-        cost: None,
-        estimated: None,
-        outcome: None,
-        failure: None,
-        result: None,
-        kind: Some("exec".into()),
-        review_round: None,
-        verifying: None,
-        verify_rejections: None,
-        stagnant_rejections: None,
-        last_verify_hash: None,
-        last_tree_sha: None,
-        verify_log_artifact_id: None,
-        verify_ai_digest: None,
-        ai_diagnosis: None,
-        spinning_detected_at: None,
-    };
-    let (cwd, dir, _) = match worktree_for_task(&core, &run, &task, None, batch).await {
-        Ok((cwd, Some(dir), notice)) => (cwd, dir, notice),
-        _ => {
-            core.drove.release_task_reservation(&task.id);
-            super::fail_or_retry_task(
-                &core,
-                &run.id,
-                &task.id,
-                "",
-                FailureKind::AgentError,
-                "Cannot create isolated exec worktree",
-                0,
-            )
-            .await;
-            return;
-        }
-    };
-    let mut delivery = match super::delivery::start(&run, &task, Some(&dir), &attempt) {
-        Ok(Some(d)) => d,
-        _ => {
-            core.drove.release_task_reservation(&task.id);
-            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(&dir));
-            super::fail_or_retry_task(
-                &core,
-                &run.id,
-                &task.id,
-                "",
-                FailureKind::AgentError,
-                "Cannot identify exec baseline",
-                0,
-            )
-            .await;
-            return;
-        }
-    };
-    core.drove.store.insert_attempt(attempt);
-    // Start guard: a task cancelled between the scheduler's Ready snapshot and here never
-    // resurrects — settle the fresh attempt as cancelled instead of running it.
-    if core.drove.store.mark_task_running_if_ready(&task.id, |t| t.delivery = Some(delivery.clone())).is_none() {
-        let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
-            a.outcome = Some(Outcome::Failed);
-            a.ended_at = Some(now_iso());
-            a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
-        });
-        core.drove.cleanup_attempt(&attempt_id);
-        super::delivery::release(&run, &delivery);
-        core.drove.release_task_reservation(&task.id);
-        core.drove.wake_scheduler();
-        return;
-    }
-    core.drove.release_task_reservation(&task.id);
-    let exec_version = core.drove.store.get_task(&task.id).map(|t| t.execution_version.unwrap_or(0)).unwrap_or(0);
-    let cancel_rx = core.drove.task_cancel_rx(&task.id);
-
-    let spec = task.exec.clone().unwrap_or(ExecSpec {
-        cmd: Some(task.spec.change.clone()),
-        program: None,
-        args: None,
-        env: None,
-        timeout_sec: task.timeout_sec,
-        parse_json: None,
-    });
-    let timeout = Duration::from_secs(spec.timeout_sec.or(task.timeout_sec).unwrap_or(300));
-    let mut cmd = if let Some(prog) = &spec.program {
-        let mut c = super::bg_tokio_command(prog);
-        if let Some(args) = &spec.args {
-            c.args(args);
-        }
-        c
-    } else {
-        #[cfg(windows)]
-        let c = {
-            let mut cmd = super::bg_tokio_command("cmd");
-            cmd.args(["/C", spec.cmd.as_deref().unwrap_or("")]);
-            cmd
-        };
-        #[cfg(not(windows))]
-        let c = {
-            let mut cmd = super::bg_tokio_command("sh");
-            cmd.args(["-c", spec.cmd.as_deref().unwrap_or("")]);
-            cmd
-        };
-        c
-    };
-    cmd.current_dir(&cwd).envs(crate::worktree::reuse::cache_env(&cwd));
-    if let Some(env_map) = &spec.env {
-        cmd.envs(env_map);
-    }
-
-    cmd.env("H2_DROVE_WORKER_ID", "exec");
-    // Scoped, cancellable execution: the exec's whole process group is ended and reaped on
-    // timeout or task cancellation, so nothing it started keeps writing to the workspace.
-    let out = super::child::run_controlled(cmd, timeout, cancel_rx.clone()).await;
-    let cancelled = out.as_ref().map(|o| o.cancelled).unwrap_or(false);
-    let stale = !core
-        .drove
-        .store
-        .get_task(&task.id)
-        .is_some_and(|t| t.execution_version.unwrap_or(0) == exec_version && t.status == TaskStatus::Running)
-        || core.drove.store.get_attempt(&attempt_id).is_some_and(|a| a.outcome.is_some());
-    if stale || cancelled {
-        let msg = if cancelled {
-            "exec cancelled by coordinator".to_string()
-        } else {
-            "exec settled by a newer generation or cancellation".to_string()
-        };
-        let _ = core.drove.store.settle_attempt_if_open(&attempt_id, |a| {
-            a.outcome = Some(Outcome::Failed);
-            a.ended_at = Some(now_iso());
-            a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: msg.clone() });
-        });
-        core.drove.cleanup_attempt(&attempt_id);
-        super::delivery::release(&run, &delivery);
-        core.drove.wake_scheduler();
-        return;
-    }
-    match out {
-        Ok(o) if o.timed_out => {
-            let msg = format!("exec timed out after {}s", timeout.as_secs());
-            let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
-                a.outcome = Some(Outcome::Failed);
-                a.ended_at = Some(now_iso());
-                a.failure = Some(AttemptFailure { kind: FailureKind::Timeout, message: msg.clone() });
-            });
-            super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::Timeout, &msg, 0).await;
-        }
-        Ok(o) => {
-            let stdout = o.stdout.trim().to_string();
-            let stderr = o.stderr.trim().to_string();
-            if o.success {
-                let parsed_data = if spec.parse_json.unwrap_or(true) && !stdout.is_empty() {
-                    serde_json::from_str::<Value>(&stdout).ok()
-                } else {
-                    None
-                };
-                let summary =
-                    if stdout.is_empty() { "exec succeeded".into() } else { stdout.chars().take(400).collect() };
-                let prepared = async {
-                    let files = super::delivery::pin(&run, &mut delivery).map_err(|e| e.message)?;
-                    if let Some(v) = &task.spec.verify {
-                        let (cmd, secs) = match v {
-                            VerifySpec::Cmd(cmd) => (cmd.as_str(), 300),
-                            VerifySpec::Obj(o) => (o.cmd.as_str(), o.timeout_sec.unwrap_or(300)),
-                        };
-                        let check = super::verify::run_verify_command(&cwd, cmd, secs, cancel_rx.clone()).await;
-                        if !check.success {
-                            return Err(format!("exec verification failed: {}", check.combined_output));
-                        }
-                        super::delivery::check(&run, &delivery, "verify").map_err(|e| e.message)?;
-                    }
-                    Ok(files)
-                }
-                .await;
-                let files = match prepared {
-                    Ok(files) => files,
-                    Err(msg) => {
-                        if let Some(c) = &delivery.candidate {
-                            let _ = crate::worktree::drop_candidate_ref(std::path::Path::new(&run.cwd), c);
-                        }
-                        if core
-                            .drove
-                            .store
-                            .settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
-                                a.outcome = Some(Outcome::Failed);
-                                a.ended_at = Some(now_iso());
-                                a.failure =
-                                    Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
-                            })
-                            .is_some()
-                        {
-                            super::fail_or_retry_task(
-                                &core,
-                                &run.id,
-                                &task.id,
-                                &attempt_id,
-                                FailureKind::AgentError,
-                                &msg,
-                                0,
-                            )
-                            .await;
-                        }
-                        return;
-                    }
-                };
-                let pending = !files.is_empty();
-                let tr = TaskResult {
-                    summary,
-                    compact_summary: None,
-                    data: parsed_data,
-                    files_modified: pending.then_some(files),
-                    blockers: None,
-                    output_file_hashes: None,
-                };
-                // Task + attempt settle together in ONE critical section (no split state).
-                let finished = core.drove.store.finish_task_and_attempt_atomic(
-                    &task.id,
-                    &attempt_id,
-                    exec_version,
-                    |a| {
-                        a.outcome = Some(Outcome::Succeeded);
-                        a.ended_at = Some(now_iso());
-                        a.result = Some(tr.clone());
-                    },
-                    |t| {
-                        t.status = if pending { TaskStatus::AwaitingApproval } else { TaskStatus::Succeeded };
-                        t.delivery = pending.then(|| delivery.clone());
-                        t.exec_phase = None;
-                        t.result = Some(tr.clone());
-                    },
-                );
-                if pending && finished.is_some() {
-                    super::delivery::announce(&core, &run, &task, &delivery).await;
-                    return;
-                }
-            } else {
-                let msg = format!("exec exited {:?}: {}", o.exit_code, if stderr.is_empty() { stdout } else { stderr });
-                let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
-                    a.outcome = Some(Outcome::Failed);
-                    a.ended_at = Some(now_iso());
-                    a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
-                });
-                super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::AgentError, &msg, 0)
-                    .await;
-            }
-        }
-        Err(e) => {
-            let msg = format!("exec spawn failed: {e}");
-            let _ = core.drove.store.settle_attempt_if_task_live(&task.id, &attempt_id, exec_version, |a| {
-                a.outcome = Some(Outcome::Failed);
-                a.ended_at = Some(now_iso());
-                a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
-            });
-            super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::AgentError, &msg, 0).await;
-        }
-    }
-    if !super::delivery::retained(&core, &run, &delivery.worktree) {
-        super::delivery::release(&run, &delivery);
-    }
-    core.drove.wake_scheduler();
 }
 
 pub fn is_terminal_status(s: TaskStatus) -> bool {

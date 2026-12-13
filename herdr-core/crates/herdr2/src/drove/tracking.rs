@@ -78,6 +78,7 @@ pub(crate) struct RunTracking {
     pub budget_warned: bool,
     pub budget_ack_watermark: Option<(u64, u64)>,
     pub reviewer_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub completion_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     pub merge_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     pub narrator: NarratorTracking,
 }
@@ -87,6 +88,7 @@ impl RunTracking {
         !self.budget_warned
             && self.budget_ack_watermark.is_none()
             && self.reviewer_semaphore.is_none()
+            && self.completion_lock.is_none()
             && self.merge_lock.is_none()
             && self.narrator.is_empty()
     }
@@ -409,6 +411,12 @@ impl DroveRuntime {
 
     pub fn clear_worker_runtime_state(&self, worker_id: &str) {
         self.lock_tracking().workers.remove(worker_id);
+    }
+
+    pub(super) fn try_complete_run(&self, run_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let mut t = self.lock_tracking();
+        let rt = t.runs.entry(run_id.to_string()).or_default();
+        rt.completion_lock.get_or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone().try_lock_owned().ok()
     }
 
     pub fn run_merge_lock(&self, run_id: &str) -> Arc<tokio::sync::Mutex<()>> {

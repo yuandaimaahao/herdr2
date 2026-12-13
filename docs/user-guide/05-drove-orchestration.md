@@ -58,6 +58,29 @@
 > [!NOTE]
 > **防死循环保护（Review 三段式熔断机制）**：如果某个任务连续 2 轮代码审查未通过，Drove 会自动熔断并把问题移交给**主 Agent 亲自接管修复**，之后仅放行 1 次终审复核；若终审仍存在分歧，会立刻硬熔断并向你汇报历轮问题与处理建议，等你明确拍板（定向继续修或直接收口），绝不会在后台空转烧光额度。
 
+#### 提交前检查计划
+
+使用计划文件时，先在目标机器上更新 Core，再预览任务和依赖。也可以用 `--validate-only` 代替 `--dry-run`。
+
+```bash
+h2 drove plan --file plan.yaml --dry-run
+h2 drove plan --file plan.yaml
+```
+
+预览会检查工作区和依赖关系，不创建 Run、不切换当前 Run，也不启动任务。正式提交会重新校验。任务可以引用同一批里写在后面的任务。静态 `foreach` 会在预览时展开，引用组名会等待该组的所有任务。动态 `foreachFrom` 先显示模板，等来源任务成功后才会生成子任务。
+
+- `when: {task: check, path: ok, equals: true}` 会自动等待 `check`，无需重复填写 `deps`。只有 `check` 成功且输出中的 `ok` 为布尔值 `true` 时才执行，条件不满足会标为 `skipped`。
+- 重复键、未知角色、引用不存在或循环依赖都会让整批提交失败。循环报错会列出路径，例如 `build -> test -> build`。批量 `drove add` 也会校验已有任务和新增任务组成的图，失败时保留原计划。
+- 为 `kind: exec` 声明 `outputSchema` 时，标准输出必须是符合约定的 JSON。校验失败会阻止后续验证和候选提交。命令任务可以配置内联 `review`。审查器会收到候选补丁和最多 4096 个字符的标准输出，请避免输出密钥。审查拒绝或审查器不可用时，任务失败，依赖它的任务不会按成功分支继续。修复问题后可用 `h2 drove retry <任务键>` 重试。命令任务不能启用 `keepRegressionTests`，需要保留回归测试时可单独安排测试任务。
+
+#### 验证在哪个工作区执行
+
+任务验证使用已固定的候选版本。并行任务合并前需要重放时，会验证合并后的版本。Run 验证会读取当前分支以及快照策略允许的未提交改动，包括尚未提交的已验收改动。三种验证都会在独立的临时 Git 工作树中执行，保留原来的项目子目录。
+
+- 用相对路径运行测试。验证结束后，Drove 会清理临时工作树和新生成的文件。如果验证命令改变了受版本控制的输入或 HEAD，即使命令退出码为零也不能通过。
+- 同一 Run 同时只能有一个 `complete` 在执行。验证期间源文件发生变化时，Drove 返回 `workspace_changed`。确认改动后重新运行 `h2 drove complete`。成功后可以在 `h2 drove show` 的 `run.finalization.verifiedTreeSha` 查看通过验证的 Git 树。
+- 临时工作树不限制绝对路径、外部服务或共享 Git 元数据。请只运行可信的验证命令。无法建立 Git 快照时会返回 `verify_isolation_unavailable`，包括当前无法复制候选的 AOSP harness 工作区。
+
 ### 第三步：中途追加需求——一句 `/drove-add` 热插拔派单
 
 一轮 Drove 正在跑，或者刚跑完进入已完成状态，突然想到还要补一个测试、改一处文档或修个小 Lint？
@@ -214,9 +237,11 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 5. **架构师确认合入**。架构师会话每轮可看到工作区路径、任务状态和少量改动文件。多个 Worker 或架构师与 Worker 修改同一路径时会提示可能重叠，实际冲突由架构师判断。大仓库扫描超时会标注摘要不完整。只有明确查询时才调用 AOSP Harness。
    - 用 `h2 drove diff --all --run RUN` 汇总运行中、待确认和保留返工的工作区。用 `h2 drove diff TASK --live` 查看执行命令时的修改，包含未跟踪文件。查看不会更新候选提交。
    - 合入前执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
+   - 合入、手动登记、驳回和回滚都必须传入 `--candidate`，值为检查差异时的完整候选提交号或 Harness 摘要。手动登记还要用 `--commit` 传入实际落地的提交号。候选变更后需重新检查差异。
    - 确认接受后执行 `h2 drove merge TASK --candidate SHA`。与候选无关的暂存、未暂存和未跟踪文件会保留。
-   - 快照合入只写回 Worker 增量，不改 HEAD 和暂存区。并行任务让基线前进后，Core 尝试重放增量，在隔离目录对组合结果重跑已配置的任务验证。遇到冲突或验证失败时，由架构师整合并验证，最后用 `h2 drove merged TASK --commit SHA` 登记实际提交。
-   - `h2 drove reject TASK --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK` 丢弃待确认候选、撤销快照增量或回退独立 Git 提交。混合提交需要手动撤销。
+   - 快照合入只写回 Worker 增量，不改 HEAD 和暂存区。并行任务让基线前进后，Core 尝试重放增量，在隔离目录对组合结果重跑已配置的任务验证。遇到冲突或验证失败时，由架构师整合并验证，最后用 `h2 drove merged TASK --candidate SHA --commit LANDED_SHA` 登记实际提交。
+   - `h2 drove reject TASK --candidate SHA --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK --candidate SHA` 丢弃待确认候选、撤销快照增量或回退独立 Git 提交。混合提交需要手动撤销。
+   - 回滚前先处理仍在执行、待审批或保留返工的下游任务，已合入的下游需按依赖逆序回滚。遇到 `downstream_busy` 时按提示处理阻塞项。撤销成功后，原任务变为 `cancelled`，受影响的下游标为 `skipped`，命令返回 `invalidated` 列表。原有验收记录失效，独立任务保持原状。按依赖顺序 `retry` 已回滚任务，再次运行 `complete`。若 `foreachFrom` 已展开条目的输入发生变化，恢复原输入或使用新键提交模板。若收到 `rollback_interrupted`，先检查实际工作区和提交记录再恢复 Run。
    - Verify 或 Review 产生额外改动会阻止合入。清理或重新导出后再验证。合入开始后，取消会返回 `merge_in_progress`，请等待合入结果。
    - Git worktree 隔离工作目录。涉及外部仓库时，需为每个写入目标单独提供隔离环境。AOSP Harness 的合入由其自身工具执行。
    - Worker 复用时会收到基线变化和部分变更路径。若已测得上下文用量达到 65%，下次派单或审查会选择其他健康会话或新建会话。

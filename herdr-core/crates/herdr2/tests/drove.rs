@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[path = "drove/plan.rs"]
+mod plan;
 #[path = "drove/snapshot.rs"]
 mod snapshot;
 
@@ -776,7 +778,7 @@ fn drove_verify_gate_rejects_failure_then_passes_with_artifact_log() {
 #[test]
 fn drove_coordinator_can_approve_after_daemon_restart() {
     let s = drove_session();
-    wait_web_port(&s);
+    let (port, key) = wait_web_port(&s);
     configure_fake_coder(&s);
     let repo = s.root.join("restart_approval");
     delivery::init(&repo);
@@ -793,7 +795,29 @@ fn drove_coordinator_can_approve_after_daemon_restart() {
     let task = &first["tasks"][0];
     assert_eq!(task["status"], "awaiting_approval", "{first}");
     let id = task["id"].as_str().unwrap();
-    let wrong = s.cmd().env("H2_DROVE_WORKER_ID", "wkr_99").args(["drove", "merge", id]).output().unwrap();
+    let secret = read_coordinator_secret(&key);
+    for op in ["merge", "merged", "reject", "rollback"] {
+        assert!(!s.h2(&["drove", op, id]).status.success());
+        for (body, status, code) in
+            [(json!({}), 400, "candidate_required"), (json!({"candidate":"wrong"}), 409, "stale_attempt")]
+        {
+            let r = http_req(
+                port,
+                "POST",
+                &format!("/api/tasks/{id}/{op}"),
+                &[("x-drove-coordinator-secret", &secret)],
+                Some(&body),
+            );
+            assert_eq!(r.status, status, "{op}: {}", r.body);
+            assert!(r.body.contains(code), "{}", r.body);
+        }
+    }
+    let wrong = s
+        .cmd()
+        .env("H2_DROVE_WORKER_ID", "wkr_99")
+        .args(["drove", "merge", id, "--candidate", delivery::candidate(task)])
+        .output()
+        .unwrap();
     assert!(!wrong.status.success());
     assert!(s.cmd().args(["server", "stop"]).output().unwrap().status.success());
     assert_eq!(s.json(&wait)["tasks"][0]["delivery"], task["delivery"]);
@@ -827,11 +851,11 @@ fn drove_exec_uses_isolated_subdirectory_and_requires_coordinator() {
     assert_eq!(task["status"], "awaiting_approval", "{pending}");
     assert!(!cwd.join("output").exists());
     let head = delivery::git(&repo, &["rev-parse", "HEAD"]);
-    let landed = s.json(&["drove", "merge", "copy", "--run", run]);
+    let landed = s.json(&["drove", "merge", "copy", "--run", run, "--candidate", delivery::candidate(task)]);
     assert_eq!(landed["delivery"]["landed"]["worktreeApplied"], true);
     assert_eq!(std::fs::read_to_string(cwd.join("output")).unwrap(), "owner dirty");
     assert_eq!(head, delivery::git(&repo, &["rev-parse", "HEAD"]));
-    let undo = s.json(&["drove", "rollback", "copy", "--run", run]);
+    let undo = s.json(&["drove", "rollback", "copy", "--run", run, "--candidate", delivery::candidate(task)]);
     assert_eq!(undo["worktreeReverted"], true);
     assert!(undo["revertCommit"].is_null());
     assert_eq!(undo["task"]["delivery"]["reverted"], "worktree");
@@ -842,7 +866,7 @@ fn drove_exec_uses_isolated_subdirectory_and_requires_coordinator() {
 }
 
 #[test]
-fn drove_verify_drift_requires_cleanup_and_candidate_survives_worker_exit() {
+fn drove_verify_side_effects_are_discarded_and_candidate_survives_worker_exit() {
     let s = drove_session();
     wait_web_port(&s);
     configure_fake_coder(&s);
@@ -853,7 +877,7 @@ fn drove_verify_drift_requires_cleanup_and_candidate_survives_worker_exit() {
         "if test ! -e {0}; then touch {0} extra.txt; fi; mkdir -p __pycache__; touch __pycache__/cache.pyc",
         marker.display()
     );
-    let script = r#"SH:echo delivery > feature.txt && ! herdr2 drove worker done --outcome done --summary initial && test -e extra.txt && ! herdr2 drove worker done --outcome done --summary repeated && rm extra.txt && herdr2 drove worker done --outcome done --summary cleaned"#;
+    let script = "SH:echo delivery > feature.txt && herdr2 drove worker done --outcome done --summary isolated";
     let started = s.json(&["drove", "quick", "--cwd", repo.to_str().unwrap(), "--verify", &cmd, script]);
     let run = started["run"]["id"].as_str().unwrap();
     let waited = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
@@ -861,19 +885,22 @@ fn drove_verify_drift_requires_cleanup_and_candidate_survives_worker_exit() {
     assert_eq!(task["status"], "awaiting_approval", "{waited}");
     let id = task["id"].as_str().unwrap();
     let dir = std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap());
+    assert!(marker.exists());
+    assert!(!dir.join("extra.txt").exists());
+    assert!(!dir.join("__pycache__/cache.pyc").exists());
     let worker = s.json(&["drove", "show", run])["workers"][0].clone();
     s.json(&["kill", worker["h2Agent"].as_str().unwrap()]);
     wait_until("worker exit", || s.json(&["drove", "show", run])["workers"][0]["state"] == "dead");
     assert!(dir.join("feature.txt").exists());
     std::fs::write(dir.join("late.txt"), "late edit").unwrap();
-    let refused = s.h2(&["drove", "merge", id]);
+    let refused = s.h2(&["drove", "merge", id, "--candidate", delivery::candidate(task)]);
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("late.txt"));
     assert!(!repo.join("feature.txt").exists());
     std::fs::remove_file(dir.join("late.txt")).unwrap();
     assert!(!s.h2(&["drove", "merge", id, "--candidate", "stale"]).status.success());
-    s.json(&["drove", "merge", id]);
+    s.json(&["drove", "merge", id, "--candidate", delivery::candidate(task)]);
     assert_eq!(delivery::git(&repo, &["ls-files"]), "feature.txt");
-    s.json(&["drove", "rollback", id]);
+    s.json(&["drove", "rollback", id, "--candidate", delivery::candidate(task)]);
     assert!(!repo.join("feature.txt").exists());
     assert_eq!(delivery::git(&repo, &["rev-list", "--count", "HEAD"]), "3");
     assert!(!dir.exists());
@@ -895,15 +922,18 @@ fn drove_reject_keeps_candidate_and_cancel_discards_it() {
     assert_eq!(task["status"], "awaiting_approval", "{first}");
     let id = task["id"].as_str().unwrap();
     assert!(!s.h2(&["drove", "complete", "--run", run, "--force"]).status.success());
-    s.json(&["drove", "reject", id, "--reason", "append another iteration"]);
+    s.json(&["drove", "reject", id, "--candidate", delivery::candidate(task), "--reason", "append another iteration"]);
     let next = s.json(&wait);
     let reworked = &next["tasks"][0];
     assert_eq!(reworked["status"], "awaiting_approval", "{next}");
     assert_eq!(reworked["delivery"]["worktree"], task["delivery"]["worktree"]);
     let dir = std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap());
     assert_eq!(std::fs::read_to_string(dir.join("feature.txt")).unwrap(), "iteration\niteration\n");
-    s.json(&["drove", "rollback", id]);
-    assert!(!s.h2(&["drove", "merge", id]).status.success());
+    for op in ["merge", "reject", "rollback"] {
+        assert!(!s.h2(&["drove", op, id, "--candidate", delivery::candidate(task)]).status.success());
+    }
+    s.json(&["drove", "rollback", id, "--candidate", delivery::candidate(reworked)]);
+    assert!(!s.h2(&["drove", "merge", id, "--candidate", delivery::candidate(task)]).status.success());
     assert!(!repo.join("feature.txt").exists());
     assert!(delivery::git(&repo, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
     assert!(!dir.exists());
@@ -3367,141 +3397,6 @@ sys.exit(0)
 }
 
 #[test]
-fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
-    let s = drove_session();
-    let (port, key_file) = wait_web_port(&s);
-    let coord_secret = read_coordinator_secret(&key_file);
-    configure_fake_coder(&s);
-
-    let work_dir = s.root.join("edit_budget_repo");
-    delivery::init(&work_dir);
-    let coord = run_fake(&s, &[]);
-
-    // 1. Create a Run and pause it immediately so we can test dynamic DAG reshaping (`edit` + `cancel --skip-ok`).
-    let auth = [("x-drove-coordinator-secret", coord_secret.as_str()), ("x-drove-coordinator", coord.as_str())];
-    let created = http_req(
-        port,
-        "POST",
-        "/api/runs",
-        &auth,
-        Some(&json!({
-            "hostSession": coord,
-            "objective": "Dynamic edit, cycle guard, skip-ok cancel, and budget pause",
-            "cwd": work_dir.to_string_lossy(),
-            "maxConcurrency": 1
-        })),
-    );
-    assert_eq!(created.status, 200, "create run: {}", created.body);
-    let run_id = created.json.unwrap()["id"].as_str().unwrap().to_string();
-    s.json(&["drove", "use", &run_id]);
-    s.json(&["drove", "pause", &run_id]);
-
-    s.json(&[
-        "drove",
-        "add",
-        "--run",
-        &run_id,
-        "--key",
-        "step_a",
-        "--change",
-        "SH:echo 'emitting assistant stream tokens before done'\nSH:sleep 0.1 && printf 'a\\n' > a.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"a ok\"",
-    ]);
-    s.json(&["drove", "add", "--run", &run_id, "--key", "obsolete_mid", "--deps", "step_a", "--change", "SH:exit 1"]);
-    s.json(&[
-        "drove",
-        "add",
-        "--run",
-        &run_id,
-        "--key",
-        "step_c",
-        "--deps",
-        "step_a,obsolete_mid",
-        "--change",
-        "SH:placeholder",
-    ]);
-
-    // 2. Cycle guard: making `step_a` depend on `step_c` must fail with `dependency_cycle`.
-    let cyc =
-        s.cmd().args(["--json", "drove", "edit", "step_a", "--run", &run_id, "--deps", "step_c"]).output().unwrap();
-    assert!(!cyc.status.success(), "cycle edit must be rejected");
-    assert!(
-        String::from_utf8_lossy(&cyc.stderr).contains("dependency_cycle"),
-        "expected dependency_cycle, got: {}",
-        String::from_utf8_lossy(&cyc.stderr)
-    );
-
-    // 3. `cancel --skip-ok` removes `obsolete_mid` without cascade-skipping `step_c`, and `drove edit` updates `step_c` spec in-place.
-    s.json(&["drove", "cancel", "obsolete_mid", "--skip-ok", "--run", &run_id]);
-    let edited_c = s.json(&[
-        "drove",
-        "edit",
-        "step_c",
-        "--run",
-        &run_id,
-        "--title",
-        "Final Step C",
-        "--change",
-        "SH:grep -q a a.txt && printf 'c\\n' > c.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"c ok\"",
-    ]);
-    assert_eq!(edited_c["title"], "Final Step C");
-
-    // 4. Configure a tight token budget (`tokens: 1`) so after `step_a` runs and records tokens (or via attempt update),
-    //    or patch `budget: { "cost": 0.01 }` and verify budget circuit breaker pauses scheduling until resumed!
-    s.json(&["drove", "resume", &run_id]);
-    let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
-    assert_eq!(waited["settled"], true, "edited pipeline should settle cleanly: {waited}");
-    assert_eq!(std::fs::read_to_string(work_dir.join("a.txt")).unwrap(), "a\n");
-    assert_eq!(std::fs::read_to_string(work_dir.join("c.txt")).unwrap(), "c\n");
-
-    // Wait for trailing turn-end usage accounting from `fake_acp_agent.py` to flush into attempts.
-    wait_until("attempt token accounting flushed after turn end", || {
-        let snap = s.json(&["drove", "show", &run_id]);
-        let used_any_tok: u64 = snap["attempts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| {
-                a["tokens"]["input"].as_u64().unwrap_or(0)
-                    + a["tokens"]["output"].as_u64().unwrap_or(0)
-                    + a["tokens"]["cacheRead"].as_u64().unwrap_or(0)
-            })
-            .sum();
-        used_any_tok >= 1
-    });
-
-    let patched_budget =
-        http_req(port, "PATCH", &format!("/api/runs/{run_id}"), &auth, Some(&json!({ "budget": { "tokens": 1 } })));
-    assert_eq!(patched_budget.status, 200, "patch budget: {}", patched_budget.body);
-
-    s.json(&[
-        "drove",
-        "add",
-        "--run",
-        &run_id,
-        "--key",
-        "after_budget",
-        "--change",
-        "SH:printf 'resumed\\n' > after.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"after ok\"",
-    ]);
-
-    wait_until("run auto-pauses on budget_exceeded", || {
-        let r = s.json(&["drove", "show", &run_id]);
-        r["run"]["status"] == "paused" && r["run"]["pauseReason"] == "budget_exceeded"
-    });
-    assert!(!work_dir.join("after.txt").exists(), "task must not dispatch while budget_exceeded");
-
-    // Explicit `drove resume` acknowledges current usage watermark and allows `after_budget` to run!
-    s.json(&["drove", "resume", &run_id]);
-    let waited_after = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
-    assert_eq!(waited_after["settled"], true, "resumed run should settle: {waited_after}");
-    let snap = s.json(&["drove", "show", &run_id]);
-    let attempts = snap["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 3, "resume must not require a failed attempt: {snap}");
-    assert_eq!(attempts[2]["reused"], true, "{snap}");
-    assert_eq!(std::fs::read_to_string(work_dir.join("after.txt")).unwrap(), "resumed\n");
-}
-
-#[test]
 fn drove_stale_candidate_requires_coordinator_resolution_and_wall_clock_timeout() {
     let s = drove_session();
     let _ = wait_web_port(&s);
@@ -3567,17 +3462,35 @@ fn drove_stale_candidate_requires_coordinator_resolution_and_wall_clock_timeout(
     let first = s.json(&wait);
     assert_eq!(first["tasks"][0]["status"], "awaiting_approval", "{first}");
     assert_eq!(std::fs::read_to_string(repo.join("api.txt")).unwrap(), "v1\n");
-    s.json(&["drove", "merge", "t_api", "--run", &run_id]);
+    s.json(&["drove", "merge", "t_api", "--run", &run_id, "--candidate", delivery::candidate(&first["tasks"][0])]);
     let second = s.json(&wait);
     assert_eq!(second["tasks"][1]["status"], "awaiting_approval", "{second}");
-    let refused = s.h2(&["drove", "merge", "t_caller", "--run", &run_id]);
+    let refused = s.h2(&[
+        "drove",
+        "merge",
+        "t_caller",
+        "--run",
+        &run_id,
+        "--candidate",
+        delivery::candidate(&second["tasks"][1]),
+    ]);
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("manual_required"));
     assert!(!repo.join("caller.txt").exists());
     std::fs::copy(repo.join("api.txt"), repo.join("caller.txt")).unwrap();
     delivery::git(&repo, &["add", "caller.txt"]);
     delivery::git(&repo, &["commit", "-m", "adapt caller to v2"]);
     let sha = delivery::git(&repo, &["rev-parse", "HEAD"]);
-    s.json(&["drove", "merged", "t_caller", "--run", &run_id, "--commit", &sha]);
+    s.json(&[
+        "drove",
+        "merged",
+        "t_caller",
+        "--run",
+        &run_id,
+        "--candidate",
+        delivery::candidate(&second["tasks"][1]),
+        "--commit",
+        &sha,
+    ]);
     let waited = s.json(&wait);
     assert_eq!(waited["settled"], true, "run should settle after post-merge recovery + wall-clock timeout: {waited}");
 
@@ -3731,180 +3644,6 @@ fn drove_worker_mcp_contracts_and_pre_tool_guard_end_to_end() {
 }
 
 #[test]
-fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
-    let s = drove_session();
-    let _ = wait_web_port(&s);
-    configure_fake_roles(&s);
-
-    let work_dir = s.root.join("foreach_retry_ask_repo");
-    delivery::init(&work_dir);
-    let gate_flag = work_dir.join("upstream_ok.txt");
-
-    // 1. Start a DAG where `emit_mods` fails on attempt 1 (until `gate_flag` exists),
-    //    cascading `skipped` through `dyn_check` (`foreachFrom`, `template: true`) -> `final_join`,
-    //    while static `foreach` (`static_touch`) tests `{{item}}` in `exec.cmd` and `files`.
-    let plan = json!({
-        "objective": "Verify foreach/foreachFrom exec {{item}}, template retry reopen, and MCP ask dedup",
-        "cwd": work_dir.display().to_string(),
-        "tasks": [
-            {
-                "key": "static_touch",
-                "title": "Static foreach exec placeholder",
-                "kind": "exec",
-                "foreach": ["alpha", "beta"],
-                "files": ["out-{{item}}.txt"],
-                "exec": {
-                    "cmd": "printf '%s' '{{item}}' > out-{{item}}.txt && cat out-{{item}}.txt"
-                },
-                "spec": {
-                    "target": "out-{{item}}.txt",
-                    "change": "Write {{item}}",
-                    "acceptance": "File created"
-                }
-            },
-            {
-                "key": "emit_mods",
-                "title": "Emit JSON array once gate_flag exists",
-                "kind": "exec",
-                "exec": {
-                    "cmd": format!("test -f {} && printf '{{\"items\":[\"m1\",\"m2\"]}}'", gate_flag.display()),
-                    "parseJson": true
-                },
-                "spec": {
-                    "target": "manifest",
-                    "change": "Emit items",
-                    "acceptance": "JSON emitted"
-                }
-            },
-            {
-                "key": "dyn_check",
-                "title": "Dynamic foreachFrom exec placeholder",
-                "kind": "exec",
-                "deps": ["emit_mods"],
-                "foreachFrom": {
-                    "task": "emit_mods",
-                    "path": "items"
-                },
-                "exec": {
-                    "cmd": "test -n \"$ITEM_TAG\" && printf '%s' \"dyn-{{item}}-$ITEM_TAG\" > dyn-{{item}}.txt",
-                    "env": {
-                        "ITEM_TAG": "ok_{{item}}"
-                    }
-                },
-                "spec": {
-                    "target": "dyn-{{item}}.txt",
-                    "change": "Check {{item}}",
-                    "acceptance": "Exits 0"
-                }
-            },
-            {
-                "key": "final_join",
-                "title": "Downstream dependent behind foreachFrom template",
-                "kind": "exec",
-                "deps": ["static_touch", "dyn_check"],
-                "exec": {
-                    "cmd": "test -f dyn-m1.txt && test -f dyn-m2.txt && echo all_joined"
-                },
-                "spec": {
-                    "target": "workspace",
-                    "change": "Join all",
-                    "acceptance": "Both dyn files exist"
-                }
-            }
-        ]
-    });
-    let plan_file = s.root.join("foreach-retry-plan.json");
-    std::fs::write(&plan_file, serde_json::to_vec(&plan).unwrap()).unwrap();
-    let started =
-        s.json(&["drove", "plan", "--file", plan_file.to_str().unwrap(), "--cwd", work_dir.to_str().unwrap()]);
-    let run_id = started["run"]["id"].as_str().unwrap().to_string();
-
-    // Wait for `emit_mods` to fail, `static_touch#1/#2` to succeed, and `dyn_check`/`final_join` to cascade to `skipped`.
-    let w1 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
-    assert_eq!(w1["needsAttention"], true, "w1: {w1}");
-    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let snap1 = s.json(&["drove", "show", &run_id]);
-        let tasks1 = snap1["tasks"].as_array().unwrap();
-        let st1 = tasks1.iter().find(|t| t["key"] == "static_touch#1").unwrap()["status"].as_str().unwrap_or("");
-        let st2 = tasks1.iter().find(|t| t["key"] == "static_touch#2").unwrap()["status"].as_str().unwrap_or("");
-        let dyn_st = tasks1.iter().find(|t| t["key"] == "dyn_check").unwrap()["status"].as_str().unwrap_or("");
-        if st1 == "succeeded" && st2 == "succeeded" && dyn_st == "skipped" {
-            break;
-        }
-        assert!(std::time::Instant::now() < settle_deadline, "wave 1 did not settle: {snap1}");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert_eq!(std::fs::read_to_string(work_dir.join("out-alpha.txt")).unwrap(), "alpha");
-    assert_eq!(std::fs::read_to_string(work_dir.join("out-beta.txt")).unwrap(), "beta");
-
-    // Verify retrying `final_join` while upstream `emit_mods` is NOT succeeded keeps `final_join` Pending (not premature Ready).
-    let premature = s.json(&["drove", "retry", "final_join", "--run", &run_id]);
-    assert_eq!(premature["status"], "pending", "retry with unsatisfied deps must stay pending: {premature}");
-
-    // Unblock `emit_mods` and retry `emit_mods` -> must reopen `dyn_check` (`template: true`) AND `final_join`!
-    std::fs::write(&gate_flag, "ok").unwrap();
-    let retried = s.json(&["drove", "retry", "emit_mods", "--run", &run_id]);
-    assert_eq!(retried["status"], "ready");
-
-    let w2 = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
-    assert_eq!(w2["settled"], true, "w2 should settle all tasks to succeeded: {w2}");
-    let snap2 = s.json(&["drove", "show", &run_id]);
-    for key in
-        ["static_touch#1", "static_touch#2", "emit_mods", "dyn_check", "dyn_check#1", "dyn_check#2", "final_join"]
-    {
-        let t = snap2["tasks"].as_array().unwrap().iter().find(|t| t["key"] == key).unwrap_or_else(|| {
-            panic!("missing task `{key}` in {snap2}");
-        });
-        assert_eq!(t["status"], "succeeded", "task `{key}` did not succeed: {t}");
-    }
-    assert_eq!(std::fs::read_to_string(work_dir.join("dyn-m1.txt")).unwrap(), "dyn-m1-ok_m1");
-    assert_eq!(std::fs::read_to_string(work_dir.join("dyn-m2.txt")).unwrap(), "dyn-m2-ok_m2");
-
-    // 2. Complete the run, then test MCP `drove_ask` short-poll (`status: "pending"`) + deduplication on an appended task!
-    let completed = s.json(&["drove", "complete", "--run", &run_id, "--summary", "wave 1 done"]);
-    assert_eq!(completed["run"]["status"], "done");
-
-    let add_plan = json!({
-        "tasks": [
-            {
-                "key": "mcp_ask_dedup",
-                "title": "MCP short-poll ask deduplication",
-                "role": "coder",
-                "deps": ["final_join"],
-                "spec": {
-                    "target": "ask.txt",
-                    "change": "MCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_ask:{\"question\":\"Indent 2 or compact?\",\"timeout\":1}\nMCP_CALL:drove_finish:{\"outcome\":\"done\",\"no_changes\":true,\"summary\":\"polled twice without duplicate\"}",
-                    "acceptance": "Single question posted"
-                }
-            }
-        ]
-    });
-    let add_file = s.root.join("add-ask-dedup.json");
-    std::fs::write(&add_file, serde_json::to_vec(&add_plan).unwrap()).unwrap();
-    let added = s.json(&["drove", "add", "--run", &run_id, "--file", add_file.to_str().unwrap()]);
-    // `add_tasks_http` now promotes tasks whose deps are already succeeded to `ready` immediately!
-    assert_eq!(added["tasks"][0]["status"], "ready", "added task with satisfied deps should be ready: {added}");
-
-    // First `drove wait` wakes immediately on the single Question message; wait until `mcp_ask_dedup` finishes both 1s polls.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        let cur = s.json(&["drove", "show", &run_id]);
-        let ask_task = cur["tasks"].as_array().unwrap().iter().find(|t| t["key"] == "mcp_ask_dedup").unwrap();
-        if ask_task["status"] == "succeeded" {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for mcp_ask_dedup: {cur}");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-
-    let inbox = s.json(&["drove", "inbox", "--run", &run_id]);
-    let questions: Vec<&Value> =
-        inbox["messages"].as_array().unwrap().iter().filter(|m| m["type"] == "question").collect();
-    assert_eq!(questions.len(), 1, "two identical MCP drove_ask polls must deduplicate to 1 question: {inbox}");
-}
-
-#[test]
 fn drove_live_diff_and_coordinator_context_are_isolated() {
     use std::process::Stdio;
     let s = drove_session();
@@ -3990,7 +3729,7 @@ fn drove_live_diff_and_coordinator_context_are_isolated() {
     assert!(hook(&owner).contains("awaiting_approval"));
     for row in rows {
         let id = row["id"].as_str().unwrap();
-        s.json(&["drove", "rollback", id]);
+        s.json(&["drove", "rollback", id, "--candidate", delivery::candidate(&s.json(&["drove", "diff", id]))]);
         assert!(!s.h2(&["drove", "diff", id, "--live"]).status.success());
     }
     assert!(!hook(&owner).contains("h2-worktrees"));

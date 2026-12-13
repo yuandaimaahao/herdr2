@@ -83,6 +83,16 @@ fn harness(run: &Run, dir: &str) -> Result<(String, super::integrate::AospDiffRe
     Ok((hash, diff))
 }
 
+pub(super) fn export_harness_review(run: &Run, d: &Delivery, expected: &str) -> Result<(), ApiErr> {
+    let (hash, diff) = harness(run, &d.worktree)?;
+    if hash != expected {
+        return Err(drift("review", "harness changed"));
+    }
+    super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &diff.patch)
+        .ok_or_else(|| invalid("Cannot save harness candidate diff for review"))?;
+    Ok(())
+}
+
 /// Drop the hidden ref when a gate fails or cancellation races completion.
 /// A successful pending task takes ownership until merge, reject or discard.
 #[derive(Default)]
@@ -153,7 +163,7 @@ pub(super) fn check_gate(core: &Core, run: &Run, task: &Task, d: &Delivery, phas
 pub(super) async fn announce(core: &Arc<Core>, run: &Run, task: &Task, d: &Delivery) {
     let id = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.harness_hash.as_deref()).unwrap_or("");
     notify_coordinator(core,run,"awaiting_approval","Candidate ready",
-        &format!("[drove] {} awaits your decision. Inspect with h2 drove diff {}. Merge candidate {} explicitly, record a manual commit with merged --commit, or reject for rework.",task.key,task.id,id),
+        &format!("[drove] {} awaits your decision. Inspect with h2 drove diff {}. Use --candidate {} with merge, merged --commit, reject or rollback.",task.key,task.id,id),
         Some(&task.id),Some(&d.attempt_id),Some(&d.worker_id),None).await;
 }
 
@@ -170,19 +180,30 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     let store = &core.drove.store;
     let task = store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
     let run = store.get_run(&task.run_id).ok_or_else(stale)?;
-    let mut d = task.delivery.clone().ok_or_else(|| invalid("No isolated delivery"))?;
+    let d = task.delivery.clone().ok_or_else(|| invalid("No isolated delivery"))?;
     let candidate = d.candidate.as_ref();
     let token = candidate.map(|c| c.commit.as_str()).or(d.harness_hash.as_deref());
-    if let Some(expected) = body["candidate"].as_str()
-        && Some(expected) != token
-    {
-        return Err(stale());
+    if action != "diff" {
+        let expected = body["candidate"].as_str().filter(|v| !v.trim().is_empty()).ok_or_else(|| {
+            ApiErr::new(
+                400,
+                "candidate_required",
+                "Pass the exact candidate commit or harness digest from h2 drove diff TASK",
+            )
+        })?;
+        if Some(expected) != token {
+            return Err(stale());
+        }
     }
     if action == "diff" {
         let patch = if let Some(c) = candidate {
             worktree::diff_patch(Path::new(&run.cwd), c, &[]).map_err(invalid)?
         } else if d.harness_hash.is_some() {
-            harness(&run, &d.worktree)?.1.patch
+            let (hash, diff) = harness(&run, &d.worktree)?;
+            if Some(hash.as_str()) != token {
+                return Err(drift("diff", "harness changed"));
+            }
+            diff.patch
         } else {
             return Err(invalid("No pinned candidate to inspect"));
         };
@@ -220,7 +241,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     }
     if action == "rollback" {
         if pending {
-            return super::routes::cancel_task_http(core, id, body).await;
+            return super::routes::cancel_task_snapshot(core, task, body).await;
         }
         if d.reverted.is_some() {
             return Ok(json!({"task":task,"ok":true}));
@@ -229,29 +250,31 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
             return Err(stale());
         }
         let record = d.landed.clone().ok_or_else(|| invalid("No isolated landed commit. Revert manually."))?;
-        store.change_task(id, same, |t| t.exec_phase = Some(TaskPhase::Integrating)).ok_or_else(stale)?;
-        let cwd = run.cwd.clone();
-        let applied = record.worktree_applied;
-        let res = tokio::task::spawn_blocking(move || {
-            if applied {
-                worktree::snapshot::revert_applied_delta(Path::new(&cwd), &record).map(|_| None)
+        let permit = core
+            .drove
+            .try_complete_run(&run.id)
+            .ok_or_else(|| ApiErr::new(409, "completion_in_progress", "Wait for completion or rollback to finish"))?;
+        let guard = core.drove.run_merge_lock(&run.id).lock_owned().await;
+        let store = store.clone();
+        // Keep both locks and the state transition alive even if the HTTP caller disconnects.
+        return tokio::task::spawn_blocking(move || {
+            let _locks = (guard, permit);
+            let affected = store.claim_rollback(&run, &task)?;
+            let owner = Path::new(&run.cwd);
+            let applied = record.worktree_applied;
+            let result = if applied {
+                worktree::snapshot::revert_applied_delta(owner, &record).map(|_| None)
             } else {
-                worktree::revert_landed(Path::new(&cwd), &record).map(Some)
-            }
+                worktree::revert_landed(owner, &record).map(Some)
+            };
+            let reverted = result.as_ref().ok().map(|commit| commit.clone().unwrap_or_else(|| "worktree".into()));
+            let mut response = store.finish_rollback(&task, Some(affected), reverted)?;
+            response["revertCommit"] = json!(result.map_err(invalid)?);
+            response["worktreeReverted"] = json!(applied);
+            Ok(response)
         })
         .await
-        .map_err(|e| e.to_string())
-        .and_then(|x| x);
-        let t = store.update_task(id, |t| {
-            t.exec_phase = None;
-            if let Ok(commit) = &res {
-                d.reverted = Some(commit.clone().unwrap_or_else(|| "worktree".into()));
-                t.delivery = Some(d);
-                t.status = TaskStatus::Cancelled;
-            }
-        });
-        let commit = res.map_err(invalid)?;
-        return Ok(json!({"task":t,"worktreeReverted":applied,"revertCommit":commit}));
+        .map_err(|e| invalid(e.to_string()))?;
     }
     if !pending || run.trashed_at.is_some() || !matches!(run.status, RunStatus::Active | RunStatus::Paused) {
         return Err(stale());
@@ -282,7 +305,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
             .map_err(|e| invalid(e.to_string()))?
             .map_err(manual_required)?;
         if let Some(ref updated) = next {
-            verify_replay(&run, &task, &d, updated, cancel.clone()).await?;
+            super::verify::verify_replay(core, &run, &task, updated, cancel.clone()).await.map_err(manual_required)?;
             check(&run, &d, "after combined verification")?;
         }
         next
@@ -331,7 +354,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
                             409,
                             "manual_required",
                             format!(
-                                "{reason} {files:?}. Integrate manually, then use h2 drove merged <task> --commit <sha>"
+                                "{reason} {files:?}. Integrate manually, then use h2 drove merged <task> --candidate <reviewed-sha> --commit <landed-sha>"
                             ),
                         ));
                     }
@@ -378,53 +401,8 @@ fn manual_required(why: String) -> ApiErr {
     ApiErr::new(
         409,
         "manual_required",
-        format!("{why}. Resolve manually and register the commit with h2 drove merged."),
+        format!(
+            "{why}. Resolve manually and register the commit with h2 drove merged TASK --candidate REVIEWED --commit LANDED."
+        ),
     )
-}
-
-// Never run a worker's verification command in the owner's checkout.
-async fn verify_replay(
-    run: &Run,
-    task: &Task,
-    d: &Delivery,
-    c: &worktree::Candidate,
-    cancel: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), ApiErr> {
-    let (cmd, secs) = match task.spec.verify.as_ref() {
-        Some(VerifySpec::Cmd(cmd)) => (cmd, 300),
-        Some(VerifySpec::Obj(o)) => (&o.cmd, o.timeout_sec.unwrap_or(300)),
-        None => return Ok(()),
-    };
-    if cmd.trim().is_empty() {
-        return Ok(());
-    }
-    struct Scratch(worktree::OwnedWorktree);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = worktree::discard_owned_worktree(&self.0.repo_root, &self.0.dir);
-        }
-    }
-    let owner = run.cwd.clone();
-    let dir = d.worktree.clone();
-    let commit = c.commit.clone();
-    let (scratch, subdir) = tokio::task::spawn_blocking(move || {
-        let norm = worktree::normalize_owner(Path::new(&owner))?;
-        let parent = Path::new(&dir).parent().ok_or("missing worktree parent")?;
-        worktree::create_at(&norm.repo_root, parent, &commit).map(|wt| (Scratch(wt), norm.subdir))
-    })
-    .await
-    .map_err(|e| invalid(e.to_string()))?
-    .map_err(manual_required)?;
-    let cwd = scratch.0.dir.join(subdir).canonicalize().map_err(|e| invalid(e.to_string()))?;
-    if !cwd.starts_with(&scratch.0.dir) {
-        return Err(invalid("verification directory escapes worktree"));
-    }
-    let v = super::verify::run_verify_command(&cwd.to_string_lossy(), cmd, secs, cancel).await;
-    if !v.success || v.cancelled {
-        return Err(manual_required(format!(
-            "combined verification failed: {}",
-            v.combined_output.chars().take(500).collect::<String>()
-        )));
-    }
-    worktree::check_workspace(&scratch.0.dir, &c.commit, None).map_err(manual_required)
 }

@@ -171,9 +171,9 @@ Non-agent command execution (`machine.exec`), atomic file operations (`file.read
 
 ### F10: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
 
-Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom`, `when`, `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence recovery snapshots for interrupted Git attempts, stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
+Native Rust `DroveRuntime` orchestrator: atomic plan submission and additions, dry-run graph validation, implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`, `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence recovery snapshots for interrupted Git attempts, stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
 
-**Source globs**: `herdr-core/crates/herdr2/src/drove/mod.rs`, `herdr-core/crates/herdr2/src/drove/scheduler.rs`, `herdr-core/crates/herdr2/src/drove/router.rs`, `herdr-core/crates/herdr2/src/drove/pool.rs`, `herdr-core/crates/herdr2/src/drove/routes.rs`, `herdr-core/crates/herdr2/src/drove/notify.rs`, `herdr-core/crates/herdr2/src/drove/store.rs`, `herdr-core/crates/herdr2/src/drove/cli.rs`, `herdr-core/crates/herdr2/src/drove/protocol.rs`, `herdr-core/crates/herdr2/src/drove/diagnose.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/drove/mod.rs`, `herdr-core/crates/herdr2/src/drove/plan.rs`, `herdr-core/crates/herdr2/src/drove/store/plan.rs`, `herdr-core/crates/herdr2/src/drove/store/transitions.rs`, `herdr-core/crates/herdr2/src/drove/exec.rs`, `herdr-core/crates/herdr2/src/drove/scheduler.rs`, `herdr-core/crates/herdr2/src/drove/router.rs`, `herdr-core/crates/herdr2/src/drove/pool.rs`, `herdr-core/crates/herdr2/src/drove/routes.rs`, `herdr-core/crates/herdr2/src/drove/notify.rs`, `herdr-core/crates/herdr2/src/drove/store.rs`, `herdr-core/crates/herdr2/src/drove/cli.rs`, `herdr-core/crates/herdr2/src/drove/protocol.rs`, `herdr-core/crates/herdr2/src/drove/diagnose.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -184,9 +184,9 @@ Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom
 
 ### F11: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
 
-Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, batch-scoped Git snapshots, coordinator-approved Git/AOSP worktree integration, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
+Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
 
-**Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/verify/checkout.rs`, `herdr-core/crates/herdr2/src/drove/delivery.rs`, `herdr-core/crates/herdr2/src/drove/store/rollback.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |

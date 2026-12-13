@@ -321,6 +321,9 @@ function TaskPanel({
           )}
           <code>h2 drove diff {task.id}</code>
           {task.delivery?.candidate && <p><code>{task.delivery.candidate.targetBranch} ← {task.delivery.candidate.commit}</code></p>}
+          {(task.delivery?.candidate?.commit || task.delivery?.harnessHash) && (
+            <p><code>h2 drove merge {task.id} --candidate {task.delivery.candidate?.commit ?? task.delivery.harnessHash}</code></p>
+          )}
           <code>{task.delivery?.worktree}</code>
         </div>
       )}

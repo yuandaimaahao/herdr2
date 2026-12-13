@@ -19,6 +19,11 @@ pub(super) fn init(dir: &Path) {
     git(dir, &["commit", "--allow-empty", "-m", "init"]);
 }
 
+pub(super) fn candidate(task: &Value) -> &str {
+    let d = &task["delivery"];
+    d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap()
+}
+
 /// Exercise the actual coordinator CLI for each approval, including manual registration
 /// when an independent sibling has already advanced HEAD.
 pub(super) fn approve_and_wait(s: &Session, args: &[&str]) -> Value {
@@ -31,14 +36,14 @@ pub(super) fn approve_and_wait(s: &Session, args: &[&str]) -> Value {
         assert_eq!(w["settled"], false);
         let id = t["id"].as_str().unwrap();
         let diff = s.json(&["drove", "diff", id]);
-        let result = s.h2(&["drove", "merge", id]);
+        let result = s.h2(&["drove", "merge", id, "--candidate", candidate(&diff)]);
         if !result.status.success() {
             let reason = String::from_utf8_lossy(&result.stderr);
             assert!(reason.contains("manual_required") && reason.contains("stale base"), "merge {id}: {reason}");
             let dir = Path::new(w["run"]["cwd"].as_str().unwrap());
             git(dir, &["cherry-pick", diff["delivery"]["candidate"]["commit"].as_str().unwrap()]);
             let sha = git(dir, &["rev-parse", "HEAD"]);
-            s.json(&["drove", "merged", id, "--commit", &sha]);
+            s.json(&["drove", "merged", id, "--candidate", candidate(&diff), "--commit", &sha]);
         }
     }
     panic!("too many candidate decisions")

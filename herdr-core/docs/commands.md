@@ -1395,7 +1395,7 @@ Options:
 ```text
 Integrate the verified candidate on the coordinator branch
 
-Usage: h2 drove merge [OPTIONS] <TASK>
+Usage: h2 drove merge [OPTIONS] --candidate <CANDIDATE> <TASK>
 
 Arguments:
   <TASK>  Task key or ID
@@ -1404,7 +1404,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID when using a task key
       --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Require this exact candidate commit or harness digest
+      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
   -h, --help                   Print help
 ```
 
@@ -1413,17 +1413,18 @@ Options:
 ```text
 Register a manually integrated commit
 
-Usage: h2 drove merged [OPTIONS] --commit <COMMIT> <TASK>
+Usage: h2 drove merged [OPTIONS] --candidate <CANDIDATE> --commit <COMMIT> <TASK>
 
 Arguments:
   <TASK>  Task key or ID
 
 Options:
-      --json             JSON output even in a terminal
-      --run <RUN>        Run ID when using a task key
-      --on <ON>          Target remote machine
-      --commit <COMMIT>  Full SHA of the actual commit on the target branch
-  -h, --help             Print help
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --on <ON>                Target remote machine
+      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --commit <COMMIT>        Full SHA of the actual commit on the target branch
+  -h, --help                   Print help
 ```
 
 ## h2 drove pause
@@ -1451,10 +1452,12 @@ Create a Drove Run from a YAML/JSON plan file or stdin and launch its DAG
 Usage: h2 drove plan [OPTIONS]
 
 Options:
-      --file <FILE>
-          Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, tasks: [...] }` or task list)
+      --dry-run
+          Validate the complete graph and preview dependencies without starting a run [alias: --validate-only]
       --json
           JSON output even in a terminal
+      --file <FILE>
+          Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, tasks: [...] }` or task list)
       --stdin
           Read plan YAML/JSON from stdin
       --objective <OBJECTIVE>
@@ -1514,17 +1517,18 @@ Options:
 ```text
 Send the isolated checkout back for rework
 
-Usage: h2 drove reject [OPTIONS] <TASK>
+Usage: h2 drove reject [OPTIONS] --candidate <CANDIDATE> <TASK>
 
 Arguments:
   <TASK>  Task key or ID
 
 Options:
-      --json             JSON output even in a terminal
-      --run <RUN>        Run ID when using a task key
-      --on <ON>          Target remote machine
-      --reason <REASON>  Changes the worker should make in the retained checkout
-  -h, --help             Print help
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --on <ON>                Target remote machine
+      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --reason <REASON>        Changes the worker should make in the retained checkout
+  -h, --help                   Print help
 ```
 
 ## h2 drove reply
@@ -1642,16 +1646,17 @@ Options:
 ```text
 Discard an unmerged task or revert its isolated landing
 
-Usage: h2 drove rollback [OPTIONS] <TASK>
+Usage: h2 drove rollback [OPTIONS] --candidate <CANDIDATE> <TASK>
 
 Arguments:
   <TASK>  Task key or ID
 
 Options:
-      --json       JSON output even in a terminal
-      --run <RUN>  Run ID when using a task key
-      --on <ON>    Target remote machine
-  -h, --help       Print help
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --on <ON>                Target remote machine
+      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+  -h, --help                   Print help
 ```
 
 ## h2 drove route

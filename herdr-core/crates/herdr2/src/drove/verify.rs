@@ -1,5 +1,7 @@
 //! Task `spec.verify` and Run-level `run.verify` gates with artifact logs and stagnant-failure caps.
 
+mod checkout;
+
 use super::child::run_controlled;
 use super::crypto::sha256_hex;
 use super::http::ApiErr;
@@ -79,6 +81,56 @@ pub async fn run_verify_command(
     }
 }
 
+async fn run_logged(
+    core: &Core,
+    run: &Run,
+    source: checkout::Source<'_>,
+    cmd: &str,
+    seconds: u64,
+    cancel: watch::Receiver<bool>,
+    artifact_id: &str,
+) -> Result<checkout::Checked, ApiErr> {
+    let checked = checkout::run(core, run, source, cmd, seconds, cancel).await?;
+    let res = &checked.output;
+    let log_body = format!(
+        "$ {cmd}\ncwd: {}\ntree: {}\nexit: {:?} timedOut: {}\n\n{}\n",
+        checked.cwd, checked.tree, res.exit_code, res.timed_out, res.combined_output
+    );
+    core.drove
+        .store
+        .write_artifact(&run.id, artifact_id, log_body.as_bytes())
+        .map_err(|e| ApiErr::new(500, "verify_log_failed", e.to_string()))?;
+    Ok(checked)
+}
+
+pub(super) async fn verify_replay(
+    core: &Core,
+    run: &Run,
+    task: &Task,
+    candidate: &crate::worktree::Candidate,
+    cancel: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let (cmd, secs) = match task.spec.verify.as_ref() {
+        Some(VerifySpec::Cmd(cmd)) => (cmd, 300),
+        Some(VerifySpec::Obj(o)) => (&o.cmd, o.timeout_sec.unwrap_or(300)),
+        None => return Ok(()),
+    };
+    if cmd.trim().is_empty() {
+        return Ok(());
+    }
+    let id = format!("verify-replay-{}-{}", task.id, candidate.commit);
+    let checked = run_logged(core, run, checkout::Source::Replay(&candidate.commit), cmd, secs, cancel, &id)
+        .await
+        .map_err(|e| e.message)?;
+    if !checked.output.success {
+        return Err(format!(
+            "combined verification failed (log {id}): {}",
+            tail_lines(&checked.output.combined_output, 500)
+        ));
+    }
+    Ok(())
+}
+
 fn tail_lines(text: &str, max_chars: usize) -> String {
     if text.len() <= max_chars {
         return text.to_string();
@@ -90,16 +142,21 @@ fn tail_lines(text: &str, max_chars: usize) -> String {
     format!("...\n{}", &text[idx..])
 }
 
-/// Runs task-level `spec.verify` inside `work_cwd`, writing full output to artifacts.
-/// Aborts (recording nothing) the moment `cancel` fires so a cancelled task never collects
-/// verify rejections and its verify child processes are ended immediately.
+/// Task author information used only by the ACP rework path.
+pub(super) struct Author<'a> {
+    pub worker: &'a Worker,
+    pub cwd: &'a str,
+}
+
+/// Exec and ACP share the actual checkout, log and rejection accounting. Only
+/// an ACP author has a live session in which a failed verification can be fixed.
 pub(super) async fn run_task_verify_gate(
     core: &Arc<Core>,
     run: &Run,
     task: &Task,
-    worker: &Worker,
+    author: Option<Author<'_>>,
     attempt: &Attempt,
-    work_cwd: &str,
+    delivery: Option<&Delivery>,
     cancel: watch::Receiver<bool>,
 ) -> Result<Option<String>, ApiErr> {
     let Some(vspec) = &task.spec.verify else {
@@ -118,20 +175,17 @@ pub(super) async fn run_task_verify_gate(
         return Ok(None);
     }
 
-    let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Verifying));
+    core.drove
+        .store
+        .transition_task_if_live(&task.id, Some(&attempt.id), task.execution_version.unwrap_or(0), |t| {
+            t.exec_phase = Some(TaskPhase::Verifying)
+        })
+        .ok_or_else(|| ApiErr::new(409, "stale_attempt", "Attempt changed before verification"))?;
     let next_n = attempt.verify_rejections.unwrap_or(0) + 1;
     let artifact_id = format!("verify-{}-{next_n}", attempt.id);
-    let res = run_verify_command(work_cwd, cmd_str, timeout_sec, cancel).await;
-    if res.cancelled {
-        // Cancellation wins: no rejection bookkeeping, no rework phase flip — the task is
-        // already Cancelled (or about to be) and its verify children are already ended.
-        return Err(ApiErr::new(409, "task_cancelled", "task was cancelled while verification was running"));
-    }
-    let log_body = format!(
-        "$ {cmd_str}\ncwd: {work_cwd}\nexit: {:?} timedOut: {}\n\n{}\n",
-        res.exit_code, res.timed_out, res.combined_output
-    );
-    let _ = core.drove.store.write_artifact(&run.id, &artifact_id, log_body.as_bytes());
+    let checked =
+        run_logged(core, run, checkout::Source::Task(delivery), cmd_str, timeout_sec, cancel, &artifact_id).await?;
+    let res = checked.output;
 
     if res.success {
         let _ = core.drove.store.update_attempt(&attempt.id, |a| {
@@ -144,24 +198,18 @@ pub(super) async fn run_task_verify_gate(
     let next_stag =
         if prev_hash == Some(res.output_hash.as_str()) { attempt.stagnant_rejections.unwrap_or(0) + 1 } else { 1 };
     let tail = tail_lines(&res.combined_output, 1800);
-    let max_item_id = core.drove.store.list_items(&worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
-    let baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
-    let sib = super::review_patch::concurrent_shared_cwd_sibling_files(&core.drove, worker, attempt);
-    let cur_touched: Vec<String> =
-        super::roles::diff_touched_paths(work_cwd, &baseline).into_iter().filter(|p| !sib.contains(p)).collect();
-    core.drove.snapshot_attempt_patch_on_verify_fail(&attempt.id, max_item_id, cur_touched);
     let _ = core.drove.store.update_attempt(&attempt.id, |a| {
         a.verify_rejections = Some(next_n);
         a.stagnant_rejections = Some(next_stag);
         a.last_verify_hash = Some(res.output_hash.clone());
         a.verify_log_artifact_id = Some(artifact_id.clone());
     });
-    let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Rework));
+
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(run.id.clone()),
         task_id: Some(task.id.clone()),
         attempt_id: Some(attempt.id.clone()),
-        worker_id: Some(worker.id.clone()),
+        worker_id: author.as_ref().map(|a| a.worker.id.clone()),
         message_id: None,
         category: "verify".into(),
         kind: "task_verify".into(),
@@ -177,6 +225,16 @@ pub(super) async fn run_task_verify_gate(
     let msg = format!(
         "Verification failed (attempt {next_n}/{max_rej}, stagnant {next_stag}/{max_stag}): `{cmd_str}`\n{tail}"
     );
+    let Some(Author { worker, cwd: work_cwd }) = author else {
+        return Err(ApiErr::new(422, "verify_failed", format!("Exec verification failed: {cmd_str}\n{tail}")));
+    };
+    let max_item_id = core.drove.store.list_items(&worker.id, Some(&attempt.id), None, 64).last().map_or(0, |it| it.id);
+    let baseline = core.drove.get_attempt_baseline(&attempt.id).unwrap_or_default();
+    let sib = super::review_patch::concurrent_shared_cwd_sibling_files(&core.drove, worker, attempt);
+    let cur_touched: Vec<String> =
+        super::roles::diff_touched_paths(work_cwd, &baseline).into_iter().filter(|p| !sib.contains(p)).collect();
+    core.drove.snapshot_attempt_patch_on_verify_fail(&attempt.id, max_item_id, cur_touched);
+    let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = Some(TaskPhase::Rework));
     if next_n >= max_rej || next_stag >= max_stag {
         let _ = core.drove.store.update_attempt(&attempt.id, |a| {
             a.outcome = Some(Outcome::Failed);
@@ -199,15 +257,18 @@ pub(super) async fn run_task_verify_gate(
     ))
 }
 
-/// Runs Run-level `run.verify` during `complete_run_http`. Returns `Ok(None)` when skipped/passed,
-/// `Ok(Some(repair_task))` when `goal.autoRepair` spawned a repair task, or `Err(ApiErr)` on hard
-/// failure. A run cancellation signal aborts the verify command (ending its process group) and
-/// fails with `run_cancelled` so the completion never finalizes over a cancelled run.
+pub(super) struct RunProof {
+    pub log_id: String,
+    pub tree: String,
+    pub command_id: String,
+}
+
 pub(super) async fn run_level_verify_gate(
     core: &Arc<Core>,
     run: &Run,
+    tasks: &[Task],
     cancel: watch::Receiver<bool>,
-) -> Result<(Option<String>, Option<Task>), ApiErr> {
+) -> Result<(Option<RunProof>, Option<Task>), ApiErr> {
     let Some(vspec) = &run.verify else {
         return Ok((None, None));
     };
@@ -221,19 +282,12 @@ pub(super) async fn run_level_verify_gate(
 
     let generation = run.finalization.as_ref().map(|f| f.generation + 1).unwrap_or(1);
     let artifact_id = format!("verify-run-{}-{generation}", run.id);
-    let res = run_verify_command(&run.cwd, cmd_str, timeout_sec, cancel.clone()).await;
-    let log_body = format!(
-        "$ {cmd_str}\ncwd: {}\nexit: {:?} timedOut: {}\n\n{}\n",
-        run.cwd, res.exit_code, res.timed_out, res.combined_output
-    );
-    let _ = core.drove.store.write_artifact(&run.id, &artifact_id, log_body.as_bytes());
-
-    if res.cancelled {
-        return Err(ApiErr::new(409, "run_cancelled", "run was cancelled while run-level verification was running"));
-    }
-
+    let checked =
+        run_logged(core, run, checkout::Source::Run, cmd_str, timeout_sec, cancel.clone(), &artifact_id).await?;
+    let res = checked.output;
+    let command_id = sha256_hex(cmd_str.as_bytes());
     if res.success {
-        return Ok((Some(artifact_id), None));
+        return Ok((Some(RunProof { log_id: artifact_id, tree: checked.tree, command_id }), None));
     }
 
     let tail = tail_lines(&res.combined_output, 1800);
@@ -247,9 +301,13 @@ pub(super) async fn run_level_verify_gate(
             return Err(ApiErr::new(409, "run_cancelled", "run was cancelled during completion"));
         }
         let next_repairs = used + 1;
-        let repair_task = core.drove.store.create_task(super::store::CreateTaskInput {
+        let mut key = format!("repair-r{next_repairs}");
+        if tasks.iter().any(|t| t.key == key || t.key.starts_with(&format!("{key}#"))) {
+            key = format!("{key}-{}", super::crypto::rand_id("auto"));
+        }
+        let mut repair_task = super::store::Store::prepare_task(super::store::CreateTaskInput {
             run_id: run.id.clone(),
-            key: format!("repair-r{next_repairs}"),
+            key,
             title: format!("Auto-repair run verify failure (round {next_repairs})"),
             phase: Some("repair".into()),
             spec: Spec {
@@ -290,19 +348,19 @@ pub(super) async fn run_level_verify_gate(
             fork_mode: None,
             channels: Vec::new(),
         });
-        let _ = core.drove.store.update_run(&run.id, |r| {
-            r.status = RunStatus::Active;
+        core.drove.store.finish_verification(run, Some(tasks), Some(&mut repair_task), |r| {
+            r.verified_at = None;
             r.finalization = Some(RunFinalization {
                 state: "repairing".into(),
                 generation,
-                tree_sha: None,
+                tree_sha: Some(checked.tree),
                 verified_tree_sha: None,
-                command_id: None,
+                command_id: Some(command_id),
                 repairs_used: next_repairs,
                 last_failure: Some(tail.clone()),
                 log_artifact_id: Some(artifact_id.clone()),
             });
-        });
+        })?;
         core.drove.wake_scheduler();
         notify_coordinator(
             core,
@@ -316,20 +374,21 @@ pub(super) async fn run_level_verify_gate(
             None,
         )
         .await;
-        return Ok((Some(artifact_id), Some(repair_task)));
+        return Ok((None, Some(repair_task)));
     }
 
-    let _ = core.drove.store.update_run(&run.id, |r| {
+    core.drove.store.finish_verification(run, Some(tasks), None, |r| {
+        r.verified_at = None;
         r.finalization = Some(RunFinalization {
             state: "verify_failed".into(),
             generation,
-            tree_sha: None,
+            tree_sha: Some(checked.tree),
             verified_tree_sha: None,
-            command_id: None,
+            command_id: Some(command_id),
             repairs_used: used,
             last_failure: Some(tail.clone()),
             log_artifact_id: Some(artifact_id.clone()),
         });
-    });
+    })?;
     Err(ApiErr::new(422, "run_verify_failed", format!("Run verification failed: `{cmd_str}`\n{tail}")))
 }

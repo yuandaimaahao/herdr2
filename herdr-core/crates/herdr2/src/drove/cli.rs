@@ -28,6 +28,21 @@ pub struct DroveCli {
     pub action: Option<DroveAction>,
 }
 
+#[derive(Args)]
+pub struct CandidateArgs {
+    /// Task key or ID.
+    task: String,
+    /// Run ID when using a task key.
+    #[arg(long)]
+    run: Option<String>,
+    /// Target remote machine.
+    #[arg(long)]
+    on: Option<String>,
+    /// Exact candidate commit or harness digest from h2 drove diff TASK.
+    #[arg(long)]
+    candidate: String,
+}
+
 #[derive(Subcommand)]
 pub enum DroveAction {
     /// Inspect a frozen candidate, a live worktree, or a run-wide file summary.
@@ -49,58 +64,25 @@ pub enum DroveAction {
         on: Option<String>,
     },
     /// Integrate the verified candidate on the coordinator branch.
-    Merge {
-        /// Task key or ID.
-        task: String,
-        /// Run ID when using a task key.
-        #[arg(long)]
-        run: Option<String>,
-        /// Target remote machine.
-        #[arg(long)]
-        on: Option<String>,
-        /// Require this exact candidate commit or harness digest.
-        #[arg(long)]
-        candidate: Option<String>,
-    },
+    Merge(CandidateArgs),
     /// Register a manually integrated commit.
     Merged {
-        /// Task key or ID.
-        task: String,
-        /// Run ID when using a task key.
-        #[arg(long)]
-        run: Option<String>,
-        /// Target remote machine.
-        #[arg(long)]
-        on: Option<String>,
+        #[command(flatten)]
+        target: CandidateArgs,
         /// Full SHA of the actual commit on the target branch.
         #[arg(long)]
         commit: String,
     },
     /// Send the isolated checkout back for rework.
     Reject {
-        /// Task key or ID.
-        task: String,
-        /// Run ID when using a task key.
-        #[arg(long)]
-        run: Option<String>,
-        /// Target remote machine.
-        #[arg(long)]
-        on: Option<String>,
+        #[command(flatten)]
+        target: CandidateArgs,
         /// Changes the worker should make in the retained checkout.
         #[arg(long)]
         reason: Option<String>,
     },
     /// Discard an unmerged task or revert its isolated landing.
-    Rollback {
-        /// Task key or ID.
-        task: String,
-        /// Run ID when using a task key.
-        #[arg(long)]
-        run: Option<String>,
-        /// Target remote machine.
-        #[arg(long)]
-        on: Option<String>,
-    },
+    Rollback(CandidateArgs),
 
     /// Show Drove web server, configured roles, AI status, and active runs.
     Status {
@@ -215,6 +197,9 @@ pub enum DroveAction {
     Use { run_id: String },
     /// Create a Drove Run from a YAML/JSON plan file or stdin and launch its DAG.
     Plan {
+        /// Validate the complete graph and preview dependencies without starting a run.
+        #[arg(long, visible_alias = "validate-only")]
+        dry_run: bool,
         /// Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, tasks: [...] }` or task list).
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
@@ -1257,7 +1242,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             };
             Ok((json!({ "ok": true, "runId": run_id, "scope": scope }), human))
         }
-        DroveAction::Plan { file, stdin, objective, cwd, max_concurrency, verify, session, on } => {
+        DroveAction::Plan { dry_run, file, stdin, objective, cwd, max_concurrency, verify, session, on } => {
             let parsed = read_plan_input(file, stdin)?;
             let cwd_resolved =
                 cwd.or_else(|| parsed.get("cwd").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| {
@@ -1266,9 +1251,8 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             let obj = objective
                 .or_else(|| parsed.get("objective").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| format!("Drove run in {cwd_resolved}"));
-            let mc = max_concurrency
-                .or_else(|| parsed.get("maxConcurrency").and_then(Value::as_u64).map(|v| v as u32))
-                .unwrap_or(4);
+            let mc =
+                max_concurrency.map(|v| json!(v)).or_else(|| parsed.get("maxConcurrency").cloned()).unwrap_or(json!(4));
             let tasks_val = if parsed.is_array() {
                 json!({ "tasks": parsed })
             } else if let Some(t) = parsed.get("tasks") {
@@ -1293,31 +1277,34 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 run_body["budget"] = b.clone();
             }
 
-            let preflight = proxy_call(
-                paths,
-                on.as_deref(),
-                "POST",
-                "/api/preflight/worktree",
-                "",
-                Some(json!({
-                    "cwd": cwd_resolved,
-                    "tasks": tasks_val["tasks"],
-                })),
-            )?;
-            let wt_warn = preflight["dirtyWarning"].as_str().map(String::from);
-
-            let run = proxy_call(paths, on.as_deref(), "POST", "/api/runs", "", Some(run_body))?;
-            let run_id = run["id"].as_str().unwrap_or("").to_string();
-            if on.is_none() && !run_id.is_empty() {
-                save_current_run(paths, &run_id);
-            }
-            let tasks =
-                proxy_call(paths, on.as_deref(), "POST", &format!("/api/runs/{run_id}/tasks"), "", Some(tasks_val))?;
-            let n = tasks["tasks"].as_array().map(|a| a.len()).unwrap_or(0);
-            let mut out = json!({ "run": run, "tasks": tasks["tasks"] });
-            let mut human = format!("started run {run_id} with {n} task(s)");
-            if let Some(w) = wt_warn.or_else(|| tasks["worktreeWarning"].as_str().map(String::from)) {
-                out["worktreeWarning"] = Value::String(w.clone());
+            run_body["tasks"] = tasks_val["tasks"].clone();
+            run_body["dryRun"] = json!(dry_run);
+            let out = proxy_call(paths, on.as_deref(), "POST", "/api/plans", "", Some(run_body))?;
+            let tasks = out["tasks"].as_array().ok_or_else(|| RpcError::internal("invalid plan response"))?;
+            let mut human = if dry_run {
+                let mut text = format!("validated {} task(s), no run created", tasks.len());
+                for t in tasks {
+                    let deps = t["deps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    text.push_str(&format!("\n  {}", t["key"].as_str().unwrap_or("?")));
+                    if !deps.is_empty() {
+                        text.push_str(&format!(" <- {deps}"));
+                    }
+                }
+                text
+            } else {
+                let id = out["run"]["id"].as_str().ok_or_else(|| RpcError::internal("missing plan run ID"))?;
+                if on.is_none() {
+                    save_current_run(paths, id);
+                }
+                format!("started run {id} with {} task(s)", tasks.len())
+            };
+            if let Some(w) = out["worktreeWarning"].as_str() {
                 human.push_str(&format!("\n{w}"));
             }
             Ok((out, human))
@@ -1405,20 +1392,6 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             if let Some(fk) = fork_from {
                 one_task["forkFrom"] = Value::String(fk);
             }
-            let task = json!({ "tasks": [one_task] });
-            let preflight = proxy_call(
-                paths,
-                on.as_deref(),
-                "POST",
-                "/api/preflight/worktree",
-                "",
-                Some(json!({
-                    "cwd": cwd_resolved,
-                    "tasks": task["tasks"],
-                })),
-            )?;
-            let wt_warn = preflight["dirtyWarning"].as_str().map(String::from);
-
             let mut run_body = json!({
                 "hostSession": default_host_session(None),
                 "objective": prompt,
@@ -1428,20 +1401,19 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             if let Some(v) = &verify {
                 run_body["verify"] = Value::String(v.clone());
             }
-            let run = proxy_call(paths, on.as_deref(), "POST", "/api/runs", "", Some(run_body))?;
-            let run_id = run["id"].as_str().unwrap_or("").to_string();
-            if on.is_none() && !run_id.is_empty() {
+            run_body["tasks"] = json!([one_task]);
+            let out = proxy_call(paths, on.as_deref(), "POST", "/api/plans", "", Some(run_body))?;
+            let run_id =
+                out["run"]["id"].as_str().ok_or_else(|| RpcError::internal("missing quick run ID"))?.to_string();
+            if on.is_none() {
                 save_current_run(paths, &run_id);
             }
-            let added = proxy_call(paths, on.as_deref(), "POST", &format!("/api/runs/{run_id}/tasks"), "", Some(task))?;
             if wait {
                 let waited = wait_loop(paths, on.as_deref(), &run_id, 600, 0, true, false)?;
                 return Ok((waited.clone(), format_wait_human(&run_id, &waited)));
             }
-            let mut out = json!({ "run": run, "tasks": added["tasks"] });
             let mut human = format!("started quick run {run_id}");
-            if let Some(w) = wt_warn.or_else(|| added["worktreeWarning"].as_str().map(String::from)) {
-                out["worktreeWarning"] = Value::String(w.clone());
+            if let Some(w) = out["worktreeWarning"].as_str() {
                 human.push_str(&format!("\n{w}"));
             }
             Ok((out, human))
@@ -1564,22 +1536,22 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((res, human))
         }
-        op @ (DroveAction::Merge { .. }
+        op @ (DroveAction::Merge(_)
         | DroveAction::Merged { .. }
         | DroveAction::Reject { .. }
-        | DroveAction::Rollback { .. }) => {
+        | DroveAction::Rollback(_)) => {
             if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
                 return Err(RpcError::invalid_params("Only the coordinator can manage task deliveries"));
             }
-            let (action, task, run, on, body) = match op {
-                DroveAction::Merge { task, run, on, candidate } => {
-                    ("merge", task, run, on, json!({"candidate":candidate}))
-                }
-                DroveAction::Merged { task, run, on, commit } => ("merged", task, run, on, json!({"commit":commit})),
-                DroveAction::Reject { task, run, on, reason } => ("reject", task, run, on, json!({"reason":reason})),
-                DroveAction::Rollback { task, run, on } => ("rollback", task, run, on, json!({})),
+            let (action, target, mut body) = match op {
+                DroveAction::Merge(target) => ("merge", target, json!({})),
+                DroveAction::Merged { target, commit } => ("merged", target, json!({"commit":commit})),
+                DroveAction::Reject { target, reason } => ("reject", target, json!({"reason":reason})),
+                DroveAction::Rollback(target) => ("rollback", target, json!({})),
                 _ => unreachable!(),
             };
+            let CandidateArgs { task, run, on, candidate } = target;
+            body["candidate"] = json!(candidate);
             let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
             let res = proxy_call(paths, on.as_deref(), "POST", &format!("/api/tasks/{tid}/{action}"), "", Some(body))?;
             let outcome = if res["delivery"]["landed"]["worktreeApplied"] == true {
@@ -1592,7 +1564,13 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                     .or_else(|| res["revertCommit"].as_str())
                     .unwrap_or("")
             };
-            let human = format!("{action} {tid} {outcome}");
+            let mut human = format!("{action} {tid} {outcome}");
+            if let Some(keys) = res["invalidated"].as_array().filter(|keys| !keys.is_empty()) {
+                human.push_str(&format!(
+                    "  invalidated={}",
+                    keys.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")
+                ));
+            }
             Ok((res, human))
         }
         DroveAction::Inspect { target, run, tail, on } => {
@@ -1777,7 +1755,13 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 "",
                 Some(json!({ "summary": summary, "force": force })),
             )?;
-            Ok((res, format!("completed run {run_id}")))
+            let summary = if res["repairing"] == true {
+                let key = res["repairTask"]["key"].as_str().unwrap_or("auto-repair");
+                format!("run {run_id} verification failed, started repair task {key}")
+            } else {
+                format!("completed run {run_id}")
+            };
+            Ok((res, summary))
         }
         DroveAction::Pause { run_pos, run, on } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Write)?;
@@ -2011,7 +1995,7 @@ fn format_wait_human(run_id: &str, res: &Value) -> String {
     ];
     for task in res["tasks"].as_array().into_iter().flatten().filter(|t| t["status"] == "awaiting_approval") {
         let id = task["id"].as_str().unwrap_or("?");
-        parts.push(format!("awaiting_approval (h2 drove diff {id}, then merge, merged --commit <sha>, or reject)"));
+        parts.push(format!("awaiting_approval (h2 drove diff {id}, then pass --candidate <reviewed-id> to merge, merged --commit <sha>, reject or rollback)"));
     }
     if let Some(newly) = res["newlyCompleted"].as_array().filter(|a| !a.is_empty()) {
         let keys: Vec<&str> = newly.iter().filter_map(Value::as_str).collect();

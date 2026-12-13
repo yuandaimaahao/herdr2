@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 Use `h2 drove add` to hot-plug new tasks into the current Run (recorded by `h2 drove use` / latest `h2 drove plan`). Workers remain warm (`idle`) after tasks finish and after `h2 drove complete` until the Coordinator closes or the Run is deleted in Drove Web, so appending tasks to a settled or `done` Run automatically reactivates it and reuses those warm workers:
 
+Drove validates an entire addition against the existing graph before publishing it. Use unique keys. You can refer to tasks later in the same batch. A missing source or cycle in `deps`, `when.task` or `foreachFrom.task` rejects the whole addition. Fix the batch and resubmit it together.
+
 ## Single Task (Quick Flags)
 
 ```bash
@@ -22,7 +24,7 @@ h2 drove add \
   --verify "cargo clippy --all-targets"
 ```
 
-Writers and exec tasks always use isolated worktrees. At `awaiting_approval` inspect `h2 drove diff TASK` and choose `merge`, `reject` or `merged TASK --commit SHA` after manual integration. Use `--fork-from <coordinator|task_key>` to warm-fork conversation context, and `--channels <c1,c2>` to subscribe the task to shared `#contract:<seq>` entries. If Drove returns `worktree_not_ready`, report the blocker reason and fix hint to the user before retrying.
+Writers and exec tasks always use isolated worktrees. At `awaiting_approval` inspect `h2 drove diff TASK` and choose `merge TASK --candidate SHA`, `reject TASK --candidate SHA` or `merged TASK --candidate SHA --commit LANDED_SHA` after manual integration. Use `--fork-from <coordinator|task_key>` to warm-fork conversation context, and `--channels <c1,c2>` to subscribe the task to shared `#contract:<seq>` entries. If Drove returns `worktree_not_ready`, report the blocker reason and fix hint to the user before retrying.
 
 ## Batch Tasks (YAML/JSON)
 

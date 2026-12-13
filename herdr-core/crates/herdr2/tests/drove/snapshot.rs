@@ -38,8 +38,8 @@ fn parallel_snapshot_workers_and_downstream_exec_share_only_accepted_changes() {
     assert_eq!(left["delivery"]["base"], right["delivery"]["base"]);
     assert_eq!(left["delivery"]["candidate"]["snapshotParent"], head);
     assert!(!left["patch"].as_str().unwrap().contains("a/input"));
-    for key in ["left", "right"] {
-        s.json(&["drove", "merge", key, "--run", run]);
+    for (key, diff) in [("left", &left), ("right", &right)] {
+        s.json(&["drove", "merge", key, "--run", run, "--candidate", delivery::candidate(diff)]);
     }
     let done = delivery::approve_and_wait(&s, &["drove", "wait", "--run", run, "--timeout", "20"]);
     assert_eq!(done["settled"], true, "{done}");
