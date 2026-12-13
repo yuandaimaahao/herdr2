@@ -4197,7 +4197,7 @@ mod tests {
 
         let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
-        cx.executor().advance_clock(std::time::Duration::from_millis(99));
+        cx.executor().advance_clock(std::time::Duration::from_millis(31));
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| assert!(!terminal.lost));
         cx.executor().advance_clock(std::time::Duration::from_millis(1));
@@ -6494,6 +6494,10 @@ mod tests {
         use std::time::Duration;
 
         let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        // Finish the offline attach before counting redraws. Its 32ms deadline
+        // would otherwise also notify during the first 33ms output tick.
+        terminal.read_with(cx, |terminal, _| terminal.fit(40, 5, size(px(9.), px(18.)), 1.));
+        cx.run_until_parked();
         let notifies = Rc::new(Cell::new(0usize));
         let _sub = cx.update(|cx| {
             cx.observe(&terminal, {

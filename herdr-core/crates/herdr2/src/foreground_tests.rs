@@ -518,10 +518,13 @@ fn exiting_cli_agent_to_shell_clears_digest_timing_status_and_stale_title() {
             t.semantic_title = Some("Second CLI task".into());
         }
         core.apply_foreground_update(&mut st, id, Some(claude));
-        st.pty_reg.terminals.get_mut(&id).unwrap().title = "~/Project/herdr2".into();
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.title = "~/Project/herdr2".into();
+        t.labels.insert("herdr.view".into(), "split".into());
         core.apply_foreground_update(&mut st, id, Some(zsh));
         let t = &st.pty_reg.terminals[&id];
         assert_eq!(t.semantic_title, None);
+        assert!(!t.labels.contains_key("herdr.view"), "split view must return to raw terminal on CLI exit");
         assert_eq!(t.title, "~/Project/herdr2", "shell's fresh title must be preserved");
     }
 

@@ -4,6 +4,7 @@
 
 ### 中文
 
+- 桌面端新增「并排」模式，左侧显示实时终端，右侧显示同一会话的结构化对话。拖动分隔线可调整宽度，双击恢复等宽。
 - Pair 和 Drove 默认继承当前工作区的本地修改。快照合入和回滚只处理实际增量，保留分支和暂存区。Pair 跨任务复用健康的副手和审查员，Drove 并行任务共享基线。
 - Pair 和 Drove 刷新 Git 工作区后会提示基线变化。失败时保存可恢复的修改，复用前检查上下文用量。可通过 `herdr2.workerCache` 为每个工作区独立保留构建缓存。
 - 主 Agent 和架构师可用 `h2 pair diff --live`、`h2 drove diff TASK --live` 查看工作区当前修改。每轮上下文提示改动路径与潜在冲突，`h2 drove diff --all` 汇总各任务。
@@ -11,6 +12,7 @@
 
 ### English
 
+- The desktop app can show a live terminal and its structured chat side by side in one pane. Drag the divider to resize or double-click it to restore equal widths.
 - Pair and Drove inherit local edits by default. Snapshot merges and rollbacks preserve the branch and index. Pair reuses healthy workers and reviewers across tasks. Parallel Drove tasks share a baseline.
 - Pair and Drove report baseline changes, save eligible edits on failure and check context usage before reuse. Enable `herdr2.workerCache` for per-checkout build caches.
 - Owners can inspect current work with `h2 pair diff --live` and `h2 drove diff TASK --live`. Turn context flags changed paths and possible conflicts. Use `h2 drove diff --all` for a run summary.

@@ -865,32 +865,21 @@ export default class Pane extends View {
           );
         },
       )
-      .when(showViewToggle, el => el.child(
-        h_flex()
-          .id(`ph-view-${pane}`)
-          .flex_none()
-          .h(20)
-          .px(7)
-          .gap(4)
-          .items_center()
-          .rounded(6)
-          .bg(t.raised)
-          .border_1()
-          .border_color(t.border)
-          .text_size(11)
-          .font_medium()
-          .text_color(t.muted)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(withShortcut(isStructured ? tr("Switch back to raw terminal view", "切回原始终端视图") : tr("Switch to structured chat view", "切换到结构化对话视图"), "terminal.view:toggle"))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            run("terminal.view", { terminal: p.terminal, view: "toggle" });
-          })
-          .child(svg(isStructured ? "mods/workspace-chrome/terminal.svg" : "mods/workspace-chrome/layers.svg").size(12).flex_none())
-          .child(isStructured ? tr("Terminal", "终端") : tr("Chat view", "对话视图")),
-      ))
+      .when(showViewToggle, el => el
+        .child(headerPill(
+          `ph-view-${pane}`,
+          isStructured ? tr("Terminal", "终端") : tr("Chat view", "对话视图"),
+          isStructured ? "mods/workspace-chrome/terminal.svg" : "mods/workspace-chrome/layers.svg",
+          "terminal.view", { terminal: p.terminal, view: "toggle" },
+          withShortcut(isStructured ? tr("Switch back to raw terminal view", "切回原始终端视图") : tr("Switch to structured chat view", "切换到结构化对话视图"), "terminal.view:toggle"),
+        ))
+        .child(headerPill(
+          `ph-view-split-${pane}`,
+          p.splitView ? tr("Chat view", "对话视图") : tr("Side by side", "并排"),
+          p.splitView ? "mods/workspace-chrome/layers.svg" : "mods/workspace-chrome/panel-right.svg",
+          "terminal.view", { terminal: p.terminal, view: p.splitView ? "peek" : "split" },
+          p.splitView ? tr("Show chat only", "仅显示对话") : tr("Show terminal and chat side by side", "左右并排显示终端和对话"),
+        )))
       .when(hasUsage, el => el.child(
         div()
           .id(`ph-ctx-${pane}`)

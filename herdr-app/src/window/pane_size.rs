@@ -144,6 +144,10 @@ pub(super) enum HiddenFit {
 }
 
 impl AppWindow {
+    pub(super) fn split_ratio(&self, pane: &str) -> f32 {
+        self.split_ratios.get(pane).copied().unwrap_or(0.5)
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn initial_size(&self, root: &Node, pane: &str, window: &Window) -> Option<(u16, u16)> {
         let focused = root.path_to(pane)?.into_iter().collect();
@@ -167,7 +171,10 @@ impl AppWindow {
         // The absolute bounds canvas already excludes the context border (padding box).
         let (y, x) = padding(context);
         let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
-        let size = pane_size(shown, size, pane, frame, focused, zoom)?;
+        let mut size = pane_size(shown, size, pane, frame, focused, zoom)?;
+        if self.pane_view(pane) == PtyView::Split {
+            size.width = (size.width - px(HANDLE * zoom)).max(px(0.)) * self.split_ratio(pane);
+        }
         Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
     }
 

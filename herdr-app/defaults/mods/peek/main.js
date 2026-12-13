@@ -436,7 +436,8 @@ export default class Peek extends View {
       this.sendPrompt(steer);
     });
     this.handle = cx.focus_handle();
-    if (!checking()) this.handle.focus();
+    // Mounting the chat beside a live terminal must leave keyboard focus on the grid.
+    if (!checking() && !(this.ownProps().tab && this.term()?.labels?.["herdr.view"] === "split")) this.handle.focus();
     if (!checking()) {
       this.loadedTerminal = this.activeTerminal();
       this.restoreDraftFor(this.loadedTerminal);

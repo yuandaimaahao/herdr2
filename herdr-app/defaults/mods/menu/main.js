@@ -74,6 +74,15 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
+function viewItems(target, panes) {
+  const chat = panes.every((p) => p.structured && !p.splitView);
+  const split = panes.every((p) => p.splitView === true);
+  return [
+    [tr("Structured chat view", "结构化对话视图"), "terminal.view", { ...target, view: chat ? "terminal" : "peek" }, { toggle: chat }],
+    [tr("Side by side", "终端与对话并排"), "terminal.view", { ...target, view: split ? "terminal" : "split" }, { toggle: split, icon: "mods/workspace-chrome/panel-right.svg" }],
+  ];
+}
+
 function items(p, git) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -92,7 +101,6 @@ function items(p, git) {
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = Boolean(paneInfo);
       const tabPaneCount = inTab ? panes().filter((pane) => pane.tab === paneInfo.tab).length : 0;
-      const isStructured = Boolean(paneInfo?.structured);
       const rawLineageParent = (term?.lineage?.parent || "").trim();
       const isSideChat = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-") === "side-chat";
       const hasWorktree = Boolean(term?.lineage?.worktree_path);
@@ -131,16 +139,7 @@ function items(p, git) {
                 : []),
             ]
           : []),
-        ...(inTab && term && !isAcp
-          ? [
-              [
-                tr("Structured chat view", "结构化对话视图"),
-                "terminal.view",
-                { terminal: term.address, view: isStructured ? "terminal" : "peek" },
-                { toggle: isStructured },
-              ],
-            ]
-          : []),
+        ...(inTab && term && !isAcp ? viewItems({ terminal: term.address }, [paneInfo]) : []),
         ...(term && !isAcp
           ? [
               toProgram
@@ -223,7 +222,6 @@ function items(p, git) {
       const acpPane = tabPanes.find((pane) => pane.acp && pane.terminal && pane.status !== "ended");
       const acpTerm = acpPane ? terminals().find((t) => t.address === acpPane.terminal) : null;
       const ptyPanes = tabPanes.filter((pane) => !pane.acp && pane.terminal);
-      const isStructured = ptyPanes.length > 0 && ptyPanes.every((pane) => pane.structured);
       const agentPanes = tabPanes.filter((pane) => {
         if (!pane.terminal) return false;
         if (pane.acp) return true;
@@ -234,16 +232,7 @@ function items(p, git) {
       return [
         [tr("Rename", "重命名"), "tab.rename", { id: tg.id }],
         [tr("New tab", "新建标签页"), "tab.new", { space: tg.space }],
-        ...(ptyPanes.length > 0
-          ? [
-              [
-                tr("Structured chat view", "结构化对话视图"),
-                "terminal.view",
-                { tab: tg.id, view: isStructured ? "terminal" : "peek" },
-                { toggle: isStructured },
-              ],
-            ]
-          : []),
+        ...(ptyPanes.length > 0 ? viewItems({ tab: tg.id }, ptyPanes) : []),
         ...(acpTerm ? [acpPermItem(acpTerm)].filter(Boolean) : []),
         [agentPanes.length > 0 && !allEnded ? tr("Close tab (keep agent)", "关闭标签页（保留 Agent）") : tr("Close tab", "关闭标签页"), "tab.close", { id: tg.id }],
         ...(primaryAgentPane
@@ -519,7 +508,7 @@ export default class Menu extends View {
                 || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))
                 || it[1] === "terminal.pin"
-                || it[1] === "terminal.view"
+                || (it[1] === "terminal.view" && list[i - 1][1] !== "terminal.view")
                 || (it[1] === "agent.status" && (it[2]?.status === "auto" || list[i - 1][1] === "terminal.keep" || list[i - 1][1] === "acp.config"))
                 || it[1] === "app.help"
                 || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")
@@ -539,7 +528,7 @@ export default class Menu extends View {
               .when(i === this.at, (el) => el.bg(t.selected))
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => this.choose(i, cx))
-              .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(it[1] === "files.delete" ? (t.danger ?? t.ansi1 ?? t.muted) : t.muted))
+              .child(svg(it[3]?.icon ?? menuIcon(it[1], it[2])).size(14).flex_none().text_color(it[1] === "files.delete" ? (t.danger ?? t.ansi1 ?? t.muted) : t.muted))
               .child(div().flex_1().min_w(0).truncate().child(it[0]))
               .when(hasToggle || Boolean(keyHint), (el) =>
                 el.child(

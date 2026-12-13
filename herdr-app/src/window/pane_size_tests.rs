@@ -206,3 +206,49 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(dims(cx), fitted, "hidden tabs must have been sized as their panes draw them");
 }
+
+#[test]
+fn split_view_keeps_one_terminal_and_reuses_the_chat() {
+    in_own_process("terminal_chat_split");
+}
+
+#[gpui::test]
+fn terminal_chat_split(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("terminal_chat_split") { return; }
+    let layout = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let (view, cx) = open_window(cx, "peek", "export default () => null;", layout);
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "p1", "t1"));
+        this.live.insert("t1".into(), json!({"state":"live", "address":"t1", "labels":{}}));
+        this.sync(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let (full, chat_id) = view.update_in(cx, |this, window, cx| {
+        let grid = this.terms["p1"].view.clone();
+        let full = grid.read(cx).dimensions();
+        this.dispatch("terminal.view", &json!({"view":"split"}), false, window, cx);
+        assert_eq!(this.visible_addresses(), ["t1"]);
+        assert_eq!(this.terms["p1"].view, grid);
+        assert_eq!(this.model.active_tab().unwrap().root.panes().len(), 1);
+        assert!(this.pane_focus("p1", cx).is_some());
+        (full, this.copies["p1#peek"].id)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| {
+        let split = this.terms["p1"].view.read(cx).dimensions();
+        assert!(split.0 < full.0 && split.1 == full.1);
+        assert_eq!(this.shown_size(this.model.active_tab().unwrap(), "p1", window), Some(split));
+        this.dispatch("terminal.view", &json!({"terminal":"t1","view":"peek"}), false, window, cx);
+        assert!(!this.terms.contains_key("p1"));
+        assert_eq!(this.copies["p1#peek"].id, chat_id);
+        this.dispatch("terminal.view", &json!({"tab":"tab","view":"split"}), false, window, cx);
+        assert!(this.terms.contains_key("p1"));
+        assert_eq!(this.copies["p1#peek"].id, chat_id);
+        this.dispatch("terminal.view", &json!({"view":"toggle"}), false, window, cx);
+        assert!(this.terms.contains_key("p1"));
+        assert!(!this.copies.contains_key("p1#peek"));
+        assert!(this.live["t1"]["labels"].get("herdr.view").is_none());
+    });
+}

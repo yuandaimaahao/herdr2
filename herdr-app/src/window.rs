@@ -741,6 +741,19 @@ struct Overlay {
     frame: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PtyView {
+    Terminal,
+    Peek,
+    Split,
+}
+
+impl PtyView {
+    fn has_chat(self) -> bool {
+        self != Self::Terminal
+    }
+}
+
 struct Drag {
     container: String,
     index: usize,
@@ -796,6 +809,9 @@ pub struct AppWindow {
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     hidden_fit: pane_size::HiddenFit,
     drag: Option<Drag>,
+    // Local divider positions, independent of the shared tab layout.
+    split_ratios: HashMap<String, f32>,
+    split_drag: Option<String>,
     written_layout: String,
     /// The shown layout as its file has it; `chrome` is this plus the clicks
     /// (layout_sync.rs).
@@ -1000,6 +1016,8 @@ impl AppWindow {
             bounds: Default::default(),
             hidden_fit: Default::default(),
             drag: None,
+            split_ratios: HashMap::new(),
+            split_drag: None,
             written_layout: String::new(),
             file_chrome: default_layout("main"),
             written_state: String::new(),
@@ -1788,9 +1806,23 @@ impl AppWindow {
 
     // ---- making the screen match the model ---------------------------------
 
-    fn is_structured_terminal(&self, addr: &str) -> bool {
-        !is_acp_addr(addr)
-            && self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.view")).and_then(Value::as_str) == Some("peek")
+    fn pty_view(&self, addr: &str) -> PtyView {
+        if is_acp_addr(addr) {
+            return PtyView::Terminal;
+        }
+        match self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.view")).and_then(Value::as_str) {
+            Some("peek") => PtyView::Peek,
+            Some("split") => PtyView::Split,
+            _ => PtyView::Terminal,
+        }
+    }
+
+    fn use_chat_composer(&self, addr: &str, window: &Window, cx: &App) -> bool {
+        is_acp_addr(addr) || match self.pty_view(addr) {
+            PtyView::Terminal => false,
+            PtyView::Peek => true,
+            PtyView::Split => !self.terms.values().any(|t| t.address == addr && t.view.read(cx).owns_keyboard_focus(window, cx)),
+        }
     }
 
     fn resolve_peer_addr(raw: &str, sibling: &str) -> String {
@@ -1975,17 +2007,20 @@ impl AppWindow {
             .or_else(|| candidates.last().cloned())?;
         let is_acp = is_acp_addr(&active)
             || self.live.get(&active).and_then(|r| r.get("acp")).and_then(Value::as_bool) == Some(true);
-        if is_acp || self.is_structured_terminal(&active) {
+        if is_acp || self.pty_view(&active).has_chat() {
             None
         } else {
             Some(active)
         }
     }
 
-    fn pane_is_structured(&self, pane: &str) -> bool {
-        !self.swapped.contains_key(pane)
-            && self.model.tab_of(pane).is_some()
-            && self.model.address_of(pane).is_some_and(|a| self.is_structured_terminal(&a))
+    // A temporary replacement always shows its own grid, regardless of the original's view.
+    fn tab_pty_view(&self, pane: &str, addr: &str) -> PtyView {
+        if self.swapped.contains_key(pane) { PtyView::Terminal } else { self.pty_view(addr) }
+    }
+
+    fn pane_view(&self, pane: &str) -> PtyView {
+        self.model.address_of(pane).map_or(PtyView::Terminal, |addr| self.tab_pty_view(pane, &addr))
     }
 
     fn structured_peek_mod(pane: &str, terminal: &str) -> (String, Instance) {
@@ -2061,14 +2096,16 @@ impl AppWindow {
                 {
                     mods.push(pane_header_mod(n, name, props));
                 }
-                if !self.swapped.contains_key(&n.id)
-                    && let Some(terminal) = n.terminal()
-                    && self.is_structured_terminal(terminal)
-                {
-                    mods.push(Self::structured_peek_mod(&n.id, terminal));
-                } else {
-                    visit(n, &mut terms, &mut mods);
+                if let Some(terminal) = n.terminal() {
+                    let view = self.tab_pty_view(&n.id, terminal);
+                    if view.has_chat() {
+                        mods.push(Self::structured_peek_mod(&n.id, terminal));
+                    }
+                    if view == PtyView::Peek {
+                        continue;
+                    }
                 }
+                visit(n, &mut terms, &mut mods);
                 if let Some(a) = self.swapped.get(&n.id) {
                     terms.push((format!("{}{SWAP}", n.id), a.clone()));
                 }
@@ -2136,9 +2173,8 @@ impl AppWindow {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
                 }
-                if !self.swapped.contains_key(&n.id)
-                    && let Some(terminal) = n.terminal()
-                    && self.is_structured_terminal(terminal)
+                if let Some(terminal) = n.terminal()
+                    && self.tab_pty_view(&n.id, terminal).has_chat()
                 {
                     let (slot, i) = Self::structured_peek_mod(&n.id, terminal);
                     out.insert(slot, i);
@@ -2246,7 +2282,7 @@ impl AppWindow {
                     out.push(addr.to_owned());
                 } else if !covered.contains(block.id.as_str())
                     && let Some(addr) = block.terminal()
-                    && self.is_structured_terminal(addr)
+                    && self.pty_view(addr) == PtyView::Peek
                 {
                     out.push(addr.to_owned());
                 }
@@ -2376,6 +2412,7 @@ impl AppWindow {
     fn sync_inner(&mut self, window: &mut Window, cx: &mut Context<Self>, mark_viewed_seen: bool) {
         let had_structured_focus = self.focused_pane.as_deref().is_some_and(|p| self.copies.contains_key(&format!("{p}#peek")));
         self.model.order_spaces();
+        self.split_ratios.retain(|id, _| self.model.tab_of(id).is_some());
         self.sync_side_chat_panel();
         let (model, live) = (&self.model, &self.live);
         self.swapped.retain(|p, a| model.address_of(p).is_some() && live.contains_key(a));
@@ -2407,7 +2444,7 @@ impl AppWindow {
                 if let Some(a) = n.terminal()
                     && !terms.iter().any(|(id, _)| *id == n.id)
                 {
-                    let is_peek_pane = !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a);
+                    let is_peek_pane = self.tab_pty_view(&n.id, a) == PtyView::Peek;
                     let is_parked = self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
                     if !is_peek_pane && (!is_parked || displayed.contains(&n.id)) {
                         terms.push((n.id.clone(), a.to_owned()));
@@ -2430,7 +2467,7 @@ impl AppWindow {
                     if let Some(a) = n.terminal()
                         && !terms.iter().any(|(id, _)| *id == n.id)
                     {
-                        let is_peek_pane = !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a);
+                        let is_peek_pane = self.tab_pty_view(&n.id, a) == PtyView::Peek;
                         let is_parked =
                             self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
                         if !is_peek_pane && !is_parked {
@@ -2461,7 +2498,7 @@ impl AppWindow {
                     n.terminal().map(|a| term_retention::CrossSpacePane {
                         pane_id: n.id.as_str(),
                         addr: a,
-                        is_peek_pane: !self.swapped.contains_key(&n.id) && self.is_structured_terminal(a),
+                        is_peek_pane: self.tab_pty_view(&n.id, a) == PtyView::Peek,
                         rec: self.live.get(a),
                     })
                 });
@@ -2623,7 +2660,7 @@ impl AppWindow {
             if no_dialog {
                 focused.and_then(|p| self.pane_focus(&p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
             }
-        } else if had_structured_focus && focused.as_deref().is_some_and(|p| !self.pane_is_structured(p)) {
+        } else if had_structured_focus && focused.as_deref().is_some_and(|p| !self.pane_view(p).has_chat()) {
             if no_dialog && let Some(f) = focused.as_deref().and_then(|p| self.pane_focus(p, cx)) {
                 f.focus(window, cx);
             }
@@ -2730,8 +2767,8 @@ impl AppWindow {
     /// Peeks, floats and swapped-in views own keyboard focus without changing the model pane.
     fn focused_terminal(&self, window: &Window, cx: &App) -> Option<&Term> {
         self.terms.values().find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
-            .or_else(|| self.focused_pane.as_deref().filter(|p| !self.pane_is_structured(p)).and_then(|p| self.pane_term(p)))
-            .or_else(|| self.model.focused_pane().filter(|p| !self.pane_is_structured(p)).and_then(|p| self.pane_term(&p)))
+            .or_else(|| self.focused_pane.as_deref().filter(|p| !self.pane_view(p).has_chat()).and_then(|p| self.pane_term(p)))
+            .or_else(|| self.model.focused_pane().filter(|p| !self.pane_view(p).has_chat()).and_then(|p| self.pane_term(&p)))
     }
 
     fn shown_terminal_view(&self, address: &str, window: &Window, cx: &App) -> Result<Entity<TerminalView>, String> {
@@ -2790,7 +2827,7 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        if self.pane_is_structured(pane) {
+        if self.pane_view(pane) == PtyView::Peek {
             return None;
         }
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
@@ -3164,7 +3201,7 @@ impl AppWindow {
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned)
                         });
-                    let structured = !self.swapped.contains_key(&p.id) && self.is_structured_terminal(addr);
+                    let view = self.tab_pty_view(&p.id, addr);
                     let live_rec = self.live.get(addr);
                     let custom_name = live_rec
                         .and_then(|r| r.pointer("/labels/herdr.name"))
@@ -3196,7 +3233,7 @@ impl AppWindow {
                         "ai_status_kind": pane_status_kind,
                         "ai_status_summary": pane_status_reason,
                         "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
-                        "structured": structured,
+                        "structured": view.has_chat(), "splitView": view == PtyView::Split,
                         "working_since": working_since,
                         "work_ms": work_ms,
                         "total_work_ms": total_work_ms,
@@ -4123,13 +4160,15 @@ impl AppWindow {
             self.tell_term(&t.view, &t.address, cx);
         }
         self.listed_once = true;
-        // Match `owned_mods()`, which mounts `#peek` copies only for the active tab.
-        changed |= self.model.active_tab().into_iter().any(|c| {
-            c.root.terminals().into_iter().any(|n| {
-                n.terminal().is_some_and(|a| {
-                    (!self.swapped.contains_key(&n.id) && self.is_structured_terminal(a))
-                        != self.copies.contains_key(&format!("{}#peek", n.id))
-                })
+        // A label change from another client can add/remove either half independently.
+        changed |= self.shows_tab() && self.model.active_tab().is_some_and(|tab| {
+            tab.shown().visible_blocks().into_iter().any(|n| {
+                let Some(addr) = n.terminal() else { return false };
+                let view = self.tab_pty_view(&n.id, addr);
+                let term = self.terms.get(&n.id);
+                view.has_chat() != self.copies.contains_key(&format!("{}#peek", n.id))
+                    || (view == PtyView::Split && term.is_none())
+                    || (view == PtyView::Peek && term.is_some_and(|t| !t.view.read(cx).has_open_search()))
             })
         });
         if changed {
@@ -6193,8 +6232,8 @@ impl AppWindow {
             }
             "terminal.view" => {
                 let view = match Self::arg(a, "view") {
-                    Some(v @ ("peek" | "terminal" | "toggle")) => v,
-                    other => return self.fail(format!("terminal.view view is \"peek\", \"terminal\" or \"toggle\", not {other:?}")),
+                    Some(v @ ("peek" | "terminal" | "split" | "toggle")) => v,
+                    other => return self.fail(format!("terminal.view view is \"peek\", \"terminal\", \"split\" or \"toggle\", not {other:?}")),
                 };
                 let targets: Vec<String> = if let Some(tab_id) = Self::arg(a, "tab") {
                     let Some(tab) = self.model.tab(tab_id) else {
@@ -6222,10 +6261,10 @@ impl AppWindow {
                     vec![t]
                 };
                 let next = match view {
-                    "peek" => "peek",
+                    "peek" | "split" => view,
                     "terminal" => "",
                     "toggle" => {
-                        if targets.iter().all(|t| self.is_structured_terminal(t)) { "" } else { "peek" }
+                        if targets.iter().all(|t| self.pty_view(t).has_chat()) { "" } else { "peek" }
                     }
                     _ => unreachable!(),
                 };
@@ -7589,7 +7628,7 @@ impl AppWindow {
                     .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
                     .or_else(|| self.focused_terminal(window, cx).map(|t| t.address.clone()));
                 if let Some(addr) = active_addr {
-                    if is_acp_addr(&addr) || self.is_structured_terminal(&addr) {
+                    if self.use_chat_composer(&addr, window, cx) {
                         if let Some(copy) = self.copies.values().find(|c| {
                             c.inst.name == "peek"
                                 && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
@@ -7639,7 +7678,7 @@ impl AppWindow {
                     .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
                     .or_else(|| self.focused_terminal(window, cx).map(|t| t.address.clone()));
                 if let Some(addr) = active_addr {
-                    if is_acp_addr(&addr) || self.is_structured_terminal(&addr) {
+                    if self.use_chat_composer(&addr, window, cx) {
                         if let Some(copy) = self.copies.values().find(|c| {
                             c.inst.name == "peek"
                                 && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
@@ -7702,7 +7741,7 @@ impl AppWindow {
                     .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
                     .or_else(|| self.focused_terminal(window, cx).map(|t| t.address.clone()));
                 if let Some(addr) = active_addr {
-                    if is_acp_addr(&addr) || self.is_structured_terminal(&addr) {
+                    if self.use_chat_composer(&addr, window, cx) {
                         let cmd = if bypass_cache { "predict_fresh" } else { "predict" };
                         if let Some(copy) = self.copies.values().find(|c| {
                             c.inst.name == "peek"

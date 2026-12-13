@@ -88,6 +88,11 @@ herdr2 do pane.swap '{"pane":"p12","target":"p14"}'
 
 `pane.detach {pane?}` moves a pane out of a split tab into its own tab right after it and selects it.
 
+`herdr2 do terminal.view --view split` shows the focused terminal on the left and
+its structured chat on the right in one pane. Use `peek` for chat only or `terminal`
+for the grid only. Target a specific PTY with `--terminal t1` or all PTYs in a tab
+with `--tab <id>`. Headless ACP agents have no grid.
+
 `terminal.select_all {terminal?}` selects a terminal's whole screen and scrollback,
 ready for `terminal.copy`. Without a target it follows keyboard focus. In vim and
 other alternate-screen apps, it selects only that screen. Cmd+A runs it on macOS;

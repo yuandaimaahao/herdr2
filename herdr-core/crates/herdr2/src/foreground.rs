@@ -591,7 +591,7 @@ impl Core {
                     .pty_reg
                     .terminals
                     .get(&id)
-                    .is_some_and(|t| t.labels.get("herdr.view").map(String::as_str) == Some("peek"))
+                    .is_some_and(|t| matches!(t.labels.get("herdr.view").map(String::as_str), Some("peek" | "split")))
                 {
                     let was = st.pty_reg.terminals.get(&id).cloned();
                     st.pty_reg.terminals.get_mut(&id).expect("checked").labels.remove("herdr.view");

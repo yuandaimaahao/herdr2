@@ -357,6 +357,15 @@ test("pane header maximize button breaks out split pane into a standalone tab vi
   expect(paneRunCalls).toEqual([["terminal.view", { terminal: "t1", view: "toggle" }]]);
   paneRunCalls.length = 0;
 
+  // Both single views can enter split mode. Split offers either single view.
+  for (const [structured, splitView, target] of [[false, false, "split"], [true, false, "split"], [true, true, "peek"]] as const) {
+    Object.assign(currentPanes[0], { structured, splitView });
+    const splitBtn = findNodeById(view.render({}), "ph-view-split-p1");
+    splitBtn.calls.on_click[0]({}, { stop_propagation() {} });
+    expect(paneRunCalls).toEqual([["terminal.view", { terminal: "t1", view: target }]]);
+    paneRunCalls.length = 0;
+  }
+
   // Merged / split tab with two panes: shows #ph-z-p2 and clicking it runs pane.detach.
   currentPanes = [
     { pane: "p1", tab: "tb1", terminal: "t1", title: "zsh", status: "idle", zoomed: false, focused: false },
@@ -364,6 +373,7 @@ test("pane header maximize button breaks out split pane into a standalone tab vi
   ];
   currentProps = { pane: "p2", terminal: "a1" };
   const mergedRoot = view.render({});
+  expect(findNodeById(mergedRoot, "ph-view-split-p2")).toBeNull();
   const zoomBtn = findNodeById(mergedRoot, "ph-z-p2");
   expect(zoomBtn).not.toBeNull();
   zoomBtn.calls.on_click[0]({}, { stop_propagation() {} });

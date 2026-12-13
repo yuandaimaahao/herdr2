@@ -787,7 +787,7 @@ fn tab_menu_structured_view_toggle_and_pty_peek_render_cleanly(cx: &mut TestAppC
     let off_menu =
         describe_with_values(cx, &staged, "mods/menu", off_values.clone(), None).unwrap();
     assert!(
-        off_menu.contains("Structured chat view"),
+        off_menu.contains("Structured chat view") && off_menu.contains("Side by side"),
         "tab menu missing Structured chat view toggle: {off_menu}"
     );
     assert!(
@@ -802,7 +802,7 @@ fn tab_menu_structured_view_toggle_and_pty_peek_render_cleanly(cx: &mut TestAppC
     on_values.get_mut("settings").unwrap()["language"] = json!("zh-CN");
     let on_menu = describe_with_values(cx, &staged, "mods/menu", on_values, None).unwrap();
     assert!(
-        on_menu.contains("结构化对话视图"),
+        on_menu.contains("结构化对话视图") && on_menu.contains("终端与对话并排"),
         "zh-CN tab menu missing 结构化对话视图: {on_menu}"
     );
     assert!(

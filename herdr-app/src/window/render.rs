@@ -173,10 +173,11 @@ impl AppWindow {
     pub(super) fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => {
-                if self.pane_is_structured(&n.id) {
+                let view = self.pane_view(&n.id);
+                if view == PtyView::Peek {
                     return self.render_slot(&format!("{}#peek", n.id), cx);
                 }
-                match self.pane_term(&n.id).map(|t| shown_terminal(&t.view, cx)) {
+                let grid = match self.pane_term(&n.id).map(|t| shown_terminal(&t.view, cx)) {
                     Some(inner) => {
                         let id = n.id.clone();
                         div()
@@ -198,6 +199,11 @@ impl AppWindow {
                             .into_any_element()
                     }
                     None => div().into_any_element(),
+                };
+                if view == PtyView::Split {
+                    self.render_split_view(&n.id, grid, cx)
+                } else {
+                    grid
                 }
             }
             Content::Mod { .. } => {
@@ -258,6 +264,35 @@ impl AppWindow {
                 }
             },
         }
+    }
+
+    fn render_split_view(&self, pane: &str, grid: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let ratio = self.split_ratio(pane);
+        let id = pane.to_owned();
+        let divider = div()
+            .flex_none().w(settings::z(HANDLE)).h_full().cursor_col_resize()
+            .flex().justify_center()
+            .hover(|s| s.bg(c("hover")))
+            .child(div().w(px(1.)).h_full().bg(c("border")))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count == 2 {
+                    this.split_ratios.remove(&id);
+                    cx.notify();
+                } else {
+                    this.split_drag = Some(id.clone());
+                }
+                cx.stop_propagation();
+            }));
+        let column = |share| {
+            let mut el = div().flex_1().min_w_0().h_full().overflow_hidden();
+            el.style().flex_grow = Some(share);
+            el
+        };
+        div().size_full().flex().flex_row()
+            .child(column(ratio).child(grid))
+            .child(divider)
+            .child(column(1. - ratio).child(self.render_slot(&format!("{pane}#peek"), cx)))
+            .into_any_element()
     }
 
     pub(super) fn render_slot(&self, slot: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -810,7 +845,7 @@ impl Render for AppWindow {
                         && !overlay_open
                         && let Some(pane) = this.focused_pane.clone().or_else(|| this.model.focused_pane())
                         && let Some(addr) = this.model.any_address_of(&pane)
-                        && (is_acp_addr(&addr) || this.pane_is_structured(&pane))
+                        && (is_acp_addr(&addr) || this.pane_view(&pane).has_chat())
                         && matches!(this.model.status(&addr), Some("working" | "starting"))
                     {
                         let core = this.core.clone();
@@ -891,6 +926,19 @@ impl Render for AppWindow {
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
+                if let Some(id) = &this.split_drag {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.split_drag = None;
+                    } else if let Some(bounds) = this.bounds.borrow().get(id) {
+                        let width = f32::from(bounds.size.width);
+                        if width > 0. {
+                            let ratio = f32::from(ev.position.x - bounds.left()) / width;
+                            this.split_ratios.insert(id.clone(), ratio.clamp(0.2, 0.8));
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 if this.drag.is_none() {
                     return;
                 }
@@ -905,6 +953,7 @@ impl Render for AppWindow {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.drag_from = None;
+                this.split_drag = None;
                 if this.drag.take().is_some() {
                     this.save();
                     // Mods see the new sizes (the sidebar picks its rail by width).

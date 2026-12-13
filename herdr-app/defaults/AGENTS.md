@@ -619,7 +619,10 @@ The main ones:
   only with sh, bash, zsh, dash, ksh or fish: other shells (nushell) and Windows don't give
   `argv` that shell's PATH, and a split there runs `argv` directly), `terminal.kill {terminal}`,
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
-  `terminal.view {view: "peek" | "terminal" | "toggle", terminal?, tab?}`,
+  `terminal.view {view: "peek" | "terminal" | "split" | "toggle", terminal?, tab?}`,
+  where `split` shows the same session's terminal on the left and chat on the right
+  (`panes()` reports both `structured` and `splitView`). Drag the divider to resize,
+  double-click to reset. `toggle` returns to the terminal from either chat mode.
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole

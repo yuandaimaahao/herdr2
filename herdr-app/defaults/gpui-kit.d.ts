@@ -22432,7 +22432,7 @@ declare module "herdr" {
    *   terminal.clear_selection {terminal?}. No default keys or built-in copy mode.
    *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
    *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
-   *   terminal.view {view: "peek" | "terminal" | "toggle", terminal?, tab?} (switch a terminal pane between structured conversation view and raw terminal grid).
+   *   terminal.view {view: "peek" | "terminal" | "split" | "toggle", terminal?, tab?} (split shows the terminal on the left and its chat on the right).
    *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
    * Agents: agent.next, agent.prev (the agents list's order), agent.focus {terminal} (sub-agents too),
    *   agent.send {agent?, text, steer?}, agent.interrupt {agent?}, agent.approve {agent?, option?}, agent.deny {agent?}.
@@ -22600,8 +22600,10 @@ declare module "herdr" {
     movable: boolean;
     /** True when mounted as a structured ACP session. */
     acp?: boolean;
-    /** True when a non-ACP terminal pane is currently displayed in structured ACP-style (`peek`) view. */
+    /** True when a terminal pane shows structured chat, alone or beside the grid. */
     structured?: boolean;
+    /** True when this terminal pane shows both the grid and chat. */
+    splitView?: boolean;
     /** Epoch ms when the current active working run began, or null. */
     working_since?: number | null;
     /** Active or most recent completed run duration (ms), or null. */

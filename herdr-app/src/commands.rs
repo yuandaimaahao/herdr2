@@ -170,7 +170,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "terminal.view",
         &[req("view"), opt("terminal"), opt("tab")],
-        "Switch how a terminal displays in its tab pane: \"peek\" (structured conversation view, like ACP), \"terminal\" (terminal grid), or \"toggle\". Targets terminal, all non-ACP terminals in tab, or the focused terminal.",
+        "Switch how a terminal displays in its tab pane: \"peek\" (structured conversation view, like ACP), \"terminal\" (terminal grid), \"split\" (terminal left, chat right), or \"toggle\" (chat to terminal, terminal to chat). Targets terminal, all non-ACP terminals in tab, or the focused terminal.",
     ),
     cmd(
         "terminal.pin",
