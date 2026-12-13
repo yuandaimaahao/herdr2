@@ -80,12 +80,19 @@ for (const lang of ["en", "zh-CN"]) {
     rec.status = task.phase = "rejected";
     rec.summary = "obsolete merge instructions";
     task.nextActions = ["takeover"];
+    expect(textOf(findById(tree(), "pair-takeover"))).toBe(zh ? "接管隔离工作区" : "Take over checkout");
     d.reply = () => ({ dispatchId: "dp2", taskId: "dp1", execCwd: "/work/pkg" });
     await click("takeover");
     expect(calls[0]).toEqual(["takeover", "--main", "a1", "--dispatch-id", "dp2"]);
     binding.takeover = { taskId: "dp1", verifyCmd: "cargo test", recoveryRef: "refs/recover", findings: [{ file: "a.rs", message: "fix panic" }] };
     task.phase = "taken_over";
     task.nextActions = ["verify", "live"];
+    const hint = zh ? "展开主会话" : "Expand the main session";
+    expect(textOf(tree())).toContain(hint);
+    binding.subLive = false;
+    expect(textOf(tree())).not.toContain(hint);
+    binding.reviewerLive = true;
+    expect(textOf(tree())).toContain(hint);
     for (const s of ["builder", "/work/pkg", "fix panic", "refs/recover", "cargo test"]) expect(textOf(tree())).toContain(s);
     expect(textOf(tree())).not.toContain("obsolete merge");
     d.reply = () => ({ dispatchId: "dp3", taskId: "dp1", byMain: true, status: "pending",

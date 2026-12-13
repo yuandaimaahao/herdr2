@@ -210,7 +210,7 @@ fn pair_uses_whole_isolated_tree_including_edits_after_patch_export() {
     assert_eq!(d["status"], "pending");
     assert!(d["diffExcerpt"].as_str().unwrap().contains("user-extra"));
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
-    std::fs::write(d["patchFile"].as_str().unwrap(), "tampered").unwrap();
+    assert!(d["patchFile"].is_null());
     s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
 }

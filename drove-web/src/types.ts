@@ -445,6 +445,7 @@ export interface Task {
     worktree: string;
     candidate?: { commit: string; targetBranch: string; baseCommit?: string; snapshotParent?: string } | null;
     harnessHash?: string | null;
+    harnessBase?: string | null;
   };
   result?: TaskResult;
   failures: number; createdAt: string; updatedAt: string;

@@ -133,7 +133,39 @@ async fn execute(
     cmd: &str,
     timeout_secs: u64,
 ) -> Result<PairVerifyResult, String> {
+    let timeout = if timeout_secs == 0 { Duration::MAX } else { Duration::from_secs(timeout_secs) };
     let ctx = iso.clone();
+    if super::harness::managed(&ctx.worktree_dir) {
+        if cmd != "harness:check" {
+            return Err("use harness:check for the isolated manifest; run integrated builds separately".into());
+        }
+        if !worktree::harness::supported(&ctx.repo_root) {
+            return Err("Harness binding or candidate support unavailable".into());
+        }
+        let mut command = crate::platform::bg_tokio_command(ctx.repo_root.join("bin/harness"));
+        command
+            .current_dir(&ctx.repo_root)
+            .args(["candidate", "check", "--id", &commit, "--worktree"])
+            .arg(&ctx.worktree_dir);
+        let run = child::run_controlled(command, timeout, child::never_cancelled()).await?;
+        if run.timed_out {
+            return Ok(PairVerifyResult {
+                output: format!("Harness check timed out after {timeout_secs}s"),
+                reason: Some("timeout".into()),
+                ..Default::default()
+            });
+        }
+        if !run.success || !serde_json::from_str::<serde_json::Value>(&run.stdout).is_ok_and(|v| v["ok"] == true) {
+            return Err(verify::head_and_tail_truncate_utf8(&run.combined(), MAX_VERIFY_OUTPUT_BYTES).0);
+        }
+        return Ok(PairVerifyResult {
+            ok: true,
+            exit_code: Some(0),
+            output: "Harness manifest and isolated trees match. No build or device test ran.".into(),
+            reason: Some("passed".into()),
+            ..Default::default()
+        });
+    }
     let (checkout, cwd, cache) = tokio::task::spawn_blocking(move || {
         let (checkout, cwd) = prepare(&ctx, &parent, &commit)?;
         let cache = worktree::reuse::cache_env(&ctx.worktree_dir.to_string_lossy());
@@ -143,7 +175,6 @@ async fn execute(
     .map_err(|e| e.to_string())??;
     let mut command = crate::platform::verification_shell(cmd);
     command.envs(cache).current_dir(cwd);
-    let timeout = if timeout_secs == 0 { Duration::MAX } else { Duration::from_secs(timeout_secs) };
     let has_submodules = checkout.0.as_ref().unwrap().dir.join(".gitmodules").is_file();
     let result = child::run_controlled(command, timeout, child::never_cancelled()).await;
     let changed_files = tokio::task::spawn_blocking(move || checkout.inspect()).await.map_err(|e| e.to_string())??;

@@ -193,7 +193,7 @@ fn recovery_ref_failure_stops_a_task_switch_before_cleaning_the_checkout() {
 }
 
 #[test]
-fn patch_write_failure_releases_the_pin_and_keeps_repairable_edits() {
+fn commit_delivery_works_without_a_patch_directory() {
     let mut s = Session::new();
     let temp = s.root.join("tmp");
     std::fs::create_dir(&temp).unwrap();
@@ -205,19 +205,23 @@ fn patch_write_failure_releases_the_pin_and_keeps_repairable_edits() {
     s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let blocked = temp.join("herdr2-pair-diffs");
     std::fs::write(&blocked, "not a directory").unwrap();
-    let (_, err) = s.err(&["--json", "pair", "dispatch", "--main", &main, "SH:echo retained >> hello.txt"]);
-    assert!(err["error"]["message"].as_str().unwrap().contains("writing candidate patch"), "{err}");
-    let status = s.json(&["pair", "status", "--main", &main]);
-    let b = &status["binding"];
-    assert!(b["activeDispatchId"].is_null());
-    assert_eq!(b["history"][0]["status"], "error");
-    let refs =
-        Command::new("git").current_dir(&repo).args(["for-each-ref", "refs/herdr2/candidates"]).output().unwrap();
-    assert!(refs.status.success() && refs.stdout.is_empty(), "{refs:?}");
-    std::fs::remove_file(blocked).unwrap();
-    let retry = dispatch(&s, &main, &["--verify", "grep -q retained hello.txt", "retry"]);
-    assert_eq!(retry["taskId"], b["history"][0]["taskId"]);
+    let first = dispatch(&s, &main, &["SH:echo retained >> hello.txt"]);
+    assert_eq!(first["status"], "pending", "{first}");
+    assert!(first["patchFile"].is_null());
+    let id = first["dispatchId"].as_str().unwrap();
+    s.json(&["pair", "reject", "--main", &main]);
+    let retry = dispatch(&s, &main, &["SH:echo revised >> hello.txt"]);
     assert_eq!(retry["status"], "pending", "{retry}");
+    let old = s.json(&["pair", "diff", "--main", &main, "--id", id]);
+    let patch = old["patch"].as_str().unwrap();
+    assert!(patch.contains("+retained") && !patch.contains("+revised"), "{old}");
+    let retained = Command::new("git")
+        .current_dir(&repo)
+        .args(["rev-parse", first["postRef"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&retained.stdout).trim(), first["candidate"]["commit"]);
+    assert_eq!(std::fs::read_to_string(blocked).unwrap(), "not a directory");
 }
 
 #[test]
@@ -558,4 +562,88 @@ fn reset_clears_steer_stage_so_the_next_dispatch_starts_clean() {
     let rec = binding()["history"].as_array().unwrap().iter().find(|r| r["id"] == dp2).cloned().unwrap();
     assert_eq!(rec["status"], "pending", "stale steer state must not leak into the new dispatch: {rec}");
     assert_eq!(rec["verify"]["ok"], true, "{rec}");
+}
+
+/// Supply a clean Harness template to exercise the real Python protocol without a server.
+#[test]
+#[ignore = "set HARNESS_TEMPLATE_DIR to the sibling aosp-harness/harness template"]
+fn aosp_harness_commit_delivery() {
+    let template = std::env::var("HARNESS_TEMPLATE_DIR").unwrap();
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let owner = s.root.join("owner");
+    let tree = s.root.join("source");
+    assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
+    std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\nsystem/sepolicy\tpolicy\n")
+        .unwrap();
+    for name in ["frameworks/base", "system/sepolicy"] {
+        init_git_repo(&tree.join(name));
+    }
+    let setup = s
+        .program(owner.join("bin/harness"))
+        .current_dir(&owner)
+        .args(["setup", "--aosp-root", tree.to_str().unwrap(), "--create-branches"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    assert!(!owner.join(".git").exists());
+    let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let first = dispatch(
+        &s,
+        &main,
+        &[
+            "--verify",
+            "harness:check",
+            "SH:echo first >> aosp/frameworks/base/hello.txt; echo policy > aosp/system/sepolicy/new",
+        ],
+    );
+    assert_eq!(first["status"], "pending", "{first}");
+    assert!(first["patchFile"].is_null());
+    assert_eq!(first["candidate"]["harnessRepos"].as_object().unwrap().len(), 2);
+    assert!(!tree.join("system/sepolicy/new").exists());
+    let work = Path::new(first["worktree"].as_str().unwrap());
+    std::fs::write(work.join("aosp/system/sepolicy/new"), "revised\n").unwrap();
+    let live = s.json(&["pair", "diff", "--main", &main, "--live"]);
+    assert!(live["patch"].as_str().unwrap().contains("+revised"), "{live}");
+    let diff = s.json(&["pair", "diff", "--main", &main]);
+    assert!(diff["patch"].as_str().unwrap().contains("+policy"), "{diff}");
+    let (_, err) = s.err(&[
+        "--json",
+        "pair",
+        "merge",
+        "--main",
+        &main,
+        "--candidate",
+        first["candidate"]["commit"].as_str().unwrap(),
+    ]);
+    assert!(err.to_string().contains("变化"), "{err}");
+    s.json(&["pair", "reject", "--main", &main]);
+    let second = dispatch(&s, &main, &["SH:echo again >> aosp/frameworks/base/hello.txt"]);
+    assert_eq!(second["status"], "pending", "{second}");
+    assert_eq!(first["worktree"], second["worktree"]);
+    let delta = s.json(&["pair", "diff", "--main", &main, "--attempt"]);
+    assert!(delta["patch"].as_str().unwrap().contains("+again"), "{delta}");
+    let id = second["candidate"]["commit"].as_str().unwrap();
+    let result = s.json(&["pair", "merge", "--main", &main, "--candidate", id]);
+    assert_eq!(result["merged"], true, "{result}");
+    assert_eq!(std::fs::read_to_string(tree.join("system/sepolicy/new")).unwrap(), "revised\n");
+    let preview = s.json(&["pair", "rollback", "--dry-run", "--main", &main]);
+    assert!(preview["conflicts"].as_array().is_none_or(Vec::is_empty), "{preview}");
+    let undo = s.json(&["pair", "rollback", "--main", &main]);
+    assert_eq!(undo["restoredFiles"], true, "{undo}");
+    assert!(!tree.join("system/sepolicy/new").exists());
+    let next = dispatch(&s, &main, &["SH:echo fresh > aosp/frameworks/base/next"]);
+    assert_eq!(next["status"], "pending", "{next}");
+    assert_ne!(next["worktree"], second["worktree"]);
+    wait_until("retire Harness worktree", || !work.exists());
+    let frozen = s.json(&["pair", "diff", "--main", &main, "--id", first["dispatchId"].as_str().unwrap()]);
+    assert_eq!(frozen["patch"], diff["patch"]);
+    let id = next["dispatchId"].as_str().unwrap();
+    let preview = s.json(&["pair", "rollback", "--main", &main, "--id", id, "--dry-run"]);
+    let expected = preview["expectedTree"].as_str().unwrap();
+    s.json(&["pair", "rollback", "--main", &main, "--id", id, "--expected-tree", expected]);
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until("retire discarded checkout", || !Path::new(next["worktree"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\n");
 }

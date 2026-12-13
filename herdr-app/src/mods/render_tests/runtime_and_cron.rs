@@ -391,6 +391,10 @@ fn sessions_panel_and_context_menu_describe_cleanly(cx: &mut TestAppContext) {
     )
     .unwrap();
     assert!(
+        menu_tree.contains("Resume session"),
+        "session context menu must include Resume session: {menu_tree}"
+    );
+    assert!(
         menu_tree.contains("Copy resume command (full access)"),
         "{menu_tree}"
     );

@@ -675,7 +675,17 @@ pub(super) async fn worker_done_http(
         let paths = super::delivery::pin(&run, d)?;
         candidate_guard.0 = d.candidate.clone().map(|c| (run.cwd.clone(), c));
         // Remote/harness workers still need an explicit receipt for changes outside local Git.
-        if d.base.is_empty() || paths.is_empty() {
+        if d.harness_base.is_some() && !paths.is_empty() {
+            if task.review.is_some() {
+                super::delivery::export_harness_review(
+                    &run,
+                    d,
+                    d.harness_hash
+                        .as_deref()
+                        .ok_or_else(|| ApiErr::new(409, "invalid_state", "missing Harness candidate"))?,
+                )?;
+            }
+        } else if d.base.is_empty() || paths.is_empty() {
             super::review_patch::validate_and_reconcile_worker_patch(
                 core,
                 &role_cfg,

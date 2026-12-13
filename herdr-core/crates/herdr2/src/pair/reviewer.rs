@@ -1,10 +1,4 @@
-//! Pair Reviewer: an optional independent agent bound alongside a paired sub-agent.
-//!
-//! After each dispatch whose sub-agent turn + `verify` pass, Core lazily spawns the reviewer
-//! (labels `pair.role=reviewer`, `pair.access=prompt-readonly|restricted`), sends it one audit prompt containing
-//! the task spec, verify summary, sub reply summary, and the checkpoint diff, then parses its
-//! JSON verdict (`approved` / `changes_requested`) and findings. An N-round circuit breaker
-//! (`max_rounds`, default 2) bounds rework loops before fixes hand off to the main agent.
+//! Pair Reviewer audits pinned changes and verify results. Rework is bounded by max_rounds.
 
 use super::DispatchFinalizeCtx;
 pub(crate) use super::reviewer_parse::parse_review_reply;
@@ -34,6 +28,7 @@ pub(crate) struct ReviewTurnInput<'a> {
     pub external_repos: &'a [String],
     pub external_files: &'a [String],
     pub unreported_workspace_files: &'a [String],
+    pub candidate: Option<&'a str>,
     pub patch_file: Option<&'a str>,
     pub patch_truncated: bool,
     pub prior_patch_files: &'a [String],
@@ -254,7 +249,14 @@ fn build_review_prompt_fields(
         let list: Vec<&str> = input.external_files.iter().take(32).map(String::as_str).collect();
         body.push_str(&format!("\nExternal/remote touched files: {}", list.join(", ")));
     }
-    if let Some(pf) = input.patch_file.filter(|p| !p.is_empty()) {
+    if let Some(sha) = input.candidate {
+        body.push_str(&format!(
+            "\n\nPinned candidate: {sha}. Audit the cumulative Git diff and separate external evidence."
+        ));
+        if input.patch_truncated {
+            body.push_str(" The preview is truncated. Inspect the complete affected files before approval.");
+        }
+    } else if let Some(pf) = input.patch_file.filter(|p| !p.is_empty()) {
         body.push_str(&format!(
             "\n\nPatch for this dispatch (local candidate when present, otherwise exported diff): `{pf}`\n\
              (Local or remote working trees may contain uncommitted edits from earlier rounds or concurrent user work — audit the pinned cumulative local diff and any separate external batches, and read the full local/remote source files to audit surrounding locks, lifecycle, and caller contracts.)"
@@ -370,14 +372,11 @@ fn tail_clip(s: &str, max_bytes: usize) -> String {
 }
 
 /// Assembles prior rework rounds' patch files for the SAME `task_id` (`(paths, cumulative_excerpt)`).
-/// In isolated v2 mode, `<id>.local.patch` is ALREADY cumulative against `base_commit`, so we
-/// avoid concatenating duplicate cumulative patches across rounds (#11).
 fn collect_prior_sub_patches(
     binding: &PairBinding,
     task_id: &str,
     round: u32,
     cur_patch: Option<&str>,
-    is_v2_cumulative_local: bool,
 ) -> (Vec<String>, Option<String>) {
     if round <= 1 {
         return (Vec::new(), None);
@@ -391,7 +390,7 @@ fn collect_prior_sub_patches(
         }
         if let Some(ref pf) = rec.patch_file {
             paths.push(pf.clone());
-            if !is_v2_cumulative_local && let Some(body) = super::patch_file::read_patch_file_bounded(Path::new(pf)) {
+            if let Some(body) = super::patch_file::read_patch_file_bounded(Path::new(pf)) {
                 if !combined.is_empty() && !combined.ends_with('\n') {
                     combined.push('\n');
                 }
@@ -778,6 +777,7 @@ pub(crate) async fn run_dispatch_review(
     external_files: &'_ [String],
     external_patches: &[PairExternalPatch],
     unreported_workspace_files: &'_ [String],
+    pinned: Option<(&str, &str)>,
     patch_file: Option<&str>,
     patch_truncated: bool,
     mutation_expected: bool,
@@ -815,10 +815,12 @@ pub(crate) async fn run_dispatch_review(
         b.reviewer_last_active_ms = now_ms();
     });
 
-    let is_v2_local = patch_file.is_some_and(|p| p.ends_with(".local.patch"));
-    let (prior_patch_files, cumulative) =
-        collect_prior_sub_patches(&binding, &ctx.task_id, round, patch_file, is_v2_local);
+    let (prior_patch_files, cumulative) = match pinned {
+        Some((_, diff)) => (Vec::new(), Some(build_review_diff_excerpt(diff, MAX_REVIEW_PATCH_BYTES).0)),
+        None => collect_prior_sub_patches(&binding, &ctx.task_id, round, patch_file),
+    };
     let input = ReviewTurnInput {
+        candidate: pinned.map(|(sha, _)| sha),
         reviewer: rev,
         round,
         files,
@@ -1056,6 +1058,7 @@ mod tests {
             external_repos: &[],
             external_files: &[],
             unreported_workspace_files: &[],
+            candidate: None,
             patch_file: Some("/tmp/herdr2-pair-diffs/dp_trunc.patch"),
             patch_truncated: true,
             prior_patch_files: &[],

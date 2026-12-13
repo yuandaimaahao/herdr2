@@ -159,7 +159,14 @@ export function keysArrayToDoc(list) {
     if (!row?.section || !row?.keys || !row?.action) continue;
     if (row.action === "app.reset") continue;
     if (!doc[row.section]) doc[row.section] = {};
-    doc[row.section][row.keys] = row.action;
+    let action = row.action;
+    if (typeof action === "string" && action.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(action);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) action = parsed;
+      } catch {}
+    }
+    doc[row.section][row.keys] = action;
   }
   return doc;
 }
@@ -252,11 +259,13 @@ export function formatChord(chord, isMac = false) {
   const parts = [];
   let rest = raw;
   const mods = [
+    ["fn-", "Fn"],
     ["ctrl-", isMac ? "⌃" : "Ctrl"],
     ["alt-", isMac ? "⌥" : "Alt"],
     ["shift-", isMac ? "⇧" : "Shift"],
     ["cmd-", isMac ? "⌘" : "Super"],
     ["super-", isMac ? "⌘" : "Super"],
+    ["win-", isMac ? "⌘" : "Win"],
   ];
   let matched = true;
   while (matched) {

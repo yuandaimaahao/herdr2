@@ -902,8 +902,8 @@ fn isolated_candidates_exclude_owner_edits_and_generate_review_diff() {
         &format!("SH:{}", r1_script.display()),
     ]);
     assert_eq!(d1["status"], "pending", "{d1}");
-    let pf1 = d1["patchFile"].as_str().expect("round 1 sub-authored patchFile").to_string();
-    let p1_body = std::fs::read_to_string(&pf1).unwrap();
+    assert!(d1["patchFile"].is_null());
+    let p1_body = s.json(&["pair", "diff", "--main", &main_t])["patch"].as_str().unwrap().to_owned();
     assert!(p1_body.contains("+uncommitted-round-1"), "{p1_body}");
 
     std::fs::write(repo_dir.join("human_wip.txt"), "human-concurrent-ide-edit").unwrap();
@@ -925,9 +925,8 @@ fn isolated_candidates_exclude_owner_edits_and_generate_review_diff() {
         &format!("SH:{}", r2_script.display()),
     ]);
     assert_eq!(d2["status"], "pending", "{d2}");
-    let pf2 = d2["patchFile"].as_str().expect("round 2 sub-authored patchFile").to_string();
-    assert_ne!(pf1, pf2);
-    let p2_body = std::fs::read_to_string(&pf2).unwrap();
+    assert!(d2["patchFile"].is_null());
+    let p2_body = s.json(&["pair", "diff", "--main", &main_t])["patch"].as_str().unwrap().to_owned();
     assert!(p2_body.contains("+uncommitted-round-2"), "{p2_body}");
     assert!(
         !p2_body.contains("+uncommitted-round-1"),
@@ -960,7 +959,7 @@ fn isolated_candidates_exclude_owner_edits_and_generate_review_diff() {
         "SH:echo forgotten-patch >> hello.txt",
     ]);
     assert_eq!(d3["status"], "pending", "{d3}");
-    assert!(d3["patchFile"].is_string());
+    assert!(d3["patchFile"].is_null());
     assert_eq!(d3["review"]["verdict"], "approved");
     assert!(!review_prompt_log(&plan).contains("human-concurrent-ide-edit"));
 }
@@ -1004,8 +1003,8 @@ fn local_candidate_does_not_require_manual_patch_export() {
         "SH:echo nudged-edit >> hello.txt && echo brand-new > new_on_turn1.txt",
     ]);
     assert_eq!(d["status"], "pending", "{d}");
-    let pf = d["patchFile"].as_str().expect("nudge turn recovered sub-authored patchFile");
-    let patch_body = std::fs::read_to_string(pf).unwrap();
+    assert!(d["patchFile"].is_null());
+    let patch_body = s.json(&["pair", "diff", "--main", &main_t])["patch"].as_str().unwrap().to_owned();
     assert!(patch_body.contains("+nudged-edit") && patch_body.contains("+brand-new"), "{patch_body}");
     assert!(!patch_body.contains(".test_on_nudge.sh"), "scoped --files export excluded untracked hook: {patch_body}");
     assert_eq!(d["review"]["verdict"], "approved", "{d}");
@@ -1014,10 +1013,7 @@ fn local_candidate_does_not_require_manual_patch_export() {
         "original task reply preserved without appending nudge ack: {d}"
     );
     let prompt_log = review_prompt_log(&plan);
-    assert!(
-        prompt_log.contains("Patch for this dispatch (local candidate when present, otherwise exported diff):"),
-        "{prompt_log}"
-    );
+    assert!(prompt_log.contains("Pinned candidate:"), "{prompt_log}");
 }
 
 #[cfg(unix)]

@@ -25,6 +25,9 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
         .as_ref()
         .filter(|dir| Some(*dir) == latest.worktree.as_ref())
         .ok_or_else(|| invalid("no active checkout"))?;
+    if harness::managed(Path::new(dir)) {
+        return harness::retained(b, dir.into());
+    }
     let owner = worktree::normalize_owner(Path::new(&b.cwd)).map_err(RpcError::internal)?;
     let worktree_dir = PathBuf::from(dir);
     worktree::validate_owned_worktree(&owner.repo_root, &worktree_dir).map_err(RpcError::internal)?;
@@ -127,6 +130,11 @@ impl PairRuntime {
         let (iso, recovery_ref, live) = tokio::task::spawn_blocking(move || {
             let iso = checkout(&snapshot)?;
             let dir = &iso.worktree_dir;
+            if harness::managed(dir) {
+                let c = harness::pin(&iso).map_err(RpcError::internal)?;
+                let live = harness::diff(&iso.repo_root, &c.commit, None, None).map_err(RpcError::internal)?;
+                return Ok((iso, Some(c.commit), live));
+            }
             let live = worktree::live_diff(&iso.repo_root, dir, &iso.base_commit, None).map_err(RpcError::internal)?;
             let id = format!("takeover_{}", snapshot.history.last().unwrap().id);
             let recovery =
@@ -139,22 +147,14 @@ impl PairRuntime {
         .await
         .map_err(|e| RpcError::internal(e.to_string()))??;
         let takeover = PairTakeover { task_id, dispatch_id: rec.id.clone(), verify_cmd, findings, recovery_ref };
-        let targets: Vec<_> = [&b.sub_addr, &b.reviewer_addr]
-            .into_iter()
-            .filter_map(|a| a.as_deref().and_then(parse_sub_target))
-            .collect();
+        // Dispatch and steer check takeover. Keep the idle sessions bound so their
+        // conversations remain visible and the next task can reuse them.
         self.publish_owner(core, &b, &rec.id, |current| {
             current.history.last_mut().unwrap().taken_over = true;
             current.takeover = Some(takeover.clone());
-            current.sub_addr = None;
-            current.reviewer_addr = None;
-            current.context_synced = false;
-            current.last_synced_main_turn = 0;
             current.status = PairStatus::Ready;
             current.binding_epoch = current.binding_epoch.saturating_add(1);
         })?;
-        // Detach before terminating so close events cannot unbind the Main.
-        terminate_sub_targets(core, &targets, true).await;
         Ok(PairTakeoverResult {
             main_addr: b.main_addr,
             takeover,
@@ -280,6 +280,10 @@ impl PairRuntime {
         }
         record.verify = Some(verify);
         record.files = candidate.map(isolation::candidate_file_stats).unwrap_or_default();
+        record.post_ref = candidate
+            .filter(|c| c.harness_repos.is_empty())
+            .map(|c| scope::retain_commit(self, &b.main_addr, &record.id, &iso, c))
+            .transpose()?;
         record.candidate = candidate.cloned();
         record.elapsed_ms = now_ms().saturating_sub(record.created_ms);
         let cli_usage = meter::cli_end(core, &b.main_addr).await;

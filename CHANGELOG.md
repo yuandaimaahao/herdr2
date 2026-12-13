@@ -1,10 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- Pair 从固定的 Git 提交读取审查差异，省去本地补丁文件。已绑定新版 AOSP Harness 的 Pair 与 Drove 按多仓清单确认合入和回滚，支持本地源码与 Buildlink 远端源码。
+
+### English
+
+- Pair reads review diffs from pinned Git commits without writing local patches. Pair and Drove can approve and revert a multi-repository manifest with a compatible AOSP Harness, locally or through Buildlink.
+
 ## v2.0.44
 
 ### 中文
 
 - Pair 新增 `plan` 分工建议、`explore` 只读调查、`inspect` 候选复核和 `stats` 按任务计量。只读调查需要 Linux bwrap 和启用沙盒的 ACP 副手。复核记录不会批准合入。
+
+- Pair 主会话接管时保留副手和审查员进程。展开主会话仍可查看两者的对话，接管结束后新任务可复用这两个会话。
 
 - 左侧「工作区」隐藏 Pair 副手专用的工作区。在「Agents」中展开主会话仍可查看副手。
 
@@ -40,6 +52,8 @@
 ### English
 
 - Pair adds `plan` for delegation advice, `explore` for read-only investigation, `inspect` for candidate review and `stats` for task usage. Investigations require Linux bwrap and a sandboxed ACP worker. Read receipts never grant merge approval.
+
+- Pair keeps the worker and reviewer running during Main takeover. Expand the main session to read both conversations. Later tasks can reuse both sessions.
 
 - The Spaces sidebar hides dedicated Pair worker spaces. Expand the main session in Agents to see the worker.
 

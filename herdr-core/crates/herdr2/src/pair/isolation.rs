@@ -103,6 +103,13 @@ impl super::PairRuntime {
             .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
         let ctx = &decision.ctx;
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if decision.freshly_created
+            && super::harness::managed(&ctx.worktree_dir)
+            && let Some(old) =
+                inner.state.bindings.get(&main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned()
+        {
+            self.retire_checkout(&mut inner.state, &old);
+        }
         let Some(b) = inner.state.bindings.get_mut(&main).filter(|b| b.bound_ms == bound) else {
             drop(inner);
             if decision.freshly_created {
@@ -134,6 +141,11 @@ pub(crate) fn ensure_dispatch_isolation(
     binding: &PairBinding,
     new_task: bool,
 ) -> Result<IsolationDecision, RpcError> {
+    if super::harness::bound(std::path::Path::new(&binding.cwd))
+        || binding.active_worktree.as_ref().is_some_and(|d| super::harness::managed(std::path::Path::new(d)))
+    {
+        return super::harness::prepare(state_dir, binding, new_task);
+    }
     let norm = crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)).map_err(|e| {
         RpcError::new(
             "cannot_isolate",
@@ -328,7 +340,25 @@ pub(crate) fn candidate_file_stats(
     changed_file_stats(&candidate.changed_files)
 }
 
+pub(super) async fn check_drift(
+    iso: Option<&IsolationCtx>,
+    candidate: Option<&crate::worktree::Candidate>,
+) -> Option<String> {
+    let iso = iso?.clone();
+    let c = candidate.cloned();
+    tokio::task::spawn_blocking(move || drift(&iso, c.as_ref())).await.unwrap_or_else(|e| Some(e.to_string()))
+}
+
 pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candidate>) -> Option<String> {
+    if super::harness::managed(&i.worktree_dir) {
+        return super::harness::action(
+            &i.repo_root,
+            "check",
+            candidate.map_or(&i.base_commit, |c| &c.commit),
+            Some(&i.worktree_dir),
+        )
+        .err();
+    }
     crate::worktree::check_workspace(&i.worktree_dir, &i.base_commit, candidate).err()
 }
 

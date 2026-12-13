@@ -116,7 +116,20 @@ impl PairRuntime {
         };
         let dir = Path::new(path);
         validate_path(&self.state_dir(), dir)?;
-        let marker = marker(dir)?;
+        let marker = if harness::managed(dir) {
+            let id = b
+                .history
+                .iter()
+                .rev()
+                .find(|r| r.worktree.as_ref() == Some(path))
+                .and_then(|r| r.candidate.as_ref())
+                .map(|c| &c.commit)
+                .or(b.active_worktree_base.as_ref())
+                .ok_or("missing Harness manifest")?;
+            format!("harness={id}")
+        } else {
+            marker(dir)?
+        };
         if marker.is_empty() || state.retired_worktrees.contains_key(path) {
             return Err("ambiguous checkout identity".into());
         }
@@ -263,6 +276,10 @@ impl RetiredCheckout {
             return Ok(());
         }
         validate_path(state, dir)?;
+        if harness::managed(dir) {
+            let id = self.marker.strip_prefix("harness=").ok_or("missing Harness ownership marker")?;
+            return harness::action(Path::new(&self.owner), "release", id, Some(dir));
+        }
         let root = worktree::normalize_owner(Path::new(&self.owner))?.repo_root;
         worktree::validate_owned_worktree(&root, dir)?;
         if marker(dir)? != self.marker || !self.marker.starts_with(&format!("repo={}\n", root.display())) {

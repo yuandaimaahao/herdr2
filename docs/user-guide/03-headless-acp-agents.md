@@ -175,13 +175,28 @@ h2 answer a2 --cancel
 
 ### 6.2 Pair 模式的五大工程机制
 
-- **热备秒开与空闲自动休眠**：默认绑定时立即拉起副手进程并分配 `a*` 地址（优先复用 `WarmPool` 热备池；传 `--lazy` 可延迟到首次派单再启动）；每轮自动向主会话注入隐式 `<h2-pair>` 状态与调用协议提示。副手空闲满 **`1800s`（30 分钟）** 自动休眠释放内存，下次 `dispatch` 无感唤醒；关闭主会话时副手自动联动回收。
+- **热备秒开与空闲自动休眠**：默认绑定时立即拉起副手进程并分配 `a*` 地址（优先复用 `WarmPool` 热备池；传 `--lazy` 可延迟到首次派单再启动）；每轮自动向主会话注入隐式 `<h2-pair>` 状态与调用协议提示。副手和审查员默认空闲满 **30 分钟** 后可自动休眠，内存充足时会继续运行。绑定时传 `--idle-ttl 0` 可关闭 Pair 的空闲休眠。下次派发会按需重新启动已休眠的 Agent。关闭主会话会一并回收两者。
 - **副手在独立 worktree 中工作**。新任务默认继承主工作区当前文件，包括已暂存、未暂存及普通未跟踪文件。返工沿用原基线。合入、回滚或取消后，只要进程健康且目录有效，下一次派单就复用原副手和审查员，原地刷新隔离目录。返工保留已有修改，待合入的候选会阻止新任务覆盖。用 `h2 pair status` 查看 `subAddr` 和 `reviewerAddr`。Core 在 Verify 前固定候选提交，执行独立验证和可选审查。收到 `pending` 后，主 Agent 检查差异并决定是否合入。
 - **独立 `--verify` 验收门禁**：支持在 `dispatch` 时指定独立验收命令（如 `--verify "cargo test rate_limit"`），守护进程在副手交单后自动实跑校验，未通过时明确标记 `verify_failed` 连同报错输出一并返回给主 Agent。
 - **返工与审查上限**。连续两次验证失败、超时或执行出错会提示主 Agent 接管。独立审查达到上限后，Core 会阻止继续派发这项任务。换一条用户消息、修改文件列表或重置副手都不会解除限制。切换到无关任务时用 `--new-task`，已有 `pending` 需要先处理。
 - **回滚副手改动**。合入前丢弃候选改动。快照合入只写回副手增量，保留 HEAD 和暂存区。回滚时如果涉及的文件已被再次修改，Core 会拒绝整次操作。独立提交仍通过 `git revert` 撤销。手动混合提交需要主 Agent 自行撤销。仅旧派单支持 `--force` 恢复完整快照。
 
 Pair 和 Drove 共用仓库的 Git 配置。默认的 `auto` 在有本地改动时使用快照，工作区干净时使用 HEAD。`git config herdr2.workspaceBase head` 只使用提交版本，`git config herdr2.workspaceBase snapshot` 始终使用快照，`git config --unset herdr2.workspaceBase` 取消仓库覆盖。快照取文件在磁盘上的内容，工作区版本会覆盖同一文件的暂存版本。Git 忽略的未跟踪文件、本地新增或改动的符号链接、常见密钥文件名、部分缓存和超过 16 MiB 的本地文件改动不会带入。文件名过滤无法识别源码里的秘密，敏感仓库可选 `head`。
+
+#### Pair 在本机和远端 AOSP 上如何交付代码
+
+普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。在可信的主 Harness 目录运行 `./bin/harness candidate --help` 确认支持新版协议。完成本机 AOSP 或 Buildlink 绑定后，在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
+
+```bash
+h2 pair dispatch --verify harness:check "修复侧栏状态恢复，并补充测试"
+h2 pair diff --id "$ID" --path frameworks/base
+h2 pair diff --id "$ID"
+h2 pair merge --id "$ID" --candidate "$DIGEST"
+```
+
+`ID` 取派单返回的 `dispatchId`，`DIGEST` 取同轮 `candidate.commit` 的完整清单摘要。各仓实际提交在 `candidate.harnessRepos`。返工时可先用 `diff --attempt` 检查本轮，再检查累计差异。使用 `--strict-files` 时，路径从仓名开始，累计越界会保留现场并阻止交付。合入前保持正式仓干净，分支和基线不变。多仓操作中断后先核对各仓 HEAD，回滚前用 `h2 pair rollback --dry-run` 预览。
+
+此模式的 `harness:check` 只核验候选和隔离树。完整合入后，在主 Harness 目录用已确认的编译命令执行 `./bin/harness candidate build --id "$DIGEST" --run debug --command "$BUILD_CMD"`。重连后用相同摘要和批次执行 `candidate job` 查询状态，执行 `candidate logs` 续读日志。设备部署需要单独授权。
 
 #### 审查权限和外部补丁
 
@@ -205,7 +220,7 @@ h2 pair diff --id "$ID" --external-repo remote/api
 
 Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任务仍可能待合入。查看 `h2 --json pair status` 的 `binding.activeTask`，按 `phase`、`round` 和 `nextActions` 选择操作。执行中可用 `h2 pair steer --id "$ID" "补充指令"`，等待回复时先核对机器和目标 Agent。返工时，若有“本轮差异”，可用 `h2 pair diff --id "$ID" --attempt` 查看本轮开始至固定候选的变化。合入前还应核对累计差异和外部材料。
 
-接管会停止副手和审查员。请在卡片所示机器的隔离目录中修改，再重新验证。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
+接管后，在「智能体」中展开主会话，仍可查看副手和审查员的对话。请在卡片所示机器的隔离目录中修改，再重新验证。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
 
 首次派发的 `dispatchId` 也是这项任务的 `taskId`。返工会产生新的 `dispatchId`，沿用同一 `taskId`。例如首轮修改 A 和 B，执行 `reject` 后只需修改 B，下一轮可传 `--strict-files --files B`。即使副手又改了 A，Core 也会把 A 恢复到本轮开始时的内容。`pair diff` 仍显示 A 和 B 的累计变化。严格模式必须列出相对路径或通配符。若绑定在 `pkg/`，可写 `src/foo.txt` 或 `pkg/src/foo.txt`。若本轮改动全部越界并被撤回，且没有其他执行或验证错误，结果为 `workspace_changed`。检查 `revertedUnhintedFiles` 并修正范围后再派发。
 
@@ -213,7 +228,7 @@ Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任
 
 #### 主会话接管与重新验收
 
-审查达到上限、验证失败或已经拒绝候选时，主会话可以接管最近一次派发。接管会停止当前副手和审查员，保留隔离工作区。若仍有权限请求或进程在写入，先处理阻塞。使用 `--on <机器名>` 时，下面的每条命令都应指定同一台机器，返回的路径也属于该机器。
+审查达到上限、验证失败或已经拒绝候选时，主会话可以接管最近一次派发。若仍有权限请求或进程在写入，先处理阻塞。接管会保留隔离工作区，让副手和审查员保持空闲。接管结束后，在同一绑定上派发新任务会复用仍可用的进程。原有的空闲休眠和手动重置规则仍然生效。使用 `--on <机器名>` 时，下面的每条命令都应指定同一台机器，返回的路径也属于该机器。
 
 ```bash
 h2 --json pair takeover --id "$LAST_DISPATCH_ID"

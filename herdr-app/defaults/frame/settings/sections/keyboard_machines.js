@@ -50,16 +50,18 @@ export const keyboardMachinesMethods = {
     cx?.notify?.();
   },
 
-  saveKeysDoc(nextDoc, notice, cx) {
+  saveKeysDoc(nextDoc, notice, cx, options = {}) {
+    const fromRender = Boolean(options?.fromRender);
     const serialized = JSON.stringify(nextDoc, null, 2) + "\n";
     this.keysDoc = nextDoc;
     this.keysNotice = notice || null;
     this.keysError = null;
-    cx?.notify?.();
+    if (!fromRender) cx?.notify?.();
     if (typeof checking === "function" && checking()) return;
     cx.spawn(async (saveCx) => {
+      if (fromRender) await Promise.resolve();
       let err = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
           await writeTextFile(this.keysFile(), serialized, this.keysRaw);
           this.keysRaw = serialized;
@@ -84,19 +86,28 @@ export const keyboardMachinesMethods = {
     });
   },
 
-  applyRecordedShortcut(chord, cx) {
+  applyRecordedShortcut(chord, cx, options = {}) {
     const target = this.recordingTarget;
-    if (!target || !chord) return;
+    const cleanChord = String(chord ?? "").trim().toLowerCase();
+    if (!target || !cleanChord) return;
     this.recordingTarget = null;
+    if (cleanChord === "ctrl-alt-shift-escape") {
+      this.keysNotice = null;
+      this.keysError = this.tr(
+        "Ctrl+Alt+Shift+Esc is reserved for resetting Herdr2 and cannot be reassigned.",
+        "Ctrl+Alt+Shift+Esc 为 Herdr2 保留的重置快捷键，无法重新绑定。",
+      );
+      if (!options?.fromRender) cx?.notify?.();
+      return;
+    }
     const isMac = this.isMacPlatform();
-    const isZh = this.lang() === "zh-CN";
     const { doc: nextDoc, displacedAction } = setActionBinding(
       this.effectiveKeysDoc(),
       target.section,
       target.action,
-      chord,
+      cleanChord,
     );
-    const pretty = formatChord(chord, isMac);
+    const pretty = formatChord(cleanChord, isMac);
     const notice = displacedAction
       ? this.tr(
           `Bound ${pretty} to "${target.label}" (reassigned from "${findActionLabel(displacedAction, false)}").`,
@@ -106,7 +117,7 @@ export const keyboardMachinesMethods = {
           `Bound ${pretty} to "${target.label}". Changes take effect immediately.`,
           `已将 ${pretty} 绑定到「${target.label}」，立即生效。`,
         );
-    this.saveKeysDoc(nextDoc, notice, cx);
+    this.saveKeysDoc(nextDoc, notice, cx, options);
   },
 
   clearShortcut(section, action, label, cx) {

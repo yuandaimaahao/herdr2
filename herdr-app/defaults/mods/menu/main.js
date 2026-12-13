@@ -6,6 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, settings, h2, notify } from "herdr";
+import { buildSessionResumeTabArgs } from "@herdr/shared/session_resume.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -330,7 +331,21 @@ function items(p, git) {
     case "session": {
       const cmd = String(tg.resumeCommand ?? "").trim();
       const sid = String(tg.sessionId ?? "").trim();
+      const activeSpace = spaces().find((s) => s?.active) ?? null;
+      const resumeArgs = buildSessionResumeTabArgs({
+        resumeCommand: cmd,
+        agentName: tg.agentName || tg.agent || "",
+        space: tg.space || activeSpace?.id || "",
+        cwd: tg.cwd || activeSpace?.folder || "",
+      });
       return [
+        ...(resumeArgs
+          ? [[
+              tr("Resume session", "恢复会话"),
+              "session.resume",
+              resumeArgs,
+            ]]
+          : []),
         ...(cmd
           ? [[
               tr("Copy resume command (full access)", "复制恢复对话命令（Full Access）"),
@@ -461,6 +476,7 @@ export default class Menu extends View {
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460 } : { width: 440, height: 260 }), props: it[2] });
     else if (it[1] === "pair.dialog") openOverlay({ mod: "pair", kind: "dialog", width: 540, props: it[2] });
+    else if (it[1] === "session.resume") run("tab.new", it[2]);
     else if (it[1] === "acp.config") Promise.resolve(h2(["config", "--json", it[2].terminal, "--id", it[2].id, "--value", String(it[2].value)])).catch(() => {});
     else if (it[1] === "clipboard.copy") {
       const text = String(it[2]?.text ?? "");
@@ -505,7 +521,7 @@ export default class Menu extends View {
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
                 || ((it[1] === "files.open_vscode" || it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))
                 || (it[1] === "files.rename" && list[i - 1][1] !== "files.rename")
-                || (it[1] === "clipboard.copy" && list[i - 1][1].startsWith("files."))
+                || (it[1] === "clipboard.copy" && (list[i - 1][1].startsWith("files.") || list[i - 1][1] === "session.resume"))
                 || ((it[1] === "terminal.kill" || it[1] === "agent.trash") && !list[i - 1][1].endsWith(".close"))
                 || it[1] === "terminal.pin"
                 || (it[1] === "terminal.view" && list[i - 1][1] !== "terminal.view")

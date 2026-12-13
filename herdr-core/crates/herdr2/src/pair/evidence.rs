@@ -47,7 +47,9 @@ pub(super) fn cleanup(id: &str) {
 fn load(id: &str) -> Result<Option<Vec<Batch>>, String> {
     let file = match fs::File::open(manifest(id)) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
         Err(e) => return Err(e.to_string()),
     };
     let batches: Vec<Batch> = serde_json::from_reader(std::io::BufReader::new(file.take(MAX_MANIFEST as u64 + 1)))

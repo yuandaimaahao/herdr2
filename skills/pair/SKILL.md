@@ -1,6 +1,6 @@
 ---
 name: pair
-description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP or background CLI sub-agent with automatic checkpoints, incremental diff review, and one-click rollback (reverses only the verified sub-authored `.patch`; `--dry-run` previews, `--force` restores the full pre-dispatch snapshot).
+description: 1-to-1 Master/Sub-Agent pairing workflow inside herdr2. Lets a stronger main agent (CLI or ACP) bind and delegate concrete coding, test writing, and compile-fix loops to a persistent headless ACP or background CLI sub-agent with automatic checkpoints, incremental diff review, and one-click rollback (preview with `--dry-run`, reserve `--force` for legacy snapshots).
 ---
 
 # `/pair`: Master/Sub-Agent 1-to-1 Collaboration
@@ -74,11 +74,17 @@ A new task uses its first dispatch ID as `taskId`. Each repair has a distinct `d
 
 ### Main takeover
 
-1. Use `h2 pair takeover --id ID` on the latest failed or rejected worker dispatch. For MCP use `action=takeover` and `dispatch_id`. This stops both paired agents and retains their worktree. Inspect the recovery ref and findings, then edit in `execCwd`.
+1. Use `h2 pair takeover --id ID` on the latest failed or rejected worker dispatch. For MCP use `action=takeover` and `dispatch_id`. Main takes control of the worktree. Pair keeps the idle worker and reviewer sessions available for reading and reuse. Do not send them work during takeover. Inspect the recovery ref and findings, then edit in `execCwd`.
 2. Read `binding.activeTask` from Pair status. Use full status for takeover and recovery details. Run `h2 pair verify --id ID --task-id TASK` or MCP `action=verify` with `dispatch_id` and `task_id`. Supply `--verify 'command'` or `verify_cmd` if the original task had no check. A failed check leaves Main in control. A successful check of changed files returns a new pending dispatch without a reviewer verdict.
 3. Inspect `h2 pair diff --id NEW_ID` before `h2 pair merge --id NEW_ID --candidate SHA`. To keep editing a pending candidate, reject it first. To discard the takeover, run `h2 pair rollback --dry-run` and confirm using the returned `--id ID --expected-tree TREE`. Check `binding.takeover` after reconnecting.
 
 A retry after a timeout or error continues in the retained checkout. Check `lastError` and the latest history record for failed background calls. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.
+
+### AOSP Harness and Buildlink
+
+Start Main in a trusted, configured Harness root with `bin/harness candidate` support. Pair automatically prepares worktrees for the feature repositories. Edit inside the assigned checkout, using its own Buildlink configuration for remote sources. Leave Git commits to Harness. Use feature-relative paths like `frameworks/base/foo` in file hints. Strict scope applies to the full candidate and preserves out-of-scope edits for repair. Only `--verify harness:check` is supported here. It checks candidate integrity. Report compilation and device tests separately.
+
+Use `candidate.harnessRepos` for individual base, commit and tree IDs. With this field populated, `candidate.commit` identifies the entire manifest. Inspect `diff --attempt`, then the cumulative diff. Use the full digest for `merge --id ID --candidate DIGEST`. Manual single-commit confirmation is unavailable for multiple repositories. If interrupted, inspect each repository before retrying. For an authorized post-merge Buildlink build, run `./bin/harness candidate build --id "$DIGEST" --run "$BATCH" --command "$BUILD_CMD"` in the owner directory. Resume with `candidate job` and `candidate logs` using the same ID and batch.
 
 ### External review material
 

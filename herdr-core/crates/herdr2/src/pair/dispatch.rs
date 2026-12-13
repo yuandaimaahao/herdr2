@@ -65,6 +65,12 @@ impl PairRuntime {
         }
         let current_main_turn = current_target_turn(core, &main_addr);
         // Only a directory replacement invalidates a warm reviewer's cwd.
+        let is_harness = harness::bound(Path::new(&binding.cwd));
+        if is_harness && p.verify_cmd.as_deref().is_some_and(|cmd| cmd != "harness:check") {
+            return Err(RpcError::invalid_params(
+                "Harness supports --verify harness:check (manifest only). Run builds separately after integration.",
+            ));
+        }
         let (binding, iso) = self.prepare_checkout(binding, p.new_task).await?;
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
@@ -115,6 +121,9 @@ impl PairRuntime {
                 return Err(e);
             }
         };
+        if is_harness && iso.freshly_created {
+            self.schedule_retirement(core);
+        }
         let attached = if is_main_open(core, &main_addr) {
             attempt.attach_worker(&sub_addr, freshly_spawned)
         } else {
@@ -223,7 +232,7 @@ impl PairRuntime {
             workspace_notice.as_deref(),
             &inferred_files,
             inferred_acceptance.as_deref(),
-            true,
+            if is_harness { WorkspaceMode::Harness } else { WorkspaceMode::Git },
         );
         // ACP reply/extraction floor: only transcript entries appended from here on belong to
         // this dispatch (prior-task assistant blocks and edit tool calls stay out, N9). The

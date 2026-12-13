@@ -192,10 +192,21 @@ done
     assert!(hello.contains("cli-sub-line-2") && !hello.contains("cli-sub-line-1"), "{hello}");
     assert_eq!(std::fs::read_to_string(wt2.join("dirty_local.txt")).unwrap(), "uncommitted-main-work\n");
 
+    // 3. Take over and discard the second edit without losing the warm terminal.
+    s.json(&["pair", "reject", "--main", &main_t]);
+    let id = d2["dispatchId"].as_str().unwrap();
+    s.json(&["pair", "takeover", "--main", &main_t, "--id", id]);
+    let during = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(during["binding"]["subAddr"], sub_t);
+    assert_eq!(during["binding"]["subLive"], true);
+    let preview = s.json(&["pair", "rollback", "--main", &main_t, "--dry-run"]);
+    let tree = preview["expectedTree"].as_str().unwrap();
+    s.json(&["pair", "rollback", "--main", &main_t, "--id", id, "--expected-tree", tree]);
+
     // 4. Interactive `[y/n]` confirmation prompt in CLI PTY surfaces `status == "blocked"` + `pendingPermission`,
     //    and `h2 approve <sub_t2>` bridges `y` + Enter into the PTY! (Files land in the worktree.)
-    s.json(&["pair", "reject", "--main", &main_t]);
     let d_perm = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:ask-perm"]);
+    assert_eq!(d_perm["subAddr"], sub_t);
     assert_eq!(d_perm["status"], "blocked", "{d_perm}");
     assert!(d_perm["pendingPermission"].is_object(), "expected synthesized pendingPermission: {d_perm}");
     let wt_perm = std::path::PathBuf::from(d_perm["worktree"].as_str().unwrap_or(&wt2.to_string_lossy()));

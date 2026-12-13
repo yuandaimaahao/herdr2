@@ -75,3 +75,48 @@ fn failed_agent_retry_keeps_partial_edits_in_the_candidate_only() {
     assert!(!repo.join("partial").exists());
     assert!(!repo.join("finished").exists());
 }
+
+#[test]
+#[ignore = "set HARNESS_TEMPLATE_DIR to a clean aosp-harness/harness template"]
+fn drove_harness_commit_delivery() {
+    let template = std::env::var("HARNESS_TEMPLATE_DIR").unwrap();
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let owner = s.root.join("owner");
+    let tree = s.root.join("source");
+    assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
+    std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\n").unwrap();
+    delivery::init(&tree.join("frameworks/base"));
+    let setup = s
+        .program(owner.join("bin/harness"))
+        .current_dir(&owner)
+        .args(["setup", "--aosp-root", tree.to_str().unwrap(), "--create-branches"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let plan = s.root.join("plan.json");
+    std::fs::write(&plan,json!({"objective":"commit delivery", "tasks":[{
+        "key":"edit","kind":"exec","title":"edit in Harness","isolation":"worktree",
+        "exec":{"cmd":"echo new > aosp/frameworks/base/output"},"spec":{"target":"frameworks/base/output","change":"write output","acceptance":"new file"}
+    }]}).to_string()).unwrap();
+    let started = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", owner.to_str().unwrap()]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let pending = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
+    let task = &pending["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{pending}");
+    assert!(task["delivery"]["harnessBase"].is_string());
+    let cid = delivery::candidate(task);
+    let path = tree.join("frameworks/base/output");
+    assert!(!path.exists());
+    let diff = s.json(&["drove", "diff", "edit", "--run", run]);
+    assert!(diff["patch"].as_str().unwrap().contains("+new"));
+    s.json(&["drove", "merge", "edit", "--run", run, "--candidate", cid]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    let saved = s.json(&["drove", "diff", "edit", "--run", run]);
+    assert_eq!(diff["patch"], saved["patch"]);
+    let reverted = s.json(&["drove", "rollback", "edit", "--run", run, "--candidate", cid]);
+    assert!(reverted["revertCommit"].is_null());
+    assert!(reverted["harnessReverts"]["frameworks/base"]["after"].is_string(), "{reverted}");
+    assert!(!path.exists());
+}

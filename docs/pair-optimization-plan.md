@@ -201,7 +201,7 @@ h2 pair diff --id "$NEW_DISPATCH_ID"
 h2 pair merge --id "$NEW_DISPATCH_ID" --candidate "$NEW_CANDIDATE"
 ```
 
-接管时检查副手和审查员的运行状态以及未决请求。持久化接管信息后停止两者，保留原隔离目录。重连后通过 `pair status` 的 `binding.takeover` 查看任务。放弃时先运行 `h2 pair rollback --dry-run`，再用返回的 `--id` 和 `--expected-tree` 确认。若原任务没有验证命令，Main 需通过 `--verify` 明确提供。若达到审查上限，记录「Main 接管后验收」，保留旧 findings，不伪造 Reviewer 的批准，不自动开启下一轮审查。Main 仍需查看新候选并明确合入。保留普通派发不配置验证的兼容路径。
+接管时检查副手和审查员的运行状态以及未决请求。持久化接管信息后保留原隔离目录和两个空闲会话，接管期间禁止派发和引导，接管结束后按原有规则复用健康进程。重连后通过 `pair status` 的 `binding.takeover` 查看任务。放弃时先运行 `h2 pair rollback --dry-run`，再用返回的 `--id` 和 `--expected-tree` 确认。若原任务没有验证命令，Main 需通过 `--verify` 明确提供。若达到审查上限，记录「Main 接管后验收」，保留旧 findings，不伪造 Reviewer 的批准，不自动开启下一轮审查。Main 仍需查看新候选并明确合入。保留普通派发不配置验证的兼容路径。
 
 ### 4.3 Reviewer 权限与多仓库证据
 

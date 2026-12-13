@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { buildSessionResumeTabArgs, parseResumeCommandArgv } from "../defaults/shared/session_resume.js";
+import {
+  folderBasename,
+  formatFriendlyTime,
+  formatEntryClock,
+  formatCleanSessionTitle,
+  parseAssistantBlocks,
+  cleanInlineMarkdown,
+  groupTranscriptItems,
+  formatActivityGroupSummary,
+} from "../defaults/mods/sessions/helpers.js";
 
 class Element {
   nodes: any[] = [];
@@ -72,15 +83,41 @@ const sessionsSource = await readFile(new URL("../defaults/mods/sessions/main.js
 const menuSource = await readFile(new URL("../defaults/mods/menu/main.js", import.meta.url), "utf8");
 
 function loadSessionsMod(hostValues: Record<string, unknown>) {
+  const allValues = {
+    buildSessionResumeTabArgs,
+    folderBasename,
+    formatFriendlyTime,
+    formatEntryClock,
+    formatCleanSessionTitle,
+    parseAssistantBlocks,
+    cleanInlineMarkdown,
+    groupTranscriptItems,
+    formatActivityGroupSummary,
+    run: () => {},
+    ...hostValues,
+  };
   const transformed = sessionsSource
     .replace(/^import .*;\n/gm, "")
+    .replace(/^export \{.*\} from .*;\n/gm, "")
     .replace(/^export function /gm, "function ")
     .replace("export default class Sessions", "return class Sessions");
-  return new Function(...Object.keys(hostValues), transformed)(...Object.values(hostValues));
+  return new Function(...Object.keys(allValues), transformed)(...Object.values(allValues));
+}
+
+function loadMenuMod(hostValues: Record<string, unknown>) {
+  const allValues = {
+    buildSessionResumeTabArgs,
+    ...hostValues,
+  };
+  const transformed = menuSource
+    .replace(/^import .*;\n/gm, "")
+    .replace("export default class Menu", "return class Menu");
+  return new Function(...Object.keys(allValues), transformed)(...Object.values(allValues));
 }
 
 test("sessions panel renders identical UI across CLI agent and terminal tabs, shows all CLI session types by default, and supports filtering & full-access resume", async () => {
   const h2Calls: string[][] = [];
+  const ranCalls: Array<[string, any]> = [];
   const overlays: any[] = [];
   const notices: any[] = [];
   const localStore: Record<string, string> = {};
@@ -255,6 +292,9 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
       overlays.push(spec);
       return "ov-session";
     },
+    run: (cmd: string, args: any) => {
+      ranCalls.push([cmd, args]);
+    },
     notify: (n: any) => notices.push(n),
     h2: async (args: string[]) => {
       h2Calls.push(args);
@@ -355,13 +395,73 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
   expect(collectTexts(codexRow0).join(" ")).toContain("优化 SQL 查询索引");
   expect(findById(codexTree, "session-row-1")).toBeNull();
 
-  // Right-click opens menu with Codex's full-access resume command.
+  // Single-click selects without spawning a new tab; double-click directly resumes in a new tab.
+  codexRow0.calls.on_click[0]({ click_count: 1 }, cx);
+  expect(ranCalls).toHaveLength(0);
+  codexRow0.calls.on_click[0]({ click_count: 2 }, cx);
+  expect(ranCalls).toHaveLength(1);
+  expect(ranCalls[0]).toEqual([
+    "tab.new",
+    {
+      argv: ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
+      name: "Codex",
+      space: "s1",
+      folder: "/home/dev/project-alpha",
+    },
+  ]);
+
+  // Right-click opens menu with Codex's full-access resume command, cwd, and space.
   codexRow0.calls["on_mouse_down:right"][1]({}, cx);
   expect(overlays).toHaveLength(1);
   expect(overlays[0].props.tab).toBe("session");
   expect(overlays[0].props.target.resumeCommand).toBe(
     "codex resume --dangerously-bypass-approvals-and-sandbox codex-sess-9",
   );
+  expect(overlays[0].props.target.cwd).toBe("/home/dev/project-alpha");
+  expect(overlays[0].props.target.space).toBe("s1");
+
+  // Context menu includes "恢复会话" and clicking it calls `tab.new` with the resume argv.
+  const menuRan: Array<[string, any]> = [];
+  const menuClosed: any[] = [];
+  const Menu = loadMenuMod({
+    View: class {},
+    div: element,
+    svg: element,
+    v_flex: element,
+    h_flex: element,
+    run: (cmd: string, args: any) => menuRan.push([cmd, args]),
+    props: () => ({ overlay: "ov-session", ...overlays[0].props }),
+    closeOverlay: (id: any) => menuClosed.push(id),
+    openOverlay: () => "ov-2",
+    theme: () => ({}),
+    keys: () => [{ section: "global", keys: "ctrl-shift-t", action: "tab.new" }],
+    terminals: () => [],
+    spaces: () => [{ id: "s1", active: true, folder: "/home/dev/project-alpha", tabs: [] }],
+    panes: () => [],
+    exec: async () => ({ code: 1, stdout: "", stderr: "" }),
+    settings: () => ({ language: "zh-CN" }),
+    h2: async () => ({ code: 0, stdout: "{}", stderr: "" }),
+    notify: () => {},
+  });
+  const menuView = new Menu();
+  menuView.init({}, cx);
+  const menuTree = menuView.render(cx);
+  const resumeItem = findById(menuTree, "mi-0");
+  expect(collectTexts(resumeItem)).toContain("恢复会话");
+  expect(collectTexts(resumeItem)).not.toContain("ctrl-shift-t");
+  resumeItem.calls.on_click[0]({}, cx);
+  expect(menuClosed).toEqual(["ov-session"]);
+  expect(menuRan).toEqual([
+    [
+      "tab.new",
+      {
+        argv: ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
+        name: "Codex",
+        space: "s1",
+        folder: "/home/dev/project-alpha",
+      },
+    ],
+  ]);
 
   // Clicking "全部" pill restores all session types.
   findById(codexTree, "sessions-agent-pill-all").calls.on_click[0]({}, cx);
@@ -409,4 +509,24 @@ test("sessions mod skips background h2 calls during herdr2 check", () => {
   view.init({}, { focus_handle: () => ({ focus() {} }), timer: { every() { spawned = true; } }, spawn() { spawned = true; } });
   expect(spawned).toBe(false);
   expect(findById(view.render({}), "sessions")).not.toBeNull();
+});
+
+test("parseResumeCommandArgv splits POSIX and Windows quoted resume commands cleanly", () => {
+  expect(parseResumeCommandArgv("claude --dangerously-skip-permissions --resume sess-1")).toEqual([
+    "claude",
+    "--dangerously-skip-permissions",
+    "--resume",
+    "sess-1",
+  ]);
+  expect(parseResumeCommandArgv("pi --session '/home/dev/my project/a'\\''b.jsonl'")).toEqual([
+    "pi",
+    "--session",
+    "/home/dev/my project/a'b.jsonl",
+  ]);
+  expect(parseResumeCommandArgv('pi --session "C:\\Users\\my name\\sess.jsonl"')).toEqual([
+    "pi",
+    "--session",
+    "C:\\Users\\my name\\sess.jsonl",
+  ]);
+  expect(buildSessionResumeTabArgs({ resumeCommand: "   " })).toBeNull();
 });

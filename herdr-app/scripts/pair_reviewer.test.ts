@@ -380,6 +380,18 @@ test("agents tree nests live reviewer under main and launches reviewer conversat
   revRow.click({}, cx);
   expect(ran).toContainEqual(["terminal.keep", { terminal: "a9", place: "tab" }]);
 
+  // Main takeover leaves both live conversations accessible through their original rows.
+  ran.length = 0;
+  const mainLabels = curTerminals[0].labels;
+  curTerminals[0].labels = Object.assign({}, mainLabels, { "pair.status": "ready", "pair.takeover": "1" });
+  curTerminals[1].status = "idle";
+  const takenOver = agents.render(cx).node;
+  for (const terminal of ["a15", "a9"]) {
+    findById(takenOver, `sub-${terminal}`).click({}, cx);
+    expect(ran).toContainEqual(["terminal.keep", { terminal, place: "tab" }]);
+  }
+  curTerminals[0].labels = mainLabels;
+
   // Reviewer pending row (no live reviewer): left-click lazily spawns the reviewer and enters its conversation tab,
   // while right-click opens the Pair settings dialog.
   ran.length = 0;

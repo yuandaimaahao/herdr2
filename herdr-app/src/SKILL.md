@@ -6,7 +6,7 @@ what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `h2 --skill` and use h2.
 Your terminal address is `$H2_TERMINAL_ID`; it is not a pane ID.
 
-The Spaces sidebar hides dedicated Pair worker spaces. Expand the main session in Agents to find the worker. `herdr2 ls` still lists all spaces.
+The Spaces sidebar hides dedicated Pair worker spaces. Expand the main session in Agents to read the worker and reviewer conversations, including during Main takeover. `herdr2 ls` still lists all spaces.
 
 The Pair dialog separates worker status from task progress. Check the target machine and checkout before taking over. Reverify Main edits and inspect the new candidate before merging. Applied changes still need a commit. The dialog shows live discard paths and known rollback conflicts. Confirming a discard sends the previewed dispatch ID and checkout fingerprint. Preview again after any changes.
 

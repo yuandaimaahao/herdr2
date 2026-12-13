@@ -752,19 +752,22 @@ impl Render for AppWindow {
                 {
                     let m = &ev.keystroke.modifiers;
                     let key = ev.keystroke.key.as_str();
-                    let is_bare_mod = matches!(
-                        key,
-                        "control" | "shift" | "alt" | "platform" | "super" | "meta" | "function" | "capslock"
-                    );
+                    let is_bare_mod = key.is_empty()
+                        || matches!(
+                            key,
+                            "control" | "shift" | "alt" | "platform" | "super" | "meta" | "function" | "capslock"
+                        );
                     if !is_bare_mod {
                         if key == "escape" && !m.control && !m.alt && !m.platform && !m.shift {
                             mods::set_shared("settings.recording_shortcut".into(), Value::Bool(false));
                         } else {
                             let chord = ev.keystroke.unparse();
-                            static REC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                            let seq = REC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             mods::set_shared("settings.recording_shortcut".into(), Value::Bool(false));
-                            mods::set_shared("settings.recorded_shortcut".into(), json!({ "seq": seq, "chord": chord }));
+                            if gpui::Keystroke::parse(&chord).is_ok() {
+                                static REC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                                let seq = REC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                mods::set_shared("settings.recorded_shortcut".into(), json!({ "seq": seq, "chord": chord }));
+                            }
                         }
                         cx.stop_propagation();
                         cx.notify();

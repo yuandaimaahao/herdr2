@@ -1,6 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, v_resizable, resizable_panel, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, terminals, knownAgents, shared, setShared, theme, settings, h2, checking, openOverlay, notify } from "herdr";
+import { spaces, panes, focused, terminals, knownAgents, shared, setShared, theme, settings, h2, run, checking, openOverlay, notify } from "herdr";
+import { buildSessionResumeTabArgs } from "@herdr/shared/session_resume.js";
+import { folderBasename, formatFriendlyTime, formatEntryClock, formatCleanSessionTitle, parseAssistantBlocks, cleanInlineMarkdown, groupTranscriptItems, formatActivityGroupSummary } from "./helpers.js";
+export { groupTranscriptItems } from "./helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -8,7 +11,6 @@ const tr = (en, zh) => (isZh() ? zh : en);
 const KNOWN_AGENTS_KEY = "new-menu.agents";
 const INITIAL_VISIBLE_ITEMS = 60;
 const VISIBLE_ITEMS_STEP = 60;
-const MAX_ENTRY_CHARS = 12000;
 const DEFAULT_SPLIT_TOP_HEIGHT = 224;
 const MIN_SPLIT_TOP_HEIGHT = 96;
 const MAX_SPLIT_TOP_HEIGHT = 680;
@@ -181,278 +183,6 @@ function resolveActiveTerminalContext() {
     activeSessionId: term?.saved_cli?.session_id ?? null,
     turn: Number(term?.turn ?? 0) || 0,
   };
-}
-
-function folderBasename(rawPath) {
-  const s = String(rawPath ?? "").trim().replace(/[\\/]+$/, "");
-  if (!s) return "";
-  const parts = s.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? s;
-}
-
-function formatFriendlyTime(tsMs) {
-  const ts = Number(tsMs) || 0;
-  if (ts <= 0) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return tr("Just now", "刚刚");
-  if (diffSec < 3600) {
-    const m = Math.floor(diffSec / 60);
-    return tr(`${m}m ago`, `${m} 分钟前`);
-  }
-  if (diffSec < 86400) {
-    const h = Math.floor(diffSec / 3600);
-    return tr(`${h}h ago`, `${h} 小时前`);
-  }
-  const days = Math.floor(diffSec / 86400);
-  if (days === 1) return tr("Yesterday", "昨天");
-  if (days < 7) return tr(`${days}d ago`, `${days} 天前`);
-  const d = new Date(ts);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${mm}-${dd}`;
-}
-
-function formatEntryClock(tsMs) {
-  const ts = Number(tsMs) || 0;
-  if (ts <= 0) return "";
-  const d = new Date(ts);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mi = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mi}`;
-}
-
-/**
- * Strips internal handoff/envelope wrappers from session titles so rows read cleanly.
- */
-function formatCleanSessionTitle(raw, maxChars = 110) {
-  let s = String(raw ?? "")
-    .replace(/<\/?h2\b[^>]*>/gi, " ")
-    .replace(/<herdr2-handoff\b[^>]*>[\s\S]*?<\/herdr2-handoff>/gi, " ")
-    .replace(/<\/?herdr2-handoff\b[^>]*>/gi, " ")
-    .replace(/<\/?pasted_content\b[^>]*>/gi, " ")
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-
-  const goalMatch = s.match(/承接上一轮目标继续推进[：:]\s*(.+)$/);
-  if (goalMatch && goalMatch[1]?.trim()) {
-    s = `${tr("[Handoff] ", "[接力] ")}${goalMatch[1].trim()}`;
-  } else if (/^\[来自\s+[^\]]+的旁路讨论\]/.test(s)) {
-    const rest = s
-      .replace(/^\[来自\s+[^\]]+的旁路讨论\]\s*/, "")
-      .replace(/^请先阅读并消化上述携带的交接上下文[。.]?[^。.]*[。.]?\s*/, "")
-      .replace(/（当前为只读旁路讨论[^）]*）\s*/g, "")
-      .trim();
-    s = rest ? `${tr("[Side chat] ", "[旁路] ")}${rest}` : tr("Side chat discussion", "旁路讨论会话");
-  }
-
-  return s.length > maxChars ? `${s.slice(0, maxChars)}…` : s;
-}
-
-function cleanUserPromptText(raw) {
-  let s = String(raw ?? "").replace(/\r\n/g, "\n");
-  s = s
-    .replace(/^<h2\b[^>]*>\s*/i, "")
-    .replace(/\s*<\/h2>$/i, "")
-    .replace(/^<herdr2-handoff\b[^>]*>[\s\S]*?<\/herdr2-handoff>\s*/i, "")
-    .replace(/<\/?pasted_content\b[^>]*>/gi, "")
-    .trim();
-  if (s.length > MAX_ENTRY_CHARS) return `${s.slice(0, MAX_ENTRY_CHARS)}\n…`;
-  return s;
-}
-
-function cleanSingleLine(raw, maxChars = 140) {
-  const s = String(raw ?? "")
-    .replace(/<\/?pasted_content\b[^>]*>/gi, " ")
-    .replace(/<\/?herdr2-handoff\b[^>]*>/gi, " ")
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-  return s.length > maxChars ? `${s.slice(0, maxChars)}…` : s;
-}
-
-function clipBodyText(raw) {
-  const s = String(raw ?? "").replace(/\r\n/g, "\n").trim();
-  if (s.length <= MAX_ENTRY_CHARS) return s;
-  return `${s.slice(0, MAX_ENTRY_CHARS)}\n…`;
-}
-
-function parseAssistantBlocks(raw) {
-  const text = clipBodyText(raw);
-  if (!text) return [];
-  const lines = text.split("\n");
-  const blocks = [];
-  let inFence = false;
-  let fenceLang = "";
-  let buf = [];
-
-  const flushProse = () => {
-    if (!buf.length) return;
-    const joined = buf.join("\n").trim();
-    if (joined) {
-      for (const para of joined.split(/\n{2,}/)) {
-        const p = para.trim();
-        if (p) blocks.push({ kind: "prose", text: p });
-      }
-    }
-    buf = [];
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trimStart();
-    const fenceMatch = trimmed.match(/^```([\w.+-]*)\s*$/);
-    if (fenceMatch) {
-      if (!inFence) {
-        flushProse();
-        inFence = true;
-        fenceLang = fenceMatch[1] || "";
-      } else {
-        blocks.push({ kind: "code", lang: fenceLang, text: buf.join("\n") });
-        buf = [];
-        inFence = false;
-        fenceLang = "";
-      }
-      continue;
-    }
-    buf.push(line);
-  }
-  if (inFence) {
-    blocks.push({ kind: "code", lang: fenceLang, text: buf.join("\n") });
-  } else {
-    flushProse();
-  }
-  return blocks;
-}
-
-function cleanInlineMarkdown(line) {
-  return String(line ?? "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1");
-}
-
-/**
- * Groups consecutive intermediate steps (`thought`, `tool_call`, `plan`) into
- * collapsible `activity_group` items so the conversation detail view shows only
- * dialogue (`user` / `assistant`) by default while keeping steps accessible on demand.
- */
-export function groupTranscriptItems(rawEntries) {
-  const entries = Array.isArray(rawEntries) ? rawEntries : [];
-  const items = [];
-  let pendingGroup = null;
-
-  const flushGroup = () => {
-    if (pendingGroup && pendingGroup.steps.length > 0) {
-      items.push(pendingGroup);
-    }
-    pendingGroup = null;
-  };
-
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry || typeof entry !== "object") continue;
-    const kind = String(entry.kind || entry.type || "");
-
-    if (kind === "thought") {
-      const text = clipBodyText(entry.text);
-      if (!text) continue;
-      if (!pendingGroup) {
-        pendingGroup = {
-          kind: "activity_group",
-          id: `act-${i}`,
-          turn: Number(entry.turn) || 0,
-          thoughtCount: 0,
-          toolCount: 0,
-          planCount: 0,
-          steps: [],
-        };
-      }
-      pendingGroup.thoughtCount += 1;
-      pendingGroup.steps.push({ kind: "thought", idx: i, text, ts_ms: entry.ts_ms });
-      continue;
-    }
-
-    if (kind === "tool_call") {
-      const title = cleanSingleLine(entry.title || entry.tool_kind || tr("Tool call", "工具调用"), 160);
-      if (!pendingGroup) {
-        pendingGroup = {
-          kind: "activity_group",
-          id: `act-${i}`,
-          turn: Number(entry.turn) || 0,
-          thoughtCount: 0,
-          toolCount: 0,
-          planCount: 0,
-          steps: [],
-        };
-      }
-      pendingGroup.toolCount += 1;
-      pendingGroup.steps.push({ kind: "tool_call", idx: i, title, status: entry.status, ts_ms: entry.ts_ms });
-      continue;
-    }
-
-    if (kind === "plan" && Array.isArray(entry.items) && entry.items.length > 0) {
-      const summary = cleanSingleLine(entry.items.join(" · "), 180);
-      if (!summary) continue;
-      if (!pendingGroup) {
-        pendingGroup = {
-          kind: "activity_group",
-          id: `act-${i}`,
-          turn: Number(entry.turn) || 0,
-          thoughtCount: 0,
-          toolCount: 0,
-          planCount: 0,
-          steps: [],
-        };
-      }
-      pendingGroup.planCount += 1;
-      pendingGroup.steps.push({ kind: "plan", idx: i, summary, ts_ms: entry.ts_ms });
-      continue;
-    }
-
-    if (kind === "user") {
-      const body = cleanUserPromptText(entry.text);
-      if (!body) continue;
-      flushGroup();
-      items.push({ kind: "user", idx: i, entry, body });
-      continue;
-    }
-
-    if (kind === "assistant") {
-      const body = clipBodyText(entry.text);
-      if (!body) continue;
-      flushGroup();
-      items.push({ kind: "assistant", idx: i, entry, body });
-      continue;
-    }
-
-    if (kind === "error") {
-      const msg = cleanSingleLine(entry.message || entry.text, 240);
-      if (!msg) continue;
-      flushGroup();
-      items.push({ kind: "error", idx: i, msg });
-    }
-  }
-
-  flushGroup();
-  return items;
-}
-
-function formatActivityGroupSummary(group) {
-  const parts = [];
-  if (group.thoughtCount > 0) {
-    parts.push(tr("Thought", "思考过程"));
-  }
-  if (group.toolCount > 0) {
-    parts.push(
-      tr(
-        `${group.toolCount} tool call${group.toolCount === 1 ? "" : "s"}`,
-        `${group.toolCount} 次工具调用`,
-      ),
-    );
-  }
-  if (group.planCount > 0) {
-    parts.push(tr("Plan", "执行计划"));
-  }
-  return parts.length > 0 ? parts.join(" · ") : tr("Steps", "中间步骤");
 }
 
 function buildAgentCatalog(rawKnown, presentAgents) {
@@ -650,12 +380,35 @@ export default class Sessions extends View {
     cx?.notify?.();
   }
 
+  resumeSession(session, cx) {
+    if (!session) return;
+    const liveCtx = resolveActiveTerminalContext();
+    const activeSpace = typeof spaces === "function" ? spaces()?.find((s) => s?.active) ?? null : null;
+    const vis = getAgentVisual(session.agent, this.agentCatalogFor(liveCtx.machine));
+    const args = buildSessionResumeTabArgs({
+      resumeCommand: session.resume_command,
+      agentName: vis.name,
+      space: activeSpace?.id || "",
+      cwd: this.cwd || liveCtx.cwd || activeSpace?.folder || "",
+    });
+    if (!args) {
+      if (typeof notify === "function") {
+        notify({ title: tr("No resume command available", "该会话没有可用的恢复命令"), level: "warn" });
+      }
+      return;
+    }
+    run("tab.new", args);
+    cx?.notify?.();
+  }
+
   openSessionMenu(session, cx) {
     if (!session) return;
     cx?.stop_propagation?.();
     this.hoveredRowKey = null;
     this.selectSession(session, cx);
-    const catalog = this.agentCatalogFor(resolveActiveTerminalContext().machine);
+    const liveCtx = resolveActiveTerminalContext();
+    const activeSpace = typeof spaces === "function" ? spaces()?.find((s) => s?.active) ?? null : null;
+    const catalog = this.agentCatalogFor(liveCtx.machine);
     const vis = getAgentVisual(session.agent, catalog);
     openOverlay({
       mod: "menu",
@@ -669,6 +422,8 @@ export default class Sessions extends View {
           agent: session.agent,
           agentName: vis.name,
           resumeCommand: session.resume_command,
+          cwd: this.cwd || liveCtx.cwd || activeSpace?.folder || "",
+          space: activeSpace?.id || "",
         },
       },
     });
@@ -695,7 +450,7 @@ export default class Sessions extends View {
 
   toggleActivityGroup(groupId, cx) {
     if (this.expandAllSteps) {
-      const all = groupTranscriptItems(this.entries)
+      const all = groupTranscriptItems(this.entries, tr)
         .filter((it) => it.kind === "activity_group")
         .map((it) => it.id);
       this.expandAllSteps = false;
@@ -1025,7 +780,7 @@ export default class Sessions extends View {
   renderGroupedItem(item, t, sessionVisual) {
     if (item.kind === "activity_group") {
       const isOpen = this.expandAllSteps || this.expandedGroups.has(item.id);
-      const summaryLabel = formatActivityGroupSummary(item);
+      const summaryLabel = formatActivityGroupSummary(item, tr);
       return v_flex()
         .id(`sess-act-${item.id}`)
         .w_full()
@@ -1264,7 +1019,7 @@ export default class Sessions extends View {
       || null;
     const selectedVisual = getAgentVisual(selected?.agent || (this.agentFilter !== "all" ? this.agentFilter : "claude"), catalog);
 
-    const groupedItems = groupTranscriptItems(this.entries);
+    const groupedItems = groupTranscriptItems(this.entries, tr);
     const activityGroupCount = groupedItems.reduce((n, it) => n + (it.kind === "activity_group" ? 1 : 0), 0);
     const anyStepsOpen = this.expandAllSteps || this.expandedGroups.size > 0;
 
@@ -1300,9 +1055,9 @@ export default class Sessions extends View {
               const isSel = selected ? sessionUniqueKey(selected) === uKey : false;
               const isHovered = this.hoveredRowKey === uKey;
               const rowVisual = getAgentVisual(s.agent, catalog);
-              const relTime = formatFriendlyTime(s.updated_ms || s.created_ms);
+              const relTime = formatFriendlyTime(s.updated_ms || s.created_ms, tr);
               const turns = Number(s.turns) || 0;
-              const title = formatCleanSessionTitle(s.title || s.session_id, 110);
+              const title = formatCleanSessionTitle(s.title || s.session_id, 110, tr);
 
               const subMeta = [rowVisual.name];
               if (turns > 0) subMeta.push(tr(`${turns} turn${turns === 1 ? "" : "s"}`, `${turns} 轮对话`));
@@ -1328,7 +1083,12 @@ export default class Sessions extends View {
                     cx.notify();
                   }
                 })
-                .on_click((_e, cx) => this.selectSession(s, cx))
+                .on_click((e, cx) => {
+                  this.selectSession(s, cx);
+                  if (e?.click_count === 2) {
+                    this.resumeSession(s, cx);
+                  }
+                })
                 .on_mouse_down("right", (_e, cx) => this.openSessionMenu(s, cx))
                 .child(
                   h_flex()
@@ -1401,7 +1161,7 @@ export default class Sessions extends View {
                           .whitespace_nowrap()
                           .text_size(10.5)
                           .text_color(t.muted)
-                          .child(tr("Right-click to copy command", "右键复制恢复命令")),
+                          .child(tr("Double-click to resume", "双击恢复会话")),
                       ),
                     ),
                 );
@@ -1474,7 +1234,7 @@ export default class Sessions extends View {
               .text_color(selected ? t.foreground : t.muted)
               .child(
                 selected
-                  ? formatCleanSessionTitle(selected.title || selected.session_id, 90)
+                  ? formatCleanSessionTitle(selected.title || selected.session_id, 90, tr)
                   : tr("Conversation", "对话内容"),
               ),
           )

@@ -60,8 +60,7 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
   const out = [];
   const parentRec = all.find((x) => x.address === addr);
   if (!parentRec) return out;
-  // During Main takeover Core deliberately stopped both sub-agent and reviewer and blocks
-  // rebinding until resolved: do NOT synthesize clickable pending rows that fail on click.
+  // Live children remain accessible. Missing children cannot be started during takeover.
   const parentPhase = String(parentRec.labels?.["pair.phase"] || "").trim().toLowerCase();
   if (parentRec.labels?.["pair.takeover"] === "1" || parentPhase === "taken_over") {
     return out;

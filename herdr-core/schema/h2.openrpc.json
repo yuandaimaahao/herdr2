@@ -1820,6 +1820,13 @@
             "description": "Candidate commit SHA (exactly one parent: the base).",
             "type": "string"
           },
+          "harnessRepos": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HarnessCommit"
+            },
+            "description": "For Harness only. Top-level commit and baseCommit are manifest SHA-256 digests.",
+            "type": "object"
+          },
           "snapshotParent": {
             "description": "For a workspace snapshot, the actual target HEAD when the baseline was captured.",
             "type": [
@@ -5136,6 +5143,26 @@
           "bytes",
           "native_fork",
           "prompt_sent"
+        ],
+        "type": "object"
+      },
+      "HarnessCommit": {
+        "description": "The immutable Git objects retained by Harness in one source repository.",
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "tree": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "commit",
+          "tree"
         ],
         "type": "object"
       },
@@ -10914,7 +10941,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.43"
+    "version": "2.0.44"
   },
   "methods": [
     {

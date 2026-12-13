@@ -212,14 +212,14 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     assert_eq!(d2["subAddr"], sub_a, "{d2}");
     assert_eq!(d2["worktree"], d1["worktree"], "{d2}");
     assert!(d2["diffExcerpt"].as_str().unwrap_or("").contains("+second-pass"), "{d2}");
-    assert!(d2["patchFile"].as_str().unwrap_or("").ends_with(".patch"), "{d2}");
+    assert!(d2["patchFile"].is_null(), "{d2}");
     // Fresh HEAD at the new task boundary: dispatch #2 pinned against the merged dispatch #1.
     assert_eq!(d2["candidate"]["baseCommit"], m1["landedCommit"], "{d2}");
 
     // 6. Inspect filtered diff, integrate, then roll the second dispatch back (v2 revert of
     //    the landed candidate commit: reverses only `second-pass`, keeping dispatch #1's
     //    `from-sub` edit intact).
-    std::fs::write(d2["patchFile"].as_str().unwrap(), "tampered preview").unwrap();
+
     let diff = s.json(&["pair", "diff", "--main", &main_t, "--path", "hello.txt"]);
     assert_eq!(diff["postRef"], d2["candidate"]["commit"]);
     assert!(diff["patch"].as_str().unwrap_or("").contains("+second-pass"), "{diff}");

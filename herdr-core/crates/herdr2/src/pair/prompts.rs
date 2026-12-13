@@ -278,6 +278,12 @@ pub(crate) fn summarize_title(task: &str) -> String {
     out
 }
 
+pub(crate) enum WorkspaceMode {
+    Git,
+    Harness,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Legacy,
+}
 pub(crate) fn build_dispatch_prompt(
     dispatch_id: &str,
     context_prefix: &str,
@@ -285,7 +291,7 @@ pub(crate) fn build_dispatch_prompt(
     workspace_notice: Option<&str>,
     inferred_files: &[String],
     inferred_acceptance: Option<&str>,
-    isolated: bool,
+    mode: WorkspaceMode,
 ) -> String {
     let mut sections = Vec::new();
     if !context_prefix.trim().is_empty() {
@@ -335,7 +341,9 @@ pub(crate) fn build_dispatch_prompt(
         "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
-    if isolated {
+    if matches!(mode, WorkspaceMode::Harness) {
+        body.push_str("\n\nWorkspace: isolated AOSP Harness. Read .harness-worktree.json. Edit only its listed worktrees, via the scoped Buildlink tools for remote targets. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. harness:check checks only the manifest, not compilation. Report changed logical paths and validation.");
+    } else if matches!(mode, WorkspaceMode::Git) {
         // v2: the sub-agent executes in a daemon-owned isolated Git worktree. Core pins the
         // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
         // (or prompted for). Only remote/external repos still require the patch protocol.
@@ -487,7 +495,7 @@ mod tests {
         };
 
         // v2 isolated prompt shape; legacy shape is asserted further below.
-        let iso_prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, true);
+        let iso_prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, WorkspaceMode::Git);
         assert!(iso_prompt.contains("ISOLATED Git worktree"), "{iso_prompt}");
         assert!(
             !iso_prompt.contains("patch export --id dp_1 --files"),
@@ -495,7 +503,7 @@ mod tests {
         );
         assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
         assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
-        let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, false);
+        let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, WorkspaceMode::Legacy);
         assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
         assert!(prompt.contains("Independent verification: `npm test`"));
         assert!(prompt.contains("Focus files are starting hints, not a hard boundary."));
@@ -526,7 +534,7 @@ mod tests {
             None,
             &[],
             None,
-            true,
+            WorkspaceMode::Git,
         );
         assert!(no_verify.contains("Run ONLY the provided check/verify commands"), "{no_verify}");
 

@@ -299,7 +299,7 @@ pub(super) async fn finalize_dispatch(
                     && sub_live
                     && should_auto_retry_verify(&v)
                     // Never fold changes left by Verify into the repair candidate.
-                    && ctx.isolation.as_ref().is_none_or(|iso| isolation::drift(iso, scoped.candidate.as_ref()).is_none())
+                    && isolation::check_drift(ctx.isolation.as_ref(), scoped.candidate.as_ref()).await.is_none()
                 {
                     // Re-anchor the CLI follow-up's pre-send boundary right before the prompt goes
                     // out so the original turn's tokens/entries/flush markers never overlap.
@@ -402,16 +402,10 @@ pub(super) async fn finalize_dispatch(
     }
 
     let pinned = &scoped.candidate;
-    let patch_slot = if pinned.is_some() {
-        patch_file::dispatch_patch_dir().join(format!("{}.local.patch", ctx.dispatch_id))
-    } else {
-        patch_file::dispatch_patch_path(&ctx.dispatch_id)
-    };
-    // v2 local Git: Core derives the unified patch from the pinned candidate's real Git diff —
-    // a sub-authored `.patch` export is no longer required (no auto re-prompt/nudge).
-    if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
-        let patch_text = crate::worktree::diff_patch(&iso.worktree_dir, cand, &[])
-            .map_err(|e| RpcError::internal(format!("failed diffing pinned candidate: {e}")))?;
+    let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
+    // A candidate is already retained by Git. Only legacy exports use a file slot.
+    let preview = if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
+        let (patch_text, capped) = harness::preview(iso, cand, None).await?;
         let stats = diff_parse::parse_unified_diff_stats(&patch_text);
         for file in &mut files {
             if let Some(stat) = stats.iter().find(|s| s.path == file.path) {
@@ -420,13 +414,13 @@ pub(super) async fn finalize_dispatch(
                 file.binary = stat.binary;
             }
         }
-        std::fs::File::create_new(&patch_slot)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, patch_text.as_bytes()))
-            .map_err(|e| RpcError::internal(format!("failed writing candidate patch: {e}")))?;
-    }
-    let (mut sub_patch_raw, mut patch_truncated) = patch_file::read_patch_file_bounded_with_status(&patch_slot)
-        .map(|(s, tr)| (Some(s), tr))
-        .unwrap_or((None, false));
+        let (preview, truncated) =
+            patch_file::truncate_patch_bytes_safely(patch_text.as_bytes(), patch_file::MAX_SAVED_PATCH_BYTES);
+        Some((preview, truncated || capped))
+    } else {
+        patch_file::read_patch_file_bounded_with_status(&patch_slot)
+    };
+    let (mut sub_patch_raw, mut patch_truncated) = preview.map(|(s, tr)| (Some(s), tr)).unwrap_or((None, false));
     let mut external_repos: Vec<String> = sub_receipt.as_ref().map(|r| r.repos.clone()).unwrap_or_default();
     let mut ai_targets: Vec<String> = Vec::new();
     let edit_tools = patch_file::detect_completed_edit_tool_calls(&turn_entries);
@@ -437,7 +431,7 @@ pub(super) async fn finalize_dispatch(
         || !edit_tools.is_empty();
 
     let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
-    let mut drift = ctx.isolation.as_ref().and_then(|i| isolation::drift(i, pinned.as_ref()));
+    let mut drift = isolation::check_drift(ctx.isolation.as_ref(), pinned.as_ref()).await;
     if let Some(v) = verify.as_ref().filter(|v| !v.changed_files.is_empty()) {
         drift = Some(format!(
             "Verify modified {} in its temporary checkout. The edits were discarded",
@@ -576,7 +570,7 @@ pub(super) async fn finalize_dispatch(
             unreported_workspace_files = unrep;
             unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
         }
-        Some(patch_slot.display().to_string())
+        pinned.is_none().then(|| patch_slot.display().to_string())
     } else {
         if mutation_detected {
             unreported_workspace_files = supervisor_local_files.iter().map(|f| f.path.clone()).collect();
@@ -597,7 +591,8 @@ pub(super) async fn finalize_dispatch(
     }
     // Bind the sub-authored patch content hash now (after any auto-fix/nudge re-export) so
     // rollback can refuse a `.patch` that was replaced or truncated after this dispatch.
-    let sub_patch_hash = sub_patch_raw.as_deref().map(|p| crate::drove::crypto::sha256_hex(p.as_bytes()));
+    let sub_patch_hash =
+        sub_patch_raw.as_deref().filter(|_| pinned.is_none()).map(|p| crate::drove::crypto::sha256_hex(p.as_bytes()));
 
     let id = ctx.dispatch_id.clone();
     let checkout = ctx.isolation.as_ref().map(|i| i.worktree_dir.clone());
@@ -660,27 +655,18 @@ pub(super) async fn finalize_dispatch(
         let rework_delta = if round > 1
             && let Some(iso) = &ctx.isolation
             && let Some(cand) = pinned.as_ref()
-            && let Some((attempt_base, _)) = start.retained()
+            && let Some(attempt_base) = start.attempt_base()
             && attempt_base != cand.base_commit
         {
-            let wt_dir = iso.worktree_dir.clone();
-            let from = attempt_base.to_string();
-            let to = cand.commit.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::checkpoint::run_git_bytes(&wt_dir, &["diff", &from, &to, "--"], &[], None)
-                    .ok()
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-            })
-            .await
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty())
+            let (delta, capped) = harness::preview(iso, cand, Some(attempt_base)).await?;
+            patch_truncated |= capped;
+            Some(delta)
         } else {
             None
         };
         let review_diff_excerpt = if let Some(ref delta) = rework_delta {
             delta.as_str()
-        } else if patch_file.is_some() {
+        } else if sub_patch_raw.is_some() {
             diff_excerpt.as_str()
         } else {
             ""
@@ -695,6 +681,7 @@ pub(super) async fn finalize_dispatch(
             &external_files,
             &evidence.patches,
             &unreported_workspace_files,
+            pinned.as_ref().map(|c| (c.commit.as_str(), sub_patch_raw.as_deref().unwrap_or_default())),
             patch_file.as_deref(),
             patch_truncated,
             mutation_detected,
@@ -703,11 +690,16 @@ pub(super) async fn finalize_dispatch(
             &sub_reply,
         )
         .await;
+        let mut rev_res = rev_res;
+        if patch_truncated && pinned.as_ref().is_some_and(|c| !c.harness_repos.is_empty()) {
+            rev_res.verdict = "changes_requested".into();
+            rev_res.summary = "Harness review diff truncated. Split the task before approval.".into();
+        }
         review = Some(rev_res);
         reviewer_drift = rev_drift;
     }
     if review.is_some() {
-        drift = reviewer_drift.or_else(|| ctx.isolation.as_ref().and_then(|i| isolation::drift(i, pinned.as_ref())));
+        drift = reviewer_drift.or(isolation::check_drift(ctx.isolation.as_ref(), pinned.as_ref()).await);
     }
     if let Err(error) = evidence::check(&evidence.patches) {
         evidence.issues.push(error);
@@ -740,20 +732,24 @@ pub(super) async fn finalize_dispatch(
     let recovery = if matches!(status_str, "timeout" | "error" | "verify_failed" | "cancelled")
         && let Some(iso) = &ctx.isolation
     {
-        match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
-            Ok(Some(name)) => format!(" Recovery: {name}"),
-            Ok(None) if status_str == "cancelled" && pinned.is_some() => {
-                // Edits exist in the worktree that `reuse::save` could not capture (e.g. sensitive,
-                // symlink, or >16 MiB files): refuse silent refresh on the next dispatch (N1).
-                status_str = "recovery_failed";
-                " Recovery snapshot did not cover all modified files; worktree retained until resolved.".into()
-            }
-            Ok(None) => String::new(),
-            Err(e) => {
-                if status_str == "cancelled" {
+        if harness::managed(&iso.worktree_dir) {
+            format!(" Harness checkout retained: {}", iso.worktree_dir.display())
+        } else {
+            match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
+                Ok(Some(name)) => format!(" Recovery: {name}"),
+                Ok(None) if status_str == "cancelled" && pinned.is_some() => {
+                    // Edits exist in the worktree that `reuse::save` could not capture (e.g. sensitive,
+                    // symlink, or >16 MiB files): refuse silent refresh on the next dispatch (N1).
                     status_str = "recovery_failed";
+                    " Recovery snapshot did not cover all modified files; worktree retained until resolved.".into()
                 }
-                format!(" Recovery snapshot failed: {e}")
+                Ok(None) => String::new(),
+                Err(e) => {
+                    if status_str == "cancelled" {
+                        status_str = "recovery_failed";
+                    }
+                    format!(" Recovery snapshot failed: {e}")
+                }
             }
         }
     } else {
@@ -774,6 +770,11 @@ pub(super) async fn finalize_dispatch(
             | "recovery_failed"
     );
     let stored_candidate = if keep_candidate { pinned.clone() } else { None };
+    if let (Some(iso), Some(c)) = (&ctx.isolation, &stored_candidate)
+        && c.harness_repos.is_empty()
+    {
+        post_ref = Some(scope::retain_commit(&ctx.core.pair, &ctx.main_addr, &ctx.dispatch_id, iso, c)?);
+    }
     let next_pair_status = match status_str {
         "blocked" => PairStatus::Blocked,
         "error" => PairStatus::Error,
@@ -921,7 +922,7 @@ pub(super) async fn finalize_dispatch(
             task_title: ctx.task_title.clone(),
             task: ctx.task.clone(),
             sub_addr: Some(ctx.sub_addr.clone()),
-            attempt_base: pinned.as_ref().and(start.retained()).map(|(sha,_)|sha.to_owned()),
+            attempt_base: pinned.as_ref().and(start.attempt_base()).map(str::to_owned),
             pre_ref: pinned.as_ref().and(start.retained()).map(|(_,name)|name.to_owned()).or_else(||ctx.pre_ref.clone()),
             post_ref: post_ref.clone(),
             files: files.clone(),

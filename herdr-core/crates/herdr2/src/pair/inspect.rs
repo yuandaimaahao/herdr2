@@ -84,6 +84,14 @@ impl PairRuntime {
             if ack || mode == "unchanged" {
                 return Ok(result);
             }
+            if !candidate.harness_repos.is_empty() {
+                let from = previous.as_ref().filter(|_| mode == "incremental").map(|p| p.commit.as_str());
+                let d = harness::diff(&iso.repo_root, &candidate.commit, from, None).map_err(RpcError::internal)?;
+                result.files = d.files.into_iter().map(|f| f.path).collect();
+                (result.patch, result.truncated) = truncate_utf8(&d.patch, MAX_DIFF_EXCERPT_BYTES);
+                result.truncated |= d.truncated;
+                return Ok(result);
+            }
             if mode == "incremental"
                 && let Some(prev) = previous
             {

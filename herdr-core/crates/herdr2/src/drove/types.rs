@@ -1599,6 +1599,9 @@ pub struct Delivery {
     pub worker_id: String,
     pub candidate: Option<crate::worktree::Candidate>,
     pub harness_hash: Option<String>,
+    /// Present for commit-backed Harness workspaces. Legacy hashes describe a live diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_base: Option<String>,
     #[serde(default)]
     pub refresh_required: bool,
     /// Core restarted after the write claim, before a landing was recorded.

@@ -180,6 +180,7 @@ cases:
     preconditions:
       - "Temp Git repo with clean commit."
     steps:
+      - "Run drove_harness_commit_delivery with HARNESS_TEMPLATE_DIR set and --ignored. Compare diff before and after approval, then roll back."
       - "Try merge, merged, reject and rollback without a candidate and with a stale ID. Revert a verified dependency chain with an independent sibling. Repeat with pending and landed descendants."
       - "Verify in a nested Git directory with unstaged inputs. Create temporary files during verification, change source during completion, race two completions and cancel another one."
       - "Run a task with failing `verify` command twice producing identical output -> confirm stagnant output hash detection."
@@ -187,6 +188,7 @@ cases:
       - "Start with local edits. Check a shared snapshot, merge disjoint changes and make a dependent task read both results. Repeat with incompatible changes."
       - "Generate an unexpected file during verification. Repeat done without cleaning or exporting and then retry after cleaning."
     oracles:
+      - "With harnessBase present, the pinned diff remains readable and harnessReverts records the actual revert in each changed repository."
       - "Missing or stale IDs leave the candidate untouched. Active or landed descendants block rollback. A successful revert invalidates only dependent results and the Run proof. A failed revert preserves both."
       - "Verify scratch files never reach the worker or owner. Stale and cancelled results cannot set verifiedAt. Only one completion runs at once. A successful Run records verifiedTreeSha."
       - "Failing `verify` blocks completion and writes `verify-*` under `<state>/drove/artifacts/`; identical consecutive failure hashes are flagged stagnant."

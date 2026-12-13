@@ -92,6 +92,8 @@ Writers require a named Git branch with a commit or a supported isolated AOSP ha
 
 ---
 
+A compatible AOSP Harness returns `delivery.harnessBase` and a pinned manifest digest in `delivery.harnessHash`. Use that digest for approval. Keep the source repositories on the configured feature branch. Harness integrates each repository by fast-forward and reports per-repository revert IDs in `harnessReverts`. The archived review diff is for inspection. Use the main Harness for explicit builds after merge.
+
 ## 3. Event Loop & Handling Worker Messages
 
 The coordinator gets a short worktree summary on new turns. Use `h2 drove diff --all --run RUN` for paths shared by workers or the coordinator and `h2 drove diff TASK --live` to see current edits. Overlaps are advisory. Live views never authorize a merge.

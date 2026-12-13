@@ -1106,4 +1106,55 @@ export default class SettingsScrollProbe extends Real {
     );
 }
 
+#[gpui::test]
+fn settings_shortcut_recording_syncs_during_render_without_notify_error(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    // 1. Applying a recorded shortcut during Settings.render(cx) must not call cx.notify()
+    // synchronously in the Render phase (regression for TypeError during manual shortcut edits).
+    let mut p = props();
+    p["section"] = json!("keyboard");
+    let mut vals = fixture(true, p, updates("current", "current"));
+    vals.insert(
+        "shared".into(),
+        json!({
+            "settings.recording_shortcut": false,
+            "settings.recorded_shortcut": { "seq": 1, "chord": "ctrl-alt-r" }
+        }),
+    );
+    let tree = describe_with_values(
+        cx,
+        &staged,
+        "frame/settings",
+        vals,
+        Some("this.recordingTarget = { section: 'global', action: 'prompt.polish', label: 'AI Polish prompt' }; this.lastRecordedSeq = 0;"),
+    )
+    .expect("recording a shortcut during render must not throw");
+    assert!(tree.contains("st-keys-notice"), "expected binding notice: {tree}");
+    assert!(tree.contains("Ctrl + Alt + R"), "expected updated shortcut badge: {tree}");
+    assert!(!tree.contains("st-keys-error"), "unexpected shortcut error: {tree}");
+
+    // 2. Recording the reserved escape hatch surfaces an error banner cleanly without throwing.
+    let mut p2 = props();
+    p2["section"] = json!("keyboard");
+    let mut vals2 = fixture(true, p2, updates("current", "current"));
+    vals2.insert(
+        "shared".into(),
+        json!({
+            "settings.recording_shortcut": false,
+            "settings.recorded_shortcut": { "seq": 2, "chord": "ctrl-alt-shift-escape" }
+        }),
+    );
+    let tree2 = describe_with_values(
+        cx,
+        &staged,
+        "frame/settings",
+        vals2,
+        Some("this.recordingTarget = { section: 'global', action: 'prompt.polish', label: 'AI Polish prompt' }; this.lastRecordedSeq = 1;"),
+    )
+    .expect("rejecting reserved escape hatch must not throw");
+    assert!(tree2.contains("st-keys-error"), "expected reserved key error: {tree2}");
+}
+
 

@@ -180,6 +180,9 @@ function render(d, t) {
     const dir = task?.execCwd || rec.worktree;
     if (dir) card.child(line((d.machine || tr("Local", "本机")) + " · " + dir));
   }
+  if (b.takeover && (b.subLive || b.reviewerLive)) {
+    card.child(line(tr("Expand the main session in Agents to read the worker or reviewer chat.", "在「智能体」中展开主会话，选择副手或审查员查看对话。")));
+  }
   if (rec.candidate && phase === "pending") card.child(line((rec.candidate.targetBranch || "") + " ← " + rec.candidate.commit));
   if (rec.reviewSkippedReason) card.child(line(rec.reviewSkippedReason));
   if (!b.takeover && rec.review?.handoffToMain) card.child(line(tr("Review limit reached. Main can take over.", "已达审查上限，可由主会话接管。"), "#f59e0b"));
@@ -227,7 +230,7 @@ function render(d, t) {
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
   if (allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
-  if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over and stop agents", "接管并停止副手和审查员"), "takeover", true));
+  if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
   card.child(actions);
   if (allowed("merged")) card.child(field(d.commitInput,"pair-manual-sha")).child(button("pair-merged", tr("Record manual merge", "登记手动合入"),"merged"));

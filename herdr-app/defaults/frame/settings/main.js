@@ -381,7 +381,7 @@ export default class Settings extends View {
     const seq = Number(rec?.seq ?? 0);
     if (seq > this.lastRecordedSeq && rec?.chord) {
       this.lastRecordedSeq = seq;
-      this.applyRecordedShortcut(String(rec.chord), cx);
+      this.applyRecordedShortcut(String(rec.chord), cx, { fromRender: true });
       return;
     }
     if (shared("settings.recording_shortcut") === false) {
