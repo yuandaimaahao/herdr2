@@ -4,12 +4,16 @@
 
 ### 中文
 
-- Pair 副手和 Drove 写任务在独立工作区执行。主 Agent 或架构师确认后，Git 候选以独立提交合入。若本地改动重叠，可手动处理并登记提交。回滚支持丢弃候选和撤销独立提交。
+- Pair 和 Drove 默认继承当前工作区的本地修改。快照合入和回滚只处理实际增量，保留分支和暂存区。Pair 跨任务复用健康的副手和审查员，Drove 并行任务共享基线。
+- Pair 和 Drove 刷新 Git 工作区后会提示基线变化。失败时保存可恢复的修改，复用前检查上下文用量。可通过 `herdr2.workerCache` 为每个工作区独立保留构建缓存。
+- 主 Agent 和架构师可用 `h2 pair diff --live`、`h2 drove diff TASK --live` 查看工作区当前修改。每轮上下文提示改动路径与潜在冲突，`h2 drove diff --all` 汇总各任务。
 - Verify 每轮独立执行。验证或审查后的额外改动会阻止合入。Drove 等待确认期间暂停依赖任务，写回开始后拒绝取消。
 
 ### English
 
-- Pair and Drove isolate writers in worktrees. Owners can approve a Git candidate, request rework, or record a manual landing. Rollback discards pending edits or reverts a safe, independent commit.
+- Pair and Drove inherit local edits by default. Snapshot merges and rollbacks preserve the branch and index. Pair reuses healthy workers and reviewers across tasks. Parallel Drove tasks share a baseline.
+- Pair and Drove report baseline changes, save eligible edits on failure and check context usage before reuse. Enable `herdr2.workerCache` for per-checkout build caches.
+- Owners can inspect current work with `h2 pair diff --live` and `h2 drove diff TASK --live`. Turn context flags changed paths and possible conflicts. Use `h2 drove diff --all` for a run summary.
 - Verify runs independently. Changes after verification or review block integration. Drove holds dependent tasks until approval and refuses cancellation once integration starts.
 
 ## v2.0.43

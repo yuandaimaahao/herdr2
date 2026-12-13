@@ -1139,7 +1139,7 @@ Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove sett
 Usage: h2 drove [OPTIONS] [COMMAND]
 
 Commands:
-  diff             Inspect the isolated task candidate
+  diff             Inspect a frozen candidate, a live worktree, or a run-wide file summary
   merge            Integrate the verified candidate on the coordinator branch
   merged           Register a manually integrated commit
   reject           Send the isolated checkout back for rework
@@ -1279,16 +1279,18 @@ Options:
 ## h2 drove diff
 
 ```text
-Inspect the isolated task candidate
+Inspect a frozen candidate, a live worktree, or a run-wide file summary
 
-Usage: h2 drove diff [OPTIONS] <TASK>
+Usage: h2 drove diff [OPTIONS] [TASK]
 
 Arguments:
-  <TASK>  Task key or ID
+  [TASK]  Task key or ID
 
 Options:
       --json       JSON output even in a terminal
-      --run <RUN>  Run ID when using a task key
+      --live       Read current worktree contents relative to the attempt base
+      --all        Summarize live files and path overlaps across isolated tasks in this run
+      --run <RUN>  Run ID for a task key or --all
       --on <ON>    Target remote machine
   -h, --help       Print help
 ```
@@ -2938,11 +2940,11 @@ Commands:
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
-  diff        Inspect the pinned diff for the latest or specified dispatch
-  merge       Owner-only: fast-forward a pinned pending candidate into the owner branch
+  diff        Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
+  merge       Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
   merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
   reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
-  rollback    Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
+  rollback    Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
   patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help        Print this message or the help of the given subcommand(s)
@@ -3237,7 +3239,7 @@ Options:
 ## h2 pair diff
 
 ```text
-Inspect the pinned diff for the latest or specified dispatch
+Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
 
 Usage: h2 pair diff [OPTIONS]
 
@@ -3245,6 +3247,7 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
+      --live                       Read staged, unstaged and untracked edits in the active isolated worktree
       --path <PATH>                Filter unified diff to a specific relative file path
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
@@ -3345,7 +3348,7 @@ Options:
 ## h2 pair merge
 
 ```text
-Owner-only: fast-forward a pinned pending candidate into the owner branch
+Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
 
 Usage: h2 pair merge [OPTIONS]
 
@@ -3458,7 +3461,7 @@ Options:
 ## h2 pair rollback
 
 ```text
-Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches
+Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
 
 Usage: h2 pair rollback [OPTIONS]
 

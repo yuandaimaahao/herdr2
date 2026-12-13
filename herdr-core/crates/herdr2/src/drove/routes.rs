@@ -616,7 +616,7 @@ pub(super) async fn worker_done_http(
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
                 super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
                 retired_ephemeral_aosp = true;
-            } else {
+            } else if !super::delivery::retained(core, &run, wt) {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
@@ -1781,7 +1781,9 @@ pub(super) async fn retry_task_http(
             t.expansion_state = Some("pending".into());
         }
         t.failures = 0;
-        t.exec_phase = None;
+        if t.exec_phase != Some(TaskPhase::Rework) {
+            t.exec_phase = None;
+        }
         t.review_state = None;
         if no_review_req {
             t.review = None;

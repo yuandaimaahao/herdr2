@@ -329,6 +329,27 @@ impl Store {
 
     // --- Runs ---------------------------------------------------------------
 
+    /// Only an actual coordinator session gets automatic context. Never infer it from cwd.
+    pub(crate) fn coordinator_views(&self, session: &str) -> Vec<crate::worktree::visibility::View> {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let runs: BTreeMap<_, _> = g
+            .data
+            .runs
+            .iter()
+            .filter(|(_, r)| {
+                r.coordinator.host_session == session
+                    && session != "coordinator"
+                    && !session.is_empty()
+                    && r.trashed_at.is_none()
+                    && matches!(r.status, RunStatus::Active | RunStatus::Paused)
+            })
+            .collect();
+        if runs.is_empty() {
+            return vec![];
+        }
+        g.data.tasks.values().filter_map(|t| super::live::view(runs.get(&t.run_id)?, t)).collect()
+    }
+
     pub fn list_runs(&self) -> Vec<Run> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.data.runs.values().cloned().collect()
@@ -421,11 +442,18 @@ impl Store {
         let worker_ids: Vec<String>;
         let items_dir: PathBuf;
         let artifacts_path: PathBuf;
+        let (owner, receipts);
         let snapshot = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if g.data.runs.remove(id).is_none() {
-                return false;
-            }
+            let Some(run) = g.data.runs.remove(id) else { return false };
+            owner = run.cwd;
+            receipts = g
+                .data
+                .tasks
+                .values()
+                .filter(|t| t.run_id == id)
+                .filter_map(|t| crate::worktree::snapshot::receipt_ref(t.delivery.as_ref()?.landed.as_ref()?))
+                .collect::<Vec<_>>();
             g.data.tasks.retain(|_, t| t.run_id != id);
             g.data.attempts.retain(|_, a| a.run_id != id);
             worker_ids = g.data.workers.values().filter(|w| w.run_id == id).map(|w| w.id.clone()).collect();
@@ -443,6 +471,9 @@ impl Store {
             g.take_flush_snapshot()
         };
         let _ = self.write_snapshot(snapshot);
+        for reference in receipts {
+            crate::worktree::snapshot::forget_receipt(std::path::Path::new(&owner), &reference);
+        }
         if !worker_ids.is_empty() {
             let _ig = self.items_lock.lock().unwrap_or_else(|p| p.into_inner());
             for wid in &worker_ids {

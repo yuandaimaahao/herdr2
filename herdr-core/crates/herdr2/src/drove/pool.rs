@@ -1,6 +1,5 @@
 //! Native `herdr2` headless ACP worker pool lifecycle (`a*` sessions, warm reuse, transcripts, kill sync).
 
-use super::notify::notify_coordinator;
 use super::protocol::{PriorAttemptHandover, build_task_prompt_with_drove};
 use super::router::RouteDecision;
 use super::store::NewDaemonEvent;
@@ -278,7 +277,9 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                 w.pid = None;
                 w.last_active_at = now_iso();
             });
-            if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            // Active attempts checkpoint before finish_unsettled_attempt removes the checkout.
+            if (open_att.is_none() || coord_closed)
+                && let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 && let Some(run) = core.drove.store.get_run(&worker.run_id)
                 && !super::delivery::retained(core, &run, wt)
             {
@@ -538,7 +539,7 @@ async fn finish_unsettled_attempt(
                 }
                 retire_ephemeral_worktree_worker(core, &worker.id, false).await;
                 retired_ephemeral_aosp = true;
-            } else {
+            } else if !run_opt.as_ref().is_some_and(|run| super::delivery::retained(core, run, wt)) {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
@@ -549,6 +550,7 @@ async fn finish_unsettled_attempt(
     } else {
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
             && let Some(run) = core.drove.store.get_run(&attempt.run_id)
+            && !super::delivery::retained(core, &run, wt)
         {
             super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
         }
@@ -568,8 +570,9 @@ pub async fn dispatch_agent_task(
     run: &Run,
     task: &Task,
     decision: RouteDecision,
-    mut effective_cwd: String,
-    mut worktree: Option<String>,
+    effective_cwd: String,
+    worktree: Option<String>,
+    workspace_notice: String,
     retry_of: Option<String>,
     hint: Option<String>,
 ) -> Result<Attempt, String> {
@@ -587,16 +590,8 @@ pub async fn dispatch_agent_task(
                 w.current_attempt_id = None;
                 w.worktree = None;
             });
-            if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && !super::delivery::retained(core, run, wt)
-            {
-                super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-            }
-            if worktree.is_some() || task.isolation == Isolation::Worktree {
-                let (next_cwd, next_wt) = super::worktree_for_task(core, run, task, None).await?;
-                effective_cwd = next_cwd;
-                worktree = next_wt;
-            }
+            // The scheduler already prepared this checkout for the replacement.
+            // Reallocating it would lose the batch baseline or a retained rework.
             None
         }
     } else {
@@ -718,6 +713,7 @@ pub async fn dispatch_agent_task(
             prior_handover.as_ref(),
             Some(&core.drove),
         );
+        let prompt = super::recovery::with_workspace(prompt, &workspace_notice);
         if let Err(e) = core.send(aid, &prompt, false, None, Some("drove")).await {
             let err_msg = e.message;
             mark_worker_idle(core, &warm.id);
@@ -767,7 +763,7 @@ pub async fn dispatch_agent_task(
     labels.insert("drove.task".into(), task.key.clone());
     labels.insert("drove.display".into(), display.clone());
 
-    let mut extra_env = BTreeMap::new();
+    let mut extra_env = crate::worktree::reuse::cache_env(&effective_cwd);
     inject_drove_path_env(&mut extra_env);
     extra_env.insert("H2_DROVE_URL".into(), drove_url);
     extra_env.insert("H2_DROVE_WORKER_TOKEN".into(), worker_token.clone());
@@ -954,6 +950,7 @@ pub async fn dispatch_agent_task(
         prior_handover.as_ref(),
         Some(&core.drove),
     );
+    let prompt = super::recovery::with_workspace(prompt, &workspace_notice);
     if let Err(e) = core.send(spawned.agent_id, &prompt, false, None, Some("drove")).await {
         let err_msg = e.message;
         let _ = core.drove.store.update_worker(&worker_id, |w| {
@@ -1045,6 +1042,16 @@ pub async fn retire_ephemeral_worktree_worker(core: &Arc<Core>, worker_id: &str,
 
 /// Stops a worker immediately: updates Store state, kills its `herdr2` ACP agent, and settles active attempt if open.
 pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
+    stop_worker_inner(core, worker_id, false).await
+}
+
+/// Timeout attempts are already settled. Stop writes first, then snapshot before cleanup.
+pub(super) async fn timeout_worker(core: &Arc<Core>, worker: &Worker, att: &Attempt, message: String) {
+    stop_worker_inner(core, &worker.id, true).await;
+    finish_unsettled_attempt(core, worker, att, FailureKind::Timeout, message, false).await;
+}
+
+async fn stop_worker_inner(core: &Arc<Core>, worker_id: &str, defer_cleanup: bool) -> Option<Worker> {
     let worker = core.drove.store.get_worker(worker_id)?;
     let open_att = worker
         .current_attempt_id
@@ -1064,7 +1071,8 @@ pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
     {
         core.kill(&[aid]).await;
     }
-    if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if !defer_cleanup
+        && let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Some(run) = core.drove.store.get_run(&worker.run_id)
         && !super::delivery::retained(core, &run, wt)
     {
@@ -1123,12 +1131,22 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
                 core.kill(&[aid]).await;
             }
             let run = core.drove.store.get_run(&w.run_id);
-            if let Some(wt) = w.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(ref r) = run
-                    && !super::delivery::retained(core, r, wt)
-                {
-                    super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
-                }
+            if let Some(att) = w.current_attempt_id.as_deref().and_then(|id| core.drove.store.get_attempt(id))
+                && att.outcome.is_none()
+                && super::recovery::checkpoint(core, &w.run_id, &att.task_id, &att.id).await.is_err()
+            {
+                core.drove.store.update_task(&att.task_id, |t| {
+                    if t.status == TaskStatus::Running {
+                        t.exec_phase = Some(TaskPhase::Rework);
+                        t.status = TaskStatus::Failed;
+                    }
+                });
+            }
+            if let Some(wt) = w.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(ref r) = run
+                && !super::delivery::retained(core, r, wt)
+            {
+                super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
             }
             if !matches!(w.state, WorkerState::Closed | WorkerState::Dead)
                 || w.worktree.is_some()
@@ -1865,6 +1883,9 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
         a.effort = Some(cand.effort);
         a.reason = Some(route_reason.clone());
         t.assign = Some(a);
+        if let Some(d) = t.delivery.as_mut().filter(|d| d.attempt_id == attempt.id) {
+            d.attempt_id = next_att_id.clone();
+        }
     });
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(attempt.run_id.clone()),
@@ -2284,98 +2305,7 @@ pub fn mark_task_failed_and_propagate(core: &Arc<Core>, run_id: &str, task_id: &
     updated
 }
 
-/// Runs automatic retry or marks task Failed and notifies coordinator.
-pub async fn handle_task_failure(
-    core: &Arc<Core>,
-    run_id: &str,
-    task_id: &str,
-    attempt_id: &str,
-    kind: FailureKind,
-    message: &str,
-    max_retries: u32,
-) {
-    let cfg = core.drove.config_snapshot();
-    let effective_max_retries = if max_retries == 0 {
-        0
-    } else {
-        core.drove
-            .store
-            .get_task(task_id)
-            .map(|t| {
-                let role_name = t
-                    .assign
-                    .as_ref()
-                    .and_then(|a| a.role.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("coder");
-                let chain_len =
-                    super::config::resolve_role_config(&cfg, role_name).map_or(1, |r| 1 + r.fallbacks.len());
-                max_retries.max(chain_len.saturating_sub(1) as u32).min(8)
-            })
-            .unwrap_or(max_retries)
-    };
-
-    let mut should_notify = false;
-    let updated_task = core.drove.store.update_task(task_id, |t| {
-        if matches!(t.status, TaskStatus::Cancelled | TaskStatus::Skipped | TaskStatus::Succeeded) {
-            return;
-        }
-        t.failures += 1;
-        t.exec_phase = None;
-        if kind != FailureKind::Cancelled && t.failures <= effective_max_retries {
-            t.status = TaskStatus::Ready;
-        } else {
-            t.status = TaskStatus::Failed;
-            should_notify = true;
-        }
-    });
-    if should_notify && let (Some(run), Some(task)) = (core.drove.store.get_run(run_id), updated_task) {
-        // Propagate terminal failure to pending `AllSuccess` dependents immediately so `drove wait`
-        // wakes up with a consistent settled/skipped task graph.
-        for _ in 0..8 {
-            let before = core.drove.store.list_tasks(run_id);
-            super::scheduler::promote_pending_tasks(core, &before);
-            let after = core.drove.store.list_tasks(run_id);
-            if before.iter().map(|t| t.status).eq(after.iter().map(|t| t.status)) {
-                break;
-            }
-        }
-        let _ = core.drove.store.post_message(super::store::PostMessageInput {
-            run_id: run.id.clone(),
-            kind: MessageType::Failed,
-            from: "drove".into(),
-            to: "coordinator".into(),
-            thread_id: None,
-            task_id: Some(task.id.clone()),
-            attempt_id: Some(attempt_id.into()),
-            subject: format!("Task `{}` failed", task.key),
-            body: Some(message.to_string()),
-            options: None,
-            recommend: None,
-            why: None,
-            raised_by: Some("scheduler".into()),
-            raised_by_worker: None,
-            tag: None,
-            ai_draft: None,
-            needs_action: true,
-        });
-        let line = format!("[drove] Task `{}` failed: {}", task.key, message);
-        notify_coordinator(
-            core,
-            &run,
-            "task_failed",
-            &format!("Task `{}` failed", task.key),
-            &line,
-            Some(&task.id),
-            Some(attempt_id),
-            None,
-            None,
-        )
-        .await;
-        super::ai::spawn_run_narrator(core.clone(), run.id.clone());
-    }
-}
+pub use super::recovery::handle_task_failure;
 
 /// Ensures Drove worker/reviewer child processes inherit a complete `PATH` (including `~/.nvm`
 /// default alias + all installed NVM Node bins, `~/.local/bin`, `~/.cargo/bin`, `~/.bun/bin`, etc.)

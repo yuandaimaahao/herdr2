@@ -200,6 +200,7 @@ pub(crate) async fn run_verify_command_with_timeout(cwd: &str, cmd: &str, timeou
         c.args(["-c", cmd]);
         c
     };
+    command.envs(crate::worktree::reuse::cache_env(cwd));
     command.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
     // Merge stdout & stderr into a single chronological OS pipe so compiler diagnostics and test
     // output appear in their natural order (e.g. Cargo's `Compiling ... Finished ...` before `running N tests`).

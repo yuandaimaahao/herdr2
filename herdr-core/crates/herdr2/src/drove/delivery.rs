@@ -231,19 +231,27 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
         let record = d.landed.clone().ok_or_else(|| invalid("No isolated landed commit. Revert manually."))?;
         store.change_task(id, same, |t| t.exec_phase = Some(TaskPhase::Integrating)).ok_or_else(stale)?;
         let cwd = run.cwd.clone();
-        let res = tokio::task::spawn_blocking(move || worktree::revert_landed(Path::new(&cwd), &record))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|x| x);
+        let applied = record.worktree_applied;
+        let res = tokio::task::spawn_blocking(move || {
+            if applied {
+                worktree::snapshot::revert_applied_delta(Path::new(&cwd), &record).map(|_| None)
+            } else {
+                worktree::revert_landed(Path::new(&cwd), &record).map(Some)
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|x| x);
         let t = store.update_task(id, |t| {
             t.exec_phase = None;
             if let Ok(commit) = &res {
-                d.reverted = Some(commit.clone());
+                d.reverted = Some(commit.clone().unwrap_or_else(|| "worktree".into()));
                 t.delivery = Some(d);
                 t.status = TaskStatus::Cancelled;
             }
         });
-        return Ok(json!({"task":t,"revertCommit":res.map_err(invalid)?}));
+        let commit = res.map_err(invalid)?;
+        return Ok(json!({"task":t,"worktreeReverted":applied,"revertCommit":commit}));
     }
     if !pending || run.trashed_at.is_some() || !matches!(run.status, RunStatus::Active | RunStatus::Paused) {
         return Err(stale());
@@ -256,7 +264,7 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
         let cwd = run.cwd.clone();
         Some(tokio::select! {
             result=tokio::task::spawn_blocking(move||RepoMergeGuard::acquire(Path::new(&cwd)))=>result.map_err(|e|invalid(e.to_string()))?.map_err(invalid)?,
-            _=super::child::cancelled_now(cancel)=>return Err(stale())
+            _=super::child::cancelled_now(cancel.clone())=>return Err(stale())
         })
     } else {
         None
@@ -264,6 +272,23 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     if action == "merge" {
         check(&run, &d, "merge")?;
     }
+    let replay = if action == "merge"
+        && let Some(c) = candidate
+    {
+        let cwd = run.cwd.clone();
+        let original = c.clone();
+        let next = tokio::task::spawn_blocking(move || worktree::snapshot::replay(Path::new(&cwd), &original))
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+            .map_err(manual_required)?;
+        if let Some(ref updated) = next {
+            verify_replay(&run, &task, &d, updated, cancel.clone()).await?;
+            check(&run, &d, "after combined verification")?;
+        }
+        next
+    } else {
+        None
+    };
     // Claim the irreversible write only AFTER getting both locks. Cancellation wins until here.
     store.change_task(id, same, |t| t.exec_phase = Some(TaskPhase::Integrating)).ok_or_else(stale)?;
     let operation = action.to_string();
@@ -272,7 +297,12 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     let mut result = d.clone();
     let integration = tokio::task::spawn_blocking(move || {
         let owner = Path::new(&root);
-        if let Some(c) = &result.candidate {
+        if let Some(updated) = &replay
+            && !worktree::baseline_is_current(owner, &updated.base_commit)
+        {
+            return Err(manual_required("workspace changed during combined verification".into()));
+        }
+        if let Some(c) = replay.as_ref().or(result.candidate.as_ref()) {
             let record = if operation == "merged" {
                 worktree::record_manual_merge(owner, &c.base_commit, &c.target_branch, &manual, Some(c))
                     .map_err(invalid)?
@@ -285,6 +315,16 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
                         manual: false,
                         auto_revert_safe: true,
                         candidate: Some(c.clone()),
+                        worktree_applied: false,
+                    },
+                    MergeOutcome::AppliedToWorktree { commit, target_branch, .. } => worktree::LandedRecord {
+                        base_commit: c.base_commit.clone(),
+                        target_branch,
+                        landed_commit: commit,
+                        manual: false,
+                        auto_revert_safe: true,
+                        candidate: Some(c.clone()),
+                        worktree_applied: true,
                     },
                     MergeOutcome::ManualRequired { reason, files } => {
                         return Err(ApiErr::new(
@@ -332,4 +372,59 @@ pub(super) async fn action(core: &Arc<Core>, id: &str, action: &str, body: &Valu
     }
     core.drove.wake_scheduler();
     Ok(json!({"ok":true,"task":t,"delivery":landed}))
+}
+
+fn manual_required(why: String) -> ApiErr {
+    ApiErr::new(
+        409,
+        "manual_required",
+        format!("{why}. Resolve manually and register the commit with h2 drove merged."),
+    )
+}
+
+// Never run a worker's verification command in the owner's checkout.
+async fn verify_replay(
+    run: &Run,
+    task: &Task,
+    d: &Delivery,
+    c: &worktree::Candidate,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), ApiErr> {
+    let (cmd, secs) = match task.spec.verify.as_ref() {
+        Some(VerifySpec::Cmd(cmd)) => (cmd, 300),
+        Some(VerifySpec::Obj(o)) => (&o.cmd, o.timeout_sec.unwrap_or(300)),
+        None => return Ok(()),
+    };
+    if cmd.trim().is_empty() {
+        return Ok(());
+    }
+    struct Scratch(worktree::OwnedWorktree);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = worktree::discard_owned_worktree(&self.0.repo_root, &self.0.dir);
+        }
+    }
+    let owner = run.cwd.clone();
+    let dir = d.worktree.clone();
+    let commit = c.commit.clone();
+    let (scratch, subdir) = tokio::task::spawn_blocking(move || {
+        let norm = worktree::normalize_owner(Path::new(&owner))?;
+        let parent = Path::new(&dir).parent().ok_or("missing worktree parent")?;
+        worktree::create_at(&norm.repo_root, parent, &commit).map(|wt| (Scratch(wt), norm.subdir))
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?
+    .map_err(manual_required)?;
+    let cwd = scratch.0.dir.join(subdir).canonicalize().map_err(|e| invalid(e.to_string()))?;
+    if !cwd.starts_with(&scratch.0.dir) {
+        return Err(invalid("verification directory escapes worktree"));
+    }
+    let v = super::verify::run_verify_command(&cwd.to_string_lossy(), cmd, secs, cancel).await;
+    if !v.success || v.cancelled {
+        return Err(manual_required(format!(
+            "combined verification failed: {}",
+            v.combined_output.chars().take(500).collect::<String>()
+        )));
+    }
+    worktree::check_workspace(&scratch.0.dir, &c.commit, None).map_err(manual_required)
 }

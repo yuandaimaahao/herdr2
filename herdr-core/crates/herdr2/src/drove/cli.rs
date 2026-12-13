@@ -30,11 +30,18 @@ pub struct DroveCli {
 
 #[derive(Subcommand)]
 pub enum DroveAction {
-    /// Inspect the isolated task candidate.
+    /// Inspect a frozen candidate, a live worktree, or a run-wide file summary.
     Diff {
         /// Task key or ID.
-        task: String,
-        /// Run ID when using a task key.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        task: Option<String>,
+        /// Read current worktree contents relative to the attempt base.
+        #[arg(long)]
+        live: bool,
+        /// Summarize live files and path overlaps across isolated tasks in this run.
+        #[arg(long)]
+        all: bool,
+        /// Run ID for a task key or --all.
         #[arg(long)]
         run: Option<String>,
         /// Target remote machine.
@@ -1501,8 +1508,63 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("sent message to {tid}")))
         }
-        op @ (DroveAction::Diff { .. }
-        | DroveAction::Merge { .. }
+        DroveAction::Diff { task, run, live, all, on } => {
+            if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
+                return Err(RpcError::invalid_params("Only the coordinator can inspect task deliveries"));
+            }
+            let on = on.as_deref();
+            if all {
+                let id = resolve_run_id(paths, on, run, ResolveMode::Read)?;
+                let res = proxy_call(paths, on, "GET", &format!("/api/runs/{id}/diff"), "", None)?;
+                let mut human = format!("{id}  LIVE worktrees (path overlap is a warning only)");
+                for row in res["tasks"].as_array().into_iter().flatten() {
+                    human.push_str(&format!(
+                        "\n{}  {}  {}  {}  {}",
+                        row["key"].as_str().unwrap_or(""),
+                        row["workerId"].as_str().unwrap_or(""),
+                        row["status"].as_str().unwrap_or(""),
+                        row["worktree"].as_str().unwrap_or(""),
+                        row["candidate"].as_str().unwrap_or("")
+                    ));
+                    if row["truncated"] == true {
+                        human.push_str(" [file list truncated]");
+                    }
+                    for field in ["files", "ownerOverlap", "workerOverlap", "error"] {
+                        if !row[field].is_null() && !row[field].as_array().is_some_and(Vec::is_empty) {
+                            human.push_str(&format!("\n  {field}: {}", row[field]));
+                        }
+                    }
+                }
+                return Ok((res, human));
+            }
+            let task = task.ok_or_else(|| RpcError::invalid_params("provide TASK or --all"))?;
+            let tid = resolve_task_id(paths, on, run, &task, ResolveMode::Read)?;
+            let query = if live { "live=1" } else { "" };
+            let res = proxy_call(paths, on, "GET", &format!("/api/tasks/{tid}/diff"), query, None)?;
+            if live && res["live"] != true {
+                return Err(RpcError::new(
+                    "unavailable",
+                    "The daemon did not return a live diff",
+                    "upgrade the target daemon",
+                ));
+            }
+            let d = &res["delivery"];
+            let label = if live {
+                "LIVE (unverified)"
+            } else {
+                d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap_or("")
+            };
+            let mut human = format!(
+                "{tid}  {label}  {}\n{}",
+                d["worktree"].as_str().unwrap_or(""),
+                res["patch"].as_str().unwrap_or("")
+            );
+            if res["truncated"] == true {
+                human.push_str("\n[patch truncated]");
+            }
+            Ok((res, human))
+        }
+        op @ (DroveAction::Merge { .. }
         | DroveAction::Merged { .. }
         | DroveAction::Reject { .. }
         | DroveAction::Rollback { .. }) => {
@@ -1510,7 +1572,6 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 return Err(RpcError::invalid_params("Only the coordinator can manage task deliveries"));
             }
             let (action, task, run, on, body) = match op {
-                DroveAction::Diff { task, run, on } => ("diff", task, run, on, json!({})),
                 DroveAction::Merge { task, run, on, candidate } => {
                     ("merge", task, run, on, json!({"candidate":candidate}))
                 }
@@ -1519,40 +1580,19 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 DroveAction::Rollback { task, run, on } => ("rollback", task, run, on, json!({})),
                 _ => unreachable!(),
             };
-            let read = action == "diff";
-            let tid = resolve_task_id(
-                paths,
-                on.as_deref(),
-                run,
-                &task,
-                if read { ResolveMode::Read } else { ResolveMode::Write },
-            )?;
-            let res = proxy_call(
-                paths,
-                on.as_deref(),
-                if read { "GET" } else { "POST" },
-                &format!("/api/tasks/{tid}/{action}"),
-                "",
-                Some(body),
-            )?;
-            let human = if read {
-                let d = &res["delivery"];
-                format!(
-                    "{}  {}  {}\n{}",
-                    tid,
-                    d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap_or(""),
-                    d["worktree"].as_str().unwrap_or(""),
-                    res["patch"].as_str().unwrap_or("")
-                )
+            let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
+            let res = proxy_call(paths, on.as_deref(), "POST", &format!("/api/tasks/{tid}/{action}"), "", Some(body))?;
+            let outcome = if res["delivery"]["landed"]["worktreeApplied"] == true {
+                "applied as unstaged changes, HEAD and index unchanged"
+            } else if res["worktreeReverted"] == true {
+                "undid working-tree changes, HEAD and index unchanged"
             } else {
-                format!(
-                    "{action} {tid} {}",
-                    res["delivery"]["landed"]["landedCommit"]
-                        .as_str()
-                        .or_else(|| res["revertCommit"].as_str())
-                        .unwrap_or("")
-                )
+                res["delivery"]["landed"]["landedCommit"]
+                    .as_str()
+                    .or_else(|| res["revertCommit"].as_str())
+                    .unwrap_or("")
             };
+            let human = format!("{action} {tid} {outcome}");
             Ok((res, human))
         }
         DroveAction::Inspect { target, run, tail, on } => {

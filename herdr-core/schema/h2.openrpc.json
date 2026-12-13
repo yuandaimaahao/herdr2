@@ -1820,6 +1820,13 @@
             "description": "Candidate commit SHA (exactly one parent: the base).",
             "type": "string"
           },
+          "snapshotParent": {
+            "description": "For a workspace snapshot, the actual target HEAD when the baseline was captured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "targetBranch": {
             "description": "Target branch the candidate is intended to fast-forward (e.g. `main`).",
             "type": "string"
@@ -5676,7 +5683,7 @@
         "description": "Registration record of a landed integration (auto-merged or manually merged).",
         "properties": {
           "autoRevertSafe": {
-            "description": "True only for a known isolated landed commit that is safe to `git revert` automatically.",
+            "description": "Whether this integration supports guarded automatic rollback.",
             "type": "boolean"
           },
           "baseCommit": {
@@ -5695,16 +5702,21 @@
             "description": "The pinned candidate this record was matched against, when one existed."
           },
           "landedCommit": {
-            "description": "Commit now on the target branch representing the integrated work.",
+            "description": "Commit on the target branch, or the candidate ID for a working-tree application.",
             "type": "string"
           },
           "manual": {
-            "description": "True when the landing was not an exact fast-forward of the pinned candidate.",
+            "description": "True for a manual integration with mixed or unverified content.",
             "type": "boolean"
           },
           "targetBranch": {
             "description": "Target branch the work landed on.",
             "type": "string"
+          },
+          "worktreeApplied": {
+            "default": false,
+            "description": "True when the work landed as working-tree edits from a snapshot baseline (no branch\ncommit; HEAD and the owner index were never touched). Rollback runs through\n[`snapshot::revert_applied_delta`] instead of `git revert`.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6460,6 +6472,10 @@
             },
             "type": "array"
           },
+          "live": {
+            "description": "`true` when this diff was computed live from the active dispatch's isolated worktree\ninstead of its pinned candidate.",
+            "type": "boolean"
+          },
           "mainAddr": {
             "type": "string"
           },
@@ -6474,6 +6490,13 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "worktree": {
+            "description": "The isolated worktree the live diff was read from (live diffs only).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -6931,6 +6954,7 @@
             ]
           },
           "landedCommit": {
+            "description": "Present only when integration landed a commit on the owner branch.",
             "type": [
               "string",
               "null"
@@ -6940,7 +6964,7 @@
             "type": "string"
           },
           "merged": {
-            "description": "`true` when the owner branch fast-forwarded to the candidate commit.",
+            "description": "True after successful integration, including a working-tree application.",
             "type": "boolean"
           },
           "reason": {
@@ -6951,7 +6975,7 @@
             ]
           },
           "status": {
-            "description": "`\"merged\" | \"manual_required\" | \"rejected_stale\"`.",
+            "description": "`\"merged\" | \"applied\" | \"manual_required\" | \"rejected_stale\"`.",
             "type": "string"
           },
           "targetBranch": {
@@ -22958,6 +22982,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Diff the ACTIVE dispatch's live isolated worktree (pending staged + unstaged +\nuntracked edits against its base) instead of its pinned candidate. Never falls back to\nthe owner checkout or an older dispatch.",
+          "name": "live",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Diff the ACTIVE dispatch's live isolated worktree (pending staged + unstaged +\nuntracked edits against its base) instead of its pinned candidate. Never falls back to\nthe owner checkout or an older dispatch.",
+            "type": "boolean"
           }
         },
         {

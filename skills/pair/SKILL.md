@@ -35,12 +35,13 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
     --verify 'cargo test rate_limit' <<'EOF'
   Implement rate limiter middleware across router call sites and add unit tests.
   EOF
+  h2 pair diff --live                              # Snapshot the active checkout, including untracked edits
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
   h2 pair steer 'Use token bucket instead of fixed window'
   h2 pair merge --id <dispatch_id> --candidate <sha>    # Confirm the reviewed candidate
   h2 pair merged --commit <landed_sha>                  # After manual conflict resolution
   h2 pair reject                                        # Keep this checkout for rework
-  h2 pair rollback                                      # Discard pending work or revert an isolated commit
+  h2 pair rollback                                      # Discard pending work, undo a snapshot delta or revert an isolated commit
   h2 pair rollback --dry-run                        # Preview mode/affectedFiles/conflicts/warnings without touching anything
   h2 pair rollback --force                              # Legacy records only, restores the entire snapshot
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
@@ -48,10 +49,12 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 
 ## 3. Mandatory Review & 2-Round Circuit-Breaker
 
-1. The worker uses an isolated worktree from committed HEAD. Inspect `files`, `diffExcerpt`, `verify` and the optional review verdict. A changed delivery stays `pending` until you decide. Choose `merge` only after inspecting owner edits. Git preserves unrelated changes. If paths overlap or HEAD moved, reconcile in the owner checkout yourself, verify the result and record the real commit with `merged`. Mixed commits require manual reversal.
+1. New tasks refresh the isolated checkout in place so healthy workers and reviewers stay warm. Rework keeps the existing baseline and edits. Git setting `herdr2.workspaceBase` defaults to `auto` (working files when dirty, otherwise HEAD). Choose `head` for committed inputs only or `snapshot` for unstaged integration even on clean trees. Snapshot diffs include only worker changes. Snapshot merge and rollback preserve HEAD and the real index. Inspect `files`, `diffExcerpt`, `verify` and the optional review verdict. A changed delivery stays `pending` until you decide. Choose `merge` only after inspecting owner edits. Git preserves unrelated changes. If the merge requires manual resolution, reconcile in the owner checkout yourself, verify the result and record the real commit with `merged`. Mixed commits require manual reversal.
 2. **Always review the returned diff and verification result** before reporting completion to the user.
 3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
 4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.
+
+A retry after a timeout or error continues in the retained checkout. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.
 
 ## 4. Independent Reviewer Agent (optional, off by default)
 

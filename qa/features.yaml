@@ -299,6 +299,7 @@ features:
     description: >
       Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom`, `when`,
       `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence
+      recovery snapshots for interrupted Git attempts,
       stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker
       protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
     tiers: [L1-core-isolated, L4-live-llm]
@@ -327,7 +328,7 @@ features:
       Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
       `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
-      stagnant output hash tracking, coordinator-approved Git/AOSP worktree integration, multi-round
+      stagnant output hash tracking, batch-scoped Git snapshots, coordinator-approved Git/AOSP worktree integration, multi-round
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
       `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
@@ -720,7 +721,8 @@ features:
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
-      Main and worker sessions support CLI and ACP. Workers use isolated Git worktrees.
+      Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
+      Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.
       Verify runs independently before optional review. Pending candidates require owner
       integration or rework. Rollback previews discard or revert. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration.

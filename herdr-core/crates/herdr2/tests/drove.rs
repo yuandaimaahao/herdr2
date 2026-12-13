@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[path = "drove/snapshot.rs"]
+mod snapshot;
 
 use common::*;
 use serde_json::{Value, json};
@@ -815,8 +817,8 @@ fn drove_exec_uses_isolated_subdirectory_and_requires_coordinator() {
     std::fs::write(cwd.join("input"), "owner dirty").unwrap();
     let plan = s.root.join("nested.json");
     std::fs::write(&plan,json!({"objective":"nested", "tasks":[{
-        "key":"copy","kind":"exec","title":"Copy from the committed base","isolation":"none",
-        "exec":{"cmd":"cp input output"},"spec":{"target":"output","change":"copy input","acceptance":"copied","verify":"test \"$(cat output)\" = base"}
+        "key":"copy","kind":"exec","title":"Copy from the task snapshot","isolation":"none",
+        "exec":{"cmd":"cp input output"},"spec":{"target":"output","change":"copy input","acceptance":"copied","verify":"test \"$(cat output)\" = 'owner dirty'"}
     }]}).to_string()).unwrap();
     let started = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", cwd.to_str().unwrap()]);
     let run = started["run"]["id"].as_str().unwrap();
@@ -824,8 +826,16 @@ fn drove_exec_uses_isolated_subdirectory_and_requires_coordinator() {
     let task = &pending["tasks"][0];
     assert_eq!(task["status"], "awaiting_approval", "{pending}");
     assert!(!cwd.join("output").exists());
-    s.json(&["drove", "merge", "copy", "--run", run]);
-    assert_eq!(std::fs::read_to_string(cwd.join("output")).unwrap(), "base");
+    let head = delivery::git(&repo, &["rev-parse", "HEAD"]);
+    let landed = s.json(&["drove", "merge", "copy", "--run", run]);
+    assert_eq!(landed["delivery"]["landed"]["worktreeApplied"], true);
+    assert_eq!(std::fs::read_to_string(cwd.join("output")).unwrap(), "owner dirty");
+    assert_eq!(head, delivery::git(&repo, &["rev-parse", "HEAD"]));
+    let undo = s.json(&["drove", "rollback", "copy", "--run", run]);
+    assert_eq!(undo["worktreeReverted"], true);
+    assert!(undo["revertCommit"].is_null());
+    assert_eq!(undo["task"]["delivery"]["reverted"], "worktree");
+    assert!(!cwd.join("output").exists());
     assert_eq!(std::fs::read_to_string(cwd.join("input")).unwrap(), "owner dirty");
     assert!(!std::path::Path::new(task["delivery"]["worktree"].as_str().unwrap()).exists());
     assert!(delivery::git(&repo, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
@@ -3484,6 +3494,10 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
     s.json(&["drove", "resume", &run_id]);
     let waited_after = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "15"]);
     assert_eq!(waited_after["settled"], true, "resumed run should settle: {waited_after}");
+    let snap = s.json(&["drove", "show", &run_id]);
+    let attempts = snap["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3, "resume must not require a failed attempt: {snap}");
+    assert_eq!(attempts[2]["reused"], true, "{snap}");
     assert_eq!(std::fs::read_to_string(work_dir.join("after.txt")).unwrap(), "resumed\n");
 }
 
@@ -3539,7 +3553,7 @@ fn drove_stale_candidate_requires_coordinator_resolution_and_wall_clock_timeout(
             "    spec:\n",
             "      target: slow.txt\n",
             "      change: |\n",
-            "        SH:sleep 10 && herdr2 drove worker done --outcome done --summary \"never\"\n",
+            "        SH:echo partial > slow.txt && sleep 10 && herdr2 drove worker done --outcome done --summary \"never\"\n",
             "      acceptance: times out\n",
         ),
         flag_a = flag_a.display(),
@@ -3586,6 +3600,9 @@ fn drove_stale_candidate_requires_coordinator_resolution_and_wall_clock_timeout(
     let slow_id = t_slow["id"].as_str().unwrap();
     let slow_att = shown["attempts"].as_array().unwrap().iter().rfind(|a| a["taskId"] == slow_id).unwrap();
     assert_eq!(slow_att["failure"]["kind"], "timeout", "expected timeout failure kind: {slow_att}");
+    let name = format!("refs/herdr2/recovery/{}:slow.txt", slow_att["id"].as_str().unwrap());
+    assert_eq!(delivery::git(&repo, &["show", &name]), "partial");
+    assert!(!repo.join("slow.txt").exists());
 }
 
 #[test]
@@ -3885,4 +3902,97 @@ fn drove_foreach_exec_retry_across_template_and_mcp_ask_dedup() {
     let questions: Vec<&Value> =
         inbox["messages"].as_array().unwrap().iter().filter(|m| m["type"] == "question").collect();
     assert_eq!(questions.len(), 1, "two identical MCP drove_ask polls must deduplicate to 1 question: {inbox}");
+}
+
+#[test]
+fn drove_live_diff_and_coordinator_context_are_isolated() {
+    use std::process::Stdio;
+    let s = drove_session();
+    let (port, _) = wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("live");
+    delivery::init(&repo);
+    let cwd = repo.to_str().unwrap();
+    let owner = spawn_mock_claude_terminal(&s, cwd);
+    let other = spawn_mock_claude_terminal(&s, cwd);
+    let hook = |addr: &str| {
+        let mut child = s
+            .cmd()
+            .env("H2_TERMINAL_ID", addr)
+            .args(["checkpoint", "hook", "--source", "codex", "--phase", "pre"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(br#"{"session_id":"live","prompt":"progress"}"#).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let gate = s.root.join("finish");
+    let plan = s.root.join("live.json");
+    let tasks: Vec<_> = ["left", "right"].into_iter().map(|key| {
+        let cmd = format!("echo private-{key} > shared.txt; touch {key}.txt; touch {0}/{key}.ready; for i in $(seq 1 150); do test -e {0}/finish && break; sleep 0.1; done", s.root.display());
+        json!({"key":key,"kind":"exec","title":key,"exec":{"cmd":cmd},
+            "spec":{"target":"shared.txt","change":"write","acceptance":"written","verify":"test -s shared.txt"}})
+    }).collect();
+    std::fs::write(&plan, json!({"objective":"live","maxConcurrency":2,"tasks":tasks}).to_string()).unwrap();
+    let started = s.json(&["drove", "plan", "--session", &owner, "--file", plan.to_str().unwrap(), "--cwd", cwd]);
+    let run = started["run"]["id"].as_str().unwrap();
+    wait_until("both writers", || s.root.join("left.ready").exists() && s.root.join("right.ready").exists());
+    assert!(!repo.join("shared.txt").exists());
+    std::fs::write(repo.join("left.txt"), "owner").unwrap();
+    let all = s.json(&["drove", "diff", "--all", "--run", run]);
+    let rows = all["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{all}");
+    assert_ne!(rows[0]["worktree"], rows[1]["worktree"]);
+    for row in rows {
+        assert_eq!(row["status"], "running", "{row}");
+        assert_eq!(row["workerOverlap"], json!(["shared.txt"]), "{row}");
+        if row["key"] == "left" {
+            assert_eq!(row["ownerOverlap"], json!(["left.txt"]), "{row}");
+        }
+    }
+    let single = s.json(&["drove", "diff", "left", "--live", "--run", run]);
+    assert_eq!(single["live"], true);
+    assert!(single["patch"].as_str().unwrap().contains("private-left"), "{single}");
+    assert!(!s.h2(&["drove", "diff", "--all", "left", "--run", run]).status.success());
+    assert!(
+        !s.cmd()
+            .env("H2_TERMINAL_ID", &other)
+            .args(["drove", "diff", "--all", "--run", run])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(http_req(port, "GET", &format!("/api/runs/{run}/diff"), &[], None).status, 401);
+    let id = single["taskId"].as_str().unwrap();
+    assert_eq!(http_req(port, "GET", &format!("/api/tasks/{id}/diff?live=1"), &[], None).status, 401);
+    let text = hook(&owner);
+    assert!(
+        text.contains("h2-worktrees")
+            && text.contains("shared.txt")
+            && text.contains("owner overlap")
+            && !text.contains("private-left"),
+        "{text}"
+    );
+    assert!(!hook(&other).contains("h2-worktrees"));
+    std::fs::write(gate, "").unwrap();
+    wait_until("both candidates", || {
+        let res = s.json(&["drove", "diff", "--all", "--run", run]);
+        res["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "awaiting_approval").count() == 2
+    });
+    let pinned = s.json(&["drove", "diff", id]);
+    std::fs::write(std::path::Path::new(single["delivery"]["worktree"].as_str().unwrap()).join("late.txt"), "late")
+        .unwrap();
+    assert!(s.json(&["drove", "diff", id, "--live"])["patch"].as_str().unwrap().contains("late.txt"));
+    assert_eq!(s.json(&["drove", "diff", id])["patch"], pinned["patch"]);
+    assert!(hook(&owner).contains("awaiting_approval"));
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        s.json(&["drove", "rollback", id]);
+        assert!(!s.h2(&["drove", "diff", id, "--live"]).status.success());
+    }
+    assert!(!hook(&owner).contains("h2-worktrees"));
+    assert_eq!(std::fs::read_to_string(repo.join("left.txt")).unwrap(), "owner");
 }

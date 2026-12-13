@@ -94,7 +94,9 @@ cases:
       - "Set default run via `h2 drove use <run_id>`, pause via `h2 drove pause`, append task via `h2 drove add`, and override role/model via `h2 drove route`."
       - "Resume via `h2 drove resume`; verify idle warm worker from previous completed task is reused (`<role> · <task_key>` -> `<role> · idle`)."
       - "Fail a task, inspect via `h2 drove inspect`, retry via `h2 drove retry --hint 'fix'`, and test `h2 drove cancel`."
+      - "Fail a Git writer after a partial edit and retry on the same base. Repeat after advancing the owner branch."
     oracles:
+      - "Only the matching retry restores unfinished edits. Changed bases preserve a recovery ref without applying it. Approval still gates owner changes."
       - "Paused run queues ready tasks without dispatching until `resume`."
       - "Warm idle worker is reused across tasks rather than spawning duplicate ACP processes; coordinator close/trash closes workers cleanly via `PoolSignal`."
     ai_probe_hints:
@@ -168,11 +170,11 @@ cases:
     steps:
       - "Run a task with failing `verify` command twice producing identical output -> confirm stagnant output hash detection."
       - "Run two writers without requesting isolation. Confirm both worktrees differ from each other and the coordinator checkout."
-      - "Inspect the pending candidates, merge one and register the other after resolving the stale base manually."
+      - "Start with local edits. Check a shared snapshot, merge disjoint changes and make a dependent task read both results. Repeat with incompatible changes."
       - "Generate an unexpected file during verification. Repeat done without cleaning or exporting and then retry after cleaning."
     oracles:
       - "Failing `verify` blocks completion and writes `verify-*.log` under `<state>/drove/artifacts/`; identical consecutive failure hashes are flagged stagnant."
-      - "The target remains unchanged until coordinator approval and dependencies wait. A changed base returns manual_required."
+      - "The target remains unchanged until coordinator approval and dependencies wait. Changed bases require a clean replay and successful configured verification. Conflicts return manual_required."
       - "Verify drift blocks repeated submission and reports changed paths. Cache-only changes are ignored."
       - "Cancellation before the write prevents integration. During integration it returns merge_in_progress and the caller waits."
     ai_probe_hints:

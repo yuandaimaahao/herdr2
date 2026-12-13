@@ -1,41 +1,23 @@
-//! Canonical shared Git worktree candidate API for Pair + Drove.
-//!
-//! Both features need the same lifecycle around an isolated worker worktree:
-//!
-//! 1. [`normalize_owner`] resolves a (possibly sub-directory) owner path to its real repository
-//!    root, HEAD commit and branch.
-//! 2. [`create_detached_worktree`] checks out a *detached* worktree at the owner HEAD commit —
-//!    dirty owner edits are never included because the checkout comes from the commit itself.
-//! 3. [`pin_candidate`] snapshots the isolated worktree against its immutable base commit with a
-//!    temporary Git index (new/deleted/mode/binary files included, Drove ephemeral caches
-//!    excluded) and retains the result as a single child commit of the base under a safe unique
-//!    hidden ref (`refs/herdr2/candidates/<sha>`). Returns `None` when nothing changed.
-//! 4. [`check_drift`] / [`diff_stat`] / [`diff_patch`] verify the pinned candidate still matches
-//!    the live tree and produce review output against the base.
-//! 5. [`merge_candidate`] is the explicit owner-only integration call: it validates the target
-//!    ref and `HEAD == base`, validates candidate identity/parent, then executes a plain
-//!    `git merge --ff-only`. It never stashes, resets or cleans, so unrelated dirty tracked /
-//!    untracked / staged owner edits are preserved; overlapping edits or stale state return an
-//!    actionable `ManualRequired` outcome instead of mutating anything.
-//! 6. [`record_manual_merge`] registers a manually merged commit (validated as genuinely new
-//!    since the base and reachable on the target branch); non-exact content/parent is marked
-//!    manual and unsafe for auto-revert.
-//! 7. [`revert_landed`] performs a safe `git revert` of a known isolated landed commit only,
-//!    with clean-tree and conflict prechecks, failing closed.
-//! 8. [`discard`] drops an owned worktree and its refs without touching anything else.
-//!
-//! Safety rules baked into this module:
-//! - No user-supplied paths or revisions ever reach the merge/revert Git invocations: the owner
-//!   repository and worker worktree paths are daemon inputs, merge takes only the pinned
-//!   [`Candidate`], and revert takes only the internally recorded [`LandedRecord`].
-//! - Per-repository integration is serialized across Pair + Drove via an exclusive file lock in
-//!   the repository's Git common dir ([`RepoMergeGuard`]).
-//! - All Git calls run through [`crate::checkpoint::run_git_bytes`]-style subprocesses with the
-//!   same safe config flags as the existing checkpoint machinery.
+//! Pair and Drove share isolated, daemon-owned Git worktrees. New tasks use the
+//! owner's working files or HEAD according to `herdr2.workspaceBase`. Candidates
+//! are immutable, single-parent commits, so live and pinned diffs have the same base.
+//! A repository-wide lock serializes integration. HEAD candidates fast-forward,
+//! snapshot deltas leave the branch and real index alone. Rework keeps its base.
+//! Only registered, marked worktrees may be recycled or removed.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub(crate) mod visibility;
+pub(crate) use visibility::live_diff;
+pub(crate) mod reuse;
+pub mod snapshot;
+pub(crate) use reuse::refresh_owned_worktree;
+
+pub use snapshot::{
+    BASELINE_CONFIG_KEY, Baseline, BaselineMode, baseline_still_current as baseline_is_current, is_sensitive_path,
+};
 
 /// Hidden ref namespace under which pinned candidate commits are retained.
 pub const CANDIDATE_REF_PREFIX: &str = "refs/herdr2/candidates/";
@@ -62,6 +44,9 @@ const PATHSPEC_CHUNK: usize = 200;
 pub struct Candidate {
     /// Immutable base commit the worker worktree was created from.
     pub base_commit: String,
+    /// For a workspace snapshot, the actual target HEAD when the baseline was captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_parent: Option<String>,
     /// Candidate commit SHA (exactly one parent: the base).
     pub commit: String,
     /// Tree SHA of the candidate commit.
@@ -111,7 +96,7 @@ impl FileChange {
     fn from_name_status(code: &str) -> Option<FileChange> {
         match code {
             "A" => Some(FileChange::Added),
-            "M" => Some(FileChange::Modified),
+            "M" | "T" => Some(FileChange::Modified),
             "D" => Some(FileChange::Deleted),
             _ => None,
         }
@@ -164,16 +149,21 @@ pub struct DriftReport {
 pub struct LandedRecord {
     /// Base the landed work started from.
     pub base_commit: String,
-    /// Commit now on the target branch representing the integrated work.
+    /// Commit on the target branch, or the candidate ID for a working-tree application.
     pub landed_commit: String,
     /// Target branch the work landed on.
     pub target_branch: String,
-    /// True when the landing was not an exact fast-forward of the pinned candidate.
+    /// True for a manual integration with mixed or unverified content.
     pub manual: bool,
-    /// True only for a known isolated landed commit that is safe to `git revert` automatically.
+    /// Whether this integration supports guarded automatic rollback.
     pub auto_revert_safe: bool,
     /// The pinned candidate this record was matched against, when one existed.
     pub candidate: Option<Candidate>,
+    /// True when the work landed as working-tree edits from a snapshot baseline (no branch
+    /// commit; HEAD and the owner index were never touched). Rollback runs through
+    /// [`snapshot::revert_applied_delta`] instead of `git revert`.
+    #[serde(default)]
+    pub worktree_applied: bool,
 }
 
 /// Outcome of the explicit owner-only merge call.
@@ -181,6 +171,9 @@ pub struct LandedRecord {
 pub enum MergeOutcome {
     /// Target branch fast-forwarded to the candidate commit.
     Merged { landed_commit: String, target_branch: String },
+    /// Snapshot-based candidate: ONLY the worker delta was applied to the owner working tree;
+    /// the owner index, branch and HEAD are untouched (the owner reviews and commits).
+    AppliedToWorktree { commit: String, target_branch: String, files: Vec<String> },
     /// Nothing was mutated; the caller must integrate manually. `reason` is actionable and
     /// `files` lists the blocking paths when known.
     ManualRequired { reason: String, files: Vec<String> },
@@ -299,26 +292,38 @@ pub fn normalize_owner(owner: &Path) -> Result<NormalizedOwner, String> {
 /// daemon-controlled directory (never user supplied).
 pub fn create_detached_worktree(owner: &Path, parent_dir: &Path) -> Result<OwnedWorktree, String> {
     let norm = normalize_owner(owner)?;
-    std::fs::create_dir_all(parent_dir).map_err(|e| format!("failed creating worktree parent: {e}"))?;
-    let dir = parent_dir
-        .canonicalize()
-        .unwrap_or_else(|_| parent_dir.to_path_buf())
-        .join(format!("herdr2-wt-{}", unique_suffix()));
-    git(&norm.repo_root, &["worktree", "add", "--detach", &dir.to_string_lossy(), &norm.head], &[])?;
-    // Ownership marker inside the worktree's private Git dir: `discard_owned_worktree` refuses
-    // any registered worktree that does not carry it, protecting foreign worktrees.
-    let marker = ownership_marker_path(&dir)?;
-    std::fs::write(
-        &marker,
-        format!("repo={}\nbase={}\ncreated={}\n", norm.repo_root.display(), norm.head, unique_suffix()),
-    )
-    .map_err(|e| format!("failed writing worktree ownership marker: {e}"))?;
-    Ok(OwnedWorktree { dir, repo_root: norm.repo_root, base_commit: norm.head })
+    create_at(&norm.repo_root, parent_dir, &norm.head)
 }
 
 /// HEAD commit of a checkout (worktree or owner); fails when unreadable.
 pub fn git_head_of(dir: &Path) -> Result<String, String> {
     git(dir, &["rev-parse", "HEAD"], &[])
+}
+
+/// Create an isolated working copy from a single read of the selected baseline.
+pub fn create_isolated_worktree(owner: &Path, parent_dir: &Path) -> Result<OwnedWorktree, String> {
+    let norm = normalize_owner(owner)?;
+    let baseline = snapshot::current(&norm)?;
+    create_at(&norm.repo_root, parent_dir, &baseline.commit)
+}
+
+pub(crate) fn create_at(root: &Path, parent_dir: &Path, base: &str) -> Result<OwnedWorktree, String> {
+    require_hex_sha("worktree base", base)?;
+    std::fs::create_dir_all(parent_dir).map_err(|e| format!("failed creating worktree parent: {e}"))?;
+    let dir = parent_dir
+        .canonicalize()
+        .unwrap_or_else(|_| parent_dir.to_path_buf())
+        .join(format!("herdr2-wt-{}", unique_suffix()));
+    git(root, &["worktree", "add", "--detach", &dir.to_string_lossy(), base], &[])?;
+    let marked = ownership_marker_path(&dir).and_then(|marker| {
+        std::fs::write(marker, format!("repo={}\nbase={base}\ncreated={}\n", root.display(), unique_suffix()))
+            .map_err(|e| format!("failed writing worktree ownership marker: {e}"))
+    });
+    if let Err(e) = marked {
+        let _ = git(root, &["worktree", "remove", "--force", &dir.to_string_lossy()], &[]);
+        return Err(e);
+    }
+    Ok(OwnedWorktree { dir, repo_root: root.to_path_buf(), base_commit: base.to_owned() })
 }
 
 /// Path of the ownership marker for a worktree (its private Git dir).
@@ -413,6 +418,7 @@ pub fn pin_candidate(worktree_dir: &Path, base_commit: &str, target_branch: &str
     let changed_files = changed_files_between(worktree_dir, base_commit, &tree)?;
     Ok(Some(Candidate {
         base_commit: base_commit.to_string(),
+        snapshot_parent: snapshot::snapshot_parent(worktree_dir, base_commit),
         commit,
         tree,
         target_branch: target_branch.to_string(),
@@ -641,14 +647,11 @@ pub fn merge_candidate_guarded(
         ));
     }
 
-    // Stale check: HEAD must still be the base.
-    let head = git(repo, &["rev-parse", "HEAD"], &[])?;
-    if head != candidate.base_commit {
+    let head = git_head_of(repo)?;
+    let snapshot = head != candidate.base_commit;
+    if snapshot && snapshot::snapshot_parent(repo, &candidate.base_commit).as_ref() != Some(&head) {
         return Ok(MergeOutcome::ManualRequired {
-            reason: format!(
-                "stale base: HEAD moved to {head} but candidate was pinned against {} (target branch {})",
-                candidate.base_commit, candidate.target_branch
-            ),
+            reason: format!("stale base: HEAD moved to {head} since {}", candidate.base_commit),
             files: Vec::new(),
         });
     }
@@ -657,7 +660,7 @@ pub fn merge_candidate_guarded(
     let target_ref = format!("refs/heads/{}", candidate.target_branch);
     let target_sha = git(repo, &["rev-parse", "--verify", &target_ref], &[])
         .map_err(|e| format!("target branch check failed: {e}"))?;
-    if target_sha != candidate.base_commit {
+    if target_sha != head {
         return Ok(MergeOutcome::ManualRequired {
             reason: format!(
                 "target branch {} moved to {target_sha} since the candidate was pinned",
@@ -722,6 +725,10 @@ pub fn merge_candidate_guarded(
     let tree = git(repo, &["rev-parse", &format!("{}^{{tree}}", candidate.commit)], &[])?;
     if tree != candidate.tree {
         return Ok(MergeOutcome::ManualRequired { reason: "candidate tree mismatch".into(), files: Vec::new() });
+    }
+
+    if snapshot {
+        return snapshot::apply_candidate_delta(repo, candidate);
     }
 
     // Overlap precheck: never touch paths the owner has dirty work on. The changed-path set is
@@ -800,6 +807,9 @@ pub fn record_manual_merge(
     git(repo, &["rev-parse", "--verify", &format!("{landed_commit}^{{commit}}")], &[])
         .map_err(|e| format!("landed commit not present: {e}"))?;
     let target_ref = format!("refs/heads/{target_branch}");
+
+    let parent = snapshot::snapshot_parent(repo, base_commit);
+    let origin = parent.as_deref().unwrap_or(base_commit);
     let is_on_target =
         crate::checkpoint::run_git_bytes(repo, &["merge-base", "--is-ancestor", landed_commit, &target_ref], &[], None)
             .is_ok();
@@ -807,9 +817,9 @@ pub fn record_manual_merge(
         return Err(format!("landed commit {landed_commit} is not reachable on {target_branch}"));
     }
     let is_new =
-        crate::checkpoint::run_git_bytes(repo, &["merge-base", "--is-ancestor", base_commit, landed_commit], &[], None)
+        crate::checkpoint::run_git_bytes(repo, &["merge-base", "--is-ancestor", origin, landed_commit], &[], None)
             .is_ok();
-    if !is_new || landed_commit == base_commit {
+    if !is_new || landed_commit == origin || landed_commit == base_commit {
         return Err(format!("landed commit {landed_commit} is not new since base {base_commit}"));
     }
 
@@ -820,6 +830,7 @@ pub fn record_manual_merge(
         manual: true,
         auto_revert_safe: false,
         candidate: candidate.cloned(),
+        worktree_applied: false,
     };
     if let Some(c) = candidate {
         c.validate()?;
@@ -827,7 +838,10 @@ pub fn record_manual_merge(
         let tree = git(repo, &["rev-parse", &format!("{landed_commit}^{{tree}}")], &[]).ok();
         // Exactness requires a single-parent commit directly on the base with the candidate's
         // tree; a --no-ff merge commit (two parents) is always manual and never auto-reverted.
-        let exact = parents.len() == 1 && parents[0] == base_commit && tree.as_deref() == Some(c.tree.as_str());
+        let exact = parent.is_none()
+            && parents.len() == 1
+            && parents[0] == base_commit
+            && tree.as_deref() == Some(c.tree.as_str());
         record.manual = !exact;
         record.auto_revert_safe = exact;
     }
@@ -846,6 +860,12 @@ pub fn record_manual_merge(
 /// ignored-overwrite guarantee comes from the clean prechecks above); if it conflicts, the operation this
 /// call started is aborted and an error returned without leaving state behind.
 pub fn revert_landed(owner: &Path, record: &LandedRecord) -> Result<String, String> {
+    if record.worktree_applied {
+        return Err(format!(
+            "landed record {} was applied to the working tree (snapshot baseline); use the working-tree rollback",
+            record.landed_commit
+        ));
+    }
     if !record.auto_revert_safe {
         return Err(format!(
             "landed commit {} was merged manually; automatic revert is disabled (revert manually if needed)",
@@ -1007,6 +1027,9 @@ fn refuse_restoring_over_local_artifacts(repo_root: &Path, landed_paths: &[Strin
 /// registered (foreign) worktree can ever be removed; removal is delegated to
 /// `git worktree remove` and the main worktree is always refused.
 pub(crate) fn validate_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String> {
+    if dir.is_symlink() {
+        return Err("refusing a symlink in place of an owned worktree".into());
+    }
     let listing = git(repo_root, &["worktree", "list", "--porcelain"], &[])?;
     let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut registered = false;

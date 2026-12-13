@@ -235,6 +235,7 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
             }),
             json!({ "verdict": "approved", "summary": "fixed" }),
             json!({ "verdict": "approved", "summary": "second subtask clean" }),
+            json!({ "verdict": "approved", "summary": "after rollback" }),
         ],
     );
     configure_fake_presets(&s, Some(&plan));
@@ -298,7 +299,10 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
     assert!(st2["binding"]["reviewHandoffTurn"].is_null(), "{st2}");
 
     s.json(&["pair", "merge", "--main", &main_t]);
-    // Next subtask starts back at round 1 with the same warm reviewer.
+    // A new dirty baseline still uses both warm sessions. Scratch files are task-local.
+    let wt = std::path::Path::new(d2["worktree"].as_str().unwrap());
+    std::fs::write(wt.join("scratch"), "old task").unwrap();
+    std::fs::write(repo_dir.join("local.txt"), "new input").unwrap();
     let d3 = s.json(&[
         "pair",
         "dispatch",
@@ -314,7 +318,40 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
     ]);
     assert_eq!(d3["status"], "pending", "{d3}");
     assert_eq!(d3["review"]["round"], 1, "fresh subtask restarts at round 1: {d3}");
-    assert_ne!(d3["review"]["reviewerAddr"], reviewer_a, "{d3}");
+    assert_eq!(d3["review"]["reviewerAddr"], reviewer_a, "{d3}");
+    assert_eq!(d3["subAddr"], d1["subAddr"]);
+    assert_eq!(d3["worktree"], d1["worktree"]);
+    assert_eq!(std::fs::read_to_string(wt.join("local.txt")).unwrap(), "new input");
+    assert!(!wt.join("scratch").exists());
+    assert_eq!(d3["files"].as_array().unwrap().len(), 1);
+    assert_eq!(d3["files"][0]["path"], "hello.txt");
+    assert!(d3["candidate"]["snapshotParent"].is_string());
+    s.json(&["pair", "rollback", "--main", &main_t]);
+    let d4 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--verify",
+        "! grep -q r3 hello.txt",
+        "--sync-context",
+        "false",
+        "SH:echo r4 >> hello.txt",
+    ]);
+    assert_eq!(d4["status"], "pending", "{d4}");
+    assert_eq!(d4["subAddr"], d1["subAddr"]);
+    assert_eq!(d4["review"]["reviewerAddr"], reviewer_a);
+    assert_eq!(d4["review"]["round"], 1);
+
+    // Only the latest disposition controls whether the binding can switch repositories.
+    let other = s.root.join("other");
+    init_git_repo(&other);
+    let bind = ["pair", "bind", "--main", &main_t, "--cwd", other.to_str().unwrap()];
+    assert!(!s.h2(&bind).status.success());
+    s.json(&["pair", "rollback", "--main", &main_t]);
+    let rebound = s.json(&bind);
+    assert_ne!(rebound["subAddr"], d4["subAddr"]);
+    assert!(!wt.exists());
 }
 
 #[test]
@@ -383,6 +420,10 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
         s.err(&["--json", "pair", "dispatch", "--main", &main_t, "--files", "hello.txt", "SH:echo h3 >> hello.txt"]);
     assert_eq!(err3["error"]["kind"], "review_handoff", "same-subtask re-dispatch must be blocked: {err3}");
 
+    // The old edits belong to the failed task, the new owner file belongs to the next baseline.
+    let before = review_prompt_log(&plan);
+    assert!(before.contains("Rework in the retained checkout"));
+    std::fs::write(repo_dir.join("upstream.txt"), "owner").unwrap();
     // `--new-task` starts a fresh cycle at round 1.
     let d4 = s.json(&[
         "pair",
@@ -400,6 +441,17 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
     ]);
     assert_eq!(d4["status"], "pending", "{d4}");
     assert_eq!(d4["review"]["round"], 1, "--new-task restarts at round 1: {d4}");
+    assert_eq!(d4["subAddr"], d2["subAddr"]);
+    let log = review_prompt_log(&plan);
+    let current = log.strip_prefix(&before).unwrap();
+    assert!(current.contains("Checkout refreshed in place") && current.contains("upstream.txt"), "{current}");
+    assert!(!current.contains("still bad A") && !current.contains("still bad B"));
+    let patch = s.json(&["pair", "diff", "--main", &main_t]);
+    let text = patch["patch"].as_str().unwrap();
+    assert!(text.contains("+h4") && !text.contains("+h1") && !text.contains("+h2"));
+    let prior = format!("refs/herdr2/recovery/{}:hello.txt", d2["dispatchId"].as_str().unwrap());
+    let saved = Command::new("git").args(["show", &prior]).current_dir(&repo_dir).output().unwrap();
+    assert!(saved.status.success() && String::from_utf8_lossy(&saved.stdout).contains("h2"));
 }
 
 #[test]
@@ -487,7 +539,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
     ]);
     assert_eq!(d3["status"], "pending", "{d3}");
     assert!(d3["review"].is_null(), "no review after reviewer disabled: {d3}");
-    assert_ne!(d3["subAddr"], sub_a, "{d3}");
+    assert_eq!(d3["subAddr"], sub_a, "{d3}");
 
     s.json(&["pair", "merge", "--main", &main_t]);
     // Killing the MAIN terminates both the sub-agent and any live reviewer.

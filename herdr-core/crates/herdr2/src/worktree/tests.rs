@@ -500,6 +500,7 @@ fn in_progress_operations_are_refused_and_never_aborted() {
         manual: false,
         auto_revert_safe: true,
         candidate: Some(cand.clone()),
+        worktree_applied: false,
     };
     let err = revert_landed(&owner, &rec).unwrap_err();
     assert!(err.contains("already in progress"), "err: {err}");
@@ -678,3 +679,36 @@ fn guarded_merge_rejects_guard_held_for_another_repository() {
     let own = RepoMergeGuard::acquire(&owner).unwrap();
     assert!(matches!(merge_candidate_guarded(&owner, &cand, &own).unwrap(), MergeOutcome::Merged { .. }));
 }
+
+#[test]
+fn live_diff_filters_before_truncation_and_keeps_staging_intact() {
+    use crate::pair::patch_file::MAX_SAVED_PATCH_BYTES;
+    let (owner, base, wt) = fixture("live-path");
+    let dir = &wt.dir;
+    write(&dir.join("a.txt"), &vec![b'x'; MAX_SAVED_PATCH_BYTES + 1]);
+    git(dir, &["add", "a.txt"]);
+    write(&dir.join("keep.txt"), b"unstaged\n");
+    std::fs::remove_file(dir.join("del.txt")).unwrap();
+    write(&dir.join("z[1].txt"), b"tail\n");
+    write(&dir.join("z1.txt"), b"other\n");
+    write(&dir.join("__pycache__/ignored.pyc"), b"cache");
+    let staged = git_bytes(dir, &["ls-files", "-s", "-z"]);
+    let all = live_diff(&owner, dir, &base, None).unwrap();
+    assert!(all.truncated && all.patch.len() <= MAX_SAVED_PATCH_BYTES);
+    assert_eq!(all.files.len(), 5);
+    assert!(all.files.iter().any(|f| f.path == "del.txt" && f.change == FileChange::Deleted));
+    assert!(all.files.iter().any(|f| f.path == "keep.txt" && f.change == FileChange::Modified));
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), base);
+    let one = live_diff(&owner, dir, &base, Some("z[1].txt")).unwrap();
+    assert!(!one.truncated && one.patch.contains("+tail") && !one.patch.contains("+other"));
+    assert_eq!(one.files.len(), 1);
+    assert_eq!(git_bytes(dir, &["ls-files", "-s", "-z"]), staged);
+    assert!(live_diff(&owner, &owner, &base, None).is_err());
+    assert!(git(&owner, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
+    discard(&owner, &wt, None).unwrap();
+    std::fs::remove_dir_all(owner).unwrap();
+    std::fs::remove_dir(wt.dir.parent().unwrap()).unwrap();
+}
+
+#[path = "snapshot_tests.rs"]
+mod snapshot_tests;

@@ -396,11 +396,6 @@ impl PairRuntime {
         self.state_path.parent().map(Path::to_path_buf).unwrap_or_else(|| Path::new(".").to_path_buf())
     }
 
-    /// Daemon-owned root for isolated dispatch worktrees (under the state dir).
-    fn worktrees_root_dir(&self) -> PathBuf {
-        isolation::worktrees_root(&self.state_dir())
-    }
-
     fn dispatch_lock_for(&self, main_addr: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.dispatch_locks.lock().unwrap_or_else(|p| p.into_inner());
         locks.entry(main_addr.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
@@ -1033,11 +1028,14 @@ impl PairRuntime {
                 let spec_changed = prev.spec != spec || cwd_changed;
                 if cwd_changed {
                     if let Some(dir) = &prev.active_worktree {
-                        if prev.history.iter().any(|r| r.worktree.as_ref() == Some(dir) && r.status != "done") {
+                        if isolation::needs_resolution(&prev, dir) {
                             return Err(RpcError::invalid_params("resolve the current worktree before changing cwd"));
                         }
                         isolation::discard_worktree(Path::new(&prev.cwd), dir);
                         prev.active_worktree = None;
+                        prev.active_worktree_base = None;
+                        prev.active_worktree_branch = None;
+                        prev.active_worktree_subdir = None;
                     }
                     let mut refs = Vec::new();
                     for rec in &prev.history {
@@ -1129,35 +1127,13 @@ impl PairRuntime {
             terminate_sub_targets(core, &[old_rev_tk], true).await;
         }
 
-        // v2 isolation: create the binding's initial detached worktree now (when the owner is
-        // a Git repo) so the idle sub-agent spawned at bind and the first dispatch share one
-        // isolated workspace and the owner checkout is never shared for modifications.
-        let binding = {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            match inner.state.bindings.get_mut(&main_addr) {
-                Some(b) => {
-                    let mut updated = b.clone();
-                    if updated.active_worktree.is_none() {
-                        let norm = crate::worktree::normalize_owner(Path::new(&updated.cwd)).ok();
-                        let branch = norm.as_ref().and_then(|n| n.branch.clone());
-                        if let (Some(norm), Some(branch)) = (norm, branch)
-                            && let Ok(owned) = crate::worktree::create_detached_worktree(
-                                Path::new(&updated.cwd),
-                                &self.worktrees_root_dir(),
-                            )
-                        {
-                            updated.active_worktree = Some(owned.dir.to_string_lossy().into_owned());
-                            updated.active_worktree_base = Some(owned.base_commit.clone());
-                            updated.active_worktree_branch = Some(branch);
-                            updated.active_worktree_subdir = Some(norm.subdir.clone());
-                            *b = updated.clone();
-                            self.persist_state_locked(&inner.state);
-                        }
-                    }
-                    updated
-                }
-                None => binding,
-            }
+        // Non-Git bindings remain idle. Dispatch reports the isolation error.
+        let binding = if binding.active_worktree.is_none()
+            && let Ok((updated, _)) = self.prepare_checkout(binding.clone(), false).await
+        {
+            updated
+        } else {
+            binding
         };
 
         // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true`)
@@ -1458,6 +1434,9 @@ impl PairRuntime {
 
     pub async fn diff(&self, core: &Arc<Core>, p: PairDiffParams) -> Result<PairDiffResult, RpcError> {
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if p.live {
+            return self.diff_live(main_addr, p).await;
+        }
         let (cwd, rec) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
@@ -1501,6 +1480,8 @@ impl PairRuntime {
                 files,
                 patch,
                 truncated,
+                live: false,
+                worktree: None,
             });
         }
         if let Some(ref pf) = rec.patch_file
@@ -1523,6 +1504,8 @@ impl PairRuntime {
                 files,
                 patch,
                 truncated: patch_truncated || rec.patch_truncated,
+                live: false,
+                worktree: None,
             });
         }
         let (Some(pre_ref), Some(post_ref)) = (rec.pre_ref.clone(), rec.post_ref.clone()) else {
@@ -1562,6 +1545,44 @@ impl PairRuntime {
             files,
             patch,
             truncated,
+            live: false,
+            worktree: None,
+        })
+    }
+
+    fn live_view(&self, main: &str) -> Option<crate::worktree::visibility::View> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.state.bindings.get(main).and_then(isolation::pair_view)
+    }
+
+    async fn diff_live(&self, main_addr: String, p: PairDiffParams) -> Result<PairDiffResult, RpcError> {
+        let view = self.live_view(&main_addr).ok_or_else(|| {
+            RpcError::new("not_found", "no active isolated worktree for this pair", "dispatch a task first")
+        })?;
+        if p.dispatch_id.as_deref().map(str::trim).is_some_and(|id| !id.is_empty() && id != view.id) {
+            return Err(RpcError::new("not_found", "not the active dispatch", "drop --live to inspect a pinned diff"));
+        }
+        let dir = view.worktree.clone();
+        let base = view.base.clone();
+        let live = tokio::task::spawn_blocking(move || {
+            crate::worktree::live_diff(Path::new(&view.owner), Path::new(&dir), &base, p.path.as_deref())
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("live diff task failed: {e}")))?
+        .map_err(RpcError::internal)?;
+        if !self.live_view(&main_addr).is_some_and(|v| v.id == view.id && v.worktree == view.worktree) {
+            return Err(RpcError::new("unavailable", "dispatch changed during inspection", "retry the live diff"));
+        }
+        Ok(PairDiffResult {
+            dispatch_id: view.id,
+            main_addr,
+            pre_ref: view.base,
+            post_ref: "live".into(),
+            files: isolation::changed_file_stats(&live.files),
+            patch: live.patch,
+            truncated: live.truncated,
+            live: true,
+            worktree: Some(view.worktree),
         })
     }
 
@@ -1778,7 +1799,7 @@ impl PairRuntime {
         })
     }
 
-    /// v2 rollback for isolated dispatches: discard the unmerged worktree+candidate, or
+    /// v2 rollback for isolated dispatches: discard the unmerged edits and candidate, or
     /// safely revert an auto-merged landed commit. Mixed/manual landings are refused (no
     /// automatic revert), and `--force` restoration does not exist for v2 records.
     async fn rollback_v2(
@@ -1798,11 +1819,47 @@ impl PairRuntime {
                 format!(
                     "dispatch {dispatch_id} is an isolated v2 dispatch; `--force` snapshot restoration does not apply"
                 ),
-                "use plain `h2 pair rollback` to discard the unmerged worktree or revert the landed commit",
+                "use plain `h2 pair rollback` to discard the unmerged edits or revert the landed commit",
             ));
         }
         let landed = rec.landed.clone();
         if let Some(landed) = &landed {
+            // Snapshot-baseline landing: the delta lives in the working tree (no branch commit);
+            // restore only paths still exactly in the applied state — newer owner work is never
+            // reversed, HEAD and the index stay untouched.
+            if landed.worktree_applied {
+                let record = landed.clone();
+                let owner = cwd.clone();
+                let dry_run = p.dry_run;
+                let reverted = tokio::task::spawn_blocking(move || {
+                    crate::worktree::snapshot::undo(Path::new(&owner), &record, dry_run)
+                })
+                .await
+                .map_err(|e| RpcError::internal(format!("revert task failed: {e}")))?
+                .map_err(|e| RpcError::new("conflict", e, "resolve the reported state, then retry"))?;
+                if !p.dry_run {
+                    self.update_binding_state(core, main_addr, |b| {
+                        if let Some(r) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                            r.status = "rolled_back".into();
+                        }
+                        b.status = PairStatus::Ready;
+                        b.updated_ms = now_ms();
+                    });
+                }
+                let mode = if p.dry_run { "v2-worktree-revert-preview" } else { "v2-worktree-revert" };
+                return Ok(PairRollbackResult {
+                    dispatch_id,
+                    main_addr: main_addr.to_string(),
+                    restored_ref: landed.landed_commit.clone(),
+                    restored_files: !p.dry_run,
+                    surgical: true,
+                    status: if p.dry_run { "dry_run".into() } else { "rolled_back".into() },
+                    mode: mode.into(),
+                    affected_files: reverted,
+                    conflicts: Vec::new(),
+                    warnings: Vec::new(),
+                });
+            }
             // Landed: safe revert of the known isolated commit only; mixed/manual landings
             // must be reverted manually.
             if !landed.auto_revert_safe {
@@ -1849,11 +1906,16 @@ impl PairRuntime {
                 warnings: Vec::new(),
             });
         }
-        // Unmerged: discard the isolated worktree and the hidden ref retaining the candidate.
+        // Discard unmerged edits immediately, preserving the agents' cwd.
         if !p.dry_run {
-            if let Some(dir) = rec.worktree.clone() {
-                crate::worktree::discard_owned_worktree(Path::new(&cwd), Path::new(&dir))
-                    .map_err(RpcError::internal)?;
+            if let Some(dir) = rec.worktree.as_deref() {
+                let root = crate::worktree::normalize_owner(Path::new(&cwd)).map_err(RpcError::internal)?.repo_root;
+                let base = candidate
+                    .as_ref()
+                    .map(|c| c.base_commit.clone())
+                    .or_else(|| crate::worktree::git_head_of(Path::new(dir)).ok())
+                    .ok_or_else(|| RpcError::internal("missing isolated worktree base"))?;
+                crate::worktree::refresh_owned_worktree(&root, Path::new(dir), &base).map_err(RpcError::internal)?;
             }
             if let Some(c) = candidate.as_ref() {
                 let _ = crate::worktree::drop_candidate_ref(Path::new(&cwd), c);
@@ -1868,7 +1930,7 @@ impl PairRuntime {
             self.update_binding_state(core, main_addr, |b| {
                 if b.sub_addr.is_some() {
                     b.pending_rollback_notices.push(format!(
-                        "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (discarded candidate: {files_desc}). Your isolated worktree was discarded; the next dispatch starts from a fresh snapshot. Do not assume edits from `{did}` are still present."
+                        "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (discarded candidate: {files_desc}). Your isolated edits were discarded; the next dispatch starts from a fresh snapshot. Do not assume edits from `{did}` are still present."
                     ));
                     if b.pending_rollback_notices.len() > 5 {
                         let excess = b.pending_rollback_notices.len() - 5;
@@ -1878,14 +1940,9 @@ impl PairRuntime {
                 if let Some(r) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
                     r.status = "rolled_back".into();
                 }
-                if let Some(dir) = &rec.worktree
-                    && b.active_worktree.as_deref() == Some(dir.as_str())
-                {
-                    b.active_worktree = None;
-                    b.active_worktree_base = None;
-                    b.active_worktree_branch = None;
-                    b.active_worktree_subdir = None;
-                }
+                b.review_round = 0;
+                b.review_base_ref = None;
+                b.review_handoff_turn = None;
                 b.status = PairStatus::Ready;
                 b.updated_ms = now_ms();
             });
@@ -1965,10 +2022,8 @@ impl PairRuntime {
             }
         }
 
-        // v2 Git isolation: resolve or create the daemon-owned detached worktree this subtask
-        // executes in. Fails closed for non-Git owners; a pending candidate from the previous
-        // subtask is never silently overwritten.
-        let iso = isolation::ensure_dispatch_isolation(&self.state_dir(), &binding)?;
+        // Only a directory replacement invalidates a warm reviewer's cwd.
+        let (binding, iso) = self.prepare_checkout(binding, p.new_task).await?;
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
         {
@@ -1976,21 +2031,6 @@ impl PairRuntime {
             terminate_sub_targets(core, &[tk], true).await;
         }
         let iso_dir = iso.ctx.worktree_dir.to_string_lossy().into_owned();
-        if iso.freshly_created {
-            let branch = iso.ctx.target_branch.clone();
-            let subdir = iso.ctx.exec_subdir.clone();
-            self.update_binding_state(core, &main_addr, |b| {
-                b.active_worktree = Some(iso_dir.clone());
-                b.active_worktree_base = Some(iso.ctx.base_commit.clone());
-                b.active_worktree_branch = Some(branch);
-                b.active_worktree_subdir = Some(subdir);
-            });
-        }
-        let binding = {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner.state.bindings.get(&main_addr).cloned().unwrap_or(binding)
-        };
-
         if let Some(previous) = binding.history.last()
             && previous.worktree.as_deref() == Some(iso_dir.as_str())
             && let Some(old) = &previous.candidate
@@ -2047,7 +2087,7 @@ impl PairRuntime {
         let want_sync = p.sync_context.unwrap_or(binding.spec.auto_sync_context);
         let needs_bootstrap = !binding.context_synced || freshly_spawned;
         let main_turn_advanced = current_main_turn > binding.last_synced_main_turn;
-        let mut context_sections = Vec::new();
+        let mut context_sections = vec![format!("[Workspace] {}", iso.ctx.notice)];
         let mut synced_now = false;
         if want_sync && (needs_bootstrap || main_turn_advanced) {
             let scoped = !p.files_hint.is_empty() && p.sync_context != Some(true);
@@ -2304,7 +2344,8 @@ impl PairRuntime {
             let b = inner.state.bindings.get(&main_addr);
             (
                 b.and_then(|b| b.spec.active_reviewer().cloned()),
-                b.and_then(|b| b.history.iter().rev().find(|r| r.review.is_some()).and_then(|r| r.review.clone())),
+                b.filter(|b| b.review_round > 0)
+                    .and_then(|b| b.history.iter().rev().find(|r| r.review.is_some()).and_then(|r| r.review.clone())),
                 b.map_or(0, |b| b.review_round),
                 b.and_then(|b| b.review_base_ref.clone()),
             )
@@ -2437,7 +2478,10 @@ impl PairRuntime {
             // A warm sub-agent is reusable only when it was spawned in the CURRENT execution
             // cwd (a new worktree invalidates a warm sub from the previous one).
             let cwd_matches = binding.sub_cwd.as_deref() == Some(exec_cwd.as_str());
-            let healthy = kind_matches && cwd_matches && is_sub_target_live(&core.lock(), tk, custom_argv);
+            let healthy = kind_matches && cwd_matches && {
+                let st = core.lock();
+                is_sub_target_live(&st, tk, custom_argv) && !live_status::context_full(&st, tk)
+            };
             if healthy {
                 let use_quiet = match tk {
                     TargetKey::Terminal(tid) => infer_cli_use_quiet(core, tid, custom_argv),
@@ -2481,7 +2525,7 @@ impl PairRuntime {
         labels.insert("pair.kind".into(), binding.spec.kind.as_str().into());
         labels.insert("pair.display".into(), display_label.clone());
 
-        let mut env = BTreeMap::new();
+        let mut env = crate::worktree::reuse::cache_env(&exec_cwd);
         env.insert("H2_PAIR_ROLE".into(), "sub".into());
         env.insert("H2_PAIR_MAIN".into(), binding.main_addr.clone());
         if let Some(exe) = crate::client::exe_path().or_else(|| std::env::current_exe().ok()) {
@@ -2705,13 +2749,51 @@ impl PairRuntime {
         self.notify_change(core);
     }
 
+    /// Compose the Pair protocol and the per-owner worktree view independently. A Drove
+    /// coordinator need not have a Pair binding. Never hold runtime locks across Git I/O.
+    pub async fn take_turn_context(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        session_id: Option<&str>,
+        is_acp: bool,
+        raw_user_prompt: Option<&str>,
+    ) -> Option<String> {
+        use crate::worktree::visibility;
+        let protocol = self.pair_turn_context(core, main_addr, session_id, is_acp, raw_user_prompt);
+        if raw_user_prompt.and_then(classify_session_slash_cmd).is_some() {
+            return protocol;
+        }
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let views = || {
+            let mut rows = core.drove.store.coordinator_views(local);
+            if let Some(row) = self.live_view(local) {
+                rows.insert(0, row);
+            }
+            rows
+        };
+        let rows = views();
+        if rows.is_empty() {
+            return protocol;
+        }
+        let context = visibility::context(rows.clone()).await;
+        // A warm checkout can be reassigned while Git is running. Drop stale observations.
+        if views() != rows {
+            return protocol;
+        }
+        Some(match protocol {
+            Some(text) => format!("{text}\n{context}"),
+            None => context,
+        })
+    }
+
     /// Produces the invisible per-turn Pair Mode context block to inject into `main_addr` right before
     /// a user turn enters the LLM:
     /// - First turn after `bind` / `rebind` / `/clear` / `/compact`: full onboarding protocol (~210 tokens).
     /// - Every subsequent turn while bound: compact per-turn micro-anchor (~45 tokens) so long conversations
     ///   and background compactions never lose awareness of the paired sub-agent.
     /// - First turn after `unbind`: one-shot unbind notice so the main agent stops calling `pair.dispatch`.
-    pub fn take_turn_context(
+    fn pair_turn_context(
         &self,
         core: &Arc<Core>,
         main_addr: &str,
@@ -2836,7 +2918,7 @@ impl PairRuntime {
     /// one user turn (Antigravity `agy`): deduplicates per session/turn/prompt so `<h2-pair>` is
     /// injected once per real turn advance, while slash commands, pending unbinds, binding changes
     /// or urgent state (blocked / circuit breaker) still re-inject immediately.
-    pub fn take_pre_invocation_context(
+    pub async fn take_pre_invocation_context(
         &self,
         core: &Arc<Core>,
         main_addr: &str,
@@ -2854,16 +2936,17 @@ impl PairRuntime {
         };
         if slash_or_unbind {
             self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
-            return self.take_turn_context(core, main_addr, session_id, false, user_prompt);
+            return self.take_turn_context(core, main_addr, session_id, false, user_prompt).await;
         }
         let (cur_epoch, urgent, needs_full) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let b = inner.state.bindings.get(local)?;
-            (
-                b.binding_epoch,
-                (b.status == PairStatus::Blocked, b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT),
-                b.full_spec_injected_epoch < b.binding_epoch,
-            )
+            inner.state.bindings.get(local).map_or((0, (false, false), false), |b| {
+                (
+                    b.binding_epoch,
+                    (b.status == PairStatus::Blocked, b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT),
+                    b.full_spec_injected_epoch < b.binding_epoch,
+                )
+            })
         };
         let prev = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
         if let Some(ref prev) = prev
@@ -2881,7 +2964,7 @@ impl PairRuntime {
             }
         }
         let prev_prompt = prev.clone().and_then(|p| p.prompt);
-        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt);
+        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt).await;
         if out.is_some() {
             let mut map = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner());
             map.insert(
@@ -3919,6 +4002,17 @@ async fn finalize_dispatch(
     } else {
         "done"
     };
+    let recovery = if matches!(status_str, "timeout" | "error" | "verify_failed" | "cancelled")
+        && let Some(iso) = &ctx.isolation
+    {
+        match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
+            Ok(Some(name)) => format!(" Recovery: {name}"),
+            Ok(None) => String::new(),
+            Err(e) => format!(" Recovery snapshot failed: {e}"),
+        }
+    } else {
+        String::new()
+    };
     let next_pair_status = match status_str {
         "blocked" => PairStatus::Blocked,
         "error" => PairStatus::Error,
@@ -3975,6 +4069,7 @@ async fn finalize_dispatch(
             summary_line.as_deref(),
             &reverted_unhinted_files,
         );
+        final_summary.push_str(&recovery);
         if let Some(r) = review.as_ref() {
             b.last_review_main_turn = Some(ctx.main_turn);
             if let Some(u) = &r.usage {
@@ -4072,28 +4167,16 @@ async fn finalize_dispatch(
         spawn_delete_pair_refs(ctx.cwd.clone(), evicted_refs);
     }
 
-    // v2 worktree lifecycle: pending candidates and repairable states keep the worktree for the
-    // subtask. No-change dispatches can reuse their checkout while HEAD stays put.
-    // Aborted dispatches start from a fresh checkout next time.
+    // Keep the cwd even on cancellation. The next new task refreshes the checkout.
     let iso_dir_for_result: Option<String> =
         ctx.isolation.as_ref().map(|i| i.worktree_dir.to_string_lossy().into_owned());
     if let Some(ref iso) = ctx.isolation {
-        let dir_str = iso.worktree_dir.to_string_lossy().into_owned();
         let keep = matches!(
             status_str,
             "done" | "workspace_changed" | "pending" | "verify_failed" | "changes_requested" | "blocked"
         );
-        if !keep {
-            if let Some(c) = &pinned {
-                let _ = crate::worktree::drop_candidate_ref(&iso.repo_root, c);
-            }
-            isolation::discard_worktree(&iso.repo_root, &dir_str);
-            ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
-                if b.active_worktree.as_deref() == Some(dir_str.as_str()) {
-                    b.active_worktree = None;
-                    b.active_worktree_base = None;
-                }
-            });
+        if !keep && let Some(c) = &pinned {
+            let _ = crate::worktree::drop_candidate_ref(&iso.repo_root, c);
         }
     }
 
@@ -4102,8 +4185,8 @@ async fn finalize_dispatch(
         main_addr: ctx.main_addr,
         sub_addr: ctx.sub_addr,
         status: status_str.into(),
-        worktree: iso_dir_for_result.clone(),
-        candidate: pinned.clone(),
+        worktree: iso_dir_for_result,
+        candidate: pinned,
         summary: final_summary,
         sub_reply,
         files,
@@ -4131,6 +4214,9 @@ async fn finalize_dispatch(
 }
 
 fn collect_record_refs(rec: &PairDispatchRecord, out: &mut Vec<String>) {
+    if let Some(r) = rec.landed.as_ref().and_then(crate::worktree::snapshot::receipt_ref) {
+        out.push(r);
+    }
     if let Some(ref r) = rec.pre_ref {
         out.push(r.clone());
     }
@@ -4141,6 +4227,9 @@ fn collect_record_refs(rec: &PairDispatchRecord, out: &mut Vec<String>) {
 }
 
 fn delete_binding_patch_files(b: &PairBinding) {
+    let receipts =
+        b.history.iter().filter_map(|r| r.landed.as_ref().and_then(crate::worktree::snapshot::receipt_ref)).collect();
+    spawn_delete_pair_refs(b.cwd.clone(), receipts);
     let mut ids: Vec<String> = b.history.iter().map(|r| r.id.clone()).collect();
     if let Some(ref active) = b.active_dispatch_id {
         ids.push(active.clone());
@@ -4155,6 +4244,9 @@ fn spawn_delete_pair_refs(cwd: String, refs: Vec<String>) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn_blocking(move || {
             if let Some(repo) = checkpoint::probe_repo(Path::new(&cwd)) {
+                for name in &refs {
+                    crate::worktree::snapshot::forget_receipt(&repo.toplevel, name);
+                }
                 let _ = checkpoint::delete_pair_ref_names(&repo, &refs);
             }
         });

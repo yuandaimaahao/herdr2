@@ -568,25 +568,13 @@ pub(super) async fn run_adversarial_review_gate(
         let display = format!("reviewer · {}", task.key);
 
         let preferred_rev_wid = task.review_state.as_ref().and_then(|s| s.reviewer_worker_id.as_deref());
-        let idle_reviewers: Vec<Worker> = core
-            .drove
-            .store
-            .list_workers(Some(&run.id))
-            .into_iter()
-            .filter(|w| {
-                w.state == WorkerState::Idle
-                    && w.role.as_deref() == Some("reviewer")
-                    && w.read_only_dir.is_some()
-                    && w.agent == rev_agent
-                    && w.h2_agent
-                        .as_deref()
-                        .and_then(crate::agents::parse_id)
-                        .is_some_and(|aid| core.lock().reg.agents.get(&aid).is_some_and(|a| a.is_live()))
-            })
-            .collect();
-        let warm_reviewer = preferred_rev_wid
-            .and_then(|pid| idle_reviewers.iter().find(|w| w.id == pid).cloned())
-            .or_else(|| idle_reviewers.into_iter().next());
+        let warm_reviewer = super::review_reuse::select_warm_reviewer(
+            &core.drove.store.list_workers(Some(&run.id)),
+            preferred_rev_wid,
+            &rev_agent,
+            |w| super::pool::live_untrashed_agent_id(core, w.h2_agent.as_deref()).is_some(),
+        )
+        .cloned();
 
         let (rev_worker_id, spawn_agent_id, reused_worker) = if let Some(warm) = warm_reviewer {
             let Some(aid) = warm.h2_agent.as_deref().and_then(crate::agents::parse_id) else {
@@ -798,7 +786,6 @@ pub(super) async fn run_adversarial_review_gate(
             });
             (rev_worker_id, spawn.agent_id, false)
         };
-        let _ = reused_worker;
 
         let pending_round = AttemptReview {
             round,
@@ -822,6 +809,7 @@ pub(super) async fn run_adversarial_review_gate(
                 round,
                 max_rounds,
                 is_post_handoff,
+                warm_session: reused_worker,
                 full_patch_text: &patch_text,
                 delta_patch_text: delta_text_opt.as_deref(),
                 full_patch_path: full_patch_path.as_deref(),
@@ -1924,6 +1912,8 @@ fn build_reviewer_candidates(
                 && w.read_only_dir.is_some()
                 && w.agent == c.agent
                 && w.h2_agent.is_some()
+                // A bloated warm reviewer will be respawned, not reused: don't rank it warm.
+                && !super::router::is_worker_context_bloated(w)
         })
     };
 

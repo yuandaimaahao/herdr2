@@ -4,7 +4,6 @@
 //! failed, rework-in-progress, concurrent or duplicate calls never write the owner repository.
 
 use super::PairRuntime;
-use super::isolation;
 use super::types::*;
 use crate::rpc::RpcError;
 use crate::worktree::{self, MergeOutcome};
@@ -78,8 +77,7 @@ fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sync::OwnedMu
 }
 
 impl PairRuntime {
-    /// `pair.merge` — owner-only fast-forward of a pinned pending candidate into the owner
-    /// branch. Rechecks drift (verify-generated or reviewer edits beyond the cache policy
+    /// Integrate a pinned candidate on behalf of its owner. Rechecks drift (verify-generated or reviewer edits beyond the cache policy
     /// invalidate the approval), validates base/target/identity via the shared worktree API,
     /// and preserves unrelated dirty/staged/untracked owner work. Overlap or divergence returns
     /// an actionable manual handoff instead of mutating anything.
@@ -163,9 +161,9 @@ impl PairRuntime {
                     manual: false,
                     auto_revert_safe: true,
                     candidate: Some(candidate.clone()),
+                    worktree_applied: false,
                 };
-                let wt = worktree_dir.clone();
-                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), Some(&wt), &candidate);
+                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
                 Ok(PairMergeResult {
                     dispatch_id,
                     main_addr: main_addr.clone(),
@@ -176,6 +174,33 @@ impl PairRuntime {
                     reason: None,
                     files: Vec::new(),
                     hint: None,
+                })
+            }
+            MergeOutcome::AppliedToWorktree { commit, target_branch: landed_branch, files } => {
+                // Snapshot baseline: only the worker delta landed in the owner working tree;
+                // HEAD, the branch and the index are untouched — the owner reviews and commits.
+                let landed = worktree::LandedRecord {
+                    base_commit: candidate.base_commit.clone(),
+                    landed_commit: commit,
+                    target_branch: landed_branch.clone(),
+                    manual: false,
+                    auto_revert_safe: true,
+                    candidate: Some(candidate.clone()),
+                    worktree_applied: true,
+                };
+                self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
+                Ok(PairMergeResult {
+                    dispatch_id,
+                    main_addr: main_addr.clone(),
+                    merged: true,
+                    status: "applied".into(),
+                    landed_commit: None,
+                    target_branch: landed_branch,
+                    reason: Some(
+                        "snapshot baseline: the worker delta was applied to the working tree only; HEAD, the branch and the index are untouched — review and commit".into(),
+                    ),
+                    files,
+                    hint: Some("commit the applied delta when satisfied, or run `h2 pair rollback` to undo it".into()),
                 })
             }
             MergeOutcome::ManualRequired { reason, files } => Ok(PairMergeResult {
@@ -212,7 +237,7 @@ impl PairRuntime {
         }
         let _guard = lock_pair(self, &main_addr)?;
 
-        let (cwd, dispatch_id, worktree_dir, candidate, _status, _patch) =
+        let (cwd, dispatch_id, _worktree_dir, candidate, _status, _patch) =
             resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), true)?;
         let candidate = candidate.expect("resolve_v2_record validated candidate presence");
 
@@ -238,7 +263,7 @@ impl PairRuntime {
             exact,
             manual,
         };
-        self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), Some(&worktree_dir), &candidate);
+        self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
         Ok(result)
     }
 
@@ -282,9 +307,7 @@ impl PairRuntime {
         Ok(PairRejectResult { dispatch_id, main_addr, status: "rejected".into(), patch_file })
     }
 
-    /// Shared conclusion for owner writes (merge / merged): updates the record status and
-    /// landed info, then discards the concluded worktree and its candidate ref through the
-    /// lifecycle owner.
+    /// Release the candidate ref, keeping the binding's directory and agents for the next task.
     fn conclude_record(
         &self,
         core: &Arc<Core>,
@@ -292,7 +315,6 @@ impl PairRuntime {
         dispatch_id: &str,
         new_status: &str,
         landed: Option<worktree::LandedRecord>,
-        worktree_dir: Option<&str>,
         candidate: &worktree::Candidate,
     ) {
         let mut repo_root: Option<std::path::PathBuf> = None;
@@ -301,18 +323,10 @@ impl PairRuntime {
                 rec.status = new_status.to_string();
                 rec.landed = landed.clone();
             }
-            if let Some(dir) = worktree_dir
-                && b.active_worktree.as_deref() == Some(dir)
-            {
-                b.active_worktree = None;
-                b.active_worktree_base = None;
-                b.active_worktree_branch = None;
-                b.active_worktree_subdir = None;
-            }
             repo_root = Some(std::path::PathBuf::from(&b.cwd));
         });
-        if let (Some(root), Some(dir)) = (repo_root, worktree_dir) {
-            isolation::discard_with_candidate(&root, dir, candidate);
+        if let Some(root) = repo_root {
+            let _ = worktree::drop_candidate_ref(&root, candidate);
         }
     }
 }

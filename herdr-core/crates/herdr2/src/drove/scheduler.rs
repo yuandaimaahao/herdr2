@@ -121,6 +121,9 @@ pub async fn tick_once(core: &Arc<Core>) {
             None
         };
 
+        // Scope one immutable baseline to this ready batch. A later DAG wave
+        // sees newly accepted upstream changes, even when they remain unstaged.
+        let batch = super::integrate::WorktreeBatch::default();
         for mut task in ready_tasks {
             if slots == 0 {
                 break;
@@ -145,8 +148,9 @@ pub async fn tick_once(core: &Arc<Core>) {
             if task.kind.as_deref() == Some("exec") {
                 let c = core.clone();
                 let r = run.clone();
+                let batch = batch.clone();
                 tokio::spawn(async move {
-                    run_exec_task(c, r, task).await;
+                    run_exec_task(c, r, task, batch).await;
                 });
                 continue;
             }
@@ -206,8 +210,8 @@ pub async fn tick_once(core: &Arc<Core>) {
                 }
             }
             let reuse_wt = decision.warm_worker.as_ref().and_then(|w| w.worktree.clone());
-            let effective_cwd = match worktree_for_task(core, &run, &task, reuse_wt.as_deref()).await {
-                Ok((cwd, wt)) => (cwd, wt),
+            let effective_cwd = match worktree_for_task(core, &run, &task, reuse_wt.as_deref(), batch.clone()).await {
+                Ok(prepared) => prepared,
                 Err(err) => {
                     core.drove.release_task_reservation(&task.id);
                     super::fail_or_retry_task(
@@ -239,9 +243,18 @@ pub async fn tick_once(core: &Arc<Core>) {
                 .map(|a| a.id);
             let hint = core.drove.take_task_hint(&task.id);
 
-            let res =
-                dispatch_agent_task(core, &run, &task, decision, effective_cwd.0, effective_cwd.1, retry_of, hint)
-                    .await;
+            let res = dispatch_agent_task(
+                core,
+                &run,
+                &task,
+                decision,
+                effective_cwd.0,
+                effective_cwd.1,
+                effective_cwd.2,
+                retry_of,
+                hint,
+            )
+            .await;
             core.drove.release_task_reservation(&task.id);
 
             if let Err(err_msg) = res {
@@ -650,16 +663,11 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
                         message: format!("Killed after {elapsed_sec}s wall-clock timeout (limit {timeout_sec}s)"),
                     });
                 });
-                core.drove.cleanup_attempt(&att.id);
-                let _ = super::pool::stop_worker(core, &worker.id).await;
-                super::fail_or_retry_task(
+                super::pool::timeout_worker(
                     core,
-                    &run.id,
-                    &task.id,
-                    &att.id,
-                    FailureKind::Timeout,
-                    &format!("Task wall-clock timeout {timeout_sec}s exceeded"),
-                    super::MAX_AUTO_RETRIES,
+                    &worker,
+                    &att,
+                    format!("Task wall-clock timeout {timeout_sec}s exceeded"),
                 )
                 .await;
                 continue;
@@ -686,18 +694,7 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
                     message: format!("Killed after {idle_sec}s inactivity"),
                 });
             });
-            core.drove.cleanup_attempt(&att.id);
-            let _ = super::pool::stop_worker(core, &worker.id).await;
-            super::fail_or_retry_task(
-                core,
-                &run.id,
-                &task.id,
-                &att.id,
-                FailureKind::Timeout,
-                &format!("Stall limit {kill_sec}s exceeded"),
-                super::MAX_AUTO_RETRIES,
-            )
-            .await;
+            super::pool::timeout_worker(core, &worker, &att, format!("Stall limit {kill_sec}s exceeded")).await;
             continue;
         }
 
@@ -721,7 +718,7 @@ async fn check_running_timeouts_and_stalls(core: &Arc<Core>, run: &Run, tasks: &
     }
 }
 
-async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
+async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: super::integrate::WorktreeBatch) {
     let attempt_id = super::crypto::rand_id("att");
     let attempt = Attempt {
         id: attempt_id.clone(),
@@ -757,8 +754,8 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         ai_diagnosis: None,
         spinning_detected_at: None,
     };
-    let (cwd, dir) = match worktree_for_task(&core, &run, &task, None).await {
-        Ok((cwd, Some(dir))) => (cwd, dir),
+    let (cwd, dir, _) = match worktree_for_task(&core, &run, &task, None, batch).await {
+        Ok((cwd, Some(dir), notice)) => (cwd, dir, notice),
         _ => {
             core.drove.release_task_reservation(&task.id);
             super::fail_or_retry_task(
@@ -841,7 +838,7 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
         };
         c
     };
-    cmd.current_dir(&cwd);
+    cmd.current_dir(&cwd).envs(crate::worktree::reuse::cache_env(&cwd));
     if let Some(env_map) = &spec.env {
         cmd.envs(env_map);
     }
@@ -992,7 +989,9 @@ async fn run_exec_task(core: Arc<Core>, run: Run, task: Task) {
             super::fail_or_retry_task(&core, &run.id, &task.id, &attempt_id, FailureKind::AgentError, &msg, 0).await;
         }
     }
-    super::delivery::release(&run, &delivery);
+    if !super::delivery::retained(&core, &run, &delivery.worktree) {
+        super::delivery::release(&run, &delivery);
+    }
     core.drove.wake_scheduler();
 }
 

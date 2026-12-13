@@ -337,7 +337,7 @@ pub async fn handle_checkpoint_hook(
                         .await;
                 }
                 let pair_ctx =
-                    core.pair.take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref());
+                    core.pair.take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref()).await;
                 let combined_ctx = match (handoff, pair_ctx) {
                     (Some(h), Some(p)) => Some(format!("{h}\n\n{p}")),
                     (Some(h), None) => Some(h),
@@ -423,7 +423,7 @@ pub async fn handle_checkpoint_hook(
                     .and_then(Value::as_str);
                 let prompt =
                     payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
-                if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()) {
+                if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()).await {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -713,13 +713,17 @@ pub async fn handle_checkpoint_hook(
                     // PreInvocation fires on every tool step / background wakeup inside one user turn
                     // (Antigravity): the PairRuntime dedups per session/turn/prompt, injecting the
                     // `<h2-pair>` context once per real turn advance (urgent state still re-injects).
-                    if let Some(pair_ctx) = core.pair.take_pre_invocation_context(
-                        core,
-                        &addr,
-                        active_cid.as_deref(),
-                        cur_sturn,
-                        incoming_prompt.as_deref(),
-                    ) {
+                    if let Some(pair_ctx) = core
+                        .pair
+                        .take_pre_invocation_context(
+                            core,
+                            &addr,
+                            active_cid.as_deref(),
+                            cur_sturn,
+                            incoming_prompt.as_deref(),
+                        )
+                        .await
+                    {
                         return json!({
                             "injectSteps": [{
                                 "systemMessage": {

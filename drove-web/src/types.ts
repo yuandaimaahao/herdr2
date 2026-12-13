@@ -430,7 +430,7 @@ export interface Task {
   assign?: Assign; status: TaskStatus;
   delivery?: {
     worktree: string;
-    candidate?: { commit: string; targetBranch: string } | null;
+    candidate?: { commit: string; targetBranch: string; baseCommit?: string; snapshotParent?: string } | null;
     harnessHash?: string | null;
   };
   result?: TaskResult;

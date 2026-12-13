@@ -49,12 +49,16 @@ cases:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
       - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "After binding, edit tracked and untracked source files. Dispatch, merge, then cancel another task and dispatch again. Check stable worker and reviewer addresses, inherited inputs, delta-only diff and unchanged owner index."
       - "Check the owner checkout is unchanged. Reject the candidate, dispatch a repair in the same checkout and inspect the new diff."
+      - "Enable herdr2.workerCache before binding. Fail verification with a partial edit. Inspect its recovery ref, then compare retry and --new-task prompts and cache directories."
       - "Stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
       - "Default `h2 pair bind` eagerly allocates a headless ACP sub-agent (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`), while `--lazy` defers spawn (`subAddr: null`) until first dispatch."
-      - "Rollback previews use v2-discard-preview or v2-revert-preview and leave both checkouts unchanged."
+      - "Rollback previews use v2-discard-preview, v2-worktree-revert-preview or v2-revert-preview and leave both checkouts unchanged."
+      - "Integration, rollback and cancellation retain the healthy sub-agent, reviewer and checkout path. New tasks start at review round one with refreshed content. Rework retains edits."
+      - "Rework retains edits. A new task gets a clean checkout and a bounded baseline notice. Private build caches survive refresh and never enter the candidate."
       - "Only owner acceptance changes the target. Revert preserves unrelated commits. Mixed manual commits refuse automatic rollback."
       - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status`, and `refs/herdr2/pair/...` refs are garbage-collected on eviction/unbind/close."
 

@@ -192,7 +192,9 @@ h2 pair dispatch "补齐限流器并发单测并修复边界溢出" \
   --files src/rate_limit.rs,tests/rate_limit_test.rs \
   --verify "cargo test rate_limit"
 
-# 审阅完整补丁、中途纠偏、外科手术式回滚或解除绑定（空闲 1800s 自动休眠）
+# 查看副手工作区当前改动。每次执行读取一次
+h2 pair diff --live
+# 审阅候选补丁、中途纠偏、回滚或解除绑定
 h2 pair diff
 h2 pair steer "请使用原子计数替代互斥锁"
 h2 pair rollback

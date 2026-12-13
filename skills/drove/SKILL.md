@@ -81,16 +81,21 @@ Roles (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plu
   - Upstream `result.data` payloads larger than `512 B` are collapsed into `@task:<key>#data` pointers with JSON shape summaries so fan-in tasks stay lean.
 - **In-Place Model Failover**:
   - On 429/rate-limit/quota errors, Drove automatically switches a healthy live worker session (`< 75%` context) to the next fallback model on the **same ACP adapter** in place without losing uncommitted worktree edits or session history. You can also switch a running worker's model manually via `h2 drove route <task> --model <model> --in-place`.
-- Writers require a named Git branch with a commit or a supported isolated AOSP harness checkout. A single writer still requires isolation. Resolve any preflight error before retrying.
+- Read the workspace notice on reuse. A Git agent retry restores eligible unfinished edits only on the original branch and baseline. Inspect `git show refs/herdr2/recovery/ATTEMPT_ID` if the baseline changed. Set `git config --local herdr2.workerCache true` before starting workers to persist per-checkout Cargo, Go and npm caches across refreshes.
+- New Git writers in the same ready batch share a baseline. The repository Git setting `herdr2.workspaceBase` selects `auto` (default, working files if dirty), `snapshot` or `head`. Snapshot merges apply only worker changes without moving HEAD or touching the real index. Downstream tasks see accepted changes.
+
+Writers require a named Git branch with a commit or a supported isolated AOSP harness checkout. A single writer still requires isolation. Resolve any preflight error before retrying.
 
 ---
 
 ## 3. Event Loop & Handling Worker Messages
 
+The coordinator gets a short worktree summary on new turns. Use `h2 drove diff --all --run RUN` for paths shared by workers or the coordinator and `h2 drove diff TASK --live` to see current edits. Overlaps are advisory. Live views never authorize a merge.
+
 1. Run `h2 drove wait`. At `awaiting_approval`, inspect `h2 drove diff TASK` and the coordinator branch. The task and its dependents remain unsettled. Choose one action and wait again.
    - `h2 drove merge TASK --candidate SHA` accepts the reviewed Git candidate. Unrelated dirty edits and staged changes stay intact.
-   - On overlap or a changed base, resolve conflicts yourself and verify. Run `h2 drove merged TASK --commit SHA` with the real landed commit.
-   - `h2 drove reject TASK --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK` discards pending work or reverts a safe isolated Git landing. Mixed manual landings must be undone manually.
+   - Core can replay parallel candidates and rerun configured verification in isolation. On `manual_required`, resolve conflicts yourself and verify. Run `h2 drove merged TASK --commit SHA` with the real landed commit.
+   - `h2 drove reject TASK --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK` discards pending work, reverses an applied snapshot delta or reverts a safe isolated Git landing. Mixed manual landings must be undone manually.
    - Verify or Review drift blocks approval. Restore the verified tree or explicitly refresh the patch and verify again. Cancellation during integration returns `merge_in_progress`. Wait for the merge result.
 2. Check unread coordinator mail at any time:
    ```bash

@@ -1,25 +1,9 @@
-//! Pair v2 Git isolation: every dispatch executes inside a daemon-owned detached worktree
-//! created from the owner HEAD via [`crate::worktree`]. The owner checkout is never shared for
-//! modifications (even with `auto_checkpoint = false`), and non-Git owners fail closed.
-//!
-//! Worktree lifecycle (owned exclusively by this module):
-//! - The binding's initial worktree is created eagerly at bind (when the owner is a Git repo)
-//!   so the idle sub-agent spawned at bind and the first dispatch share one isolated workspace.
-//! - A **new task boundary** starts from a fresh worktree at the current owner HEAD (previous
-//!   work concluded, or the owner moved under an unused bind-time worktree).
-//! - A **repair / rework** dispatch (previous record `verify_failed` / `changes_requested` /
-//!   `blocked` / `rejected`) continues on the same pending worktree so the sub-agent keeps its
-//!   work and warm context; the base commit and target branch persisted at creation stay
-//!   authoritative for the whole cycle.
-//! - A **pending candidate** (approved work awaiting owner integration) is never silently
-//!   overwritten: a new dispatch refuses with an actionable error until `pair merge` /
-//!   `pair merged` / `pair reject` (return-to-worker) concludes it. Only rollback discards.
-//! - Failed/aborted dispatches (error/timeout/cancelled) discard their worktree; concluded
-//!   dispatches (merged / rolled back / no changes) discard theirs through the same lifecycle
-//!   calls. Decisions always consider the NEWEST record of a worktree so a stale old record can
-//!   never discard a newer cycle on the same worktree.
+//! One daemon-owned checkout per binding keeps both agents in their original cwd.
+//! Concluded tasks refresh in place on the next dispatch. Repairs keep their
+//! edits and pinned base. Pending candidates block replacement until resolved.
 
 use crate::rpc::RpcError;
+use crate::worktree::visibility::View;
 use std::path::PathBuf;
 
 use super::types::PairBinding;
@@ -39,6 +23,7 @@ pub(crate) struct IsolationCtx {
     /// Owner sub-directory (repo-relative, `""` for the root) mirrored into the worktree for
     /// the spawned sub-agent cwd and verify command execution.
     pub exec_subdir: String,
+    pub notice: String,
 }
 
 impl IsolationCtx {
@@ -68,6 +53,7 @@ pub(crate) struct IsolationDecision {
     pub ctx: IsolationCtx,
     /// True when a brand-new worktree was created (forces a fresh sub-agent spawn in it).
     pub freshly_created: bool,
+    pub continuing: bool,
 }
 
 /// Root directory owning all Pair worktrees for this daemon state dir.
@@ -86,11 +72,55 @@ fn newest_record_for<'a>(binding: &'a PairBinding, active: &str) -> Option<&'a s
     binding.history.iter().rev().find(|r| r.worktree.as_deref() == Some(active))
 }
 
+pub(super) fn needs_resolution(binding: &PairBinding, dir: &str) -> bool {
+    newest_record_for(binding, dir)
+        .is_some_and(|r| matches!(r.status.as_str(), "dispatching" | "pending") || repairable_status(&r.status))
+}
+
+impl super::PairRuntime {
+    /// The caller holds the per-main lifecycle lock. Keep slow Git I/O off
+    /// both the runtime thread and the shared Pair state lock.
+    pub(super) async fn prepare_checkout(
+        &self,
+        binding: PairBinding,
+        new_task: bool,
+    ) -> Result<(PairBinding, IsolationDecision), RpcError> {
+        let state = self.state_dir();
+        let main = binding.main_addr.clone();
+        let bound = binding.bound_ms;
+        let decision = tokio::task::spawn_blocking(move || ensure_dispatch_isolation(&state, &binding, new_task))
+            .await
+            .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
+        let ctx = &decision.ctx;
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(b) = inner.state.bindings.get_mut(&main).filter(|b| b.bound_ms == bound) else {
+            drop(inner);
+            if decision.freshly_created {
+                let _ = crate::worktree::discard_owned_worktree(&ctx.repo_root, &ctx.worktree_dir);
+            }
+            return Err(RpcError::invalid_params("binding closed while preparing its checkout"));
+        };
+        if !decision.continuing {
+            b.review_round = 0;
+            b.review_base_ref = None;
+            b.review_handoff_turn = None;
+        }
+        b.active_worktree = Some(ctx.worktree_dir.to_string_lossy().into_owned());
+        b.active_worktree_base = Some(ctx.base_commit.clone());
+        b.active_worktree_branch = Some(ctx.target_branch.clone());
+        b.active_worktree_subdir = Some(ctx.exec_subdir.clone());
+        let updated = b.clone();
+        self.persist_state_locked(&inner.state);
+        Ok((updated, decision))
+    }
+}
+
 /// Resolves or creates the isolated worktree for a new dispatch. Fails closed when the owner
 /// path is not a Git work tree with a HEAD commit on a named branch.
 pub(crate) fn ensure_dispatch_isolation(
     state_dir: &std::path::Path,
     binding: &PairBinding,
+    new_task: bool,
 ) -> Result<IsolationDecision, RpcError> {
     let norm = crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)).map_err(|e| {
         RpcError::new(
@@ -115,7 +145,7 @@ pub(crate) fn ensure_dispatch_isolation(
         let newest = newest_record_for(binding, &active);
         let last_status = newest.map(|r| r.status.clone());
         match last_status.as_deref() {
-            Some(status) if repairable_status(status) => {
+            Some(status) if repairable_status(status) || matches!(status, "timeout" | "error") => {
                 crate::worktree::validate_owned_worktree(&norm.repo_root, &worktree_dir).map_err(RpcError::internal)?;
                 // Repair: same worktree, persisted base + branch (creation-authoritative).
                 let base_commit = binding
@@ -127,16 +157,25 @@ pub(crate) fn ensure_dispatch_isolation(
                     .active_worktree_branch
                     .clone()
                     .ok_or_else(|| RpcError::internal(format!("isolated worktree {active} lost its target branch")))?;
-                return Ok(IsolationDecision {
-                    ctx: IsolationCtx {
-                        worktree_dir,
-                        repo_root: norm.repo_root,
-                        base_commit,
-                        target_branch,
-                        exec_subdir: norm.subdir.clone(),
-                    },
-                    freshly_created: false,
-                });
+                if new_task {
+                    // Explicitly switching tasks must not silently destroy unfinished edits.
+                    let id = &newest.expect("status from record").id;
+                    crate::worktree::reuse::save(&norm.repo_root, &worktree_dir, &base_commit, id)
+                        .map_err(RpcError::internal)?;
+                } else {
+                    return Ok(IsolationDecision {
+                        continuing: true,
+                        ctx: IsolationCtx {
+                            worktree_dir,
+                            repo_root: norm.repo_root,
+                            notice: crate::worktree::reuse::continuation(&base_commit),
+                            base_commit,
+                            target_branch,
+                            exec_subdir: norm.subdir,
+                        },
+                        freshly_created: false,
+                    });
+                }
             }
             Some("pending") => {
                 return Err(RpcError::new(
@@ -156,61 +195,49 @@ pub(crate) fn ensure_dispatch_isolation(
                     "wait for it to finish",
                 ));
             }
-            None | Some("done") => {
-                // Bind-time idle worktree with no dispatch yet: reuse it while the owner HEAD
-                // has not moved since creation (fresh HEAD at the task boundary otherwise).
-                let base = binding
-                    .active_worktree_base
-                    .clone()
-                    .or_else(|| crate::worktree::git_head_of(&worktree_dir).ok())
-                    .unwrap_or_default();
-                if !base.is_empty()
-                    && base == norm.head
-                    && binding.active_worktree_branch == norm.branch
-                    && worktree_dir.is_dir()
-                {
-                    let target_branch =
-                        binding.active_worktree_branch.clone().or_else(|| norm.branch.clone()).ok_or_else(|| {
-                            RpcError::internal(format!("isolated worktree {active} lost its target branch"))
-                        })?;
-                    return Ok(IsolationDecision {
-                        ctx: IsolationCtx {
-                            worktree_dir,
-                            repo_root: norm.repo_root,
-                            base_commit: base,
-                            target_branch,
-                            exec_subdir: norm.subdir.clone(),
-                        },
-                        freshly_created: false,
-                    });
-                }
-                // Owner moved on: discard the unused bind-time worktree and start fresh below.
-                discard_worktree(&norm.repo_root, &active);
-            }
-            // Concluded (done/merged/rolled_back) or failed (error/timeout/cancelled):
-            // discard and start fresh from the current owner HEAD.
-            _ => discard_worktree(&norm.repo_root, &active),
+            _ => {}
         }
     }
 
+    let base = crate::worktree::snapshot::current(&norm)
+        .map_err(|e| RpcError::new("cannot_isolate", e, "check the owner workspace and baseline configuration"))?;
+    if let Some(active) = &binding.active_worktree {
+        let dir = PathBuf::from(active);
+        if let Ok(notice) = crate::worktree::refresh_owned_worktree(&norm.repo_root, &dir, &base.commit) {
+            return Ok(IsolationDecision {
+                ctx: IsolationCtx {
+                    notice,
+                    worktree_dir: dir,
+                    repo_root: norm.repo_root,
+                    base_commit: base.commit,
+                    target_branch: norm.branch.unwrap_or_default(),
+                    exec_subdir: norm.subdir,
+                },
+                freshly_created: false,
+                continuing: false,
+            });
+        }
+        discard_worktree(&norm.repo_root, active);
+    }
     let parent = worktrees_root(state_dir);
-    let owned =
-        crate::worktree::create_detached_worktree(std::path::Path::new(&binding.cwd), &parent).map_err(|e| {
-            RpcError::new(
-                "cannot_isolate",
-                format!("failed creating isolated worktree under {}: {e}", parent.display()),
-                "check disk space and Git worktree permissions, then re-dispatch",
-            )
-        })?;
+    let owned = crate::worktree::create_at(&norm.repo_root, &parent, &base.commit).map_err(|e| {
+        RpcError::new(
+            "cannot_isolate",
+            format!("failed creating isolated worktree under {}: {e}", parent.display()),
+            "check disk space and Git worktree permissions, then re-dispatch",
+        )
+    })?;
     Ok(IsolationDecision {
         ctx: IsolationCtx {
+            notice: format!("New isolated checkout at base {}. Read current files.", owned.base_commit),
             worktree_dir: owned.dir,
             repo_root: owned.repo_root,
             base_commit: owned.base_commit,
-            target_branch: norm.branch.clone().unwrap_or_default(),
-            exec_subdir: norm.subdir.clone(),
+            target_branch: norm.branch.unwrap_or_default(),
+            exec_subdir: norm.subdir,
         },
         freshly_created: true,
+        continuing: false,
     })
 }
 
@@ -238,22 +265,35 @@ pub(crate) fn discard_worktree(repo_root: &std::path::Path, worktree_dir: &str) 
     let _ = crate::worktree::discard_owned_worktree(repo_root, &dir);
 }
 
-/// Discards the worktree and the hidden ref retaining a pinned candidate.
-pub(crate) fn discard_with_candidate(
-    repo_root: &std::path::Path,
-    worktree_dir: &str,
-    candidate: &crate::worktree::Candidate,
-) {
-    discard_worktree(repo_root, worktree_dir);
-    let _ = crate::worktree::drop_candidate_ref(repo_root, candidate);
+pub(crate) fn pair_view(b: &PairBinding) -> Option<View> {
+    let wt = b.active_worktree.as_ref()?;
+    let last = b.history.last().filter(|r| r.worktree.as_ref() == Some(wt));
+    let (id, status, candidate) = match &b.active_dispatch_id {
+        Some(id) => (id, b.status.as_str(), None),
+        None => {
+            let r = last?;
+            if r.status != "pending" && !repairable_status(&r.status) {
+                return None;
+            }
+            (&r.id, r.status.as_str(), r.candidate.as_ref().map(|c| c.commit.clone()))
+        }
+    };
+    Some(View {
+        owner: b.cwd.clone(),
+        id: id.clone(),
+        key: "pair".into(),
+        worker_id: b.sub_addr.clone().unwrap_or_default(),
+        status: status.into(),
+        worktree: wt.clone(),
+        base: b.active_worktree_base.clone()?,
+        candidate,
+        ..View::default()
+    })
 }
 
-/// Maps a pinned candidate's changed files to checkpoint-style file stats.
-pub(crate) fn candidate_file_stats(
-    candidate: &crate::worktree::Candidate,
-) -> Vec<crate::checkpoint::CheckpointFileStat> {
-    candidate
-        .changed_files
+/// Maps worktree changed files (pinned candidate or live diff) to checkpoint-style file stats.
+pub(crate) fn changed_file_stats(files: &[crate::worktree::ChangedFile]) -> Vec<crate::checkpoint::CheckpointFileStat> {
+    files
         .iter()
         .map(|f| crate::checkpoint::CheckpointFileStat {
             path: f.path.clone(),
@@ -267,6 +307,13 @@ pub(crate) fn candidate_file_stats(
             binary: false,
         })
         .collect()
+}
+
+/// Maps a pinned candidate's changed files to checkpoint-style file stats.
+pub(crate) fn candidate_file_stats(
+    candidate: &crate::worktree::Candidate,
+) -> Vec<crate::checkpoint::CheckpointFileStat> {
+    changed_file_stats(&candidate.changed_files)
 }
 
 pub(super) fn filter_scope(

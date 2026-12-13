@@ -696,6 +696,9 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
             let sep = if cfg!(windows) { ';' } else { ':' };
             if old.is_empty() { bdir } else { format!("{bdir}{sep}{old}") }
         });
+        // A parked worker must resolve the same Core CLI on wake, even if
+        // the desktop app also provides a binary named herdr2 on PATH.
+        restart_env.insert(path_key.clone(), combined.clone());
         env.insert(path_key, combined);
     }
     core.adapters.ensure_for_launch(core, resolved.preset.as_deref(), &resolved.argv, &env).await;

@@ -156,15 +156,18 @@ pub fn is_git_repo(cwd: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+pub type WorktreeBatch = Arc<std::sync::OnceLock<Result<(String, String), String>>>;
+
 /// Allocates (or resets and reuses) an isolated worktree for `task` when `task.isolation == Isolation::Worktree`.
 pub async fn prepare_task_worktree(
     core: &Arc<Core>,
     run: &Run,
     task: &Task,
     reuse_worktree: Option<&str>,
-) -> Result<(String, Option<String>), String> {
+    batch: WorktreeBatch,
+) -> Result<(String, Option<String>, String), String> {
     if task.isolation != Isolation::Worktree {
-        return Ok((run.cwd.clone(), None));
+        return Ok((run.cwd.clone(), None, String::new()));
     }
 
     let run_cwd = run.cwd.clone();
@@ -217,7 +220,7 @@ pub async fn prepare_task_worktree(
                 return Err(format!("harness worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
             }
             let s = wt_dir.display().to_string();
-            return Ok((s.clone(), Some(s)));
+            return Ok((s.clone(), Some(s), String::new()));
         }
 
         if !is_git_repo(&run_cwd) {
@@ -238,20 +241,27 @@ pub async fn prepare_task_worktree(
         if owner.branch.is_none() {
             return Err("Drove writers require a checked-out target branch".into());
         }
-        let base_commit = owner.head;
+        let (branch, base_commit) = batch
+            .get_or_init(|| {
+                Ok((owner.branch.clone().unwrap_or_default(), crate::worktree::snapshot::current(&owner)?.commit))
+            })
+            .clone()?;
+        if owner.branch.as_deref() != Some(branch.as_str()) {
+            return Err("owner switched branches during batch setup".into());
+        }
         if let Some(existing) = reuse_wt.as_deref()
             && Path::new(existing).is_dir()
         {
-            crate::worktree::validate_owned_worktree(&owner.repo_root, Path::new(existing))?;
-            let reset_ok = reset_worktree_to_commit(existing, &base_commit);
-            if reset_ok {
-                return Ok((existing.to_string(), Some(existing.to_string())));
+            if let Ok(notice) =
+                crate::worktree::refresh_owned_worktree(&owner.repo_root, Path::new(existing), &base_commit)
+            {
+                return Ok((existing.to_string(), Some(existing.to_string()), notice));
             }
-            cleanup_worktree_dir(&run_cwd, Path::new(existing));
+            crate::worktree::discard_owned_worktree(&owner.repo_root, Path::new(existing))?;
         }
-        let owned = crate::worktree::create_detached_worktree(Path::new(&run_cwd), &wt_parent)?;
+        let owned = crate::worktree::create_at(&owner.repo_root, &wt_parent, &base_commit)?;
         let wt_str = owned.dir.to_string_lossy().into_owned();
-        Ok((wt_str.clone(), Some(wt_str)))
+        Ok((wt_str.clone(), Some(wt_str), format!("New isolated checkout at base {base_commit}. Read current files.")))
     })
     .await
     .map_err(|e| format!("worktree task join error: {e}"))?
@@ -700,14 +710,6 @@ pub(super) fn reset_worktree_clean(wt_dir: &str) {
     let _ = super::bg_std_command("git").args(["-C", wt_dir, "reset", "-q", "HEAD"]).output();
     let _ = super::bg_std_command("git").args(["-C", wt_dir, "checkout", "-f", "--", "."]).output();
     let _ = super::bg_std_command("git").args(["-C", wt_dir, "clean", "-fdx"]).output();
-}
-
-fn reset_worktree_to_commit(wt_dir: &str, commit: &str) -> bool {
-    super::bg_std_command("git")
-        .args(["-C", wt_dir, "checkout", "-f", "--detach", commit])
-        .output()
-        .is_ok_and(|o| o.status.success())
-        && super::bg_std_command("git").args(["-C", wt_dir, "clean", "-fdx"]).output().is_ok_and(|o| o.status.success())
 }
 
 pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
@@ -1180,7 +1182,7 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
     let dirty_files: Vec<String> = dirty.into_iter().take(8).collect();
     let dirty_warning = (total_dirty > 0).then(|| {
         format!(
-            "提示：当前仓库有 {total_dirty} 处未提交修改（{}），隔离工作区从 HEAD 创建，不包含这些改动。请架构师检查差异并决定如何合入。",
+            "提示：当前仓库有 {total_dirty} 处未提交修改（{}），默认会在任务启动时继承工作区改动。使用 git config herdr2.workspaceBase head 可仅继承已提交内容。",
             dirty_files.join(", ")
         )
     });

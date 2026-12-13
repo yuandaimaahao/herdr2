@@ -52,7 +52,7 @@
 发出这句话后，**主 Agent 会自动接管整个编排流程，你无需手动写 `plan.yaml` 或敲任何调度命令**：
 1. 主 Agent 自动将方案拆成带依赖关系的任务有向无环图（DAG），并按需通过 **`forkFrom`** 将刚才主会话探索出的热上下文直接继承给下游 Worker，避免冷启动重复读仓；
 2. Drove 为每个 Worker 自动注入极简强 Schema 的 **3 工具 `drove-worker` MCP**（`drove_finish`、`drove_ask`、`drove_context`），消除 Shell 转义错误与漏交单问题；
-3. 所有可写角色、按路径授权的角色和 `exec` 任务都会进入独立 worktree。任务有改动时，`h2 drove wait` 返回 `awaiting_approval`，依赖它的任务继续等待。
+3. 所有可写角色、按路径授权的角色和 `exec` 任务都会进入独立 worktree。普通 Git 任务沿用 [Pair 的工作区基线设置](03-headless-acp-agents.md#62-pair-模式的五大工程机制)。同一批并行任务共用一份不可变基线，下游任务启动时重新捕获已验收的上游改动。任务有改动时，`h2 drove wait` 返回 `awaiting_approval`，依赖它的任务继续等待。
 4. 遇到子 Worker 提问卡点时，控制面默认按 `questionMode: "draft"` 先拟定答复草案并由主 Agent 优先代答推进；遇到真正需要你拍板的业务取舍，主 Agent 会在当前对话里汇总上下文直接问你。
 
 > [!NOTE]
@@ -211,12 +211,17 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 2. **双层事前权限守卫 + OS 级进程沙盒**：`readonly` 与 `scoped_write` 角色在 ACP 权限层与 CLI `PreToolUse` 钩子中毫秒级拦截越界写路径，叠加 OS 沙盒（Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token）与交单基线树校验形成纵深防御。
 3. **`forkFrom` 热上下文继承与原地切模型兜底**：支持从主控或上游任务克隆会话上下文并自动改写 Worktree 路径；遇到 429 限流时支持同适配器 `h2 drove route --in-place` 原地切模型保进度续跑，跨适配器自动携带前序轨迹降级重试。
 4. **`#ref` 指针优先上下文与 `#contract` 共享契约槽**：大体积上游结果自动折叠为 `@task:<key>#data` 指针按 `jsonPath` 切片读取，并发任务通过有序 `#contract:<seq>` 契约槽实时对齐接口定义。
-5. **架构师确认合入**。先执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
+5. **架构师确认合入**。架构师会话每轮可看到工作区路径、任务状态和少量改动文件。多个 Worker 或架构师与 Worker 修改同一路径时会提示可能重叠，实际冲突由架构师判断。大仓库扫描超时会标注摘要不完整。只有明确查询时才调用 AOSP Harness。
+   - 用 `h2 drove diff --all --run RUN` 汇总运行中、待确认和保留返工的工作区。用 `h2 drove diff TASK --live` 查看执行命令时的修改，包含未跟踪文件。查看不会更新候选提交。
+   - 合入前执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
    - 确认接受后执行 `h2 drove merge TASK --candidate SHA`。与候选无关的暂存、未暂存和未跟踪文件会保留。
-   - 路径重叠或分支已前进时，架构师决定如何整合，解决冲突并验证，最后用 `h2 drove merged TASK --commit SHA` 登记实际提交。
-   - `h2 drove reject TASK --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK` 丢弃待确认候选或撤销已合入的独立 Git 提交。混合提交需要手动撤销。
+   - 快照合入只写回 Worker 增量，不改 HEAD 和暂存区。并行任务让基线前进后，Core 尝试重放增量，在隔离目录对组合结果重跑已配置的任务验证。遇到冲突或验证失败时，由架构师整合并验证，最后用 `h2 drove merged TASK --commit SHA` 登记实际提交。
+   - `h2 drove reject TASK --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK` 丢弃待确认候选、撤销快照增量或回退独立 Git 提交。混合提交需要手动撤销。
    - Verify 或 Review 产生额外改动会阻止合入。清理或重新导出后再验证。合入开始后，取消会返回 `merge_in_progress`，请等待合入结果。
    - Git worktree 隔离工作目录。涉及外部仓库时，需为每个写入目标单独提供隔离环境。AOSP Harness 的合入由其自身工具执行。
+   - Worker 复用时会收到基线变化和部分变更路径。若已测得上下文用量达到 65%，下次派单或审查会选择其他健康会话或新建会话。
+   - 在普通 Git 仓库中，Agent 失败后可用 `git for-each-ref refs/herdr2/recovery/` 列出快照，用 `git show refs/herdr2/recovery/尝试ID` 检查修改。快照遵循工作区过滤规则，排除敏感文件、本地符号链接及超过 16 MiB 的文件。重试同一任务时，仅在分支和基线都一致时自动恢复。基线变化时请核对差异。Exec 命令重试默认重新执行。
+   - 启动 Worker 前可执行 `git config --local herdr2.workerCache true`。每个 worktree 独立保存 Cargo 构建产物、Go 构建缓存和 npm 下载缓存。默认关闭，已显式设置的环境变量优先。清理仍会删除目录内的 `node_modules` 等忽略文件，删除 worktree 后其专用缓存也会清除。
 6. **`static | breaker | hybrid` 异构审查与三段式熔断**：用异构只读审查与破坏性测试证伪双重把关质量，同时用三段式硬熔断兜底预算安全。
 
 ---

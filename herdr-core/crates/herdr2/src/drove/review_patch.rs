@@ -304,6 +304,8 @@ pub struct InlineReviewPromptInput<'a> {
     pub round: u32,
     pub max_rounds: u32,
     pub is_post_handoff: bool,
+    /// The reviewer has served other turns in the same conversation.
+    pub warm_session: bool,
     pub full_patch_text: &'a str,
     pub delta_patch_text: Option<&'a str>,
     pub full_patch_path: Option<&'a Path>,
@@ -425,9 +427,19 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
         ));
     }
 
+    let warm_boundary_block = if inp.warm_session {
+        format!(
+            "For task `{}` review round {}/{}, re-read the files in `{}`. Ignore earlier conversations and cached file contents. Use the current patch and only the prior findings supplied here.\n",
+            inp.task.key, inp.round, inp.max_rounds, inp.work_cwd
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         "You are the independent Drove Reviewer for task `{}` (`{}`).\n\
          STRICTLY READ-ONLY BY CONTRACT: full tool access is enabled so you can freely read local and remote source files across all touched repositories and run read-only diagnostics (`git diff`, `git show`, `git log`, `git blame`, `rg`). NEVER modify, create, delete, stage, or commit any local or remote file, and NEVER run builds, flashes, or state-mutating commands.\n\
+         {warm_boundary_block}\
          Candidate workspace: `{}`\n\
          {cwd_disambiguation}Target: {}\nAcceptance: {}\n{criteria_block}{post_handoff_block}{patch_files_block}\n\
          {mode_title}:\n```diff\n{patch_preview}\n```\n\n\
@@ -880,6 +892,7 @@ mod tests {
             round: 2,
             max_rounds: 2,
             is_post_handoff: false,
+            warm_session: false,
             full_patch_text: "FULL_ROUND1_PLUS_ROUND2_MARKER",
             delta_patch_text: Some("ONLY_ROUND2_DELTA_MARKER"),
             full_patch_path: Some(Path::new("/tmp/artifacts/review-att1-r2.patch")),
@@ -904,6 +917,67 @@ mod tests {
         .unwrap();
         assert_eq!(salvaged.verdict, "approve");
         assert!(salvaged.findings.is_none());
+    }
+
+    #[test]
+    fn inline_review_prompt_warm_session_boundary_isolates_previous_review_residue() {
+        let task: Task = serde_json::from_value(json!({
+            "id": "tsk_warm",
+            "runId": "run_warm",
+            "key": "fix-race",
+            "title": "Fix data race",
+            "spec": {
+                "target": "queue.rs",
+                "change": "Guard the queue",
+                "acceptance": "No race"
+            },
+            "status": "running",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let prev = AttemptReview {
+            round: 1,
+            max_rounds: Some(2),
+            base_tree_sha: None,
+            tree_sha: None,
+            patch_artifact_id: Some("review-attw-r1".into()),
+            delta_patch_artifact_id: None,
+            verdict: Some("changes_requested".into()),
+            summary: Some("Unguarded pop".into()),
+            findings: Some(vec![ReviewFinding {
+                severity: Some("high".into()),
+                file: Some("queue.rs".into()),
+                message: "Hold the mutex across pop()".into(),
+            }]),
+        };
+        let spec = ReviewSpec::default();
+        let input = |warm_session: bool| InlineReviewPromptInput {
+            task: &task,
+            spec: &spec,
+            run_cwd: "/work/repo",
+            work_cwd: "/work/repo/wt-7",
+            round: 2,
+            max_rounds: 2,
+            is_post_handoff: false,
+            warm_session,
+            full_patch_text: "FULL_CUMULATIVE_MARKER",
+            delta_patch_text: Some("DELTA_ROUND2_MARKER"),
+            full_patch_path: Some(Path::new("/tmp/artifacts/review-attw-r2.patch")),
+            delta_patch_path: Some(Path::new("/tmp/artifacts/review-attw-delta-r2.patch")),
+            prev_round: Some(&prev),
+            unreported_local_files: &[],
+            patch_truncated: false,
+        };
+
+        let fresh = build_inline_review_prompt(&input(false));
+        let warm = build_inline_review_prompt(&input(true));
+        assert!(!fresh.contains("Ignore earlier conversations"));
+        assert!(warm.contains("task `fix-race` review round 2/2"));
+        assert!(warm.contains("re-read the files in `/work/repo/wt-7`"));
+        assert!(warm.contains("Ignore earlier conversations"));
+        assert!(warm.contains("only the prior findings supplied here"));
+        assert!(warm.contains("Hold the mutex across pop()"));
     }
 
     #[test]
@@ -942,6 +1016,7 @@ mod tests {
             round: 1,
             max_rounds: 2,
             is_post_handoff: false,
+            warm_session: false,
             full_patch_text: "diff --git a/frameworks/base/SidebarService.java b/frameworks/base/SidebarService.java\n",
             delta_patch_text: None,
             full_patch_path: None,

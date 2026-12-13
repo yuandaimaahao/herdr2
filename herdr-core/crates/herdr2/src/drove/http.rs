@@ -399,6 +399,20 @@ async fn dispatch_http_inner(
     let local_only = internal_admin || query.get("local").is_some_and(|v| v == "1");
     let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
 
+    // Live data can contain unsubmitted files. Fence before forwarding to another daemon.
+    let live = query.get("live").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    if method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs")) {
+        if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
+            return Err(ApiErr::new(403, "forbidden", "Worker token cannot read live worktrees"));
+        }
+        if !internal_admin
+            && !header(&req.headers, "x-drove-coordinator-secret", "x-co-coordinator-secret")
+                .is_some_and(|sec| crypto::secure_eq(sec, &core.drove.coordinator_secret))
+        {
+            return Err(ApiErr::new(401, "unauthorized", "Live worktrees require coordinator access"));
+        }
+    }
+
     // 1. Check for SSH federation routing before local handling.
     if !local_only {
         if method == "GET" && segs.as_slice() == ["api", "runs"] {
@@ -714,6 +728,21 @@ async fn dispatch_http_inner(
             );
             core.drove.message_reply_wake.notify_waiters();
             Ok(json!(reply))
+        }
+        ("GET", ["api", "runs", id, "diff"]) => {
+            let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
+            super::live::inspect(core, run, None, session).await
+        }
+        ("GET", ["api", "tasks", id, "diff"]) if live => {
+            let run = core
+                .drove
+                .store
+                .get_task(id)
+                .and_then(|t| core.drove.store.get_run(&t.run_id))
+                .ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
+            super::live::inspect(core, run, Some(id), session).await
         }
         ("POST", ["api", "tasks", id, action @ ("merge" | "merged" | "reject" | "rollback")])
         | ("GET", ["api", "tasks", id, action @ "diff"]) => {

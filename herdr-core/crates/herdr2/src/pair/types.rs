@@ -928,6 +928,11 @@ pub struct PairDiffParams {
     /// Optional relative file path filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Diff the ACTIVE dispatch's live isolated worktree (pending staged + unstaged +
+    /// untracked edits against its base) instead of its pinned candidate. Never falls back to
+    /// the owner checkout or an older dispatch.
+    #[serde(default)]
+    pub live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
 }
@@ -942,6 +947,13 @@ pub struct PairDiffResult {
     pub files: Vec<CheckpointFileStat>,
     pub patch: String,
     pub truncated: bool,
+    /// `true` when this diff was computed live from the active dispatch's isolated worktree
+    /// instead of its pinned candidate.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub live: bool,
+    /// The isolated worktree the live diff was read from (live diffs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -989,8 +1001,7 @@ pub struct PairRollbackResult {
     pub warnings: Vec<String>,
 }
 
-/// `pair.merge` — owner-only fast-forward merge of a pinned pending candidate into the owner
-/// branch. Never invoked by the sub-agent or reviewer.
+/// `pair.merge` integrates a pinned candidate by fast-forward or working-tree application. Owner only.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairMergeParams {
@@ -1013,10 +1024,11 @@ pub struct PairMergeParams {
 pub struct PairMergeResult {
     pub dispatch_id: String,
     pub main_addr: String,
-    /// `true` when the owner branch fast-forwarded to the candidate commit.
+    /// True after successful integration, including a working-tree application.
     pub merged: bool,
-    /// `"merged" | "manual_required" | "rejected_stale"`.
+    /// `"merged" | "applied" | "manual_required" | "rejected_stale"`.
     pub status: String,
+    /// Present only when integration landed a commit on the owner branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_commit: Option<String>,
     pub target_branch: String,

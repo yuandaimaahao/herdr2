@@ -134,6 +134,7 @@ pub fn route_task_with_preference(
                     && w.read_only_dir.is_none()
                     && worker_matches_isolation(w, task, effective_cwd)
                     && w.agent == chosen_agent
+                    && !is_worker_context_bloated(w)
                     && w.h2_agent.is_some()
             })
             .cloned()
@@ -931,7 +932,11 @@ pub const WARM_CONTEXT_MAX_PCT: u64 = 65;
 pub const WARM_UNRELATED_ATTEMPTS_CAP: u32 = 4;
 
 pub fn is_worker_context_bloated(w: &Worker) -> bool {
-    w.context.size > 0 && w.context.used.saturating_mul(100) >= w.context.size.saturating_mul(WARM_CONTEXT_MAX_PCT)
+    context_at_limit(w.context.used, w.context.size)
+}
+
+pub(crate) fn context_at_limit(used: u64, size: u64) -> bool {
+    size != 0 && u128::from(used) * 100 >= u128::from(size) * u128::from(WARM_CONTEXT_MAX_PCT)
 }
 
 pub fn is_worker_healthy_for_warm_reuse(w: &Worker, task: &Task) -> bool {
@@ -1018,6 +1023,14 @@ fn find_warm_worker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_context_does_not_evict_and_limit_is_inclusive() {
+        assert!(!super::context_at_limit(100, 0));
+        assert!(!super::context_at_limit(649, 1000));
+        assert!(super::context_at_limit(650, 1000));
+        assert!(super::context_at_limit(u64::MAX, u64::MAX));
+    }
+
     use super::*;
 
     fn sample_task(role: &str) -> Task {

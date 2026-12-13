@@ -28,7 +28,7 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
             Some(TargetKey::Agent(id)) => {
                 let a = st.reg.agents.get(&id);
                 let act = st.transcripts.get(&id).and_then(extract_acp_live_activity);
-                let ctx = a.and_then(|a| a.context_usage.clone());
+                let ctx = a.and_then(|a| a.context_usage);
                 (
                     a.is_some_and(is_acp_sub_healthy),
                     a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())),
@@ -58,7 +58,7 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
             Some(TargetKey::Agent(id)) => {
                 let a = st.reg.agents.get(&id);
                 let act = st.transcripts.get(&id).and_then(extract_acp_live_activity);
-                let ctx = a.and_then(|a| a.context_usage.clone());
+                let ctx = a.and_then(|a| a.context_usage);
                 (
                     a.is_some_and(is_acp_sub_healthy),
                     a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())),
@@ -101,6 +101,15 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         pending_permission,
         pending_question,
     }
+}
+
+/// Only use a current reading. Cumulative billing from an older process is not a live window.
+pub(super) fn context_full(st: &State, target: TargetKey) -> bool {
+    let usage = match target {
+        TargetKey::Agent(id) => st.reg.agents.get(&id).and_then(|a| a.context_usage),
+        TargetKey::Terminal(id) => inspect_live_pty_screen(st, id).1,
+    };
+    usage.is_some_and(|u| crate::drove::router::context_at_limit(u.used, u.size))
 }
 
 fn inspect_live_pty_screen(st: &State, tid: u32) -> (Option<String>, Option<AcpContextUsage>) {

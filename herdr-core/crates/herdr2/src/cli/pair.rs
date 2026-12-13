@@ -321,7 +321,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Inspect the pinned diff for the latest or specified dispatch.
+    /// Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`.
     Diff {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
@@ -329,6 +329,9 @@ pub enum PairSub {
         /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
         #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
+        /// Read staged, unstaged and untracked edits in the active isolated worktree.
+        #[arg(long)]
+        live: bool,
         /// Filter unified diff to a specific relative file path.
         #[arg(long)]
         path: Option<String>,
@@ -336,7 +339,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Owner-only: fast-forward a pinned pending candidate into the owner branch.
+    /// Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree.
     Merge {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
@@ -378,7 +381,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Discard unmerged work or revert an isolated landed commit. Legacy records use saved patches.
+    /// Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches.
     Rollback {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
         #[arg(long)]
@@ -1052,7 +1055,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working"));
             Ok(Out { json: r, human })
         }
-        PairSub::Diff { main, dispatch_id, path, on } => {
+        PairSub::Diff { main, dispatch_id, live, path, on } => {
             let mut params = json!({});
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -1063,6 +1066,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(d) = dispatch_id {
                 params["dispatchId"] = json!(d);
             }
+            if live {
+                params["live"] = json!(true);
+            }
             if let Some(p) = path {
                 params["path"] = json!(p);
             }
@@ -1071,11 +1077,24 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             let r = rpc_call(paths, "pair.diff", params)?;
             let patch = r["patch"].as_str().unwrap_or("");
-            let human = if patch.is_empty() {
+            if live && r["live"] != true {
+                return Err(RpcError::new(
+                    "unavailable",
+                    "The daemon did not return a live diff",
+                    "upgrade the target daemon",
+                ));
+            }
+            let mut human = if patch.is_empty() {
                 format!("No diff changes for dispatch {}", r["dispatchId"].as_str().unwrap_or("?"))
             } else {
                 patch.to_string()
             };
+            if live {
+                human = format!("LIVE (unverified)  {}\n{human}", r["worktree"].as_str().unwrap_or(""));
+                if r["truncated"] == true {
+                    human.push_str("\n[patch truncated — use --path to narrow the diff]");
+                }
+            }
             Ok(Out { json: r, human })
         }
         PairSub::Merge { main, dispatch_id, candidate, on } => {
@@ -1096,7 +1115,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.merge", params)?;
-            let human = if r["merged"].as_bool() == Some(true) {
+            let human = if r["status"] == "applied" {
+                format!(
+                    "Applied dispatch {} to the working tree. HEAD and index unchanged.",
+                    r["dispatchId"].as_str().unwrap_or("?")
+                )
+            } else if r["merged"].as_bool() == Some(true) {
                 format!(
                     "Merged dispatch {} into {} (landed {})",
                     r["dispatchId"].as_str().unwrap_or("?"),
@@ -1208,7 +1232,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             } else {
                 let mode_tag = match r["mode"].as_str() {
                     Some("v2-revert") => "git revert",
-                    Some("v2-discard") => "discard isolated checkout",
+                    Some("v2-discard") => "discard isolated edits",
+                    Some("v2-worktree-revert") => "undo unstaged changes",
                     Some("already_rolled_back") => "already rolled back",
                     _ if r["surgical"].as_bool() == Some(true) => "sub-authored patch reverse",
                     _ => "full snapshot",

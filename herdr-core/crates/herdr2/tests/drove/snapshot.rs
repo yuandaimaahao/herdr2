@@ -1,0 +1,77 @@
+use super::*;
+
+#[test]
+fn parallel_snapshot_workers_and_downstream_exec_share_only_accepted_changes() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("batch");
+    delivery::init(&repo);
+    std::fs::write(repo.join("input"), "staged").unwrap();
+    delivery::git(&repo, &["add", "input"]);
+    std::fs::write(repo.join("input"), "local").unwrap();
+    let index = delivery::git(&repo, &["write-tree"]);
+    let head = delivery::git(&repo, &["rev-parse", "HEAD"]);
+    let plan = s.root.join("batch.json");
+    let mut tasks: Vec<_> = ["left", "right"]
+        .iter()
+        .map(|key| {
+            json!({
+                "key":key,"kind":"exec","title":key,
+                "exec":{"cmd":format!("cp input {key}")},
+                "spec":{"target":key,"change":"copy input","acceptance":"matches","verify":format!("cmp input {key}")}
+            })
+        })
+        .collect();
+    tasks.push(json!({"key":"both","kind":"exec","title":"join","deps":["left","right"],
+        "exec":{"cmd":"cat left right > combined"},
+        "spec":{"target":"combined","change":"join inputs","acceptance":"ok","verify":"grep -qx locallocal combined"}}));
+    std::fs::write(&plan, json!({"objective":"batch","maxConcurrency":2,"tasks":tasks}).to_string()).unwrap();
+    let started = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", repo.to_str().unwrap()]);
+    let run = started["run"]["id"].as_str().unwrap();
+    wait_until("both pending", || {
+        let shown = s.json(&["drove", "show", run]);
+        shown["tasks"].as_array().unwrap().iter().filter(|t| t["status"] == "awaiting_approval").count() == 2
+    });
+    let left = s.json(&["drove", "diff", "left", "--run", run]);
+    let right = s.json(&["drove", "diff", "right", "--run", run]);
+    assert_eq!(left["delivery"]["base"], right["delivery"]["base"]);
+    assert_eq!(left["delivery"]["candidate"]["snapshotParent"], head);
+    assert!(!left["patch"].as_str().unwrap().contains("a/input"));
+    for key in ["left", "right"] {
+        s.json(&["drove", "merge", key, "--run", run]);
+    }
+    let done = delivery::approve_and_wait(&s, &["drove", "wait", "--run", run, "--timeout", "20"]);
+    assert_eq!(done["settled"], true, "{done}");
+    assert_eq!(std::fs::read_to_string(repo.join("combined")).unwrap(), "locallocal");
+    assert_eq!(delivery::git(&repo, &["write-tree"]), index);
+    assert_eq!(delivery::git(&repo, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn failed_agent_retry_keeps_partial_edits_in_the_candidate_only() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let repo = s.root.join("agent-retry");
+    delivery::init(&repo);
+    let script = r#"SH:if test -f partial; then echo next > finished; herdr2 drove worker done --outcome done --summary resumed; else echo progress > partial; herdr2 drove worker done --outcome failed --no-retry --reason interrupted; fi"#;
+    let start = s.json(&["drove", "quick", "--cwd", repo.to_str().unwrap(), script]);
+    let run = start["run"]["id"].as_str().unwrap();
+    let wait = || s.json(&["drove", "wait", "--run", run, "--timeout", "20"]);
+    let first = wait();
+    let task = &first["tasks"][0];
+    assert_eq!(task["status"], "failed", "{first}");
+    let attempt = task["delivery"]["attemptId"].as_str().unwrap();
+    let path = format!("refs/herdr2/recovery/{attempt}:partial");
+    assert_eq!(delivery::git(&repo, &["show", &path]), "progress");
+    let key = task["key"].as_str().unwrap();
+    s.json(&["drove", "retry", key, "--run", run]);
+    let second = wait();
+    assert_eq!(second["tasks"][0]["status"], "awaiting_approval", "{second}");
+    let diff = s.json(&["drove", "diff", key, "--run", run]);
+    let patch = diff["patch"].as_str().unwrap();
+    assert!(patch.contains("+progress") && patch.contains("+next"), "{patch}");
+    assert!(!repo.join("partial").exists());
+    assert!(!repo.join("finished").exists());
+}

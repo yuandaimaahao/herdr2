@@ -63,7 +63,10 @@ impl super::PairRuntime {
                 (rev.kind, tk),
                 (PairSubKind::Acp, TargetKey::Agent(_)) | (PairSubKind::Cli, TargetKey::Terminal(_))
             );
-            if kind_matches && super::is_sub_target_live(&core.lock(), tk, custom_argv) {
+            if kind_matches && {
+                let st = core.lock();
+                super::is_sub_target_live(&st, tk, custom_argv) && !super::live_status::context_full(&st, tk)
+            } {
                 let use_quiet = match tk {
                     TargetKey::Terminal(tid) => super::infer_cli_use_quiet(core, tid, custom_argv),
                     TargetKey::Agent(_) => false,
@@ -159,7 +162,7 @@ pub(crate) fn build_review_prompt(
     input: &ReviewTurnInput<'_>,
     cumulative_patch: Option<&str>,
 ) -> String {
-    build_review_prompt_fields(
+    let mut prompt = build_review_prompt_fields(
         &ctx.dispatch_id,
         &ctx.task,
         &ctx.files_hint,
@@ -167,7 +170,11 @@ pub(crate) fn build_review_prompt(
         ctx.constraints.as_deref(),
         input,
         cumulative_patch,
-    )
+    );
+    if let Some(iso) = &ctx.isolation {
+        prompt.push_str(&format!("\n[Workspace] {} Audit only the current candidate. Ignore previous tasks and use only prior findings supplied in this review.", iso.notice));
+    }
+    prompt
 }
 
 fn build_review_prompt_fields(

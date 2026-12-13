@@ -92,7 +92,7 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
          2. DELEGATION GATE (before editing files):\n\
             - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
             - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout from HEAD. For pending results inspect the candidate, then merge, record a manual landing with merged --commit, or reject for rework. You own dirty workspace decisions and conflicts.\n\
+         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
         main = b.main_addr,
@@ -316,7 +316,7 @@ pub(crate) fn build_dispatch_prompt(
         // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
         // (or prompted for). Only remote/external repos still require the patch protocol.
         body.push_str(&format!(
-            "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository; work only in your assigned cwd. Never edit the owner checkout or switch branches. Core snapshots your full tree as one reviewed candidate — do NOT run `h2 pair patch record/export` for this repository.\n\
+            "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository; work only in your assigned cwd. The same directory may have been refreshed since your previous task. Re-read relevant files before editing. Never edit the owner checkout or switch branches. Core snapshots your full tree as one reviewed candidate — do NOT run `h2 pair patch record/export` for this repository.\n\
              - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --from-file <local_file>` (or `--stdin`; pass `--append` across batches).\n\
              - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
             id = dispatch_id,

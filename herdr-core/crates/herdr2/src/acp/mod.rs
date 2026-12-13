@@ -1567,7 +1567,7 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
     let pair_ctx = if is_pair_sub {
         None
     } else {
-        core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt))
+        core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt)).await
     };
     let mut parts: Vec<&str> = Vec::new();
     if let Some(ref h) = handoff

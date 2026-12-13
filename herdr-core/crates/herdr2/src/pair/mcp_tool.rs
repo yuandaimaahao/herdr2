@@ -144,6 +144,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["live"] = json!({"type":"boolean","description":"For diff, inspect the current isolated worktree against its base. Omit to review the pinned candidate."});
     props["candidate"] = json!({"type":"string","description":"Expected isolated candidate commit"});
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({

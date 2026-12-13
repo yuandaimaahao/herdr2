@@ -209,10 +209,8 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
         &format!("SH:{}", sub_patch.display()),
     ]);
     assert_eq!(d2["status"], "pending", "{d2}");
-    // New task boundary => fresh worktree => fresh sub-agent spawn in it (a live process
-    // cannot chdir); warm reuse applies within one worktree (bind -> first dispatch, repairs).
-    assert_ne!(d2["subAddr"], sub_a, "fresh worktree must spawn a fresh sub-agent: {d2}");
-    assert_ne!(d2["worktree"], d1["worktree"], "{d2}");
+    assert_eq!(d2["subAddr"], sub_a, "{d2}");
+    assert_eq!(d2["worktree"], d1["worktree"], "{d2}");
     assert!(d2["diffExcerpt"].as_str().unwrap_or("").contains("+second-pass"), "{d2}");
     assert!(d2["patchFile"].as_str().unwrap_or("").ends_with(".patch"), "{d2}");
     // Fresh HEAD at the new task boundary: dispatch #2 pinned against the merged dispatch #1.
@@ -521,6 +519,48 @@ fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() 
 }
 
 #[test]
+fn pair_live_worktree_context_follows_pending_candidate() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("live-context");
+    init_git_repo(&repo);
+    let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "hello"]);
+    wait_until("main agent ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let pending = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--title",
+        "Update greeting",
+        "SH:echo secret >> hello.txt",
+    ]);
+    assert_eq!(pending["status"], "pending", "{pending}");
+    let prompt = || {
+        s.json(&["send", "--wait", &main, "current changes"]);
+        s.json(&["read", "--last", &main])["text"].as_str().unwrap().to_owned()
+    };
+    let response = prompt();
+    let text = response.split_once("<h2-worktrees>").expect("worktree summary").1;
+    assert!(text.contains("</h2-worktrees>") && text.contains("hello.txt") && text.contains("pending"), "{text}");
+    assert!(text.contains(pending["candidate"]["commit"].as_str().unwrap()) && !text.contains("secret"), "{text}");
+    let late = std::path::Path::new(pending["worktree"].as_str().unwrap()).join("late.txt");
+    std::fs::write(&late, "after verification").unwrap();
+    let patch = s.json(&["pair", "diff", "--main", &main, "--live"]);
+    assert!(patch["patch"].as_str().unwrap().contains("after verification"), "{patch}");
+    let frozen = s.json(&["pair", "diff", "--main", &main]);
+    assert!(!frozen["patch"].as_str().unwrap().contains("late.txt"), "{frozen}");
+    assert_eq!(frozen["postRef"], pending["candidate"]["commit"]);
+    std::fs::remove_file(late).unwrap();
+    s.json(&["pair", "merge", "--main", &main]);
+    assert!(!s.h2(&["pair", "diff", "--main", &main, "--live"]).status.success());
+    assert!(!prompt().contains("<h2-worktrees>"));
+}
+
+#[test]
 fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and_unbind() {
     let s = Session::new();
     configure_fake_preset(&s);
@@ -796,12 +836,20 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
         "false",
         "--verify",
         "grep -q 'async-ok' async.txt",
-        "SH:sleep 0.3 && printf 'async-ok\\n' > async.txt",
+        &format!("SH:printf 'async-ok\\n' > async.txt && touch {0}/ready; for i in $(seq 1 100); do test -e {0}/finish && break; sleep 0.1; done", s.root.display()),
     ]);
     assert_eq!(d_async["status"], "dispatching", "{d_async}");
     let async_id = d_async["dispatchId"].as_str().unwrap().to_owned();
 
-    // While background dispatch is still running, concurrent dispatch must report `busy`.
+    wait_until("in-flight worker edit", || s.root.join("ready").exists());
+    let live = s.json(&["pair", "diff", "--main", &main_t, "--live", "--id", &async_id, "--path", "async.txt"]);
+    assert_eq!(live["live"], true, "{live}");
+    assert_eq!(live["dispatchId"], async_id);
+    assert!(live["patch"].as_str().unwrap().contains("+async-ok"), "{live}");
+    assert!(!repo_dir.join("async.txt").exists());
+    assert!(!s.h2(&["pair", "diff", "--main", &main_t, "--live", "--id", "dp_old"]).status.success());
+    std::fs::write(s.root.join("finish"), "").unwrap();
+
     wait_until("async dispatch settles to ready", || {
         let st = s.json(&["pair", "status", "--main", &main_t]);
         st["binding"]["status"] == "ready"
@@ -856,6 +904,7 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
         "ping-fail-2",
     ]);
     assert_eq!(f2["status"], "verify_failed", "{f2}");
+    assert!(f2["summary"].as_str().unwrap().contains("refs/herdr2/recovery/"), "{f2}");
     assert_eq!(f2["consecutiveFailures"], 2, "{f2}");
     assert_eq!(f2["circuitBreakerTripped"], true, "{f2}");
     assert!(f2["summary"].as_str().unwrap_or("").contains("CIRCUIT BREAKER"), "{f2}");
@@ -947,11 +996,21 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     assert!(wt.exists());
     std::fs::write(&conflict, "initial\n").unwrap();
     let merged = s.json(&["pair", "merge", "--main", &main_t]);
-    assert_eq!(merged["landedCommit"], d1["candidate"]["commit"]);
-    assert!(!wt.exists());
+    assert!(merged["landedCommit"].is_null());
+    assert!(wt.is_dir());
+    assert_eq!(merged["status"], "applied", "{merged}");
+    assert_eq!(std::fs::read_to_string(wt.join("staged.txt")).unwrap(), "keep-staged\n");
     assert_eq!(std::fs::read_to_string(conflict).unwrap(), "initial\nsub-line\n");
     let staged = Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(&repo_dir).output().unwrap();
     assert_eq!(staged.stdout, b"staged.txt\n");
+    let preview = s.json(&["pair", "rollback", "--main", &main_t, "--dry-run"]);
+    assert_eq!(preview["mode"], "v2-worktree-revert-preview");
+    assert!(repo_dir.join("sub_only.txt").exists());
+    let rb = s.json(&["pair", "rollback", "--main", &main_t]);
+    assert_eq!(rb["mode"], "v2-worktree-revert");
+    assert!(!repo_dir.join("sub_only.txt").exists());
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("staged.txt")).unwrap(), "keep-staged\n");
 }
 
 #[test]
@@ -1023,7 +1082,8 @@ fn pair_discard_does_not_depend_on_truncated_display_patch() {
     let wt = std::path::Path::new(d["worktree"].as_str().unwrap());
     assert_eq!(std::fs::metadata(wt.join("big.txt")).unwrap().len(), 3_145_728);
     s.json(&["pair", "rollback", "--main", &main_t]);
-    assert!(!wt.exists());
+    assert!(wt.is_dir());
+    assert!(!wt.join("big.txt").exists());
     assert!(!repo_dir.join("big.txt").exists());
 }
 
@@ -1238,15 +1298,13 @@ done
         "expected structured JSONL reply extraction with role=sub: {d1}"
     );
     assert!(d1["diffExcerpt"].as_str().unwrap_or("").contains("+cli-sub-line-1"), "{d1}");
-    // v2 isolation: the CLI PTY sub-agent edited only its worktree; the owner's uncommitted
-    // dirty file was never shared or touched.
+    // The CLI receives an isolated copy of the owner’s local input.
     let wt1 = std::path::PathBuf::from(d1["worktree"].as_str().unwrap());
     assert!(std::fs::read_to_string(wt1.join("hello.txt")).unwrap().contains("cli-sub-line-1"));
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "initial\n");
     assert_eq!(std::fs::read_to_string(repo_dir.join("dirty_local.txt")).unwrap(), "uncommitted-main-work\n");
 
-    // 3. v2 rollback discards the unmerged candidate worktree (owner stays pristine) and the
-    //    rollback memory notice lands on the binding for the next sub-agent spawn.
+    // Discard the edits and queue a rollback notice for the warm CLI.
     let rb = s.json(&["pair", "rollback", "--main", &main_t]);
     assert_eq!(rb["surgical"], true, "{rb}");
     assert_eq!(rb["mode"], "v2-discard", "{rb}");
@@ -1262,16 +1320,13 @@ done
 
     let d2 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:append-2"]);
     assert_eq!(d2["status"], "pending", "{d2}");
-    // The discarded worktree is gone; the next dispatch spawns a fresh CLI PTY in a fresh one.
     let sub_t2 = d2["subAddr"].as_str().unwrap().to_owned();
-    assert_ne!(sub_t2, sub_t, "{d2}");
+    assert_eq!(sub_t2, sub_t, "{d2}");
     let wt2 = std::path::PathBuf::from(d2["worktree"].as_str().unwrap());
-    assert_ne!(wt2, wt1, "{d2}");
-    assert!(
-        std::fs::read_to_string(wt2.join("hello.txt")).unwrap().contains("cli-sub-line-2"),
-        "wt2={wt2:?} content={:?} d2={d2}",
-        std::fs::read_to_string(wt2.join("hello.txt"))
-    );
+    assert_eq!(wt2, wt1, "{d2}");
+    let hello = std::fs::read_to_string(wt2.join("hello.txt")).unwrap();
+    assert!(hello.contains("cli-sub-line-2") && !hello.contains("cli-sub-line-1"), "{hello}");
+    assert_eq!(std::fs::read_to_string(wt2.join("dirty_local.txt")).unwrap(), "uncommitted-main-work\n");
 
     // 4. Interactive `[y/n]` confirmation prompt in CLI PTY surfaces `status == "blocked"` + `pendingPermission`,
     //    and `h2 approve <sub_t2>` bridges `y` + Enter into the PTY! (Files land in the worktree.)
@@ -1773,17 +1828,21 @@ finally:
     );
 
     // 6. P1-3 regression: Non-zero CLI crash must surface persisted screen diagnostics in `subReply` (never empty).
-    // A new worktree requires a fresh CLI and a fresh trust prompt.
-    let next = s.json(&["pair", "bind", "--main", &main_t]);
-    let fresh = next["subAddr"].as_str().unwrap();
-    wait_until("fresh CLI trust prompt", || {
-        String::from_utf8_lossy(&s.h2(&["read", fresh]).stdout).contains("Quick safety check")
-    });
-    assert_eq!(s.json(&["pair", "dispatch", "--main", &main_t, "CLI_CMD:normal"])["status"], "blocked");
-    s.json(&["approve", fresh]);
-    wait_until("fresh CLI idle", || {
-        rpc_ok(&s, "terminal.get", serde_json::json!({"terminal":fresh}))["reported"] == true
-    });
+    let next = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--title",
+        "after cancel",
+        "--sync-context",
+        "false",
+        "CLI_CMD:normal",
+    ]);
+    assert_eq!(next["subAddr"], sub_t, "{next}");
+    assert_eq!(next["status"], "pending", "{next}");
+    assert_eq!(next["files"].as_array().unwrap().len(), 1, "{next}");
+    s.json(&["pair", "rollback", "--main", &main_t]);
     let d_crash = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:crash-now"]);
     assert_eq!(d_crash["status"], "error", "{d_crash}");
     let crash_reply = d_crash["subReply"].as_str().unwrap_or("");

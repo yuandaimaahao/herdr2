@@ -313,6 +313,12 @@ function TaskPanel({
         <div className="circuit-banner circuit-banner--handoff">
           <div className="circuit-banner__head">{t("status.awaiting_approval")}</div>
           <p>{t("task.approveHint")}</p>
+          {task.delivery?.candidate?.snapshotParent && (
+            <>
+              <p>{t("task.snapshot")}</p>
+              <code>HEAD {task.delivery.candidate.snapshotParent.slice(0, 10)} → {task.delivery.candidate.baseCommit?.slice(0, 10)}</code>
+            </>
+          )}
           <code>h2 drove diff {task.id}</code>
           {task.delivery?.candidate && <p><code>{task.delivery.candidate.targetBranch} ← {task.delivery.candidate.commit}</code></p>}
           <code>{task.delivery?.worktree}</code>

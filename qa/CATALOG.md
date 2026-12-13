@@ -171,7 +171,7 @@ Non-agent command execution (`machine.exec`), atomic file operations (`file.read
 
 ### F10: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
 
-Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom`, `when`, `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
+Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom`, `when`, `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence recovery snapshots for interrupted Git attempts, stall watchdogs, coordinator wakeups, `drove.subscribe` framed event stream, and worker protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
 
 **Source globs**: `herdr-core/crates/herdr2/src/drove/mod.rs`, `herdr-core/crates/herdr2/src/drove/scheduler.rs`, `herdr-core/crates/herdr2/src/drove/router.rs`, `herdr-core/crates/herdr2/src/drove/pool.rs`, `herdr-core/crates/herdr2/src/drove/routes.rs`, `herdr-core/crates/herdr2/src/drove/notify.rs`, `herdr-core/crates/herdr2/src/drove/store.rs`, `herdr-core/crates/herdr2/src/drove/cli.rs`, `herdr-core/crates/herdr2/src/drove/protocol.rs`, `herdr-core/crates/herdr2/src/drove/diagnose.rs`
 
@@ -184,7 +184,7 @@ Native Rust `DroveRuntime` orchestrator: DAG scheduling (`foreach`, `foreachFrom
 
 ### F11: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
 
-Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, coordinator-approved Git/AOSP worktree integration, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
+Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, batch-scoped Git snapshots, coordinator-approved Git/AOSP worktree integration, multi-round adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
 
 **Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`
 
@@ -311,7 +311,7 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 
 ### F20: 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话）
 
-1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main and worker sessions support CLI and ACP. Workers use isolated Git worktrees. Verify runs independently before optional review. Pending candidates require owner integration or rework. Rollback previews discard or revert. Legacy records support hash-bound patch reversal and explicit full-snapshot restoration.
+1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots. Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits. Verify runs independently before optional review. Pending candidates require owner integration or rework. Rollback previews discard or revert. Legacy records support hash-bound patch reversal and explicit full-snapshot restoration.
 
 **Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/worktree/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
 
