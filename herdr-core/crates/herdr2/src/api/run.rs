@@ -899,8 +899,8 @@ pub(crate) struct PairSpawnSpec {
     pub permissions: crate::permissions::PermissionMode,
     pub sandbox: bool,
     pub system_prompt: Option<String>,
-    /// Workspace access mode for the OS sandbox (`Writable` for sub-agents, `Readonly` for reviewers).
-    pub access: crate::drove::types::RoleAccessMode,
+    /// Owner checkout to protect alongside the restricted reviewer's checkout.
+    pub review_owner: Option<String>,
 }
 
 pub(crate) struct PairSpawnResult {
@@ -927,11 +927,8 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         resolved.argv = effective_argv;
     }
 
-    let (mut wrapped_argv, _sandbox_mode) = if req.sandbox {
-        crate::drove::sandbox::wrap_worker_argv(&resolved.argv, &core.drove.paths, &req.cwd, req.access, true)
-    } else {
-        (resolved.argv.clone(), "none")
-    };
+    let mut wrapped_argv =
+        crate::pair::reviewer_access::wrap(core, &resolved.argv, &req.cwd, req.sandbox, req.review_owner.as_deref())?;
 
     let skip_permissions = req.permissions == crate::permissions::PermissionMode::ApproveAll;
     if skip_permissions {
@@ -1014,15 +1011,16 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         handshake_timeout: None,
     };
 
-    let (started, warm_scope) = match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, false).await {
-        Ok(pair) => pair,
-        Err(err) => {
-            let mut st = core.lock();
-            st.recovering.remove(&id);
-            core.remove(&mut st, id);
-            return Err(err);
-        }
-    };
+    let (started, warm_scope) =
+        match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, req.review_owner.is_some()).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                let mut st = core.lock();
+                st.recovering.remove(&id);
+                core.remove(&mut st, id);
+                return Err(err);
+            }
+        };
 
     {
         let mut st = core.lock();

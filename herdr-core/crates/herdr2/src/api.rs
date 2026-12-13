@@ -470,9 +470,18 @@ methods! { Ctx<'_>;
     "pair.config.set" => pair_config_set, crate::pair::types::PairConfigSetParams => crate::pair::types::PairConfig,
         "Update global and per-workspace default Pair Mode ACP sub-agent configuration.",
         errors ["invalid_params", "machine_unknown", "unavailable"];
+    "pair.bind.restricted" => pair_bind_restricted, crate::pair::types::PairBindParams => crate::pair::types::PairBindingView,
+        "Bind a restricted ACP reviewer. Older daemons reject this method instead of dropping the access policy.",
+        errors ["not_found", "finished", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.config.set.restricted" => pair_config_set_restricted, crate::pair::types::PairConfigSetParams => crate::pair::types::PairConfig,
+        "Persist defaults requiring restricted ACP review.",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
     "pair.bind" => pair_bind, crate::pair::types::PairBindParams => crate::pair::types::PairBindingView,
         "Bind a headless ACP sub-agent configuration 1-to-1 to a main CLI or ACP session (lazy-spawned on first dispatch).",
         errors ["not_found", "finished", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.unbind.keep" => pair_unbind_keep, crate::pair::types::PairUnbindParams => crate::pair::types::PairUnbindResult,
+        "Detach the live worker and retain its checkout until exit. Stops the reviewer.",
+        errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];
     "pair.unbind" => pair_unbind, crate::pair::types::PairUnbindParams => crate::pair::types::PairUnbindResult,
         "Unbind the paired sub-agent from a main session and optionally terminate it.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
@@ -485,12 +494,24 @@ methods! { Ctx<'_>;
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
         "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
         errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "pending_candidate", "machine_unknown", "unavailable"];
+    "pair.steer.active" => pair_steer_active, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
+        "Match the observed dispatch before running pair.steer.",
+        errors ["not_found","invalid_params","invalid_state","busy","machine_unknown","unavailable"];
     "pair.steer" => pair_steer, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
         "Send mid-turn steering guidance to a live paired ACP sub-agent.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "pair.diff" => pair_diff, crate::pair::types::PairDiffParams => crate::pair::types::PairDiffResult,
         "Read the pinned unified diff produced by a paired dispatch (optionally filtered by file path).",
         errors ["not_found", "invalid_params", "unavailable", "machine_unknown"];
+    "pair.takeover" => pair_takeover, crate::pair::types::PairTakeoverParams => crate::pair::types::PairTakeoverResult,
+        "Main takes over a retained worker checkout after a failed or rejected dispatch.",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.verify.active" => pair_verify_active, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
+        "Match the observed dispatch before running pair.verify.",
+        errors ["not_found","invalid_params","invalid_state","busy","machine_unknown","unavailable"];
+    "pair.verify" => pair_verify, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
+        "Verify Main edits in a disposable checkout and pin a new candidate for explicit approval.",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.merge" => pair_merge, crate::pair::types::PairMergeParams => crate::pair::types::PairMergeResult,
         "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
@@ -500,6 +521,9 @@ methods! { Ctx<'_>;
     "pair.reject" => pair_reject, crate::pair::types::PairRejectParams => crate::pair::types::PairRejectResult,
         "Owner-only: return a pending candidate to the worker for edits (keeps the isolated worktree, invalidates approval).",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.rollback.confirmed" => pair_rollback_confirmed, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
+        "Discard the previewed checkout only after matching its dispatch ID and fingerprint.",
+        errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];
     "pair.rollback" => pair_rollback, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
         "Discard isolated edits or revert a safe landed commit. Legacy rollback reverses a verified patch and requires explicit force to restore a snapshot.",
         errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];

@@ -10,7 +10,8 @@ fn extracts_and_strips_multi_repo_pair_result_receipt() {
     assert_eq!(rec.repos.len(), 2);
     assert_eq!(rec.targets, vec!["frameworks/base/Foo.java", "vendor/TranGame/Bar.cpp"]);
 
-    let unchanged = "Checked everything; no edits required.\n<pair-result>{\"changed\":false,\"targets\":[]}</pair-result>";
+    let unchanged =
+        "Checked everything; no edits required.\n<pair-result>{\"changed\":false,\"targets\":[]}</pair-result>";
     let (clean2, rec2) = extract_and_strip_sub_receipt(unchanged);
     assert_eq!(clean2, "Checked everything; no edits required.");
     assert!(!rec2.unwrap().changed);
@@ -107,11 +108,11 @@ fn patch_export_from_file_imports_appends_and_flags_oversized_patch() {
     fs::write(&part1, "diff --git a/a.rs b/a.rs\n+fn a() {}\n").unwrap();
     fs::write(&part2, "diff --git a/b.rs b/b.rs\n+fn b() {}\n").unwrap();
 
-    let r1 = cli_patch_export_from_file(&id, part1.to_str().unwrap(), false).unwrap();
+    let r1 = cli_patch_export_from_file(&id, part1.to_str().unwrap(), false, None).unwrap();
     assert_eq!(r1["fromFile"], json!(true));
     assert_eq!(r1["truncated"], json!(false));
 
-    let r2 = cli_patch_export_from_file(&id, part2.to_str().unwrap(), true).unwrap();
+    let r2 = cli_patch_export_from_file(&id, part2.to_str().unwrap(), true, None).unwrap();
     assert_eq!(r2["truncated"], json!(false));
     assert_eq!(r2["files"], json!(["a.rs", "b.rs"]));
 
@@ -123,11 +124,14 @@ fn patch_export_from_file_imports_appends_and_flags_oversized_patch() {
         big.push_str(line);
     }
     fs::write(&big_path, &big).unwrap();
-    let r_big = cli_patch_export_from_file(&id, big_path.to_str().unwrap(), false).unwrap();
+    let r_big = cli_patch_export_from_file(&id, big_path.to_str().unwrap(), false, None).unwrap();
     assert_eq!(r_big["truncated"], json!(true), "{r_big}");
     assert!(r_big["warning"].as_str().is_some_and(|w| w.contains("2 MiB")), "{r_big}");
     let (loaded, loaded_tr) = read_patch_file_bounded_with_status(&p).unwrap();
     assert!(loaded_tr);
+    let evidence = evidence::collect(&id, None, &mut vec![], &mut vec![]);
+    assert!(evidence.patches[0].truncated);
+    assert!(!evidence.issues.is_empty());
     assert!(loaded.len() <= MAX_SAVED_PATCH_BYTES);
     assert!(loaded.ends_with('\n'));
 

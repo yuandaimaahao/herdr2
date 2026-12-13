@@ -31,7 +31,16 @@ fn reviewer_line(rev: &Value, live: Option<bool>, addr: Option<&str>) -> Option<
         (Some(false), _) | (None, _) => "lazy".to_string(),
         (Some(true), None) => "live".to_string(),
     };
-    Some(format!("Reviewer: {}{model} [{kind}, {state}, max {} rounds]", spec_display(rev), rev["maxRounds"]))
+    Some(format!(
+        "Reviewer: {}{model} [{kind}, {state}, max {} rounds] · {}",
+        spec_display(rev),
+        rev["maxRounds"],
+        if rev["access"] == "restricted" {
+            "restricted ACP, read-only checkout mounts"
+        } else {
+            "read-only by prompt, local change check"
+        }
+    ))
 }
 
 pub(super) fn format_config(r: &Value) -> String {
@@ -93,7 +102,9 @@ pub(super) fn format_status(r: &Value) -> String {
     if let Some(err) = b["lastError"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         lines.push(format!("Last error: {err}"));
     }
-    if let Some(t) = b.get("reviewHandoffTurn").filter(|v| !v.is_null()).and_then(Value::as_u64) {
+    if let Some(t) = b["takeover"]["taskId"].as_str() {
+        lines.push(format!("Main takeover {t} in {}", b["activeWorktree"].as_str().unwrap_or("?")));
+    } else if let Some(t) = b.get("reviewHandoffTurn").filter(|v| !v.is_null()).and_then(Value::as_u64) {
         lines.push(format!("Review handoff to main: active (turn {t})"));
     } else if b["reviewRound"].as_u64().unwrap_or(0) > 0 {
         lines.push(format!(
@@ -113,13 +124,8 @@ pub(super) fn format_status(r: &Value) -> String {
     {
         // Core appends `review.summary` after `\n`. Keep a single headline: the first
         // non-empty summary line, plus an optional `[review: <verdict>]` tag.
-        let summary_line = last["summary"]
-            .as_str()
-            .unwrap_or("")
-            .lines()
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .unwrap_or("");
+        let summary_line =
+            last["summary"].as_str().unwrap_or("").lines().map(str::trim).find(|s| !s.is_empty()).unwrap_or("");
         let review_tag = last
             .get("review")
             .and_then(|rv| rv.get("verdict"))
@@ -214,7 +220,7 @@ pub(super) fn format_dispatch(r: &Value) -> String {
     }
     if r["circuitBreakerTripped"].as_bool() == Some(true) {
         lines.push(format!(
-            "Circuit breaker: {} consecutive failed dispatches — rollback and complete directly in main session.",
+            "Circuit breaker: {} consecutive failed dispatches — use pair takeover and verify in main.",
             r["consecutiveFailures"].as_u64().unwrap_or(2)
         ));
     }
@@ -316,6 +322,18 @@ pub(super) fn format_dispatch(r: &Value) -> String {
     {
         let joined: Vec<&str> = repos.iter().filter_map(Value::as_str).collect();
         lines.push(format!("External repos: {}", joined.join(", ")));
+    }
+    if let Some(patches) = r["externalPatches"].as_array() {
+        for p in patches {
+            lines.push(format!(
+                "  {} batch {}: {}{}",
+                p["repo"],
+                p["batch"],
+                p["patchFile"].as_str().unwrap_or("?"),
+                if p["truncated"] == true { " (truncated)" } else { "" }
+            ));
+        }
+        lines.push("Inspect each repository with h2 pair diff --external-repo NAME".into());
     }
     if let Some(ext_files) = r["externalFiles"].as_array()
         && !ext_files.is_empty()

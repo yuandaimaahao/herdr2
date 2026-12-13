@@ -2283,68 +2283,7 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
     record_entry(core, id, entry);
 }
 
-fn decide_drove_worker_permission(
-    agent: &crate::agents::Agent,
-    parsed: &proto::ParsedPermission,
-    raw_params: &Value,
-) -> Option<(Decision, Option<String>)> {
-    // Hard readonly tool gating applies only to `drove.access=readonly`; reviewers use `prompt-readonly`.
-    let access_raw = agent.labels.get("drove.access")?.as_str();
-    let title_low = parsed.title.to_ascii_lowercase();
-    let is_drove_mcp = title_low.contains("drove_finish")
-        || title_low.contains("drove_ask")
-        || title_low.contains("drove_context")
-        || title_low.contains("drove worker");
-    if is_drove_mcp {
-        let dec = permissions::pick_approve(&parsed.options, None).map_or(Decision::AutoCancel, Decision::AutoSelect);
-        return Some((dec, None));
-    }
-
-    let is_ro_tool = permissions::is_read_only_tool(parsed.kind.as_deref(), &parsed.title);
-    match access_raw {
-        "readonly" => {
-            if is_ro_tool {
-                let dec =
-                    permissions::pick_approve(&parsed.options, None).map_or(Decision::AutoCancel, Decision::AutoSelect);
-                Some((dec, None))
-            } else {
-                let dec =
-                    permissions::pick_deny(&parsed.options, None).map_or(Decision::AutoCancel, Decision::AutoSelect);
-                Some((
-                    dec,
-                    Some(format!("Blocked by Drove readonly guardrail on `{}` ({:?})", parsed.title, parsed.kind)),
-                ))
-            }
-        }
-        "scoped_write" => {
-            let is_write_kind = parsed.kind.as_deref().is_some_and(|k| {
-                matches!(k.trim().to_ascii_lowercase().as_str(), "edit" | "write" | "modify" | "delete")
-            });
-            let target_paths = crate::drove::roles::extract_tool_target_paths(raw_params);
-            if !is_ro_tool && (is_write_kind || !target_paths.is_empty()) {
-                let allowed: Vec<String> = agent
-                    .labels
-                    .get("drove.allowed_paths")
-                    .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-                    .unwrap_or_default();
-                if let Err(reason) = crate::drove::roles::check_pre_tool_paths(
-                    &agent.cwd,
-                    crate::drove::types::RoleAccessMode::ScopedWrite,
-                    &allowed,
-                    &target_paths,
-                ) {
-                    let dec = permissions::pick_deny(&parsed.options, None)
-                        .map_or(Decision::AutoCancel, Decision::AutoSelect);
-                    return Some((dec, Some(reason)));
-                }
-            }
-            let dec =
-                permissions::pick_approve(&parsed.options, None).map_or(Decision::AutoCancel, Decision::AutoSelect);
-            Some((dec, None))
-        }
-        _ => None,
-    }
-}
+mod tool_policy;
 
 fn handle_permission(core: &Core, transport: &Transport, id: u32, turn_num: u64, rpc_id: Value, params: &Value) {
     let Some(parsed) = parse_request_permission(params) else {
@@ -2354,7 +2293,7 @@ fn handle_permission(core: &Core, transport: &Transport, id: u32, turn_num: u64,
     let mut st = core.lock();
     let (decision, guard_note, worker_id_opt) = if let Some(a) = st.reg.agents.get(&id) {
         let wid = a.labels.get("drove.worker").cloned();
-        if let Some((dec, note)) = decide_drove_worker_permission(a, &parsed, params) {
+        if let Some((dec, note)) = tool_policy::decide_worker_permission(a, &parsed, params) {
             (dec, note, wid)
         } else {
             (permissions::decide(a.permission_mode, parsed.kind.as_deref(), &parsed.options), None, wid)

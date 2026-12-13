@@ -63,6 +63,9 @@ pub(crate) fn build_unbound_pair_notice() -> String {
 }
 
 pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
+    if let Some(context) = takeover_context(b) {
+        return context;
+    }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let how_to_call = if is_acp {
@@ -92,12 +95,29 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
          2. DELEGATION GATE (before editing files):\n\
             - KEEP LOCAL: Q&A, planning, debugging investigation, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
             - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, rollback and finish it directly.{reviewer_attr}{last_note}{notice_line}\n\
+         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
+         4. REVIEW & 2-ROUND BREAKER: Always inspect returned `diffExcerpt` and independent `verify` output before reporting completion. After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair verify.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
         main = b.main_addr,
         status = b.status.as_str(),
     )
+}
+
+fn takeover_context(b: &PairBinding) -> Option<String> {
+    if let Some(t) = &b.takeover {
+        let action = if b.history.last().is_some_and(|r| r.status == "pending") {
+            "Inspect pair diff. Merge explicitly with the latest dispatch ID and candidate SHA, or reject before further editing."
+        } else if b.active_dispatch_id.is_some() {
+            "Verification in progress. Wait for completion."
+        } else {
+            "Edit only the retained worktree. Run pair verify with this task ID and inspect the new candidate."
+        };
+        return Some(format!(
+            "<h2-pair owner=\"main\" task=\"{}\">Main takeover active. Do not dispatch. {action} See pair status for worktree and findings.</h2-pair>",
+            t.task_id
+        ));
+    }
+    None
 }
 
 /// Reviewer attributes appended to the full/micro pair contexts. Empty string when no reviewer
@@ -107,7 +127,7 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
         return String::new();
     };
     let handoff_note = if b.review_handoff_turn.is_some() {
-        " NOW IN HANDOFF: stop dispatching this subtask to the sub-agent — fix the remaining valid findings directly here in ONE pass, then report to the user (no further review)."
+        " NOW IN HANDOFF: stop dispatching this subtask to the sub-agent — use pair takeover, fix the valid findings in its worktree, run pair verify, then inspect and explicitly merge."
     } else if b.review_round > 0 {
         " The last review requested changes: audit the findings, drop false positives, then dispatch ONLY the valid issues as rework to the sub-agent (the reviewer checks resolution next round)."
     } else {
@@ -115,25 +135,33 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
     };
     format!(
         "\n\
-         5. INDEPENDENT REVIEWER: Core automatically runs a prompt-governed read-only reviewer agent (`{agent}`, max {max} rounds per subtask) after `verify` passes for both local and remote/multi-repo edits; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` for zero-diff verification-only dispatches.{handoff_note}",
+         5. INDEPENDENT REVIEWER: Core runs an independent reviewer (`{agent}`, max {max} rounds per subtask) after `verify` passes for both local and remote/multi-repo edits; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` for zero-diff verification-only dispatches.{handoff_note}",
         agent = reviewer_brief(rev),
         max = rev.max_rounds,
     )
 }
 
 fn reviewer_brief(rev: &PairReviewerSpec) -> String {
+    let policy = match rev.access {
+        PairReviewerAccess::Prompt => "read-only by prompt, local change checks",
+        PairReviewerAccess::Restricted => "restricted ACP, local read-only mounts, remote rights separate",
+    };
     let base = if rev.agent.trim().is_empty() {
         rev.argv.first().map(String::as_str).unwrap_or("custom").to_string()
     } else {
         rev.agent.clone()
     };
-    match rev.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let agent = match rev.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(m) => format!("{base} ({m})"),
         None => base,
-    }
+    };
+    format!("{agent}, {policy}")
 }
 
 pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
+    if let Some(context) = takeover_context(b) {
+        return context;
+    }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let call_hint = if is_acp {
@@ -145,7 +173,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
     let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
         format!(
-            " [CIRCUIT BREAKER: {} consecutive failed dispatches — rollback and complete this subtask directly in main]",
+            " [CIRCUIT BREAKER: {} consecutive failed dispatches — take over via pair takeover, then run pair verify]",
             b.consecutive_failures
         )
     } else {
@@ -168,7 +196,7 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
     };
     if b.review_handoff_turn.is_some() {
         return format!(
-            " Independent reviewer (max {} rounds) handed this subtask back: fix remaining valid findings directly in main (1 pass, no further dispatch/review).",
+            " Independent reviewer (max {} rounds) handed this subtask back: use pair takeover, fix findings in its checkout, then run pair verify.",
             rev.max_rounds
         );
     }
@@ -179,7 +207,7 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
         )
     } else {
         format!(
-            " A prompt-governed read-only reviewer (`{}`, max {} rounds) audits every completed local or remote/multi-repo dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for zero-diff dispatches).",
+            " An independent reviewer (`{}`, max {} rounds) audits every completed local or remote/multi-repo dispatch before you report completion (`--review skip` for low-risk mechanical slices, `--review force` for zero-diff dispatches).",
             reviewer_brief(rev),
             rev.max_rounds
         )
@@ -317,7 +345,7 @@ pub(crate) fn build_dispatch_prompt(
         // (or prompted for). Only remote/external repos still require the patch protocol.
         body.push_str(&format!(
             "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository; work only in your assigned cwd. The same directory may have been refreshed since your previous task. Re-read relevant files before editing. Never edit the owner checkout or switch branches. Core snapshots your full tree as one reviewed candidate — do NOT run `h2 pair patch record/export` for this repository.\n\
-             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --from-file <local_file>` (or `--stdin`; pass `--append` across batches).\n\
+             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (or `--stdin`; use the exact receipt repo label and pass `--append` across batches).\n\
              - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
             id = dispatch_id,
         ));
@@ -329,7 +357,7 @@ pub(crate) fn build_dispatch_prompt(
                2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
              - Remote Git repo(s) without `h2` (e.g. `buildlink` / SSH):\n\
                1) Before your first edit, record each target repo's pre-edit tree/commit so pre-existing dirty edits are excluded.\n\
-               2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
+               2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
              - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
             id = dispatch_id,
             patch = patch_path.display(),
@@ -442,9 +470,7 @@ pub(crate) async fn draft_unambiguous_question_answer(
     let Ok(resp) = ai.complete(req).await else {
         return None;
     };
-    let Some(parsed) = crate::ai::client::extract_json_object(&resp.content) else {
-        return None;
-    };
+    let parsed = crate::ai::client::extract_json_object(&resp.content)?;
     let answer = parsed["answer"].as_str().map(str::trim).unwrap_or("");
     let confidence = parsed["confidence"].as_f64().unwrap_or(0.0);
     (confidence >= 0.88 && !answer.is_empty()).then(|| answer.chars().take(500).collect())

@@ -10,6 +10,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairExternalPatch {
+    pub repo: String,
+    pub batch: usize,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    pub sha256: String,
+    pub files: Vec<String>,
+    pub patch_file: String,
+    pub truncated: bool,
+}
+
 pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 0;
 pub const DEFAULT_VERIFY_TIMEOUT_SEC: u64 = 200;
 pub const DEFAULT_IDLE_TTL_SEC: u64 = 1800;
@@ -145,12 +159,24 @@ impl PairSubKind {
     }
 }
 
-/// Optional independent read-only Reviewer agent bound alongside a paired sub-agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PairReviewerAccess {
+    /// Read-only instructions and local post-turn checks.
+    #[default]
+    Prompt,
+    /// ACP read permission requests only, read-only Linux mounts for the checkout and owner.
+    Restricted,
+}
+
+/// Independent reviewer with an explicit access policy.
 /// The reviewer audits each completed dispatch (requirement completeness, logic/concurrency/
-/// edge-case bugs, caller contract regressions) and never edits workspace files itself.
+/// edge-case bugs, caller contract regressions).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairReviewerSpec {
+    #[serde(default)]
+    pub access: PairReviewerAccess,
     /// Master switch: `false` disables the reviewer entirely (no spec is persisted then).
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -178,6 +204,7 @@ impl PairReviewerSpec {
     pub fn with_agent(agent: impl Into<String>) -> Self {
         Self {
             enabled: true,
+            access: PairReviewerAccess::Prompt,
             agent: agent.into(),
             kind: PairSubKind::Acp,
             argv: Vec::new(),
@@ -371,9 +398,18 @@ pub struct PairReviewResult {
 }
 
 /// Result of an optional independent verification command executed after a dispatch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairVerifyResult {
+    /// Candidate commit or unchanged task base selected for this check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_commit: Option<String>,
+    /// passed, failed, timeout, zero_tests, workspace_changed or environment_error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Non-cache edits made by the command in the disposable checkout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
     pub cmd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -396,10 +432,22 @@ pub struct PairVerifyResult {
 }
 
 /// Historical record of one delegated task execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    /// Immutable tree at worker handoff for a rework round, retained by preRef.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_base: Option<String>,
+    /// Main verified this round directly after taking ownership.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_main: bool,
+    /// Requested check, retained even when the worker failed before verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_cmd: Option<String>,
     pub id: String,
+    /// First dispatch of the current task. Stable across rework, absent on older cores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub task_title: String,
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,7 +458,7 @@ pub struct PairDispatchRecord {
     pub post_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
-    /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
+    /// Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_file: Option<String>,
     /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
@@ -426,6 +474,11 @@ pub struct PairDispatchRecord {
     /// Remote or external file paths touched outside the local `<cwd>` Git repository.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_files: Vec<String>,
+    /// Separate, hash-bound review material. Never integrated into the local candidate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_patches: Vec<PairExternalPatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_issues: Vec<String>,
     /// Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
@@ -459,11 +512,24 @@ pub struct PairDispatchRecord {
     pub elapsed_ms: u64,
 }
 
+/// Exclusive owner of the retained checkout until integration or discard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairTakeover {
+    pub task_id: String,
+    pub dispatch_id: String,
+    pub recovery_ref: Option<String>,
+    pub verify_cmd: Option<String>,
+    pub findings: Vec<PairReviewFinding>,
+}
+
 /// Persisted 1-to-1 binding between a main agent (`t*` or `a*`) and its paired sub-agent
 /// (headless ACP `a*` by default, or background PTY CLI `t*`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<PairTakeover>,
     pub main_addr: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_addr: Option<String>,
@@ -505,7 +571,7 @@ pub struct PairBinding {
     /// Cumulative base ref (`pre_ref` of review round 1) for the active subtask's review cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_base_ref: Option<String>,
-    /// Main-session turn of the most recent reviewer turn (new user turn starts a fresh review cycle).
+    /// Main-session turn of the most recent reviewer turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_review_main_turn: Option<u64>,
     /// Main-session turn in which review hit `max_rounds` and handed fixes to main (blocks re-dispatch).
@@ -553,6 +619,8 @@ pub struct PairBinding {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairStateFile {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) retired_worktrees: BTreeMap<String, super::retention::RetiredCheckout>,
     #[serde(default)]
     pub bindings: BTreeMap<String, PairBinding>,
     /// Main addresses that previously received Pair context and were unbound, awaiting a one-shot unbind notice.
@@ -560,10 +628,25 @@ pub struct PairStateFile {
     pub pending_unbind_notices: BTreeSet<String>,
 }
 
+/// Current task identity and allowed operations, computed on the target Core.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairTaskView {
+    pub task_id: String,
+    pub dispatch_id: String,
+    pub phase: String,
+    pub round: usize,
+    pub next_actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_cwd: Option<String>,
+}
+
 /// Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBindingView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_task: Option<PairTaskView>,
     #[serde(flatten)]
     pub binding: PairBinding,
     pub main_live: bool,
@@ -598,526 +681,9 @@ pub struct PairBindingView {
     pub pending_question: Option<PublicQuestion>,
 }
 
-// ---------------------------------------------------------------------------
-// RPC Params & Results
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairConfigGetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairConfigSetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_sub: Option<PairSubSpec>,
-    #[serde(default)]
-    pub clear_default: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_bind_new_sessions: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspaces: Option<BTreeMap<String, PairSubSpec>>,
-    /// Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    /// Sub-agent spec to save for `workspace`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_sub: Option<PairSubSpec>,
-    /// Workspace directory (`cwd`) key to remove from `workspaces`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clear_workspace: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairBindParams {
-    /// Target main agent (`t*`, `a*`, or name). Defaults to caller.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// ACP sub-agent preset or command spec. Omit to use configured default for this workspace.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-    /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<PairSubKind>,
-    /// Custom CLI command/arguments when `kind` is `cli`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argv: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<PermissionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_checkpoint: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_sync_context: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_timeout_sec: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_timeout_sec: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idle_ttl_sec: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
-    /// Optional workspace directory override (defaults to main session's cwd).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    /// Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).
-    #[serde(default)]
-    pub lazy: bool,
-    /// Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).
-    #[serde(default)]
-    pub spawn_reviewer: bool,
-    /// Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_kind: Option<PairSubKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_argv: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_fast: Option<bool>,
-    /// Review rounds per subtask (`1..=5`, default 2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer_max_rounds: Option<u32>,
-    /// Full reviewer spec override (takes precedence over the individual `reviewer_*` fields).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewer: Option<PairReviewerSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairUnbindParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Also terminate any live paired sub-agent process (default true).
-    #[serde(default = "default_true")]
-    pub kill_sub: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairUnbindResult {
-    pub main_addr: String,
-    pub unbound: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub killed_sub: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairGetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairGetResult {
-    pub main_addr: String,
-    pub bound: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding: Option<PairBindingView>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggested_default: Option<PairSubSpec>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairListParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairListResult {
-    pub bindings: Vec<PairBindingView>,
-    pub config: PairConfig,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairDispatchParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Concrete task specification to delegate to the paired ACP sub-agent.
-    pub task: String,
-    /// Optional concise title for history/UI display.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Target file paths or globs the sub-agent should focus on.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files_hint: Vec<String>,
-    /// Acceptance criteria the sub-agent must satisfy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acceptance: Option<String>,
-    /// Explicit guardrails or out-of-scope constraints.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub constraints: Option<String>,
-    /// Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.
-    #[serde(default, alias = "check_cmd", skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
-    pub check_cmd: Option<String>,
-    /// Optional shell command run independently by Core after the sub-agent finishes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_cmd: Option<String>,
-    /// Override whether to sync main-session context before this dispatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_context: Option<bool>,
-    /// Wait for the sub-agent turn to settle (default true).
-    #[serde(default = "default_true")]
-    pub wait: bool,
-    /// Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).
-    #[serde(default)]
-    pub strict_files: bool,
-    /// Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).
-    #[serde(default = "default_true")]
-    pub auto_fix: bool,
-    /// Optional timeout override in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<f64>,
-    /// Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_timeout_sec: Option<u64>,
-    /// Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).
-    #[serde(default)]
-    pub new_task: bool,
-    /// Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`.
-    #[serde(default)]
-    pub review_mode: PairReviewMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairDispatchResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    pub sub_addr: String,
-    /// `"done" | "pending" | "workspace_changed" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.
-    pub status: String,
-    /// Isolated worktree this dispatch executed in (v2 isolation).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<String>,
-    /// Pinned candidate awaiting owner integration when `status == "pending"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<crate::worktree::Candidate>,
-    pub summary: String,
-    #[serde(default)]
-    pub sub_reply: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<CheckpointFileStat>,
-    /// Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patch_file: Option<String>,
-    /// `true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub patch_truncated: bool,
-    /// Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_repos: Vec<String>,
-    /// Remote or external file paths touched outside the local `<cwd>` Git repository.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_files: Vec<String>,
-    /// Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unhinted_files: Vec<String>,
-    /// Collateral files (outside `files_hint`) reverted by Core before independent verification.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reverted_unhinted_files: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub diff_excerpt: String,
-    #[serde(default)]
-    pub diff_truncated: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify: Option<PairVerifyResult>,
-    /// Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<PairReviewResult>,
-    /// Why the independent reviewer did not run (set when review was eligible but skipped by `review_mode`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review_skipped_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<PairTokenUsage>,
-    /// Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.
-    #[serde(default)]
-    pub consecutive_failures: u32,
-    /// `true` when `consecutive_failures >= 2` (2-round rework circuit-breaker reached: stop delegating and take over in main).
-    #[serde(default)]
-    pub circuit_breaker_tripped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pre_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub post_ref: Option<String>,
-    #[serde(default)]
-    pub checkpoint_skipped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_permission: Option<PublicPermission>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_question: Option<PublicQuestion>,
-    pub elapsed_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairSteerParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    pub text: String,
-    /// Interrupt current sub-agent turn immediately and steer (default true).
-    #[serde(default = "default_true")]
-    pub interrupt: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairSteerResult {
-    pub main_addr: String,
-    pub sub_addr: String,
-    pub delivered: bool,
-    pub status: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairDiffParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Dispatch ID to inspect (defaults to latest dispatch).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_id: Option<String>,
-    /// Optional relative file path filter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Diff the ACTIVE dispatch's live isolated worktree (pending staged + unstaged +
-    /// untracked edits against its base) instead of its pinned candidate. Never falls back to
-    /// the owner checkout or an older dispatch.
-    #[serde(default)]
-    pub live: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairDiffResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    pub pre_ref: String,
-    pub post_ref: String,
-    pub files: Vec<CheckpointFileStat>,
-    pub patch: String,
-    pub truncated: bool,
-    /// `true` when this diff was computed live from the active dispatch's isolated worktree
-    /// instead of its pinned candidate.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub live: bool,
-    /// The isolated worktree the live diff was read from (live diffs only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairRollbackParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Dispatch ID to roll back (defaults to latest dispatch).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_id: Option<String>,
-    /// Legacy records only. Restore the full pre-dispatch snapshot.
-    #[serde(default)]
-    pub force: bool,
-    /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairRollbackResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    pub restored_ref: String,
-    pub restored_files: bool,
-    /// `true` when reverted via non-destructive reverse diff (preserving unrelated edits & staged index).
-    #[serde(default)]
-    pub surgical: bool,
-    pub status: String,
-    /// Isolated discard or revert, including preview variants. Legacy modes are patch and force.
-    #[serde(default)]
-    pub mode: String,
-    /// Files the rollback touches (patch-touched paths, or the pre→post footprint for force).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub affected_files: Vec<String>,
-    /// Preview-only: blockers that would make the real rollback refuse (working-tree conflicts etc.).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conflicts: Vec<String>,
-    /// Non-fatal notes (force overwrite warning, working-tree drift since the post snapshot, …).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-}
-
-/// `pair.merge` integrates a pinned candidate by fast-forward or working-tree application. Owner only.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairMergeParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Dispatch ID whose pending candidate should merge (defaults to the latest pending).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_id: Option<String>,
-    /// Explicit candidate commit SHA; must match the pinned candidate of the resolved dispatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairMergeResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    /// True after successful integration, including a working-tree application.
-    pub merged: bool,
-    /// `"merged" | "applied" | "manual_required" | "rejected_stale"`.
-    pub status: String,
-    /// Present only when integration landed a commit on the owner branch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landed_commit: Option<String>,
-    pub target_branch: String,
-    /// Actionable reason when `manual_required` (overlap/divergence/drift).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    /// Suggested next command for the manual path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
-}
-
-/// `pair.merged` — record a manually integrated commit for a pending candidate.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairMergedParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_id: Option<String>,
-    /// Real commit now on the target branch representing the integrated work.
-    pub commit: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairMergedResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    pub landed_commit: String,
-    pub target_branch: String,
-    /// `true` when the recorded landing exactly matches the pinned candidate (auto-revert safe).
-    pub exact: bool,
-    /// `true` when the landing mixed the candidate with other changes (auto-revert disallowed).
-    #[serde(default)]
-    pub manual: bool,
-}
-
-/// `pair.reject` — return a candidate for further edits and keep the isolated worktree.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairRejectParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairRejectResult {
-    pub dispatch_id: String,
-    pub main_addr: String,
-    pub status: String,
-    /// Sub-authored patch file preserved for reference after rejection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patch_file: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairResetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairResetResult {
-    pub main_addr: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub killed_sub: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub killed_reviewer: Option<String>,
-    pub status: String,
-}
+#[path = "rpc_types.rs"]
+mod rpc_types;
+pub use rpc_types::*;
 
 #[cfg(test)]
 mod tests {

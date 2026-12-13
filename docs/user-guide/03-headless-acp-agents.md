@@ -178,10 +178,54 @@ h2 answer a2 --cancel
 - **热备秒开与空闲自动休眠**：默认绑定时立即拉起副手进程并分配 `a*` 地址（优先复用 `WarmPool` 热备池；传 `--lazy` 可延迟到首次派单再启动）；每轮自动向主会话注入隐式 `<h2-pair>` 状态与调用协议提示。副手空闲满 **`1800s`（30 分钟）** 自动休眠释放内存，下次 `dispatch` 无感唤醒；关闭主会话时副手自动联动回收。
 - **副手在独立 worktree 中工作**。新任务默认继承主工作区当前文件，包括已暂存、未暂存及普通未跟踪文件。返工沿用原基线。合入、回滚或取消后，只要进程健康且目录有效，下一次派单就复用原副手和审查员，原地刷新隔离目录。返工保留已有修改，待合入的候选会阻止新任务覆盖。用 `h2 pair status` 查看 `subAddr` 和 `reviewerAddr`。Core 在 Verify 前固定候选提交，执行独立验证和可选审查。收到 `pending` 后，主 Agent 检查差异并决定是否合入。
 - **独立 `--verify` 验收门禁**：支持在 `dispatch` 时指定独立验收命令（如 `--verify "cargo test rate_limit"`），守护进程在副手交单后自动实跑校验，未通过时明确标记 `verify_failed` 连同报错输出一并返回给主 Agent。
-- **2 轮返工自动熔断（Circuit Breaker）**：同一子任务若连续委派 **2 轮** 仍未通过验收，自动触发熔断并升级回主 Agent 亲自接管修复（或回滚重拆方案），杜绝主从之间无效拉锯死循环。
+- **返工与审查上限**。连续两次验证失败、超时或执行出错会提示主 Agent 接管。独立审查达到上限后，Core 会阻止继续派发这项任务。换一条用户消息、修改文件列表或重置副手都不会解除限制。切换到无关任务时用 `--new-task`，已有 `pending` 需要先处理。
 - **回滚副手改动**。合入前丢弃候选改动。快照合入只写回副手增量，保留 HEAD 和暂存区。回滚时如果涉及的文件已被再次修改，Core 会拒绝整次操作。独立提交仍通过 `git revert` 撤销。手动混合提交需要主 Agent 自行撤销。仅旧派单支持 `--force` 恢复完整快照。
 
 Pair 和 Drove 共用仓库的 Git 配置。默认的 `auto` 在有本地改动时使用快照，工作区干净时使用 HEAD。`git config herdr2.workspaceBase head` 只使用提交版本，`git config herdr2.workspaceBase snapshot` 始终使用快照，`git config --unset herdr2.workspaceBase` 取消仓库覆盖。快照取文件在磁盘上的内容，工作区版本会覆盖同一文件的暂存版本。Git 忽略的未跟踪文件、本地新增或改动的符号链接、常见密钥文件名、部分缓存和超过 16 MiB 的本地文件改动不会带入。文件名过滤无法识别源码里的秘密，敏感仓库可选 `head`。
+
+#### 审查权限和外部补丁
+
+桌面 Pair 设置里可以为审查员选择权限。默认的「按提示只读」允许工具调用，Core 在审查后检查本地改动。该检查无法阻止远端写入。选择「受限 ACP」或在绑定时传入 `--reviewer-access restricted`，需要 ACP 审查员、`--sandbox true` 和目标 Linux 主机上可用的 bwrap。Core 只批准读取、检索和思考类 ACP 权限请求，拒绝编辑、执行命令和未知请求，并将主仓库与隔离工作区以只读方式挂载。条件不满足时绑定失败。
+
+也可以在对话框输入 `/pair bind codex --reviewer claude --reviewer-access restricted`。用 `/pair diff --external-repo NAME` 查看指定仓库的文件统计，完整补丁可通过下方 CLI 命令读取。
+
+受限模式只控制发给 Core 的权限请求和上述本地挂载。适配器自行发起的网络访问、远端账号权限和工作区外的文件仍需单独管理。构建和测试请配置到 `--verify`。
+
+本地修改由 Core 自动固定。涉及外部仓库时，副手在每个仓库生成本轮差异，使用与回执 `repos` 一致的标识导入。后续批次加 `--append`。
+
+```bash
+h2 pair patch export --id "$ID" --source remote/api --from-file api.patch
+h2 pair patch export --id "$ID" --source remote/ui --from-file ui.patch --append
+h2 pair diff --id "$ID" --external-repo remote/api
+```
+
+主会话用 `externalPatches` 核对各批次的来源、基线（如有）、文件、SHA-256 和截断状态。缺失、截断或内容变化时检查 `evidenceIssues`，重新派发并补齐材料。混合任务的普通 `pair diff` 展示本地候选。合入和回滚只作用于受管的本地仓库。各远端仓库的验证、合入和撤销须分别确认。
+
+#### 返工时如何保留已有修改
+
+Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任务仍可能待合入。查看 `h2 --json pair status` 的 `binding.activeTask`，按 `phase`、`round` 和 `nextActions` 选择操作。执行中可用 `h2 pair steer --id "$ID" "补充指令"`，等待回复时先核对机器和目标 Agent。返工时，若有“本轮差异”，可用 `h2 pair diff --id "$ID" --attempt` 查看本轮开始至固定候选的变化。合入前还应核对累计差异和外部材料。
+
+接管会停止副手和审查员。请在卡片所示机器的隔离目录中修改，再重新验证。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
+
+首次派发的 `dispatchId` 也是这项任务的 `taskId`。返工会产生新的 `dispatchId`，沿用同一 `taskId`。例如首轮修改 A 和 B，执行 `reject` 后只需修改 B，下一轮可传 `--strict-files --files B`。即使副手又改了 A，Core 也会把 A 恢复到本轮开始时的内容。`pair diff` 仍显示 A 和 B 的累计变化。严格模式必须列出相对路径或通配符。若绑定在 `pkg/`，可写 `src/foo.txt` 或 `pkg/src/foo.txt`。若本轮改动全部越界并被撤回，且没有其他执行或验证错误，结果为 `workspace_changed`。检查 `revertedUnhintedFiles` 并修正范围后再派发。
+
+后台执行失败时，用 `h2 --json pair status` 查看 `binding.lastError` 和最新派发记录。排除故障后在原工作区重试。每次验证都从候选提交创建临时 Git 工作区。没有本地修改时使用任务基线。验证结束后 Core 清理临时目录，修复后重新验证也会使用新目录。用 `verify.verifiedCommit` 查看验证对象，`verify.reason` 查看结果原因。若验证写入了非缓存源码文件，即使退出码为 0，结果也是 `workspace_changed`。检查 `verify.changedFiles`，将生成物改写到临时目录或缓存。工作区隔离无法阻止命令访问外部绝对路径或远程服务。
+
+#### 主会话接管与重新验收
+
+审查达到上限、验证失败或已经拒绝候选时，主会话可以接管最近一次派发。接管会停止当前副手和审查员，保留隔离工作区。若仍有权限请求或进程在写入，先处理阻塞。使用 `--on <机器名>` 时，下面的每条命令都应指定同一台机器，返回的路径也属于该机器。
+
+```bash
+h2 --json pair takeover --id "$LAST_DISPATCH_ID"
+# 在返回的 execCwd 中修改，用 taskId 指定当前任务
+h2 --json pair verify --id "$LAST_DISPATCH_ID" --task-id "$TASK_ID" --verify 'cargo test rate_limit'
+h2 pair diff --id "$NEW_DISPATCH_ID"
+h2 pair merge --id "$NEW_DISPATCH_ID" --candidate "$CANDIDATE_SHA"
+```
+
+已有验证命令时可省略 `--verify`。重验失败可以继续编辑，重验成功且有改动时会产生新的 `pending` 候选。主会话重验不会伪造审查批准。若还需要修改，先 `reject` 再编辑和重验。接管期间无法派发新任务，重置副手也会保留接管状态。可通过 `h2 --json pair status` 查看 `binding.takeover` 及恢复引用。
+
+放弃接管前，先运行 `h2 pair rollback --dry-run`，核对尚未固定的改动，再用 `h2 pair rollback --id "$DISPATCH_ID" --expected-tree "$TREE"` 确认。预览后若文件发生变化，需要重新预览。
 
 ### 6.3 常用 `h2 pair` CLI 命令参考
 
@@ -207,12 +251,18 @@ h2 pair merge --candidate <候选提交SHA>  # 确认合入，保留无关的本
 h2 pair reject                           # 保留工作区，下轮继续修改
 h2 pair merged --commit <实际提交SHA>    # 主 Agent 手动解决冲突并验证后登记
 h2 pair rollback --dry-run               # 先预览丢弃或撤销范围
-h2 pair rollback
+h2 pair rollback --id "$ID" --expected-tree "$DIGEST"  # 丢弃时使用本次预览的 expectedTree
+h2 pair rollback --id "$ID"              # 已合入时按预览撤销
 
 # 清空副手上下文（保留绑定关系，下次派单全新拉起）或解除绑定
 h2 pair reset
 h2 pair unbind
+h2 pair unbind --keep-sub                # 保留运行中的副手，停止审查员
 ```
+
+丢弃预览包含候选固定后新增的改动、暂存文件和清理时会删除的忽略文件。确认时带上派发 ID 和预览返回的校验值。内容变化后需重新预览。撤销已合入的改动前先处理 `conflicts`，执行时 Git 会再次检查。混合手工提交需要手动撤销。
+
+只有副手还在运行且没有活动派发时才能用 `--keep-sub`。解绑后，关闭主会话不会终止这个副手。副手退出后，Core 确认没有其他会话使用该目录，再按快照规则保存可恢复的改动并清理。忽略文件、敏感文件和大文件等可能被排除，退出前请另行保存。用 `git for-each-ref 'refs/herdr2/recovery/kept_*'` 查看保留的引用，核对并恢复所需内容后用 `git update-ref -d <完整引用名>` 清理。
 
 ---
 

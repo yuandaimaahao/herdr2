@@ -63,8 +63,11 @@ pub(crate) fn worktrees_root(state_dir: &std::path::Path) -> PathBuf {
 
 /// Record statuses that mean "the pending worktree is still this subtask's active workspace"
 /// and a follow-up (repair / rework) dispatch must continue in it without losing work.
-fn repairable_status(status: &str) -> bool {
-    matches!(status, "workspace_changed" | "verify_failed" | "changes_requested" | "blocked" | "rejected")
+pub(super) fn repairable_status(status: &str) -> bool {
+    matches!(
+        status,
+        "workspace_changed" | "verify_failed" | "changes_requested" | "blocked" | "rejected" | "timeout" | "error"
+    )
 }
 
 /// Newest record sharing this worktree (decisions never read a stale older record).
@@ -101,6 +104,8 @@ impl super::PairRuntime {
             return Err(RpcError::invalid_params("binding closed while preparing its checkout"));
         };
         if !decision.continuing {
+            b.consecutive_failures = 0;
+            b.last_review_main_turn = None;
             b.review_round = 0;
             b.review_base_ref = None;
             b.review_handoff_turn = None;
@@ -145,7 +150,14 @@ pub(crate) fn ensure_dispatch_isolation(
         let newest = newest_record_for(binding, &active);
         let last_status = newest.map(|r| r.status.clone());
         match last_status.as_deref() {
-            Some(status) if repairable_status(status) || matches!(status, "timeout" | "error") => {
+            Some(status) if repairable_status(status) => {
+                if !new_task && binding.review_handoff_turn.is_some() {
+                    return Err(RpcError::new(
+                        "review_handoff",
+                        "review reached its round limit for this task",
+                        "finish the task in main, or pass --new-task for an unrelated assignment",
+                    ));
+                }
                 crate::worktree::validate_owned_worktree(&norm.repo_root, &worktree_dir).map_err(RpcError::internal)?;
                 // Repair: same worktree, persisted base + branch (creation-authoritative).
                 let base_commit = binding
@@ -203,7 +215,10 @@ pub(crate) fn ensure_dispatch_isolation(
         .map_err(|e| RpcError::new("cannot_isolate", e, "check the owner workspace and baseline configuration"))?;
     if let Some(active) = &binding.active_worktree {
         let dir = PathBuf::from(active);
-        if let Ok(notice) = crate::worktree::refresh_owned_worktree(&norm.repo_root, &dir, &base.commit) {
+        // Never remove a live worker's cwd as a fallback for a failed refresh.
+        if !dir.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            let notice = crate::worktree::refresh_owned_worktree(&norm.repo_root, &dir, &base.commit)
+                .map_err(RpcError::internal)?;
             return Ok(IsolationDecision {
                 ctx: IsolationCtx {
                     notice,
@@ -217,7 +232,6 @@ pub(crate) fn ensure_dispatch_isolation(
                 continuing: false,
             });
         }
-        discard_worktree(&norm.repo_root, active);
     }
     let parent = worktrees_root(state_dir);
     let owned = crate::worktree::create_at(&norm.repo_root, &parent, &base.commit).map_err(|e| {
@@ -254,15 +268,6 @@ pub(crate) fn binding_exec_cwd(binding: &PairBinding) -> String {
         return exec.to_string_lossy().into_owned();
     }
     binding.cwd.clone()
-}
-
-/// Best-effort lifecycle discard of a binding's worktree (never touches the owner tree).
-pub(crate) fn discard_worktree(repo_root: &std::path::Path, worktree_dir: &str) {
-    if worktree_dir.trim().is_empty() {
-        return;
-    }
-    let dir = PathBuf::from(worktree_dir);
-    let _ = crate::worktree::discard_owned_worktree(repo_root, &dir);
 }
 
 pub(crate) fn pair_view(b: &PairBinding) -> Option<View> {
@@ -316,45 +321,24 @@ pub(crate) fn candidate_file_stats(
     changed_file_stats(&candidate.changed_files)
 }
 
-pub(super) fn filter_scope(
-    ctx: &super::DispatchFinalizeCtx,
-    i: &IsolationCtx,
-    candidate: &mut Option<crate::worktree::Candidate>,
-    reverted: &mut Vec<String>,
-) -> Result<(), RpcError> {
-    let Some(c) = candidate else { return Ok(()) };
-    let hints = super::verify::compute_unhinted_files(&candidate_file_stats(c), &ctx.files_hint);
-    let collateral = super::verify::select_collateral_paths_to_revert(&hints, &ctx.files_hint, ctx.strict_files);
-    if !collateral.is_empty() {
-        super::verify::restore_paths_from_pre_ref(
-            &i.worktree_dir.to_string_lossy(),
-            &c.base_commit,
-            &c.commit,
-            &collateral,
-        )
-        .map_err(RpcError::internal)?;
-        reverted.extend(collateral);
-        let _ = crate::worktree::drop_candidate_ref(&i.repo_root, c);
-        *candidate = crate::worktree::pin_candidate(&i.worktree_dir, &i.base_commit, &i.target_branch)
-            .map_err(RpcError::internal)?;
-    }
-    Ok(())
-}
-
 pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candidate>) -> Option<String> {
     crate::worktree::check_workspace(&i.worktree_dir, &i.base_commit, candidate).err()
 }
 
-pub(super) fn release(b: &PairBinding) {
+pub(super) fn release_candidates(b: &PairBinding) {
     let root = PathBuf::from(&b.cwd);
-    let dir = b.active_worktree.clone();
     let refs: Vec<_> = b.history.iter().filter_map(|r| r.candidate.clone()).collect();
-    tokio::task::spawn_blocking(move || {
-        if let Some(dir) = dir {
-            discard_worktree(&root, &dir);
-        }
+    if refs.is_empty() {
+        return;
+    }
+    let release = move || {
         for c in refs {
             let _ = crate::worktree::drop_candidate_ref(&root, &c);
         }
-    });
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(release);
+    } else {
+        release();
+    }
 }

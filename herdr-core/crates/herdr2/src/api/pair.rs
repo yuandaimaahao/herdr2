@@ -35,10 +35,37 @@ pub(super) async fn pair_config_get(core: Ctx<'_>, p: PairConfigGetParams) -> Re
     Ok(core.pair.config_get())
 }
 
+fn requires_restricted_config(p: &PairConfigSetParams) -> bool {
+    p.default_sub
+        .iter()
+        .chain(p.workspace_sub.iter())
+        .chain(p.workspaces.iter().flat_map(|w| w.values()))
+        .any(|spec| spec.active_reviewer().is_some_and(|r| r.access == PairReviewerAccess::Restricted))
+}
+
+pub(super) async fn pair_config_set_restricted(core: Ctx<'_>, p: PairConfigSetParams) -> Result<PairConfig, RpcError> {
+    if !requires_restricted_config(&p) {
+        return Err(RpcError::invalid_params("expected restricted reviewer defaults"));
+    }
+    pair_config_set(core, p).await
+}
+
+pub(super) async fn pair_bind_restricted(core: Ctx<'_>, p: PairBindParams) -> Result<PairBindingView, RpcError> {
+    if !requires_restricted_bind(&p) {
+        return Err(RpcError::invalid_params("expected restricted reviewer"));
+    }
+    pair_bind(core, p).await
+}
+
+fn requires_restricted_bind(p: &PairBindParams) -> bool {
+    p.reviewer_access == Some(PairReviewerAccess::Restricted)
+        || p.reviewer.as_ref().is_some_and(|r| r.access == PairReviewerAccess::Restricted)
+}
+
 pub(super) async fn pair_config_set(core: Ctx<'_>, p: PairConfigSetParams) -> Result<PairConfig, RpcError> {
+    let method = if requires_restricted_config(&p) { "pair.config.set.restricted" } else { "pair.config.set" };
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.config.set", serde_json::to_value(&p).unwrap_or_default())
-            .await?
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
@@ -46,17 +73,35 @@ pub(super) async fn pair_config_set(core: Ctx<'_>, p: PairConfigSetParams) -> Re
 }
 
 pub(super) async fn pair_bind(core: Ctx<'_>, p: PairBindParams) -> Result<PairBindingView, RpcError> {
+    let method = if requires_restricted_bind(&p) {
+        if p.reviewer_enabled == Some(false)
+            || p.reviewer.as_ref().is_some_and(|r| !r.enabled || r.access != PairReviewerAccess::Restricted)
+        {
+            return Err(RpcError::invalid_params("conflicting restricted reviewer settings"));
+        }
+        "pair.bind.restricted"
+    } else {
+        "pair.bind"
+    };
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.bind", serde_json::to_value(&p).unwrap_or_default()).await?
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
     core.pair.bind(core.core, p).await
 }
 
+pub(super) async fn pair_unbind_keep(core: Ctx<'_>, p: PairUnbindParams) -> Result<PairUnbindResult, RpcError> {
+    if p.kill_sub {
+        return Err(RpcError::invalid_params("invalid parameters for pair.unbind.keep"));
+    }
+    pair_unbind(core, p).await
+}
+
 pub(super) async fn pair_unbind(core: Ctx<'_>, p: PairUnbindParams) -> Result<PairUnbindResult, RpcError> {
+    let method = if !p.kill_sub { "pair.unbind.keep" } else { "pair.unbind" };
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.unbind", serde_json::to_value(&p).unwrap_or_default()).await?
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
@@ -90,9 +135,17 @@ pub(super) async fn pair_dispatch(core: Ctx<'_>, p: PairDispatchParams) -> Resul
     core.pair.dispatch(core.core, p).await
 }
 
+pub(super) async fn pair_steer_active(core: Ctx<'_>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
+    if p.dispatch_id.as_ref().is_none_or(|id| id.trim().is_empty()) {
+        return Err(RpcError::invalid_params("dispatch ID required"));
+    }
+    pair_steer(core, p).await
+}
+
 pub(super) async fn pair_steer(core: Ctx<'_>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
+    let method = if p.dispatch_id.is_some() { "pair.steer.active" } else { "pair.steer" };
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.steer", serde_json::to_value(&p).unwrap_or_default()).await?
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
@@ -100,9 +153,22 @@ pub(super) async fn pair_steer(core: Ctx<'_>, p: PairSteerParams) -> Result<Pair
 }
 
 pub(super) async fn pair_diff(core: Ctx<'_>, p: PairDiffParams) -> Result<PairDiffResult, RpcError> {
-    if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.diff", serde_json::to_value(&p).unwrap_or_default()).await?
+    if let Some(r) = forward_if_remote::<PairDiffResult>(
+        core,
+        p.on.as_deref(),
+        "pair.diff",
+        serde_json::to_value(&p).unwrap_or_default(),
+    )
+    .await?
     {
+        if p.attempt && !r.attempt {
+            return Err(RpcError::invalid_params("target daemon lacks attempt diffs"));
+        }
+        if let Some(repo) = p.external_repo.as_deref()
+            && r.post_ref != format!("external:{repo}")
+        {
+            return Err(RpcError::invalid_params("target daemon lacks external diff support"));
+        }
         return Ok(r);
     }
     core.pair.diff(core.core, p).await
@@ -135,6 +201,16 @@ pub(super) async fn pair_reject(core: Ctx<'_>, p: PairRejectParams) -> Result<Pa
     core.pair.reject(core.core, p).await
 }
 
+pub(super) async fn pair_rollback_confirmed(
+    core: Ctx<'_>,
+    p: PairRollbackParams,
+) -> Result<PairRollbackResult, RpcError> {
+    if p.expected_tree.is_none() || p.dispatch_id.is_none() || p.dry_run || p.force {
+        return Err(RpcError::invalid_params("invalid parameters for pair.rollback.confirmed"));
+    }
+    pair_rollback(core, p).await
+}
+
 pub(super) async fn pair_rollback(core: Ctx<'_>, p: PairRollbackParams) -> Result<PairRollbackResult, RpcError> {
     // A dry-run request must NEVER mutate: forwarded to remotes via the dedicated preview
     // method (a legacy remote that ignores the unknown `dryRun` flag would roll back for
@@ -142,8 +218,9 @@ pub(super) async fn pair_rollback(core: Ctx<'_>, p: PairRollbackParams) -> Resul
     if p.dry_run {
         return pair_rollback_preview(core, p).await;
     }
+    let method = if p.expected_tree.is_some() { "pair.rollback.confirmed" } else { "pair.rollback" };
     if let Some(r) =
-        forward_if_remote(core, p.on.as_deref(), "pair.rollback", serde_json::to_value(&p).unwrap_or_default()).await?
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
@@ -173,4 +250,30 @@ pub(super) async fn pair_reset(core: Ctx<'_>, p: PairResetParams) -> Result<Pair
         return Ok(r);
     }
     core.pair.reset(core.core, p).await
+}
+
+pub(super) async fn pair_takeover(core: Ctx<'_>, p: PairTakeoverParams) -> Result<PairTakeoverResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.takeover", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.takeover(core.core, p).await
+}
+
+pub(super) async fn pair_verify_active(core: Ctx<'_>, p: PairVerifyParams) -> Result<PairMainVerifyResult, RpcError> {
+    if p.dispatch_id.as_ref().is_none_or(|id| id.trim().is_empty()) {
+        return Err(RpcError::invalid_params("dispatch ID required"));
+    }
+    pair_verify(core, p).await
+}
+
+pub(super) async fn pair_verify(core: Ctx<'_>, p: PairVerifyParams) -> Result<PairMainVerifyResult, RpcError> {
+    let method = if p.dispatch_id.is_some() { "pair.verify.active" } else { "pair.verify" };
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.verify_main(core.core, p).await
 }

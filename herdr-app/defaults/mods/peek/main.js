@@ -1298,8 +1298,8 @@ export default class Peek extends View {
     if (pairCmd) {
       if (pairCmd.action === "invalid") {
         const usage = tr(
-          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy] [--reviewer <p>] [--review-rounds <n>] [--no-reviewer]",
-          "用法：/pair [codex|claude|agy|status|ls|config|diff [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy] [--reviewer <预设>] [--review-rounds <轮数>] [--no-reviewer]",
+          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy] [--reviewer <p>] [--reviewer-access prompt|restricted] [--review-rounds <n>] [--no-reviewer]",
+          "用法：/pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy] [--reviewer <预设>] [--reviewer-access prompt|restricted] [--review-rounds <轮数>] [--no-reviewer]",
         );
         this.error = pairCmd.help ? usage : `${pairCmd.reason}. ${usage}`;
         this.cx?.notify?.();
@@ -1320,8 +1320,9 @@ export default class Peek extends View {
       this.applyComposerText("", 0);
       this.writeSavedDraft(terminal, "");
       this.error = null;
-      if (pairCmd.action === "dialog") {
-        openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: terminal } });
+      if (pairCmd.action === "dialog" || pairCmd.action === "rollback") {
+        const preview = pairCmd.action === "rollback" ? { previewRollback: true, dispatchId: pairCmd.dispatchId, force: pairCmd.force } : {};
+        openOverlay({ mod: "pair", kind: "dialog", width: 540, props: { main: terminal, ...preview } });
         this.cx?.notify?.();
         return;
       }
@@ -1342,14 +1343,13 @@ export default class Peek extends View {
         if (typeof pairCmd.sandbox === "boolean") args.push("--sandbox", String(pairCmd.sandbox));
         if (pairCmd.noReviewer) args.push("--no-reviewer");
         if (pairCmd.reviewer) args.push("--reviewer", pairCmd.reviewer);
+        if (pairCmd.reviewerAccess) args.push("--reviewer-access", pairCmd.reviewerAccess);
         if (pairCmd.reviewRounds) args.push("--review-rounds", String(pairCmd.reviewRounds));
       } else if (pairCmd.action === "unbind") {
         if (pairCmd.keepSub) args.push("--keep-sub");
-      } else if (pairCmd.action === "rollback") {
-        if (pairCmd.dispatchId) args.push("--dispatch-id", pairCmd.dispatchId);
-        if (pairCmd.force) args.push("--force");
       } else if (pairCmd.action === "diff") {
         if (pairCmd.dispatchId) args.push("--dispatch-id", pairCmd.dispatchId);
+        if (pairCmd.externalRepo) args.push("--external-repo", pairCmd.externalRepo);
         if (pairCmd.path) args.push("--path", pairCmd.path);
       }
       if (machine) args.push("--on", machine);
@@ -1373,14 +1373,13 @@ export default class Peek extends View {
         const boundKind = String(parsed?.spec?.kind || pairCmd.kind || "acp").toLowerCase() === "cli" ? "CLI" : "ACP";
         const cfgKind = String(parsed?.defaultSub?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
         const stKind = String(parsed?.binding?.spec?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
+        const phase = parsed?.binding?.activeTask?.phase || parsed?.binding?.status;
         const body = pairCmd.action === "bind"
           ? tr(`Bound ${boundKind} sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ${boundKind} 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
           : pairCmd.action === "unbind"
             ? tr("Unbound paired sub-agent", "已解绑副 Agent")
             : pairCmd.action === "reset"
               ? tr("Reset paired sub-agent context", "已重置副手上下文")
-              : pairCmd.action === "rollback"
-                ? tr(`Rolled back dispatch ${parsed?.dispatchId || ""}`, `已回滚派发 ${parsed?.dispatchId || ""}`)
                 : pairCmd.action === "diff"
                   ? tr(`Diff ${parsed?.dispatchId || ""}: ${(parsed?.files || []).length} file(s) changed`, `派发 ${parsed?.dispatchId || ""} 变更了 ${(parsed?.files || []).length} 个文件`)
                   : pairCmd.action === "ls"
@@ -1388,7 +1387,7 @@ export default class Peek extends View {
                     : pairCmd.action === "config"
                       ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}${cfgKind}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}${cfgKind}`)
                       : parsed?.bound
-                        ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${parsed?.binding?.status})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${parsed?.binding?.status}）`)
+                        ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${phase})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${phase}）`)
                         : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });

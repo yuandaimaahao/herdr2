@@ -53,39 +53,40 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
             None => (false, None, None, None, None, None),
         };
     let reviewer_custom_argv = binding.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty());
-    let (reviewer_live, reviewer_state, reviewer_activity, rev_ctx) =
-        match binding.reviewer_addr.as_deref().and_then(parse_sub_target) {
-            Some(TargetKey::Agent(id)) => {
-                let a = st.reg.agents.get(&id);
-                let act = st.transcripts.get(&id).and_then(extract_acp_live_activity);
-                let ctx = a.and_then(|a| a.context_usage);
-                (
-                    a.is_some_and(is_acp_sub_healthy),
-                    a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())),
-                    act,
-                    ctx,
-                )
-            }
-            Some(TargetKey::Terminal(id)) => {
-                let t = st.pty_reg.terminals.get(&id);
-                let (act, ctx) = inspect_live_pty_screen(&st, id);
-                (
-                    t.is_some_and(|t| is_pty_sub_healthy(t, reviewer_custom_argv)),
-                    t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
-                    act,
-                    ctx,
-                )
-            }
-            None => (false, None, None, None),
-        };
-    let sub_context_used = sub_ctx.as_ref().map(|c| c.used).filter(|&u| u > 0).unwrap_or(binding.total_usage.context_used);
-    let sub_context_size = sub_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.total_usage.context_size);
+    let (reviewer_live, reviewer_state, reviewer_activity, rev_ctx) = match binding
+        .reviewer_addr
+        .as_deref()
+        .and_then(parse_sub_target)
+    {
+        Some(TargetKey::Agent(id)) => {
+            let a = st.reg.agents.get(&id);
+            let act = st.transcripts.get(&id).and_then(extract_acp_live_activity);
+            let ctx = a.and_then(|a| a.context_usage);
+            (a.is_some_and(is_acp_sub_healthy), a.and_then(|a| a.status.as_ref().map(|s| s.state.clone())), act, ctx)
+        }
+        Some(TargetKey::Terminal(id)) => {
+            let t = st.pty_reg.terminals.get(&id);
+            let (act, ctx) = inspect_live_pty_screen(&st, id);
+            (
+                t.is_some_and(|t| is_pty_sub_healthy(t, reviewer_custom_argv)),
+                t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
+                act,
+                ctx,
+            )
+        }
+        None => (false, None, None, None),
+    };
+    let sub_context_used =
+        sub_ctx.as_ref().map(|c| c.used).filter(|&u| u > 0).unwrap_or(binding.total_usage.context_used);
+    let sub_context_size =
+        sub_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.total_usage.context_size);
     let reviewer_context_used =
         rev_ctx.as_ref().map(|c| c.used).filter(|&u| u > 0).unwrap_or(binding.reviewer_total_usage.context_used);
     let reviewer_context_size =
         rev_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.reviewer_total_usage.context_size);
 
-    PairBindingView {
+    let mut view = PairBindingView {
+        active_task: None,
         binding,
         main_live,
         sub_live,
@@ -100,7 +101,89 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         reviewer_context_size,
         pending_permission,
         pending_question,
+    };
+    drop(st);
+    view.active_task = task_view(&view);
+    view
+}
+
+fn task_view(view: &PairBindingView) -> Option<super::types::PairTaskView> {
+    let b = &view.binding;
+    let r = b.history.last()?;
+    let task_id = r.task_id.as_deref().unwrap_or(&r.id);
+    let running = b.active_dispatch_id.is_some();
+    if b.active_dispatch_id.as_ref().is_some_and(|id| id != &r.id) {
+        return None;
     }
+    let waiting = view.pending_permission.is_some() || view.pending_question.is_some();
+    let owned = b.takeover.is_some();
+    let checkout = r.worktree.as_ref().filter(|dir| Some(*dir) == b.active_worktree.as_ref());
+    let repair = super::isolation::repairable_status(&r.status);
+    let pending = r.status == "pending";
+    let phase = if waiting {
+        "blocked"
+    } else if running && r.by_main {
+        "verifying"
+    } else if running {
+        b.status.as_str()
+    } else if r.status == "merged" && r.landed.as_ref().is_some_and(|l| l.worktree_applied) {
+        "applied"
+    } else if owned && repair {
+        "taken_over"
+    } else {
+        &r.status
+    };
+    let mut actions: Vec<String> = Vec::new();
+    if r.candidate.is_some() || r.patch_file.is_some() || !r.external_patches.is_empty() {
+        actions.push("diff".into())
+    }
+    if r.attempt_base.is_some() && r.candidate.is_some() {
+        actions.push("attempt".into())
+    }
+    if checkout.is_some() && (running || repair || pending) {
+        actions.push("live".into())
+    }
+    let can_steer = running
+        && !waiting
+        && !owned
+        && b.status == super::types::PairStatus::Dispatching
+        && view.sub_live
+        && view.sub_state.as_deref() == Some("working");
+    if can_steer {
+        actions.push("steer".into())
+    }
+    if !running && !waiting {
+        if checkout.is_some() && pending && r.candidate.is_some() {
+            if r.evidence_issues.is_empty() {
+                actions.extend(["merge".into(), "merged".into()]);
+            }
+            actions.push("reject".into());
+        }
+        if checkout.is_some()
+            && repair
+            && view.sub_state.as_deref() != Some("working")
+            && view.reviewer_state.as_deref() != Some("working")
+        {
+            actions.push(if owned { "verify" } else { "takeover" }.into());
+        }
+        if r.status != "rolled_back"
+            && (r.landed.is_some()
+                || (checkout.is_some() && (repair || pending))
+                || (r.worktree.is_none() && r.pre_ref.is_some()))
+        {
+            actions.push("rollback".into());
+        }
+    }
+    Some(super::types::PairTaskView {
+        dispatch_id: r.id.clone(),
+        task_id: task_id.into(),
+        phase: phase.into(),
+        next_actions: actions,
+        round: b.history.iter().rev().take_while(|h| h.task_id.as_deref().unwrap_or(&h.id) == task_id).count(),
+        exec_cwd: checkout.map(|dir| {
+            Path::new(dir).join(b.active_worktree_subdir.as_deref().unwrap_or("")).to_string_lossy().into_owned()
+        }),
+    })
 }
 
 /// Only use a current reading. Cumulative billing from an older process is not a live window.
@@ -151,7 +234,8 @@ fn extract_acp_live_activity(tr: &Transcript) -> Option<String> {
 /// Extracts a concise 1-line live activity summary from a coding CLI's PTY screen (`cursor-agent`,
 /// `grok`, `codex`, `claude`, `agy`), skipping TUI borders, empty input prompts, and shortcut bars.
 pub(crate) fn extract_pty_screen_activity(raw_screen: &str) -> Option<String> {
-    const SPINNERS: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '✻', '✽', '✢', '✳', '◐', '◓', '◑', '◒'];
+    const SPINNERS: &[char] =
+        &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '✻', '✽', '✢', '✳', '◐', '◓', '◑', '◒'];
     let mut spinner_status: Option<String> = None;
     let mut milestone_action: Option<String> = None;
     let mut fallback_line: Option<String> = None;
@@ -396,17 +480,13 @@ pub(crate) fn parse_agent_host_usage_file(
         matched_any = true;
         let raw_in = t["inputTokens"].as_u64().unwrap_or(0);
         let out = t["outputTokens"].as_u64().unwrap_or(0);
-        let cached =
-            t["cachedReadTokens"].as_u64().unwrap_or(0) + t["cacheCreationTokens"].as_u64().unwrap_or(0);
+        let cached = t["cachedReadTokens"].as_u64().unwrap_or(0) + t["cacheCreationTokens"].as_u64().unwrap_or(0);
         let total = t["totalTokens"].as_u64().unwrap_or(0);
         // In `agent-host`, `totalTokens == inputTokens + outputTokens` (i.e. `inputTokens` includes
         // `cachedReadTokens`). Store uncached input in `input_tokens` so `input_tokens + cached_read_tokens`
         // equals total prompt tokens without double-counting.
-        let uncached_in = if total > 0 && raw_in.saturating_add(out) == total && raw_in >= cached {
-            raw_in - cached
-        } else {
-            raw_in
-        };
+        let uncached_in =
+            if total > 0 && raw_in.saturating_add(out) == total && raw_in >= cached { raw_in - cached } else { raw_in };
         uncached_in_sum = uncached_in_sum.saturating_add(uncached_in);
         cached_sum = cached_sum.saturating_add(cached);
         out_sum = out_sum.saturating_add(out);

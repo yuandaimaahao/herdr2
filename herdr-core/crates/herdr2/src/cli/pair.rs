@@ -13,442 +13,16 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-#[derive(Args)]
-pub struct PairCli {
-    #[command(subcommand)]
-    pub sub: PairSub,
-}
+#[path = "pair_args.rs"]
+mod pair_args;
+pub use pair_args::*;
 
-#[derive(Subcommand)]
-pub enum PairSub {
-    /// Read global and per-workspace default Pair Mode configuration.
-    Config {
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Update global Pair Mode default sub-agent configuration (`pair.json`).
-    ConfigSet {
-        /// Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
-        #[arg(long)]
-        agent: Option<String>,
-        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
-        #[arg(long, value_enum)]
-        kind: Option<PairSubKind>,
-        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
-        #[arg(long)]
-        cli: bool,
-        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
-        #[arg(long = "arg")]
-        argv: Vec<String>,
-        /// Clear the configured custom CLI command/arguments.
-        #[arg(long)]
-        clear_args: bool,
-        /// Default model override.
-        #[arg(long)]
-        model: Option<String>,
-        /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        effort: Option<String>,
-        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
-        #[arg(long)]
-        fast: Option<bool>,
-        /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
-        #[arg(long, value_enum)]
-        permissions: Option<PermissionMode>,
-        /// Enable or disable OS process sandboxing for paired sub-agents.
-        #[arg(long)]
-        sandbox: Option<bool>,
-        /// Legacy checkpoint preference. Worktree isolation is always enabled.
-        #[arg(long)]
-        auto_checkpoint: Option<bool>,
-        /// Enable or disable first-turn distilled context sync from main -> sub.
-        #[arg(long)]
-        auto_sync_context: Option<bool>,
-        /// Default wait timeout in seconds per dispatch.
-        #[arg(long)]
-        timeout: Option<u64>,
-        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
-        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
-        #[arg(long)]
-        idle_ttl: Option<u64>,
-        /// Auto-bind newly opened main sessions with the default sub-agent.
-        #[arg(long)]
-        auto_bind: Option<bool>,
-        /// Enable an independent read-only reviewer agent (`<AGENT>` ACP preset).
-        #[arg(long, value_name = "AGENT")]
-        reviewer: Option<String>,
-        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
-        #[arg(long)]
-        reviewer_enabled: Option<bool>,
-        /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
-        #[arg(long)]
-        no_reviewer: bool,
-        /// Reviewer execution plane: `acp` (default) or `cli`.
-        #[arg(long, value_enum)]
-        reviewer_kind: Option<PairSubKind>,
-        /// Shorthand for `--reviewer-kind cli`.
-        #[arg(long)]
-        reviewer_cli: bool,
-        /// Reviewer custom CLI command/argument (repeatable).
-        #[arg(long = "reviewer-arg", value_name = "ARG")]
-        reviewer_argv: Vec<String>,
-        /// Clear the reviewer's custom CLI command/arguments.
-        #[arg(long)]
-        clear_reviewer_args: bool,
-        /// Reviewer model override.
-        #[arg(long)]
-        reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        reviewer_effort: Option<String>,
-        /// Reviewer fast execution mode.
-        #[arg(long)]
-        reviewer_fast: Option<bool>,
-        /// Review rounds per subtask (`1..=5`, default 2).
-        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
-        review_rounds: Option<u32>,
-        /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
-        #[arg(long, value_name = "DIR")]
-        workspace: Option<String>,
-        /// Remove the per-workspace default override for `<DIR>`.
-        #[arg(long, value_name = "DIR")]
-        clear_workspace: Option<String>,
-        /// Clear the configured default sub-agent.
-        #[arg(long)]
-        clear_default: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`).
-    Bind {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
-        #[arg(long)]
-        main: Option<String>,
-        /// ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
-        #[arg(long)]
-        agent: Option<String>,
-        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
-        #[arg(long, value_enum)]
-        kind: Option<PairSubKind>,
-        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
-        #[arg(long)]
-        cli: bool,
-        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
-        #[arg(long = "arg")]
-        argv: Vec<String>,
-        /// Clear the bound custom CLI command/arguments.
-        #[arg(long)]
-        clear_args: bool,
-        /// Optional model override.
-        #[arg(long)]
-        model: Option<String>,
-        /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        effort: Option<String>,
-        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
-        #[arg(long)]
-        fast: Option<bool>,
-        /// ACP permission policy (`approve-all` by default).
-        #[arg(long, value_enum)]
-        permissions: Option<PermissionMode>,
-        /// Run the sub-agent under Herdr2's OS sandbox (default true).
-        #[arg(long)]
-        sandbox: Option<bool>,
-        /// Legacy checkpoint preference. Worktree isolation is always enabled.
-        #[arg(long)]
-        auto_checkpoint: Option<bool>,
-        /// Sync recent main-session context to the sub-agent on first dispatch (default true).
-        #[arg(long)]
-        auto_sync_context: Option<bool>,
-        /// Default wait timeout in seconds per dispatch.
-        #[arg(long)]
-        timeout: Option<u64>,
-        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
-        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
-        #[arg(long)]
-        idle_ttl: Option<u64>,
-        /// Optional system prompt appended to the sub-agent.
-        #[arg(long)]
-        system_prompt: Option<String>,
-        /// Enable an independent read-only reviewer agent (`<AGENT>` ACP preset).
-        #[arg(long, value_name = "AGENT")]
-        reviewer: Option<String>,
-        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
-        #[arg(long)]
-        reviewer_enabled: Option<bool>,
-        /// Disable and remove the bound reviewer.
-        #[arg(long)]
-        no_reviewer: bool,
-        /// Reviewer execution plane: `acp` (default) or `cli`.
-        #[arg(long, value_enum)]
-        reviewer_kind: Option<PairSubKind>,
-        /// Shorthand for `--reviewer-kind cli`.
-        #[arg(long)]
-        reviewer_cli: bool,
-        /// Reviewer custom CLI command/argument (repeatable).
-        #[arg(long = "reviewer-arg", value_name = "ARG")]
-        reviewer_argv: Vec<String>,
-        /// Clear the reviewer's custom CLI command/arguments.
-        #[arg(long)]
-        clear_reviewer_args: bool,
-        /// Reviewer model override.
-        #[arg(long)]
-        reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        reviewer_effort: Option<String>,
-        /// Reviewer fast execution mode.
-        #[arg(long)]
-        reviewer_fast: Option<bool>,
-        /// Review rounds per subtask (`1..=5`, default 2).
-        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
-        review_rounds: Option<u32>,
-        /// Optional working directory override.
-        #[arg(long)]
-        cwd: Option<String>,
-        /// Defer spawning the sub-agent until first dispatch instead of allocating its session immediately.
-        #[arg(long)]
-        lazy: bool,
-        /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
-        #[arg(long)]
-        spawn_reviewer: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Unbind the paired sub-agent from a main session (optionally keeping its process alive).
-    Unbind {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Keep any live sub-agent process running instead of terminating it.
-        #[arg(long)]
-        keep_sub: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Show the paired sub-agent status, config, and recent dispatch history for a main session.
-    #[command(visible_alias = "get")]
-    Status {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// List all active 1-to-1 pair bindings and default Pair Mode configuration.
-    #[command(visible_alias = "list")]
-    Ls {
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result.
-    Dispatch {
-        /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
-        task: Option<String>,
-        /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
-        #[arg(long)]
-        stdin: bool,
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Optional concise title for history/UI display.
-        #[arg(long)]
-        title: Option<String>,
-        /// Focus file paths (comma-separated or repeatable).
-        #[arg(long = "files", value_delimiter = ',')]
-        files: Vec<String>,
-        /// Acceptance criteria for the delegated task.
-        #[arg(long)]
-        acceptance: Option<String>,
-        /// Guardrails or out-of-scope constraints.
-        #[arg(long)]
-        constraints: Option<String>,
-        /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
-        #[arg(long)]
-        check: Option<String>,
-        /// Optional shell verification command run independently after the sub-agent completes.
-        #[arg(long)]
-        verify: Option<String>,
-        /// Force or skip first-turn main->sub context sync.
-        #[arg(long)]
-        sync_context: Option<bool>,
-        /// Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification.
-        #[arg(long)]
-        strict_files: bool,
-        /// Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled).
-        #[arg(long)]
-        auto_fix: Option<bool>,
-        /// Return immediately without waiting for the sub-agent turn to settle.
-        #[arg(long)]
-        no_wait: bool,
-        /// Start a fresh review cycle for an unrelated subtask (resets reviewer rounds).
-        #[arg(long)]
-        new_task: bool,
-        /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
-        #[arg(long, value_enum, value_name = "auto|force|skip")]
-        review: Option<PairReviewMode>,
-        /// Timeout in seconds for waiting on this dispatch.
-        #[arg(long)]
-        timeout: Option<f64>,
-        /// Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Send mid-turn steering guidance to the paired sub-agent.
-    Steer {
-        /// Steering guidance text.
-        text: String,
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Queue behind the current turn instead of interrupting immediately.
-        #[arg(long)]
-        no_interrupt: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`.
-    Diff {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
-        #[arg(long, alias = "id")]
-        dispatch_id: Option<String>,
-        /// Read staged, unstaged and untracked edits in the active isolated worktree.
-        #[arg(long)]
-        live: bool,
-        /// Filter unified diff to a specific relative file path.
-        #[arg(long)]
-        path: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree.
-    Merge {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
-        dispatch_id: Option<String>,
-        /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
-        #[arg(long)]
-        candidate: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Owner-only: record the real commit produced by a manual integration of a pending candidate.
-    Merged {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
-        dispatch_id: Option<String>,
-        /// Real commit now on the target branch representing the integrated work.
-        #[arg(long)]
-        commit: String,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded).
-    Reject {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
-        dispatch_id: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches.
-    Rollback {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
-        #[arg(long, alias = "id")]
-        dispatch_id: Option<String>,
-        /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
-        #[arg(long)]
-        force: bool,
-        /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace.
-        #[arg(long)]
-        dry_run: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Terminate the live paired sub-agent and clear its context while keeping the binding.
-    Reset {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper).
-    Patch {
-        #[command(subcommand)]
-        action: PairPatchSub,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum PairPatchSub {
-    /// Idempotently snapshot pre-edit Git working tree(s) into `<dispatch_id>.ledger.tsv` without touching `HEAD` or `.git/index`.
-    Record {
-        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
-        #[arg(long)]
-        id: Option<String>,
-        /// Git repository directory/directories to record (defaults to `.`).
-        repos: Vec<String>,
-    },
-    /// Export the incremental unified diff (scoped to `--files` when given) into `<temp>/herdr2-pair-diffs/<id>.patch`.
-    Export {
-        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
-        #[arg(long)]
-        id: Option<String>,
-        /// Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default).
-        #[arg(long = "repo", value_name = "DIR")]
-        repos: Vec<String>,
-        /// Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits).
-        #[arg(long, value_delimiter = ',')]
-        files: Vec<String>,
-        /// Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches).
-        #[arg(long)]
-        append: bool,
-        /// Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos.
-        #[arg(long, conflicts_with = "from_file")]
-        stdin: bool,
-        /// Import raw unified diff text from a local file (e.g. transferred from a remote host) instead of local Git repos.
-        #[arg(long = "from-file", value_name = "PATH", conflicts_with = "stdin")]
-        from_file: Option<String>,
-        /// Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility).
-        #[arg(long)]
-        keep_ledger: bool,
-    },
+fn external_reminder(r: &Value, mut text: String) -> String {
+    if let Some(repos) = r["externalRepos"].as_array().filter(|rs| !rs.is_empty()) {
+        let names = repos.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        text.push_str(&format!("\nLocal checkout only. Check external repositories separately: {names}"));
+    }
+    text
 }
 
 fn current_caller() -> Option<String> {
@@ -467,6 +41,7 @@ fn effective_sub_kind(cli: bool, kind: Option<PairSubKind>) -> Result<Option<Pai
 
 /// Reviewer CLI flags shared by `pair bind` and `pair config-set`.
 struct ReviewerFlags {
+    access: Option<crate::pair::types::PairReviewerAccess>,
     agent: Option<String>,
     enabled: Option<bool>,
     kind: Option<PairSubKind>,
@@ -480,7 +55,8 @@ struct ReviewerFlags {
 
 impl ReviewerFlags {
     fn is_empty(&self) -> bool {
-        self.agent.is_none()
+        self.access.is_none()
+            && self.agent.is_none()
             && self.enabled.is_none()
             && self.kind.is_none()
             && self.argv.is_empty()
@@ -497,6 +73,7 @@ impl ReviewerFlags {
             return;
         }
         let mut bp = crate::pair::types::PairBindParams {
+            reviewer_access: self.access,
             reviewer_agent: self.agent.clone(),
             reviewer_enabled: self.enabled,
             reviewer_kind: self.kind,
@@ -515,6 +92,9 @@ impl ReviewerFlags {
 
     /// Pushes the flags as camelCase RPC params (`pair.bind` path: server merges them).
     fn push_rpc(&self, params: &mut Value) {
+        if let Some(a) = self.access {
+            params["reviewerAccess"] = json!(a);
+        }
         if let Some(a) = &self.agent {
             params["reviewerAgent"] = json!(a);
         }
@@ -588,6 +168,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             reviewer_model,
             reviewer_effort,
             reviewer_fast,
+            reviewer_access,
             review_rounds,
             workspace,
             clear_workspace,
@@ -604,6 +185,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 model: reviewer_model,
                 effort: reviewer_effort,
                 fast: reviewer_fast,
+                access: reviewer_access,
                 max_rounds: review_rounds,
             };
             let mut params = json!({ "clearDefault": clear_default });
@@ -708,7 +290,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                     params["defaultSub"] = spec_val;
                 }
             }
-            let r = rpc_call(paths, "pair.config.set", params)?;
+            let restricted =
+                ["defaultSub", "workspaceSub"].iter().any(|&key| params[key]["reviewer"]["access"] == "restricted");
+            let r = rpc_call(paths, if restricted { "pair.config.set.restricted" } else { "pair.config.set" }, params)?;
             let human = format_config(&r);
             Ok(Out { json: r, human })
         }
@@ -740,6 +324,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             reviewer_model,
             reviewer_effort,
             reviewer_fast,
+            reviewer_access,
             review_rounds,
             cwd,
             lazy,
@@ -756,6 +341,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 model: reviewer_model,
                 effort: reviewer_effort,
                 fast: reviewer_fast,
+                access: reviewer_access,
                 max_rounds: review_rounds,
             };
             let mut params = json!({ "lazy": lazy });
@@ -819,7 +405,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.bind", params)?;
+            let method = if params["reviewerAccess"] == "restricted" { "pair.bind.restricted" } else { "pair.bind" };
+            let r = rpc_call(paths, method, params)?;
             let main_a = r["mainAddr"].as_str().unwrap_or("?");
             let sub_agent = spec_display(&r["spec"]);
             let kind_upper = match r["spec"]["kind"].as_str() {
@@ -835,8 +422,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(rev) = r["spec"].get("reviewer").filter(|v| v.is_object()) {
                 let rev_kind = rev["kind"].as_str().unwrap_or("acp");
                 human.push_str(&format!(
-                    " + reviewer {} [read-only {rev_kind}, max {} rounds]",
+                    " + reviewer {} [{rev_kind}, {} access, max {} rounds]",
                     spec_display(rev),
+                    rev["access"].as_str().unwrap_or("prompt"),
                     rev["maxRounds"]
                 ));
             }
@@ -853,12 +441,18 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.unbind", params)?;
+            let r = rpc_call(paths, if keep_sub { "pair.unbind.keep" } else { "pair.unbind" }, params)?;
             let main_a = r["mainAddr"].as_str().unwrap_or("?");
             let human = if r["unbound"].as_bool() == Some(true) {
                 match r["killedSub"].as_str() {
                     Some(sub) => format!("Unbound {main_a} and stopped sub-agent {sub}"),
-                    None => format!("Unbound {main_a}"),
+                    None => match r["keptSub"].as_str() {
+                        Some(sub) => format!(
+                            "Unbound {main_a}. Kept {sub} in {} until it exits.",
+                            r["retainedWorktree"].as_str().unwrap_or("?")
+                        ),
+                        None => format!("Unbound {main_a}"),
+                    },
                 }
             } else {
                 format!("{main_a} had no paired sub-agent")
@@ -1039,7 +633,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_dispatch(&r);
             Ok(Out { json: r, human })
         }
-        PairSub::Steer { text, main, no_interrupt, on } => {
+        PairSub::Steer { dispatch_id, text, main, no_interrupt, on } => {
             let mut params = json!({ "text": text, "interrupt": !no_interrupt });
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -1050,12 +644,18 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
-            let r = rpc_call(paths, "pair.steer", params)?;
+            let method = if let Some(id) = dispatch_id {
+                params["dispatchId"] = json!(id);
+                "pair.steer.active"
+            } else {
+                "pair.steer"
+            };
+            let r = rpc_call(paths, method, params)?;
             let sub = r["subAddr"].as_str().unwrap_or("?");
             let human = format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working"));
             Ok(Out { json: r, human })
         }
-        PairSub::Diff { main, dispatch_id, live, path, on } => {
+        PairSub::Diff { attempt, main, dispatch_id, live, path, on, external_repo } => {
             let mut params = json!({});
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -1075,7 +675,21 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(m) = on {
                 params["on"] = json!(m);
             }
+            if let Some(repo) = &external_repo {
+                params["externalRepo"] = json!(repo);
+            }
+            if attempt {
+                params["attempt"] = json!(true);
+            }
             let r = rpc_call(paths, "pair.diff", params)?;
+            if attempt && r["attempt"] != true {
+                return Err(RpcError::invalid_params("target daemon lacks attempt diffs"));
+            }
+            if let Some(repo) = external_repo
+                && r["postRef"] != format!("external:{repo}")
+            {
+                return Err(RpcError::invalid_params("target daemon does not support external diffs"));
+            }
             let patch = r["patch"].as_str().unwrap_or("");
             if live && r["live"] != true {
                 return Err(RpcError::new(
@@ -1095,6 +709,36 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                     human.push_str("\n[patch truncated — use --path to narrow the diff]");
                 }
             }
+            Ok(Out { json: r, human })
+        }
+        PairSub::Takeover { main, dispatch_id, on } => {
+            let r = rpc_call(
+                paths,
+                "pair.takeover",
+                json!({"main":main,"caller":caller,"dispatchId":dispatch_id,"on":on}),
+            )?;
+            let human = format!(
+                "Main owns task {}. Edit in {}. Inspect with h2 pair diff --live, then run h2 pair verify --task-id {}{}",
+                r["taskId"].as_str().unwrap_or("?"),
+                r["execCwd"].as_str().unwrap_or("?"),
+                r["taskId"].as_str().unwrap_or("?"),
+                if r["verifyCmd"].is_null() { " --verify '<command>'" } else { "" }
+            );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Verify { dispatch_id, main, task_id, verify, verify_timeout_sec, on } => {
+            let r = rpc_call(
+                paths,
+                if dispatch_id.is_some() { "pair.verify.active" } else { "pair.verify" },
+                json!({"dispatchId":dispatch_id,"main":main,"caller":caller,"taskId":task_id,"verifyCmd":verify,"verifyTimeoutSec":verify_timeout_sec,"on":on}),
+            )?;
+            let human = format!(
+                "{} [{}] {}\n{}",
+                r["dispatchId"].as_str().unwrap_or("?"),
+                r["status"].as_str().unwrap_or("?"),
+                r["summary"].as_str().unwrap_or(""),
+                r["verify"]["output"].as_str().unwrap_or("")
+            );
             Ok(Out { json: r, human })
         }
         PairSub::Merge { main, dispatch_id, candidate, on } => {
@@ -1139,6 +783,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 }
                 out
             };
+            let human = external_reminder(&r, human);
             Ok(Out { json: r, human })
         }
         PairSub::Merged { main, dispatch_id, commit, on } => {
@@ -1164,6 +809,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 exact_tag,
                 r["landedCommit"].as_str().unwrap_or("?"),
             );
+            let human = external_reminder(&r, human);
             Ok(Out { json: r, human })
         }
         PairSub::Reject { main, dispatch_id, on } => {
@@ -1187,8 +833,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             );
             Ok(Out { json: r, human })
         }
-        PairSub::Rollback { main, dispatch_id, force, dry_run, on } => {
+        PairSub::Rollback { main, dispatch_id, force, dry_run, expected_tree, on } => {
             let mut params = json!({ "force": force, "dryRun": dry_run });
+            if let Some(tree) = expected_tree {
+                params["expectedTree"] = json!(tree);
+            }
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -1203,7 +852,17 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             // Previews go through the dedicated RPC method so a legacy remote core can never
             // misread `--dry-run` as a real rollback.
-            let r = rpc_call(paths, if dry_run { "pair.rollback.preview" } else { "pair.rollback" }, params)?;
+            let r = rpc_call(
+                paths,
+                if dry_run {
+                    "pair.rollback.preview"
+                } else if params["expectedTree"].is_string() {
+                    "pair.rollback.confirmed"
+                } else {
+                    "pair.rollback"
+                },
+                params,
+            )?;
             let human = if r["status"].as_str() == Some("dry_run") {
                 let affected: Vec<&str> = r["affectedFiles"]
                     .as_array()
@@ -1221,6 +880,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 );
                 if !affected.is_empty() {
                     out.push_str(&format!(": {}", affected.join(", ")));
+                }
+                if let Some(tree) = r["expectedTree"].as_str() {
+                    out.push_str(&format!(
+                        "\nConfirm discard with --id {} --expected-tree {tree}",
+                        r["dispatchId"].as_str().unwrap_or("?")
+                    ));
                 }
                 for c in conflicts {
                     out.push_str(&format!("\n  CONFLICT: {c}"));
@@ -1295,12 +960,16 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
             let human = format!("Recorded {rec_n} repo baseline(s) ({skip_n} already recorded) for {did}");
             Ok(Out { json: r, human })
         }
-        PairPatchSub::Export { id, repos, files, append, stdin, from_file, keep_ledger } => {
+        PairPatchSub::Export { id, repos, files, append, stdin, from_file, keep_ledger, source } => {
             let did = resolve_patch_dispatch_id(id)?;
+            if source.is_some() && !stdin && from_file.is_none() {
+                return Err(RpcError::invalid_params("--source requires --stdin or --from-file"));
+            }
             let r = if stdin {
-                crate::pair::patch_file::cli_patch_export_stdin(&did, append).map_err(RpcError::invalid_params)?
+                crate::pair::patch_file::cli_patch_export_stdin(&did, append, source.as_deref())
+                    .map_err(RpcError::invalid_params)?
             } else if let Some(path) = from_file.as_deref() {
-                crate::pair::patch_file::cli_patch_export_from_file(&did, path, append)
+                crate::pair::patch_file::cli_patch_export_from_file(&did, path, append, source.as_deref())
                     .map_err(RpcError::invalid_params)?
             } else {
                 crate::pair::patch_file::cli_patch_export(&did, &repos, &files, append, keep_ledger)

@@ -4,6 +4,15 @@
 
 ### 中文
 
+- Pair 对话框分开展示副手状态和任务进度。可对比累计、本轮和实时差异，接管后重新验证，并区分已应用但未提交的改动与已合入的提交。聊天中的 `/pair rollback` 会先显示预览。
+
+- Pair 回滚预览会列出当前隔离目录的改动和已知撤销冲突。桌面确认丢弃时会再次比对预览。用 `pair unbind --keep-sub` 解绑后，副手可以继续使用原工作目录，审查员会停止。
+
+- Pair 分仓库保存外部审查补丁。用 `pair diff --external-repo` 逐仓库核对，缺失或变更的材料会阻止批准。新增受限 ACP 审查模式，要求目标机器启用 Linux bwrap 和沙盒。默认模式按提示只读并检查本地改动。
+
+- Pair 从候选提交创建临时验证工作区。主会话可用 `pair takeover` 接管失败或被拒绝的任务，修正后用 `pair verify` 重新验收，再显式合入。
+- Pair 返工时只撤销本轮越界修改，保留先前成果。派发记录通过 `taskId` 关联，审查交还主会话后切换任务需显式使用 `--new-task`。后台派发收尾失败会记录原因，可在排除故障后重试。
+
 - 桌面端新增「并排」模式，左侧显示实时终端，右侧显示同一会话的结构化对话。拖动分隔线可调整宽度，双击恢复等宽。
 - Pair 和 Drove 默认继承当前工作区的本地修改。快照合入和回滚只处理实际增量，保留分支和暂存区。Pair 跨任务复用健康的副手和审查员，Drove 并行任务共享基线。
 - Pair 和 Drove 刷新 Git 工作区后会提示基线变化。失败时保存可恢复的修改，复用前检查上下文用量。可通过 `herdr2.workerCache` 为每个工作区独立保留构建缓存。
@@ -11,6 +20,15 @@
 - Verify 每轮独立执行。验证或审查后的额外改动会阻止合入。Drove 等待确认期间暂停依赖任务，写回开始后拒绝取消。
 
 ### English
+
+- The Pair dialog separates worker status from task progress. Compare cumulative, per-round and live changes, verify Main edits after takeover and distinguish uncommitted changes from landed commits. Chat opens a preview for `/pair rollback`.
+
+- Pair rollback previews now show live checkout changes and known revert conflicts. The desktop rechecks the preview before discarding edits. `pair unbind --keep-sub` stops the reviewer and keeps the worker's checkout available until it exits.
+
+- Pair keeps external patches separate from local candidates. Inspect each repository with `pair diff --external-repo`. Missing or changed evidence blocks approval. Optional restricted ACP review requires Linux bwrap and the sandbox on the target host. The default uses read-only instructions and local change checks.
+
+- Pair checks each candidate in a disposable Git checkout. Use `pair takeover` to retain failed or rejected work, then `pair verify` to validate Main edits before explicit integration.
+- Pair restores only the current round’s out-of-scope edits. Rework shares a `taskId`. After review hands work back to the main session, use `--new-task` for unrelated work. Failed background dispatches record the error so you can retry after fixing the cause.
 
 - The desktop app can show a live terminal and its structured chat side by side in one pane. Drag the divider to resize or double-click it to restore equal widths.
 - Pair and Drove inherit local edits by default. Snapshot merges and rollbacks preserve the branch and index. Pair reuses healthy workers and reviewers across tasks. Parallel Drove tasks share a baseline.

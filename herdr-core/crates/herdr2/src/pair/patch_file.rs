@@ -7,6 +7,7 @@
 //! repositories and files it actually touched).
 
 pub(crate) use super::diff_parse::parse_unified_diff_stats;
+use super::evidence::{self, Batch};
 use super::types::{PairReviewFinding, PairReviewResult};
 use crate::checkpoint::CheckpointFileStat;
 use serde_json::{Value, json};
@@ -86,10 +87,7 @@ pub(crate) fn truncate_patch_bytes_safely(raw: &[u8], max_bytes: usize) -> (Stri
     while lead > floor && (buf[lead - 1] & 0xC0) == 0x80 {
         lead -= 1;
     }
-    if lead > floor
-        && buf[lead - 1] >= 0xC0
-        && std::str::from_utf8(&buf[lead - 1..]).is_err()
-    {
+    if lead > floor && buf[lead - 1] >= 0xC0 && std::str::from_utf8(&buf[lead - 1..]).is_err() {
         buf.truncate(lead - 1);
     }
     if let Some(pos) = buf.iter().rposition(|&b| b == b'\n')
@@ -166,6 +164,7 @@ pub(crate) fn delete_dispatch_patch_files(dispatch_ids: &[String]) {
     let tmp = std::env::temp_dir();
     for id in dispatch_ids {
         let Ok(clean) = validate_dispatch_id(id) else { continue };
+        evidence::cleanup(&clean);
         let _ = fs::remove_file(dir.join(format!("{clean}.patch")));
         let _ = fs::remove_file(dir.join(format!("{clean}-cumulative.patch")));
         let _ = fs::remove_file(dir.join(format!("{clean}.ledger.tsv")));
@@ -228,7 +227,10 @@ fn snapshot_git_worktree(repo_root: &str) -> Result<String, String> {
     let _ = fs::remove_file(&tmp_idx);
     let tree_out = tree_res?;
     if !tree_out.status.success() {
-        return Err(format!("git write-tree failed in `{repo_root}`: {}", String::from_utf8_lossy(&tree_out.stderr).trim()));
+        return Err(format!(
+            "git write-tree failed in `{repo_root}`: {}",
+            String::from_utf8_lossy(&tree_out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&tree_out.stdout).trim().to_string())
 }
@@ -368,10 +370,18 @@ fn export_raw_patch_bytes(
     raw_bytes: &[u8],
     append: bool,
     source_field: &str,
+    repo: Option<&str>,
 ) -> Result<Value, String> {
     let id = validate_dispatch_id(dispatch_id)?;
     let (raw, input_truncated) = cap_patch_bytes_for_disk(raw_bytes, MAX_SAVED_PATCH_BYTES);
     let patch_path = dispatch_patch_path(&id);
+    ensure_dir(&dispatch_patch_dir()).map_err(|e| e.to_string())?;
+    let label = repo.unwrap_or("").trim();
+    if repo.is_some() && (label.is_empty() || label.len() > 1024 || label.contains(char::is_control)) {
+        return Err("invalid --source repository label".into());
+    }
+    let _lock = evidence::export_lock(&id)?;
+    evidence::save(&id, append, vec![Batch::new(label, source_field, None, &raw, input_truncated)])?;
     let written = write_sub_exported_patch(&patch_path, &raw, append)?;
     let (final_body, file_truncated) = read_patch_file_bounded_with_status(&patch_path).unwrap_or_default();
     let truncated = input_truncated || file_truncated;
@@ -397,18 +407,23 @@ fn export_raw_patch_bytes(
 
 /// `h2 pair patch export --id <dispatch_id> --stdin [--append]`: writes or appends a unified diff
 /// piped from stdin (e.g. from `buildlink exec` or `ssh`) into `<dispatch_id>.patch`.
-pub(crate) fn cli_patch_export_stdin(dispatch_id: &str, append: bool) -> Result<Value, String> {
+pub(crate) fn cli_patch_export_stdin(dispatch_id: &str, append: bool, repo: Option<&str>) -> Result<Value, String> {
     let mut buf = Vec::new();
     io::stdin()
         .take((MAX_SAVED_PATCH_BYTES + 8) as u64)
         .read_to_end(&mut buf)
         .map_err(|e| format!("failed reading diff from stdin: {e}"))?;
-    export_raw_patch_bytes(dispatch_id, &buf, append, "fromStdin")
+    export_raw_patch_bytes(dispatch_id, &buf, append, "fromStdin", repo)
 }
 
 /// `h2 pair patch export --id <dispatch_id> --from-file <path> [--append]`: imports a unified diff
 /// file already transferred to the local host into `<dispatch_id>.patch`.
-pub(crate) fn cli_patch_export_from_file(dispatch_id: &str, from_file: &str, append: bool) -> Result<Value, String> {
+pub(crate) fn cli_patch_export_from_file(
+    dispatch_id: &str,
+    from_file: &str,
+    append: bool,
+    repo: Option<&str>,
+) -> Result<Value, String> {
     let trimmed = from_file.trim();
     if trimmed.is_empty() {
         return Err("`--from-file` path cannot be empty".into());
@@ -420,7 +435,7 @@ pub(crate) fn cli_patch_export_from_file(dispatch_id: &str, from_file: &str, app
         .take((MAX_SAVED_PATCH_BYTES + 8) as u64)
         .read_to_end(&mut buf)
         .map_err(|e| format!("failed reading `{}`: {e}", src.display()))?;
-    export_raw_patch_bytes(dispatch_id, &buf, append, "fromFile")
+    export_raw_patch_bytes(dispatch_id, &buf, append, "fromFile", repo)
 }
 
 /// `h2 pair patch export --id <dispatch_id> [--repo <DIR>...] [--files <PATHS...>] [--append]`:
@@ -458,22 +473,17 @@ pub(crate) fn cli_patch_export(
         used_head_fallback = true;
     }
 
-    let requested_files: Vec<String> = files
-        .iter()
-        .flat_map(|s| s.split(','))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
+    let requested_files: Vec<String> =
+        files.iter().flat_map(|s| s.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cwd_canon = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
     let cwd_toplevel = git_toplevel(".").ok();
-    let use_repo_prefix =
-        entries.len() > 1 || entries.iter().any(|e| Some(e.root.as_str()) != cwd_toplevel.as_deref());
+    let use_repo_prefix = entries.len() > 1 || entries.iter().any(|e| Some(e.root.as_str()) != cwd_toplevel.as_deref());
     let labels = compute_unique_repo_labels(&entries, &cwd, &cwd_canon);
 
     let mut combined = String::new();
     let mut exported_repos = Vec::new();
+    let mut batches = Vec::new();
     let mut any_repo_dirty = false;
     for (entry, label) in entries.iter().zip(labels.iter()) {
         let post_tree = snapshot_git_worktree(&entry.root)?;
@@ -501,7 +511,11 @@ pub(crate) fn cli_patch_export(
         }
         let out = cmd.output().map_err(|e| format!("git diff failed in `{}`: {e}", entry.root))?;
         if !out.status.success() {
-            return Err(format!("git diff failed in `{}`: {}", entry.root, String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "git diff failed in `{}`: {}",
+                entry.root,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         let chunk = String::from_utf8_lossy(&out.stdout);
         if !chunk.trim().is_empty() {
@@ -509,11 +523,15 @@ pub(crate) fn cli_patch_export(
                 combined.push('\n');
             }
             combined.push_str(&chunk);
+            batches.push(Batch::new(&entry.root, "git", Some(entry.pre_tree.clone()), &chunk, false));
             exported_repos.push(entry.root.clone());
         }
     }
 
     let patch_path = dispatch_patch_path(&id);
+    ensure_dir(&dispatch_patch_dir()).map_err(|e| e.to_string())?;
+    let _lock = evidence::export_lock(&id)?;
+    evidence::save(&id, append, batches)?;
     let written = write_sub_exported_patch(&patch_path, &combined, append)?;
     let (final_body, truncated) = read_patch_file_bounded_with_status(&patch_path).unwrap_or_default();
     let stats = parse_unified_diff_stats(&final_body);
@@ -534,7 +552,8 @@ pub(crate) fn cli_patch_export(
             MAX_SAVED_PATCH_BYTES
         ));
     } else if final_body.is_empty() && any_repo_dirty && !requested_files.is_empty() {
-        resp["warning"] = json!("modified repositories had changes, but none matched `--files`; ledger preserved for retry");
+        resp["warning"] =
+            json!("modified repositories had changes, but none matched `--files`; ledger preserved for retry");
     }
     Ok(resp)
 }
@@ -558,13 +577,10 @@ fn infer_workspace_repo_label(entry: &LedgerRepoEntry, cwd_raw: &Path, cwd_canon
     // Check `<cwd>/aosp` and `<cwd>/ext/*` symlinks (AOSP Harness workspace conventions) plus
     // any top-level symlink directory inside `<cwd>`.
     let mut symlink_mounts: Vec<(String, PathBuf)> = Vec::new();
-    for candidate_name in ["aosp"] {
-        let link = cwd_raw.join(candidate_name);
-        if let Ok(target) = fs::canonicalize(&link)
-            && target.is_dir()
-        {
-            symlink_mounts.push((candidate_name.to_string(), target));
-        }
+    if let Ok(target) = fs::canonicalize(cwd_raw.join("aosp"))
+        && target.is_dir()
+    {
+        symlink_mounts.push(("aosp".into(), target));
     }
     let ext_dir = cwd_raw.join("ext");
     if let Ok(rd) = fs::read_dir(&ext_dir) {
@@ -651,8 +667,7 @@ fn map_files_for_repo(
     let root_path = Path::new(repo_root);
     let label_prefix = format!("{}/", repo_label.trim_matches('/'));
     let label_without_aosp = repo_label.strip_prefix("aosp/").map(|rest| format!("{rest}/"));
-    let base_prefix =
-        root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
+    let base_prefix = root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
     let aosp_link = cwd_raw.join("aosp");
     let has_aosp_dir = aosp_link.is_dir();
 
@@ -694,7 +709,8 @@ fn map_files_for_repo(
             && root_path.join(after_base).exists()
         {
             Some(after_base.to_string())
-        } else if root_path.join(p).exists() || (single_repo && !traversed_external_symlink && !clean.starts_with("aosp/"))
+        } else if root_path.join(p).exists()
+            || (single_repo && !traversed_external_symlink && !clean.starts_with("aosp/"))
         {
             Some(clean.to_string())
         } else {
@@ -740,8 +756,7 @@ pub(crate) fn reconcile_sub_patch_with_supervisor(
         let candidate = cwd_path.join(&stat.path);
         let in_same_git_repo = cwd_toplevel.is_some()
             && candidate.exists()
-            && nearest_existing_dir(&candidate)
-                .and_then(|d| git_toplevel(&d.display().to_string()).ok())
+            && nearest_existing_dir(&candidate).and_then(|d| git_toplevel(&d.display().to_string()).ok())
                 == cwd_toplevel;
         let in_local_cwd = supervisor_local_files.iter().any(|lf| lf.path == stat.path) || in_same_git_repo;
         if in_local_cwd {
@@ -812,9 +827,7 @@ pub(crate) fn detect_completed_edit_tool_calls(entries: &[crate::transcript::Ent
             })
             .next();
         if kind_mut || leaf.is_some() {
-            let label = leaf.unwrap_or_else(|| {
-                tool_kind.as_deref().unwrap_or("edit").trim().to_ascii_lowercase()
-            });
+            let label = leaf.unwrap_or_else(|| tool_kind.as_deref().unwrap_or("edit").trim().to_ascii_lowercase());
             if !found.contains(&label) {
                 found.push(label);
             }
@@ -871,11 +884,8 @@ fn parse_receipt_json(raw: &str) -> Option<SubResultReceipt> {
     let obj = crate::ai::client::extract_json_object(raw)?;
     let repos = collect_string_list(&obj, &["repos", "remote", "remotes"]);
     let targets = collect_string_list(&obj, &["targets", "files", "changedFiles", "changed_files"]);
-    let changed = obj
-        .get("changed")
-        .or_else(|| obj.get("modified"))
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| !targets.is_empty());
+    let changed =
+        obj.get("changed").or_else(|| obj.get("modified")).and_then(Value::as_bool).unwrap_or(!targets.is_empty());
     Some(SubResultReceipt { changed, repos, targets })
 }
 
@@ -941,10 +951,7 @@ pub(crate) async fn detect_unreported_mutation_ai(
 
 /// Core AI Nano-tier fallback used ONLY when deterministic `parse_review_reply` failed (`verdict == "error"`)
 /// on a non-empty reviewer reply, preventing genuine bug findings in free-form prose from being swallowed.
-pub(crate) async fn salvage_review_reply_ai(
-    ai: &crate::ai::AiRuntime,
-    raw_reply: &str,
-) -> Option<PairReviewResult> {
+pub(crate) async fn salvage_review_reply_ai(ai: &crate::ai::AiRuntime, raw_reply: &str) -> Option<PairReviewResult> {
     if !ai.is_configured() || ai.is_circuit_open() || raw_reply.trim().is_empty() {
         return None;
     }
@@ -970,12 +977,7 @@ pub(crate) async fn salvage_review_reply_ai(
         Some("changes_requested" | "request_changes" | "rejected" | "reject") => "changes_requested".to_string(),
         _ => return None,
     };
-    let summary = obj
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
+    let summary = obj.get("summary").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
     let mut findings = Vec::new();
     if let Some(arr) = obj.get("findings").and_then(Value::as_array) {
         for f in arr.iter().take(16) {
@@ -990,7 +992,12 @@ pub(crate) async fn salvage_review_reply_ai(
                 .unwrap_or_else(|| "major".into());
             findings.push(PairReviewFinding {
                 severity: sev,
-                file: f.get("file").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+                file: f
+                    .get("file")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
                 line: f.get("line").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
                 message: msg.to_string(),
             });

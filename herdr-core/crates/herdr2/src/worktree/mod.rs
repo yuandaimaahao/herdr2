@@ -339,7 +339,7 @@ fn ownership_marker_path(worktree_dir: &Path) -> Result<PathBuf, String> {
 
 /// Builds a tree from the live isolated worktree against `base_commit` using a temporary Git
 /// index. Returns the tree SHA plus the live paths excluded by the ephemeral-cache policy.
-fn pin_tree(worktree_dir: &Path, base_commit: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn pin_tree(worktree_dir: &Path, base_commit: &str) -> Result<(String, Vec<String>), String> {
     require_hex_sha("base commit", base_commit)?;
     git(worktree_dir, &["rev-parse", "--verify", &format!("{base_commit}^{{tree}}")], &[])
         .map_err(|e| format!("base commit not present: {e}"))?;
@@ -367,7 +367,11 @@ fn pin_tree(worktree_dir: &Path, base_commit: &str) -> Result<(String, Vec<Strin
 
 /// Lists changed files of `tree` relative to `base_commit` (no rename detection: a rename is
 /// reported as its delete + add components).
-fn changed_files_between(worktree_dir: &Path, base_commit: &str, tree: &str) -> Result<Vec<ChangedFile>, String> {
+pub(crate) fn changed_files_between(
+    worktree_dir: &Path,
+    base_commit: &str,
+    tree: &str,
+) -> Result<Vec<ChangedFile>, String> {
     let bytes = crate::checkpoint::run_git_bytes(
         worktree_dir,
         &["diff", "--name-status", "--no-renames", "-z", base_commit, tree],
@@ -564,9 +568,16 @@ fn checked_out_branch(repo_root: &Path) -> Option<String> {
 fn refuse_in_progress(repo_root: &Path) -> Result<(), String> {
     let git_dir = git(repo_root, &["rev-parse", "--absolute-git-dir"], &[])?;
     let gd = PathBuf::from(git_dir);
-    for name in
-        ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
-    {
+    for name in [
+        "index.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ] {
         if gd.join(name).exists() {
             return Err(format!("a {name} operation is already in progress; conclude or abort it first"));
         }
@@ -576,7 +587,12 @@ fn refuse_in_progress(repo_root: &Path) -> Result<(), String> {
 
 /// Repo-relative dirty paths (staged, unstaged and untracked) of a repository.
 fn dirty_paths(repo_root: &Path) -> Result<Vec<String>, String> {
-    let bytes = crate::checkpoint::run_git_bytes(repo_root, &["status", "--porcelain=v1", "-z", "-uall"], &[], None)?;
+    let bytes = crate::checkpoint::run_git_bytes(
+        repo_root,
+        &["status", "--porcelain=v1", "-z", "-uall"],
+        &[("GIT_OPTIONAL_LOCKS", "0")],
+        None,
+    )?;
     let mut out = Vec::new();
     let mut fields = bytes.split(|b| *b == 0).filter(|s| !s.is_empty());
     while let Some(entry) = fields.next() {
@@ -848,133 +864,9 @@ pub fn record_manual_merge(
     Ok(record)
 }
 
-/// Safely reverts a known isolated landed commit with `git revert`.
-///
-/// Fails closed unless the record is auto-revert safe (an exact isolated landing), the actually
-/// checked-out branch is the record's target branch, and no in-progress operation exists (a
-/// preexisting operation is refused and never aborted). Later *unrelated* commits on top of the
-/// landed commit are allowed — the landed commit must merely remain an ancestor of HEAD with no
-/// later modifications to the paths it changed. The working tree must be clean of tracked
-/// changes and no untracked file may overlap the landed change set. The revert itself is a
-/// plain `git revert --no-edit` (git 2.43 sequencers reject --no-overwrite-ignore, so the
-/// ignored-overwrite guarantee comes from the clean prechecks above); if it conflicts, the operation this
-/// call started is aborted and an error returned without leaving state behind.
-pub fn revert_landed(owner: &Path, record: &LandedRecord) -> Result<String, String> {
-    if record.worktree_applied {
-        return Err(format!(
-            "landed record {} was applied to the working tree (snapshot baseline); use the working-tree rollback",
-            record.landed_commit
-        ));
-    }
-    if !record.auto_revert_safe {
-        return Err(format!(
-            "landed commit {} was merged manually; automatic revert is disabled (revert manually if needed)",
-            record.landed_commit
-        ));
-    }
-    require_hex_sha("base commit", &record.base_commit)?;
-    require_hex_sha("landed commit", &record.landed_commit)?;
-    require_branch_name(&record.target_branch)?;
-    let norm = normalize_owner(owner)?;
-    let repo = &norm.repo_root;
-    let _guard = RepoMergeGuard::acquire(repo)?;
-
-    // The actually checked-out branch must be the record's target branch.
-    match checked_out_branch(repo) {
-        Some(b) if b == record.target_branch => {}
-        Some(b) => {
-            return Err(format!(
-                "checked-out branch is {b} but the landed record targets {}; check out {} first",
-                record.target_branch, record.target_branch
-            ));
-        }
-        None => return Err(format!("HEAD is detached; check out {} before reverting", record.target_branch)),
-    }
-
-    // Refuse preexisting operations up front so the abort path below can only ever abort an
-    // operation this call started.
-    refuse_in_progress(repo)?;
-
-    // Correct base: the landed commit must remain an isolated single child of the recorded
-    // base — a --no-ff merge can never be auto-reverted.
-    let parents = commit_parents(repo, &record.landed_commit)?;
-    if parents.len() != 1 || parents[0] != record.base_commit {
-        return Err(format!(
-            "landed commit {} is not an isolated single child of base {}; refusing to auto-revert",
-            record.landed_commit, record.base_commit
-        ));
-    }
-
-    let head = git(repo, &["rev-parse", "HEAD"], &[])?;
-    let is_ancestor = crate::checkpoint::run_git_bytes(
-        repo,
-        &["merge-base", "--is-ancestor", &record.landed_commit, "HEAD"],
-        &[],
-        None,
-    )
-    .is_ok();
-    if !is_ancestor {
-        return Err(format!(
-            "landed commit {} is not an ancestor of HEAD ({head}); refusing to revert non-isolated state",
-            record.landed_commit
-        ));
-    }
-
-    let landed_paths = git_z(
-        repo,
-        &["diff", "--name-only", "--no-renames", "-z", &format!("{}^", record.landed_commit), &record.landed_commit],
-        &[],
-    )?;
-    // Later unrelated commits are fine, but any later change to the landed paths is a conflict.
-    let later_paths = git_z(repo, &["diff", "--name-only", "--no-renames", "-z", &record.landed_commit, "HEAD"], &[])?;
-    let conflicting: Vec<String> = {
-        let mut o: Vec<String> = later_paths.iter().filter(|p| landed_paths.contains(p)).cloned().collect();
-        o.sort();
-        o.dedup();
-        o
-    };
-    if !conflicting.is_empty() {
-        return Err(format!(
-            "later commits modified files changed by the landed commit ({}); revert manually",
-            conflicting.join(", ")
-        ));
-    }
-
-    let dirty = dirty_paths(repo)?;
-    let overlap: Vec<String> = {
-        let mut o: Vec<String> = dirty.iter().filter(|d| landed_paths.contains(d)).cloned().collect();
-        o.sort();
-        o.dedup();
-        o
-    };
-    if !overlap.is_empty() {
-        return Err(format!("local changes overlap the landed commit ({}); revert manually", overlap.join(", ")));
-    }
-    // Fail closed on any staged or unstaged tracked change at all (an errored diff is treated
-    // as dirty, never as clean).
-    let tracked_changes = git_z(repo, &["diff", "HEAD", "--name-only", "-z"], &[])?;
-    if !tracked_changes.is_empty() {
-        return Err(format!(
-            "working tree has tracked changes ({}); revert manually after committing or moving them",
-            tracked_changes.join(", ")
-        ));
-    }
-
-    // Protect ignored and other invisible-on-state files the revert would restore or rewrite.
-    refuse_restoring_over_local_artifacts(repo, &landed_paths)?;
-
-    let mut revert_env = actor_env();
-    let autoedit = ("GIT_MERGE_AUTOEDIT", "no");
-    revert_env.push(autoedit);
-    match git(repo, &["revert", "--no-edit", &record.landed_commit], &revert_env) {
-        Ok(_) => git(repo, &["rev-parse", "HEAD"], &[]),
-        Err(e) => {
-            // Only reachable after the in-progress refusal above, so any sequencer state is ours.
-            let _ = crate::checkpoint::run_git_bytes(repo, &["revert", "--abort"], &[], None);
-            Err(format!("revert conflicted (no changes were kept): {e}"))
-        }
-    }
-}
+mod revert;
+pub use revert::revert_landed;
+pub(crate) use revert::{inspect_discard, preview_revert};
 
 // ---------------------------------------------------------------------------
 // Discard
@@ -995,15 +887,20 @@ fn refuse_restoring_over_local_artifacts(repo_root: &Path, landed_paths: &[Strin
         let mut prefix = PathBuf::new();
         for seg in &segments[..segments.len().saturating_sub(1)] {
             prefix.push(seg);
-            if repo_root.join(&prefix).is_file() {
+            if repo_root.join(&prefix).is_file() || repo_root.join(&prefix).is_symlink() {
                 blocked.push(format!("{rel} (file occupies parent path {})", prefix.display()));
             }
         }
         if abs.is_dir() {
             blocked.push(format!("{rel} (directory occupies the path)"));
-        } else if abs.exists()
-            && crate::checkpoint::run_git_bytes(repo_root, &["ls-files", "--error-unmatch", "--", rel], &[], None)
-                .is_err()
+        } else if (abs.exists() || abs.is_symlink())
+            && crate::checkpoint::run_git_bytes(
+                repo_root,
+                &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel],
+                &[],
+                None,
+            )
+            .is_err()
         {
             // Not in the index while present on disk: an ignored/untracked local artifact the
             // revert would overwrite.

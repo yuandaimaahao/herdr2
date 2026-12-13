@@ -41,6 +41,12 @@ const reviewerUi = await loadStripped(
   ],
 ) as any;
 
+const taskGlobals = { div: element, v_flex: element, h_flex: element, Input: {new: () => element()}, settings: () => ({ language: "en" }), statusMeta: reviewerUi.statusMeta };
+Object.assign(reviewerUi,
+  await loadStripped("../defaults/mods/pair/task_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["taskUi"]),
+  await loadStripped("../defaults/mods/pair/rollback_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["renderRollbackPreview"]),
+);
+
 test("statusMeta covers reviewer lifecycle statuses with dedicated colors", () => {
   expect(reviewerUi.statusMeta("dispatching").color).toBe("#3b82f6");
   const reviewing = reviewerUi.statusMeta("reviewing");
@@ -438,13 +444,13 @@ test("PairDialog constrains #pair-dialog-scroll height when reviewer is enabled 
   expect(findById(collapsed, "pair-act-bind")).toBeTruthy();
 
   // Shorter viewport clamps `#pair-dialog-scroll` to `maxBodyH` while keeping footer pinned outside it.
-  viewportHeight = 665; // floor(665 * 0.85) - 130 = 435
+  viewportHeight = 665; // floor(665 * 0.85) - 170 = 395
   findById(collapsedScroll, "pair-tg-reviewer").click({}, cx);
   expect(dialog.reviewerEnabled).toBe(true);
 
   const expanded = dialog.render(cx).node;
   const expandedScroll = findById(expanded, "pair-dialog-scroll");
-  expect(expandedScroll.height).toBe(435);
+  expect(expandedScroll.height).toBe(395);
   expect(findById(expandedScroll, "pair-reviewer-card")).toBeTruthy();
   expect(findById(expandedScroll, "pair-rev-round-4")).toBeTruthy();
   expect(findById(expandedScroll, "pair-act-bind")).toBeNull();
@@ -533,7 +539,7 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
   let dryRunReply: Record<string, unknown> = {
     code: 0,
     stdout: JSON.stringify({
-      dispatchId: "dp_9", status: "dry_run", restoredFiles: false, surgical: true, mode: "patch",
+      dispatchId: "dp_9", status: "dry_run", restoredFiles: false, surgical: true, mode: "v2-discard-preview", expectedTree: "preview-tree",
       affectedFiles: ["hello.txt"], conflicts: [], warnings: [],
     }),
   };
@@ -602,6 +608,7 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
   await dialog.executeRollback(cx, dialog.rollbackPreview?.dispatchId ?? null, false);
   const realCalls = h2Calls.filter((a) => a[1] === "rollback");
   expect(realCalls).toHaveLength(1);
+  expect(realCalls[0][realCalls[0].indexOf("--expected-tree") + 1]).toBe("preview-tree");
   expect(realCalls[0]).toContain("--dispatch-id");
   expect(realCalls[0][realCalls[0].indexOf("--dispatch-id") + 1]).toBe("dp_9");
   expect(dialog.rollbackPreview).toBeNull();
@@ -656,6 +663,24 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
   expect(findById(conflictTree, "pair-act-rb-cancel")).toBeTruthy();
   expect(findById(conflictTree, "pair-act-rb-confirm")).toBeNull();
 
+  dryRunReply = {
+    code: 0,
+    stdout: JSON.stringify({ dispatchId: "dp_9", status: "dry_run", mode: "v2-manual-preview", conflicts: ["manual reversal required"] }),
+  };
+  await dialog.doRollbackDispatch(cx, null, false);
+  const manualTree = dialog.render(cx).node;
+  expect(findById(manualTree, "pair-act-rb-force")).toBeNull();
+  expect(findById(manualTree, "pair-act-rb-confirm")).toBeNull();
+  expect(dialog.rollbackConflictId).toBeNull();
+
+  dryRunReply = {
+    code: 0,
+    stdout: JSON.stringify({ dispatchId: "dp_9", mode: "v2-discard-preview", affectedFiles: ["old"] }),
+  };
+  await dialog.doRollbackDispatch(cx, null, false);
+  expect(dialog.rollbackPreview).toBeNull();
+  expect(dialog.error).toContain("Update Core");
+
   // 4. Hard RPC failure with a `--force` hint: the hint is surfaced and the force path opens.
   h2Calls.length = 0;
   dryRunReply = {
@@ -687,7 +712,7 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
   expect(dialog.rollbackConflictId).toBeNull();
 
   const rec = { id: "dp_reviewed", status: "pending", candidate: { commit: "abc", targetBranch: "feature" } };
-  dialog.binding = { history: [rec] };
+  dialog.binding = { history: [rec], activeTask: { taskId: rec.id, dispatchId: rec.id, round: 1, phase: "pending", nextActions: ["merge", "merged", "reject"] } };
   await dialog.toggleHistoryExpand(cx, rec);
   const awaiting = dialog.render(cx).node;
   expect(textOf(awaiting)).toContain("+isolated candidate");
@@ -695,10 +720,19 @@ test("PairDialog previews rollback before action, binds to the preview dispatch 
     expect(findById(awaiting, id)).toBeTruthy();
   }
   h2Calls.length = 0;
-  await dialog.decideCandidate(cx, rec, "merge");
+  await findById(awaiting, "pair-merge").click({}, cx);
   expect(h2Calls[0]).toEqual(["pair", "merge", "--main", "t10", "--dispatch-id", rec.id, "--candidate", "abc", "--json"]);
+  expect(h2Calls[1]).toEqual(["pair", "status", "--main", "t10", "--json"]);
+  dialog.machine = "remote";
+  h2Calls.length = 0;
+  dryRunReply = { code: 0, stdout: JSON.stringify({ dispatchId: "different", status: "dry_run", mode: "patch" }) };
+  await dialog.doRollbackDispatch(cx, rec.id);
+  expect(h2Calls[0]).toEqual(["pair", "rollback", "--main", "t10", "--dry-run", "--dispatch-id", rec.id, "--on", "remote", "--json"]);
+  expect(dialog.rollbackPreview).toBeNull();
+  expect(dialog.error).toContain("does not match");
+  dialog.machine = null;
   for (const mode of ["v2-discard-preview", "v2-revert-preview"]) {
-    dryRunReply = { code: 0, stdout: JSON.stringify({ dispatchId: rec.id, mode, conflicts: ["busy"] }) };
+    dryRunReply = { code: 0, stdout: JSON.stringify({ dispatchId: rec.id, status: "dry_run", mode, conflicts: ["busy"] }) };
     await dialog.doRollbackDispatch(cx, rec.id, false);
     const preview = dialog.render(cx).node;
     expect(findById(preview, "pair-act-rb-force")).toBeNull();
@@ -831,4 +865,24 @@ test("PairDialog exposes full cursor/grok model catalog, filters live, and runs 
   expect(textOf(findById(filteredTree, "pair-model-count"))).toBe("1/4");
   expect(textOf(findById(filteredTree, "pair-model-opt-0"))).toBe("magpie/sw-aimodel-transsion-os/deepseek-v4.1-flash-1017");
   expect(findById(filteredTree, "pair-model-opt-1")).toBeNull();
+});
+
+test("reviewer access preserves restricted binds and sends explicit downgrades", () => {
+  const spec = { reviewer: { agent: "claude", access: "restricted" } };
+  const state = reviewerUi.hydrateReviewerState(spec);
+  expect(state.reviewerAccess).toBe("restricted");
+  const args = reviewerUi.buildReviewerBindArgs(state, {});
+  expect(args.slice(-2)).toEqual(["--reviewer-access", "restricted"]);
+  state.reviewerAccess = "prompt";
+  expect(reviewerUi.buildReviewerBindArgs(state, {}).slice(-2)).toEqual(["--reviewer-access", "prompt"]);
+  expect(reviewerUi.hydrateReviewerState({ reviewer: { agent: "claude" } }).reviewerAccess).toBe("prompt");
+});
+
+test("Pair composer keeps reviewer access and external repository filters", () => {
+  const bind = parsePairSlashCommand("/pair codex --reviewer claude --reviewer-access restricted");
+  expect(bind.reviewerAccess).toBe("restricted");
+  expect(parsePairSlashCommand("/pair codex --reviewer-access unknown").action).toBe("invalid");
+  expect(parsePairSlashCommand("/pair diff dp_1 --external-repo api --path hello.txt")).toEqual({
+    action: "diff", dispatchId: "dp_1", externalRepo: "api", path: "hello.txt",
+  });
 });

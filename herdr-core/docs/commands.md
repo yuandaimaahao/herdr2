@@ -2941,6 +2941,8 @@ Commands:
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
   steer       Send mid-turn steering guidance to the paired sub-agent
   diff        Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
+  takeover    Take over a failed or rejected dispatch in its original isolated checkout
+  verify      Verify Main edits after takeover. A successful candidate still requires explicit merge
   merge       Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
   merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
   reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
@@ -3030,8 +3032,15 @@ Options:
       --system-prompt <SYSTEM_PROMPT>
           Optional system prompt appended to the sub-agent
 
+      --reviewer-access <REVIEWER_ACCESS>
+          Reviewer access. Restricted requires ACP and Linux bwrap on the target
+
+          Possible values:
+          - prompt:     Read-only instructions and local post-turn checks
+          - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
+
       --reviewer <AGENT>
-          Enable an independent read-only reviewer agent (`<AGENT>` ACP preset)
+          Enable an independent reviewer agent (`<AGENT>` ACP preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -3177,8 +3186,15 @@ Options:
           
           [possible values: true, false]
 
+      --reviewer-access <REVIEWER_ACCESS>
+          Reviewer access. Restricted requires ACP and Linux bwrap on the target
+
+          Possible values:
+          - prompt:     Read-only instructions and local post-turn checks
+          - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
+
       --reviewer <AGENT>
-          Enable an independent read-only reviewer agent (`<AGENT>` ACP preset)
+          Enable an independent reviewer agent (`<AGENT>` ACP preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -3244,13 +3260,15 @@ Inspect the pinned diff for the latest or specified dispatch, or its live worktr
 Usage: h2 pair diff [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
-      --live                       Read staged, unstaged and untracked edits in the active isolated worktree
-      --path <PATH>                Filter unified diff to a specific relative file path
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --attempt                        Show this worker round only, relative to its recorded starting tree
+      --json                           JSON output even in a terminal
+      --main <MAIN>                    Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>      Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
+      --live                           Read staged, unstaged and untracked edits in the active isolated worktree
+      --external-repo <EXTERNAL_REPO>  Read only the named external repository's saved review patches
+      --path <PATH>                    Filter unified diff to a specific relative file path
+      --on <MACHINE>                   Target remote machine (`h2 machine ls`)
+  -h, --help                           Print help
 ```
 
 ## h2 pair dispatch
@@ -3298,7 +3316,7 @@ Options:
           [possible values: true, false]
 
       --strict-files
-          Revert files modified outside `--files` back to the pre-dispatch checkpoint before verification
+          Require relative `--files` paths. Restore only this round’s out-of-scope edits before verification
 
       --auto-fix <AUTO_FIX>
           Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled)
@@ -3309,7 +3327,7 @@ Options:
           Return immediately without waiting for the sub-agent turn to settle
 
       --new-task
-          Start a fresh review cycle for an unrelated subtask (resets reviewer rounds)
+          Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first
 
       --review <auto|force|skip>
           Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`
@@ -3406,6 +3424,7 @@ Options:
       --json              JSON output even in a terminal
       --repo <DIR>        Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default)
       --files <FILES>     Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits)
+      --source <SOURCE>   External repository label for --stdin or --from-file. Use one label per repository
       --append            Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches)
       --stdin             Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos
       --from-file <PATH>  Import raw unified diff text from a local file (e.g. transferred from a remote host) instead of local Git repos
@@ -3466,13 +3485,14 @@ Discard unmerged edits, undo an applied delta or revert an isolated commit. Lega
 Usage: h2 pair rollback [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to latest dispatch
-      --force                      Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
-      --dry-run                    Preview mode/affectedFiles/conflicts/warnings without touching the workspace
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --expected-tree <EXPECTED_TREE>  Confirm the live checkout fingerprint from --dry-run (required for Main edits)
+      --json                           JSON output even in a terminal
+      --main <MAIN>                    Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>      Specific dispatch ID (`dp_...`). Defaults to latest dispatch
+      --force                          Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
+      --dry-run                        Preview mode/affectedFiles/conflicts/warnings without touching the workspace
+      --on <MACHINE>                   Target remote machine (`h2 machine ls`)
+  -h, --help                           Print help
 ```
 
 ## h2 pair status
@@ -3500,11 +3520,27 @@ Arguments:
   <TEXT>  Steering guidance text
 
 Options:
-      --json          JSON output even in a terminal
-      --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --no-interrupt  Queue behind the current turn instead of interrupting immediately
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
+      --dispatch-id <DISPATCH_ID>  Only act on this dispatch ID
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --no-interrupt               Queue behind the current turn instead of interrupting immediately
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
+```
+
+## h2 pair takeover
+
+```text
+Take over a failed or rejected dispatch in its original isolated checkout
+
+Usage: h2 pair takeover [OPTIONS] --dispatch-id <DISPATCH_ID>
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Bound main agent or terminal. Defaults to the calling session
+      --dispatch-id <DISPATCH_ID>  Latest worker dispatch ID
+      --on <MACHINE>               Target remote machine
+  -h, --help                       Print help
 ```
 
 ## h2 pair unbind
@@ -3517,9 +3553,35 @@ Usage: h2 pair unbind [OPTIONS]
 Options:
       --json          JSON output even in a terminal
       --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --keep-sub      Keep any live sub-agent process running instead of terminating it
+      --keep-sub      Detach the live worker and keep its checkout until exit. Stops the reviewer
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
+```
+
+## h2 pair verify
+
+```text
+Verify Main edits after takeover. A successful candidate still requires explicit merge
+
+Usage: h2 pair verify [OPTIONS] --task-id <TASK_ID>
+
+Options:
+      --dispatch-id <DISPATCH_ID>
+          Only act on this dispatch ID
+      --json
+          JSON output even in a terminal
+      --main <MAIN>
+          Bound main agent or terminal. Defaults to the calling session
+      --task-id <TASK_ID>
+          Task ID returned by takeover
+      --verify <VERIFY>
+          Required when the original task has no verification command
+      --verify-timeout <VERIFY_TIMEOUT_SEC>
+          Verification timeout in seconds. Zero disables the time limit
+      --on <MACHINE>
+          Target remote machine
+  -h, --help
+          Print help
 ```
 
 ## h2 put

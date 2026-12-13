@@ -6,6 +6,10 @@ what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `h2 --skill` and use h2.
 Your terminal address is `$H2_TERMINAL_ID`; it is not a pane ID.
 
+The Pair dialog separates worker status from task progress. Check the target machine and checkout before taking over. Reverify Main edits and inspect the new candidate before merging. Applied changes still need a commit. The dialog shows live discard paths and known rollback conflicts. Confirming a discard sends the previewed dispatch ID and checkout fingerprint. Preview again after any changes.
+
+The Pair dialog offers prompt-based review with post-turn local checks, or restricted ACP review. Restricted mode requires the sandbox and Linux bwrap on the target host. Remote services control their own permissions.
+
 ## Inspect before acting
 
 ```sh

@@ -1,0 +1,153 @@
+//! Run each check against the exact Git object being considered for delivery.
+//! A detached checkout isolates normal filesystem writes, not arbitrary shell commands.
+use super::{isolation::IsolationCtx, types::*, verify};
+use crate::{
+    drove::child,
+    worktree::{self, Candidate, OwnedWorktree},
+};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+struct Checkout(Option<OwnedWorktree>);
+
+impl Checkout {
+    fn remove(&mut self) -> Result<(), String> {
+        let Some(w) = self.0.take() else { return Ok(()) };
+        worktree::discard_owned_worktree(&w.repo_root, &w.dir)
+    }
+
+    fn inspect(mut self) -> Result<Vec<String>, String> {
+        let w = self.0.as_ref().unwrap();
+        let (tree, _) = worktree::pin_tree(&w.dir, &w.base_commit)?;
+        let changes = worktree::changed_files_between(&w.dir, &w.base_commit, &tree)?;
+        if worktree::git_head_of(&w.dir)? != w.base_commit {
+            return Err("verification moved HEAD".into());
+        }
+        self.remove().map_err(|e| format!("cannot remove verification checkout: {e}"))?;
+        Ok(changes.into_iter().map(|f| f.path).collect())
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
+}
+
+/// Only sweep this daemon's verification directory before accepting requests.
+/// Git registration and the ownership marker must both match a known repository.
+pub(super) fn sweep(parent: &Path, state: &PairStateFile) {
+    if parent.is_symlink() {
+        return;
+    }
+    let Ok(dirs) = parent.read_dir() else { return };
+    for entry in dirs.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("herdr2-wt-") {
+            continue;
+        }
+        for b in state.bindings.values() {
+            if let Ok(owner) = worktree::normalize_owner(Path::new(&b.cwd))
+                && worktree::discard_owned_worktree(&owner.repo_root, &entry.path()).is_ok()
+            {
+                break;
+            }
+        }
+    }
+}
+
+fn prepare(iso: &IsolationCtx, parent: &Path, commit: &str) -> Result<(Checkout, PathBuf), String> {
+    if parent.is_symlink() {
+        return Err("verification directory is a symlink".into());
+    }
+    let w = worktree::create_at(&iso.repo_root, parent, commit)?;
+    let mut cwd = w.dir.clone();
+    let checkout = Checkout(Some(w));
+    // Git does not reproduce empty directories. Never traverse a candidate symlink.
+    for part in Path::new(&iso.exec_subdir).components() {
+        let std::path::Component::Normal(name) = part else { return Err("invalid verification subdirectory".into()) };
+        cwd.push(name);
+        if cwd.is_symlink() {
+            return Err("verification subdirectory contains a symlink".into());
+        }
+        if !cwd.is_dir() {
+            std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok((checkout, cwd))
+}
+
+async fn execute(
+    iso: &IsolationCtx,
+    parent: PathBuf,
+    commit: String,
+    cmd: &str,
+    timeout_secs: u64,
+) -> Result<PairVerifyResult, String> {
+    let ctx = iso.clone();
+    let (checkout, cwd, cache) = tokio::task::spawn_blocking(move || {
+        let (checkout, cwd) = prepare(&ctx, &parent, &commit)?;
+        let cache = worktree::reuse::cache_env(&ctx.worktree_dir.to_string_lossy());
+        Ok::<_, String>((checkout, cwd, cache))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut command = crate::platform::verification_shell(cmd);
+    command.envs(cache).current_dir(cwd);
+    let timeout = if timeout_secs == 0 { Duration::MAX } else { Duration::from_secs(timeout_secs) };
+    let has_submodules = checkout.0.as_ref().unwrap().dir.join(".gitmodules").is_file();
+    let result = child::run_controlled(command, timeout, child::never_cancelled()).await;
+    let changed_files = tokio::task::spawn_blocking(move || checkout.inspect()).await.map_err(|e| e.to_string())??;
+    let run = result?;
+    let (mut text, mut ok) = verify::zero_tests_guard(&run.combined(), run.success);
+    if !run.success && has_submodules {
+        text.push_str("\nThe isolated checkout does not initialize submodules or copy ignored worker inputs. Check prerequisites.");
+    }
+    let mut reason = if run.timed_out {
+        text.push_str(&format!("\nverify command timed out after {timeout_secs}s"));
+        "timeout"
+    } else if ok {
+        "passed"
+    } else if run.success {
+        "zero_tests"
+    } else {
+        "failed"
+    };
+    if !changed_files.is_empty() {
+        ok = false;
+        reason = "workspace_changed";
+        text.push_str(&format!("\nVerification changed files in the temporary checkout: {}", changed_files.join(", ")));
+    }
+    let (output, truncated) = verify::head_and_tail_truncate_utf8(text.trim(), MAX_VERIFY_OUTPUT_BYTES);
+    Ok(PairVerifyResult {
+        ok,
+        exit_code: run.exit_code,
+        output,
+        truncated,
+        changed_files,
+        reason: Some(reason.into()),
+        ..Default::default()
+    })
+}
+
+pub(super) async fn run(
+    iso: &IsolationCtx,
+    parent: PathBuf,
+    candidate: Option<&Candidate>,
+    cmd: &str,
+    timeout_secs: u64,
+) -> PairVerifyResult {
+    let started = Instant::now();
+    let commit = candidate.map_or(&iso.base_commit, |c| &c.commit).clone();
+    let mut result =
+        execute(iso, parent, commit.clone(), cmd, timeout_secs).await.unwrap_or_else(|e| PairVerifyResult {
+            reason: Some("environment_error".into()),
+            output: format!("verification environment failed: {e}"),
+            ..Default::default()
+        });
+    result.cmd = cmd.to_owned();
+    result.verified_commit = Some(commit);
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result
+}

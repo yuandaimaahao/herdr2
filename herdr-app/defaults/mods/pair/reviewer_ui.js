@@ -36,6 +36,8 @@ export function statusMeta(status) {
   switch (String(status ?? "ready").toLowerCase()) {
     case "dispatching":
       return { label: tr("Coding…", "编码中…"), color: "#3b82f6" };
+    case "verifying":
+      return { label: tr("Verifying…", "验证中…"), color: "#06b6d4" };
     case "reviewing":
       return { label: tr("Reviewing…", "审查中…"), color: "#06b6d4" };
     case "changes_requested":
@@ -46,6 +48,14 @@ export function statusMeta(status) {
       return { label: tr("Verify failed", "验证未通过"), color: "#f97316" };
     case "pending":
       return { label: tr("Awaiting merge", "待合入"), color: "#f59e0b" };
+    case "applied":
+      return { label: tr("Applied · Uncommitted", "已应用到工作区，尚未提交"), color: "#22c55e" };
+    case "taken_over":
+      return { label: tr("Main editing", "主会话修改中"), color: "#06b6d4" };
+    case "done":
+      return { label: tr("Completed", "已完成"), color: "#22c55e" };
+    case "cancelled":
+      return { label: tr("Cancelled", "已取消"), color: "#94a3b8" };
     case "merged":
       return { label: tr("Merged", "已合入"), color: "#22c55e" };
     case "rejected":
@@ -207,6 +217,8 @@ export function hydrateReviewerState(spec, prev = {}) {
   if (rev && rev.enabled !== false && String(rev.agent || "").trim()) {
     return {
       reviewerEnabled: true,
+      reviewerAccess: rev.access === "restricted" ? "restricted" : "prompt",
+      hadRestrictedReviewer: rev.access === "restricted",
       reviewerKind: String(rev.kind || "acp").toLowerCase() === "cli" ? "cli" : "acp",
       reviewerAgent: String(rev.agent || "claude"),
       reviewerModel: String(rev.model || ""),
@@ -217,6 +229,8 @@ export function hydrateReviewerState(spec, prev = {}) {
   }
   return {
     reviewerEnabled: false,
+    reviewerAccess: "prompt",
+    hadRestrictedReviewer: false,
     reviewerKind: String(prev.reviewerKind || "acp").toLowerCase() === "cli" ? "cli" : "acp",
     reviewerAgent: String(prev.reviewerAgent || "claude"),
     reviewerModel: String(prev.reviewerModel || ""),
@@ -244,6 +258,10 @@ export function buildReviewerBindArgs(s, catalog, cliArgs = "") {
     "--reviewer-kind", revIsCli ? "cli" : "acp",
     "--review-rounds", String(clampReviewRounds(s.reviewerMaxRounds)),
   ];
+  // Omit the default on older CLIs. Explicit changes must survive rebinding.
+  if (s.reviewerAccess === "restricted" || s.hadRestrictedReviewer) {
+    args.push("--reviewer-access", s.reviewerAccess);
+  }
   if (s.reviewerModel) args.push("--reviewer-model", s.reviewerModel);
   if (!caps.disableEffort && s.reviewerEffort) args.push("--reviewer-effort", s.reviewerEffort);
   if (!revIsCli && !caps.disableFast) args.push("--reviewer-fast", String(Boolean(s.reviewerFast)));
@@ -454,7 +472,7 @@ export function renderHistorySection(d, t) {
     .child(div().text_size(12).text_color(t.muted).child(tr("Recent Dispatches (click to inspect Diff / Verify / Review)", "近期委派记录（点击展开 Diff / 验证 / 审查详情）")))
     .children(
       history.map((rec, i) => {
-        const recMeta = statusMeta(rec.status);
+        const recMeta = statusMeta(rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
         const expanded = d.expandedDispatchId === rec.id;
         const dc = d.diffCache[rec.id];
         const patchPreview = dc?.patch ? String(dc.patch).slice(0, 1600) : "";
@@ -514,6 +532,8 @@ export function renderHistorySection(d, t) {
                 .border_t(1)
                 .border_color(t.border)
                 .text_size(11)
+                .when(rec.status === "merged" && Boolean(rec.landed?.landedCommit) && !rec.landed?.worktreeApplied, (s) =>
+                  s.child(div().text_color(t.muted).child(rec.landed.landedCommit)))
                 .when(Boolean(rec.summary), (s) => s.child(div().pt(4).text_color(t.muted).child(rec.summary)))
                 .when(Array.isArray(rec.unhintedFiles) && rec.unhintedFiles.length > 0, (s) =>
                   s.child(
@@ -553,15 +573,7 @@ export function renderHistorySection(d, t) {
                 .when(Boolean(rec.candidate?.commit), (s) =>
                   s.child(div().text_color(t.muted).child(`${rec.candidate.targetBranch} ← ${rec.candidate.commit}`)),
                 )
-                .when(i === 0 && rec.status === "pending" && Boolean(rec.candidate?.commit), (s) =>
-                  s.child(h_flex().gap(6)
-                    .child(d.pill("pair-merge", tr("Confirm merge", "确认合入"), true, (_e, cx) => d.decideCandidate(cx, rec, "merge")))
-                    .child(d.pill("pair-reject", tr("Request edits", "退回返工"), false, (_e, cx) => d.decideCandidate(cx, rec, "reject"))))
-                   .child(Input.new(d.commitInput).id("pair-manual-sha").w_full().h(26).px(8).rounded(6)
-                     .border_1().border_color(t.border).text_color(t.foreground))
-                   .child(d.pill("pair-merged", tr("Record manual merge", "登记手动合入"), false, (_e, cx) => d.decideCandidate(cx, rec, "merged"))),
-                )
-                .when(Boolean((rec.preRef || rec.candidate) && rec.status !== "rolled_back"), (s) =>
+                .when(Boolean((rec.landed || (!rec.worktree && rec.preRef) || (!d.binding?.activeTask && i === 0 && rec.candidate)) && rec.status !== "rolled_back"), (s) =>
                   s.child(
                     h_flex()
                       .gap(6)
@@ -597,6 +609,7 @@ export function renderHistorySection(d, t) {
 export function renderReviewerConfigCard(d, t) {
   const accent = t.accent ?? "#3b82f6";
   const revIsCli = d.reviewerKind === "cli";
+  const restricted = d.reviewerAccess === "restricted";
   const revCaps = resolvePairModelCapabilities(d.reviewerAgent, d.reviewerModel, d.catalog);
   const sameModelFamily = d.reviewerAgent === d.agent && (!d.reviewerModel || d.reviewerModel === d.model);
   const effortLabels = EFFORT_LABELS();
@@ -636,7 +649,7 @@ export function renderReviewerConfigCard(d, t) {
             .text_size(9.5)
             .font_semibold()
             .text_color("#06b6d4")
-            .child(tr("Strictly Read-Only", "强制只读权限（不直接改代码）")),
+            .child(restricted ? tr("Restricted ACP", "受限 ACP") : tr("Read-only by prompt", "按提示只读")),
         ),
     )
     .child(
@@ -644,11 +657,24 @@ export function renderReviewerConfigCard(d, t) {
         .text_size(11.2)
         .text_color(t.muted)
         .child(
-          tr(
-            "Audits sub-agent work independently; issues go to Main Agent for triage before sub-agent rework.",
-            "独立审查副手完成的任务；若发现问题先交主 Agent 复核，再交副手完善。",
-          ),
+          restricted
+            ? tr("Requires ACP, sandbox and Linux bwrap. Protects both checkouts and denies non-read permission requests. Remote rights are separate.",
+                "需启用 ACP 和沙盒，目标机器需支持 Linux bwrap。两个工作区只读，拒绝非读取权限请求。远端需单独授权。")
+            : tr("Core checks local changes after review. Tools can still write files or affect remote services.",
+                "审查后检查本地改动。工具仍能写入文件或影响远端服务。"),
         ),
+    )
+    .child(
+      h_flex()
+        .gap(6)
+        .child(d.pill("pair-review-prompt", tr("Prompt + local checks", "按提示只读 · 本地修改检查"), !restricted, (_e, cx) => {
+          d.reviewerAccess = "prompt";
+          cx.notify();
+        }))
+        .child(d.pill("pair-review-restricted", tr("Restricted ACP", "受限 ACP"), restricted, (_e, cx) => {
+          d.reviewerAccess = "restricted";
+          cx.notify();
+        })),
     )
     .child(
       v_flex()

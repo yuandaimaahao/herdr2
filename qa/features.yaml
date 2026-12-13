@@ -721,10 +721,16 @@ features:
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
+      PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main verification to dispatch IDs.
       Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
       Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.
-      Verify runs independently before optional review. Pending candidates require owner
-      integration or rework. Rollback previews discard or revert. Legacy records support
+      Rework preserves taskId and limits strict cleanup to each attempt. Review handoff survives new turns.
+      Background and synchronous failures retire the active dispatch and retain diagnostics.
+      External batches retain repository identity and content hashes. Restricted ACP review requires
+      Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks.
+      Verify runs in a disposable checkout at a specific commit. Main can take over, reverify changes and explicitly integrate them. Pending candidates require owner
+      integration or rework. Discard confirmations check the live checkout fingerprint.
+      Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration.
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
@@ -732,24 +738,34 @@ features:
       - "herdr-core/crates/herdr2/src/worktree/**/*.rs"
       - "herdr-core/crates/herdr2/src/api/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair.rs"
+      - "herdr-core/crates/herdr2/src/cli/pair_args.rs"
+      - "herdr-core/crates/herdr2/tests/pair/**/*.rs"
       - "herdr-app/defaults/mods/pair/**/*"
       - "skills/pair/SKILL.md"
     covers:
       rpc:
         - pair.config.get
         - pair.config.set
+        - pair.config.set.restricted
         - pair.bind
+        - pair.bind.restricted
         - pair.unbind
+        - pair.unbind.keep
         - pair.get
         - pair.list
         - pair.dispatch
         - pair.steer
+        - pair.steer.active
         - pair.diff
+        - pair.takeover
+        - pair.verify
+        - pair.verify.active
         - pair.merge
         - pair.merged
         - pair.reject
         - pair.rollback
         - pair.rollback.preview
+        - pair.rollback.confirmed
         - pair.reset
       app_commands: []
       mods:

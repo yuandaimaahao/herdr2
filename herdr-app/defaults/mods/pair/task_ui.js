@@ -1,0 +1,284 @@
+// The target Core owns the task state. An idle worker can still have a pending delivery.
+import { div } from "gpui-kit";
+import { v_flex, h_flex, Input } from "gpui-base";
+import { settings } from "herdr";
+import { statusMeta } from "./reviewer_ui.js";
+
+const tr = (en, zh) => String(settings()?.language || "").startsWith("zh") ? zh : en;
+const latest = (b) => b?.history?.[b.history.length - 1];
+const message = (e) => [e?.message || String(e), e?.hint].filter(Boolean).join(" · ");
+const stale = () => tr("Task changed. Refresh and inspect it again.", "任务已变化，请刷新后重新查看。");
+const current = (b) => {
+  const r = latest(b), task = b?.activeTask;
+  return r?.id && task?.dispatchId === r.id && task.taskId === (r.taskId || r.id) ? task : null;
+};
+
+function worker(b) {
+  if (b?.takeover) return { label: tr("Main in control", "主会话已接管"), color: "#06b6d4" };
+  if (!b?.subLive) return { label: tr("Worker offline", "副手未运行"), color: "#94a3b8" };
+  if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "副手等待回复"), color: "#f59e0b" };
+  if (b.subState === "working") return { label: tr("Worker busy", "副手执行中"), color: "#3b82f6" };
+  if (b.subState === "idle" || b.status === "ready") return { label: tr("Worker idle", "副手空闲"), color: "#22c55e" };
+  return { label: tr("Worker online", "副手在线"), color: "#06b6d4" };
+}
+
+function install(d, data) {
+  const old = latest(d.binding), next = latest(data.binding);
+  if (old?.id !== next?.id || old?.status !== next?.status || old?.candidate?.commit !== next?.candidate?.commit ||
+      d.binding?.takeover?.taskId !== data.binding?.takeover?.taskId) {
+    d.commitInput?.set_value?.("");
+    d.verifyInput?.set_value?.("");
+    d.steerInput?.set_value?.("");
+    d.taskDiff = d.expandedDispatchId = d.rollbackPreview = d.rollbackForceConfirmId = d.rollbackConflictId = null;
+    d.diffCache = {};
+  }
+  d.bound = Boolean(data.bound);
+  d.binding = data.binding ?? null;
+  d.taskStale = false;
+}
+
+async function refresh(d, cx) {
+  const serial = d.taskRead = (d.taskRead || 0) + 1;
+  try {
+    const data = await d.callPair(["status", "--main", d.mainLocal]);
+    if (serial !== d.taskRead) return;
+    if (typeof data.bound !== "boolean" || (data.bound && !data.binding)) throw new Error(stale());
+    install(d, data);
+    if (d.errorFromRefresh) d.error = null;
+    d.errorFromRefresh = false;
+  } catch (e) {
+    if (serial !== d.taskRead) return;
+    d.taskStale = true;
+    d.errorFromRefresh = true;
+    d.error = message(e);
+  } finally {
+    cx.notify();
+  }
+}
+
+async function inspect(d, cx, rec, mode, repo) {
+  if (d.busy || d.taskStale || latest(d.binding)?.id !== rec.id) return;
+  const args = ["diff", "--main", d.mainLocal, "--dispatch-id", rec.id];
+  if (mode === "live") args.push("--live");
+  if (mode === "attempt") args.push("--attempt");
+  if (mode === "external") args.push("--external-repo", repo);
+  const view = { id: rec.id, mode, repo, loading: true };
+  d.taskDiff = view;
+  cx.notify();
+  try {
+    const data = await d.callPair(args);
+    if (data.dispatchId !== rec.id || (mode === "live" && !data.live) ||
+        (mode === "attempt" && !data.attempt) || (mode === "external" && data.postRef !== "external:" + repo) ||
+        (mode === "candidate" && rec.candidate && data.postRef !== rec.candidate.commit)) throw new Error(stale());
+    const patch = String(data.patch || "");
+    view.patch = patch.slice(0, 8000);
+    view.short = data.truncated || patch.length > view.patch.length;
+  } catch (e) {
+    view.error = message(e);
+  } finally {
+    view.loading = false;
+    if (d.taskDiff === view) cx.notify();
+  }
+}
+
+function resultText(action, r, rec) {
+  if (action === "steer") {
+    if (!r.delivered) throw new Error(tr("Guidance was not delivered.", "补充指令未送达。"));
+    return tr("Guidance queued.", "补充指令已入队。");
+  }
+  if (action === "verify") {
+    if (r.taskId !== (rec.taskId || rec.id) || !r.dispatchId || !r.byMain) throw new Error(stale());
+    if (r.status === "pending" && r.verify?.ok && r.candidate?.commit && r.verify.verifiedCommit === r.candidate.commit)
+      return tr("Verified. Inspect the new candidate before merging.", "重新验证通过，请检查新候选后再合入。");
+    if (r.status === "done" && r.verify?.ok) return tr("Verified. No local changes.", "验证通过，无本地改动。");
+    throw new Error(r.verify?.reason || r.summary || tr("Verification failed.", "验证未通过。"));
+  }
+  if (r.dispatchId !== rec.id) throw new Error(stale());
+  if (action === "takeover" && r.taskId === (rec.taskId || rec.id) && r.execCwd) return tr("Main took over the checkout.", "主会话已接管隔离工作区。");
+  if (action === "reject" && r.status === "rejected") return tr("Checkout kept for edits.", "已保留工作区，可继续修改。");
+  if (action === "merge" && r.merged && r.status === "applied") return tr("Applied to working tree. Still uncommitted.", "已应用到工作区，尚未提交。");
+  if ((action === "merged" || (action === "merge" && r.merged && r.status === "merged")) && r.landedCommit)
+    return tr("Integrated ", "已合入 ") + r.landedCommit + (r.manual ? tr(" · Manual reversal required", " · 仅能手动撤销") : "");
+  throw new Error([r.reason, r.files?.join(", "), r.hint].filter(Boolean).join(" · ") || tr("No confirmed result. Check status.", "未确认操作结果，请核对状态。"));
+}
+
+async function act(d, cx, rec, action) {
+  if (d.busy || d.loading) return;
+  const task = current(d.binding), last = latest(d.binding);
+  const decision = ["merge", "merged", "reject"].includes(action);
+  const args = [action, "--main", d.mainLocal, "--dispatch-id", rec.id];
+  d.notice = d.error = null;
+  d.errorFromRefresh = false;
+  d.busy = action;
+  d.taskRead = (d.taskRead || 0) + 1;
+  d.dismissRollbackPreview(cx);
+  let failure = "";
+  try {
+    if (d.taskStale || !rec.id || rec.id !== last?.id || rec.status !== last.status ||
+        rec.candidate?.commit !== last.candidate?.commit || rec.taskId !== last.taskId ||
+        !task?.nextActions?.includes(action)) throw new Error(stale());
+    if (decision && (last.status !== "pending" || !last.candidate?.commit)) throw new Error(stale());
+    if (action === "merge") args.push("--candidate", rec.candidate.commit);
+    if (action === "merged") {
+      const sha = String(d.commitInput.value() || "").trim();
+      if (!sha) throw new Error(tr("Enter the landed commit SHA.", "请填写实际合入的提交 SHA。"));
+      args.push("--commit", sha);
+    }
+    if (action === "verify") {
+      const command = String(d.verifyInput.value() || "").trim() || d.binding.takeover?.verifyCmd;
+      if (!command) throw new Error(tr("Enter a verification command.", "请填写验证命令。"));
+      args.push("--task-id", task.taskId, "--verify", command);
+    }
+    if (action === "steer") {
+      const text = String(d.steerInput.value() || "").trim();
+      if (!text) throw new Error(tr("Enter guidance.", "请填写补充指令。"));
+      args.push("--no-interrupt", text);
+    }
+    const res = await d.callPair(args, action === "verify" ? 300000 : 30000);
+    d.notice = resultText(action, res, rec);
+    if (res.externalRepos?.length) d.notice += tr(" · Check separately ", " · 请另行核对 ") + res.externalRepos.join(", ");
+    if (action === "steer") d.steerInput.set_value("");
+  } catch (e) {
+    failure = message(e);
+  } finally {
+    await refresh(d, cx);
+    if (failure) d.error = [failure, d.taskStale && d.error].filter(Boolean).join(" · ");
+    d.busy = null;
+    cx.notify();
+  }
+}
+
+function render(d, t) {
+  const b = d.binding, rec = latest(b);
+  if (!rec?.id) return null;
+  const task = current(b);
+  const phase = task?.phase || (rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
+  const meta = statusMeta(phase);
+  const allowed = (name) => !d.taskStale && task?.nextActions?.includes(name);
+  const line = (text, color = t.muted) => div().min_w(0).text_size(11.5).text_color(color).child(text);
+  const row = () => h_flex().flex_wrap().gap(5).items_center();
+  const field = (input, id) => Input.new(input).id(id).w_full().h(27).px(7).rounded(5).border_1().border_color(t.border).text_color(t.foreground);
+  const button = (id, label, action, primary = false) => d.pill(id, label, primary, (_e, cx) => act(d, cx, rec, action));
+  const card = v_flex().id("pair-task").gap(6).p(10).min_w(0).rounded(8).border_1().border_color(t.border).bg(t.raised);
+  const title = rec.taskTitle || rec.id;
+  card.child(h_flex().items_center().gap(7)
+    .child(div().text_size(13).font_semibold().text_color(meta.color).child(meta.label))
+    .child(div().flex_1().min_w(0).truncate().text_size(12).child(title))
+    .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => {
+      if (!d.busy && !d.loading) refresh(d, cx);
+    })));
+  const verify = rec.verify;
+  const check = phase === "taken_over" ? tr("Main edits unverified", "接管后修改待验证") : verify ? (verify.ok ? tr("Verified", "验证通过") : tr("Verify failed", "验证失败")) : tr("Unverified", "未验证");
+  const review = rec.byMain ? tr("Main verification", "主会话验证") :
+    rec.reviewSkippedReason ? tr("Review skipped", "审查已跳过") :
+    rec.review?.verdict === "approved" ? tr("Review approved", "审查通过") :
+    rec.review?.verdict === "changes_requested" ? tr("Changes requested", "审查要求返工") :
+    rec.review?.verdict === "error" ? tr("Review failed", "审查失败") : tr("No review", "未审查");
+  card.child(line([d.machine || tr("Local", "本机"), rec.id, task && tr("Round ", "第 ") + task.round + tr("", " 轮"), check, review].filter(Boolean).join(" · ")));
+  if (rec.landed?.landedCommit && phase === "merged") card.child(line(rec.landed.landedCommit));
+  if (b.takeover || allowed("takeover") || allowed("live")) {
+    const dir = task?.execCwd || rec.worktree;
+    if (dir) card.child(line((d.machine || tr("Local", "本机")) + " · " + dir));
+  }
+  if (rec.candidate && phase === "pending") card.child(line((rec.candidate.targetBranch || "") + " ← " + rec.candidate.commit));
+  if (rec.reviewSkippedReason) card.child(line(rec.reviewSkippedReason));
+  if (!b.takeover && rec.review?.handoffToMain) card.child(line(tr("Review limit reached. Main can take over.", "已达审查上限，可由主会话接管。"), "#f59e0b"));
+  if ((verify?.reason && !verify.ok) || verify?.changedFiles?.length) card.child(line([verify.reason, verify.changedFiles?.join(", ")].filter(Boolean).join(" · "), "#f97316"));
+  if (rec.revertedUnhintedFiles?.length) card.child(line(tr("Reverted outside scope · ", "已撤销越界改动 · ") + rec.revertedUnhintedFiles.join(", "), "#f97316"));
+  if (rec.unhintedFiles?.length) card.child(line(tr("Outside scope · ", "范围外改动 · ") + rec.unhintedFiles.join(", "), "#f97316"));
+  for (const issue of rec.evidenceIssues || []) card.child(line(issue, "#ef4444"));
+  if (b.pendingPermission || b.pendingQuestion || phase === "blocked") {
+    const who = (d.machine ? d.machine + "/" : "") + (b.subAddr || rec.subAddr || "?");
+    card.child(line([who, b.pendingPermission?.title, b.pendingQuestion?.title,
+      ...(b.pendingQuestion?.questions || []).map((q) => q.question), !b.pendingQuestion && !b.pendingPermission && rec.summary].filter(Boolean).join(" · "), "#f59e0b"));
+  } else if (["workspace_changed", "error", "verify_failed", "timeout"].includes(phase) && rec.summary) {
+    card.child(line(String(rec.summary).slice(0, 380), "#f97316"));
+  }
+  if (b.takeover?.recoveryRef) card.child(line(tr("Recovery · ", "恢复引用 · ") + b.takeover.recoveryRef));
+  for (const item of b.takeover?.findings || rec.review?.findings || []) {
+    card.child(line([item.severity, item.file, item.line, item.message].filter(Boolean).join(" · "), "#f59e0b"));
+  }
+  if (d.taskStale || (b.activeTask && !task)) return card.child(line(stale(), "#f97316"));
+  if (!task) return card.child(line(tr("Legacy Core · Inspect recent dispatches below.", "旧版 Core · 请在下方查看派发记录。")));
+  const tabs = row();
+  const v = d.taskDiff?.id === rec.id ? d.taskDiff : null;
+  const tab = (mode, label, repo, i) => tabs.child(d.pill("pair-diff-" + mode + (repo ? "-" + i : ""), label,
+    v?.mode === mode && v.repo === repo, (_e, cx) => inspect(d, cx, rec, mode, repo)));
+  if (rec.candidate && allowed("diff")) tab("candidate", tr("Cumulative diff", "累计差异"));
+  if (allowed("attempt")) tab("attempt", tr("This round", "本轮差异"));
+  if (allowed("live")) tab("live", tr("Live diff", "实时差异"));
+  const repos = [...new Set([...(rec.externalRepos || []), ...(rec.externalPatches || []).map((p) => p.repo)])];
+  if (repos.length) card.child(line(tr("Check external repositories separately", "外部仓库需另行核对"), "#f59e0b"));
+  repos.forEach((repo, i) => {
+    const batches = (rec.externalPatches || []).filter((p) => p.repo === repo);
+    if (batches.length) tab("external", repo + " · " + batches.length, repo, i);
+    else card.child(line(repo + tr(" · No attached evidence", " · 无附加材料")));
+  });
+  card.child(tabs);
+  if (v) {
+    if (v.repo) for (const p of (rec.externalPatches || []).filter((p) => p.repo === v.repo)) {
+      card.child(line([p.source, p.base, (p.files || []).join(", "), p.sha256, p.truncated && tr("Truncated", "已截断")].filter(Boolean).join(" · ")));
+    }
+    card.child(div().id("pair-task-patch").bg(t.popover).p(6).rounded(5).text_size(11).text_color(v.error ? "#ef4444" : t.foreground)
+      .child(v.loading ? tr("Loading…", "加载中…") : v.error || v.patch || tr("No changes", "无改动")));
+    if (v.short) card.child(line(tr("Preview truncated. Inspect the full diff in h2.", "预览已截断，请使用 h2 查看完整差异。")));
+  }
+  if (d.busy) return card.child(line(tr("Working…", "处理中…")));
+  const actions = row();
+  if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
+  if (allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
+  if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over and stop agents", "接管并停止副手和审查员"), "takeover", true));
+  if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
+  card.child(actions);
+  if (allowed("merged")) card.child(field(d.commitInput,"pair-manual-sha")).child(button("pair-merged", tr("Record manual merge", "登记手动合入"),"merged"));
+  if (allowed("verify")) {
+    if (b.takeover?.verifyCmd) card.child(line(tr("Default check · ", "默认验证 · ") + b.takeover.verifyCmd));
+    card.child(field(d.verifyInput,"pair-verify-cmd")).child(button("pair-verify", tr("Verify Main edits", "重新验证主会话修改"), "verify", true));
+  }
+  if (allowed("steer")) card.child(field(d.steerInput,"pair-steer-text")).child(button("pair-steer", tr("Queue guidance", "追加指令"), "steer"));
+  return card;
+}
+
+async function unbind(d, cx, rec) {
+  if (d.busy || d.loading) return;
+  const last = latest(d.binding);
+  if (d.taskStale || rec?.id !== last?.id || rec?.status !== last?.status) {
+    await refresh(d, cx);
+    d.error = stale();
+    cx.notify();
+    return;
+  }
+  if (d.binding?.activeDispatchId || d.binding?.takeover || (rec?.worktree && !rec.landed && !["done", "rolled_back"].includes(rec.status))) {
+    if (current(d.binding)?.nextActions?.includes("rollback")) await d.doRollbackDispatch(cx, rec.id);
+    d.error = [tr("Resolve pending edits before unbinding. To keep the worker use h2 pair unbind --keep-sub.",
+      "请先处理未完成的修改再解绑。保留副手可用 h2 pair unbind --keep-sub。"), d.error].filter(Boolean).join(" ");
+    cx.notify();
+    return;
+  }
+  return d.doSimpleAction(cx, "unbind", ["unbind", "--main", d.mainLocal], tr("Unbound paired sub-agent.", "已解绑副 Agent。"), true);
+}
+
+async function expand(d, cx, rec) {
+    if (!rec?.id) return;
+    if (d.expandedDispatchId === rec.id) {
+      d.expandedDispatchId = null;
+      cx.notify();
+      return;
+    }
+    d.expandedDispatchId = rec.id;
+    cx.notify();
+    d.commitInput.set_value("");
+    if ((rec.candidate || rec.patchFile || (rec.preRef && rec.postRef)) && !d.diffCache[rec.id]) {
+      d.diffCache[rec.id] = { loading: true, patch: "" };
+      cx.notify();
+      try {
+        const data = await d.callPair(["diff", "--main", d.mainLocal, "--dispatch-id", rec.id]);
+        d.diffCache[rec.id] = { loading: false, patch: String(data?.patch || ""), truncated: Boolean(data?.truncated) };
+      } catch (e) {
+        d.diffCache[rec.id] = { loading: false, patch: "", error: String(e?.message || e) };
+      }
+      cx.notify();
+    }
+  }
+
+export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current };

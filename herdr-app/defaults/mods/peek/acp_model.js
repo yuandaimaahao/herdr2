@@ -3264,7 +3264,7 @@ export function supportsPairMain(term, paneInfo = null) {
  * - `/pair rollback [id] [--force]`  -> `{ action: "rollback", dispatchId?, force? }`
  * - `/pair diff [id] [--path <p>]`   -> `{ action: "diff", dispatchId?, path? }`
  * - `/pair [bind] <preset> [--cli|--acp|--kind <acp|cli>] [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
- *   `[--reviewer <preset>] [--reviewer-kind <acp|cli>] [--review-rounds <1..5>] [--no-reviewer]`
+ *   `[--reviewer <preset>] [--reviewer-access <prompt|restricted>] [--review-rounds <1..5>] [--no-reviewer]`
  */
 export function parsePairSlashCommand(raw) {
   const s = String(raw ?? "").trim();
@@ -3339,6 +3339,7 @@ export function parsePairSlashCommand(raw) {
     };
   }
   if (first === "diff") {
+    let externalRepo = "";
     let dispatchId = "";
     let path = "";
     for (let i = 1; i < tokens.length; i++) {
@@ -3348,6 +3349,9 @@ export function parsePairSlashCommand(raw) {
         path = tokens[++i];
       } else if (lower.startsWith("--path=")) {
         path = tok.slice("--path=".length);
+      } else if (lower === "--external-repo" && i + 1 < tokens.length) {
+        externalRepo = tokens[++i];
+        if (!externalRepo || externalRepo.startsWith("-")) return { action: "invalid", reason: "missing external repository" };
       } else if (lower === "--dispatch-id" && i + 1 < tokens.length) {
         dispatchId = tokens[++i];
       } else if (lower.startsWith("--dispatch-id=")) {
@@ -3360,6 +3364,7 @@ export function parsePairSlashCommand(raw) {
     }
     return {
       action: "diff",
+      ...(externalRepo ? { externalRepo } : {}),
       ...(dispatchId ? { dispatchId } : {}),
       ...(path ? { path } : {}),
     };
@@ -3383,6 +3388,7 @@ export function parsePairSlashCommand(raw) {
   let sandbox = null;
   let reviewer = "";
   let reviewRounds = null;
+  let reviewerAccess = "";
   let noReviewer = false;
   let i = explicitBind ? 1 : 0;
   for (; i < tokens.length; i++) {
@@ -3480,6 +3486,13 @@ export function parsePairSlashCommand(raw) {
       noReviewer = true;
       continue;
     }
+    if (lower === "--reviewer-access" && i + 1 < tokens.length) {
+      reviewerAccess = tokens[++i];
+      if (!["prompt", "restricted"].includes(reviewerAccess)) {
+        return { action: "invalid", reason: "--reviewer-access requires prompt or restricted" };
+      }
+      continue;
+    }
     if (lower === "--review-rounds" && i + 1 < tokens.length) {
       const rn = Number(tokens[++i]);
       if (!Number.isInteger(rn) || rn < 1 || rn > 5) {
@@ -3508,6 +3521,7 @@ export function parsePairSlashCommand(raw) {
     ...(permissions ? { permissions } : {}),
     ...(sandbox !== null ? { sandbox } : {}),
     ...(reviewer ? { reviewer } : {}),
+    ...(reviewerAccess ? { reviewerAccess } : {}),
     ...(reviewRounds !== null ? { reviewRounds } : {}),
     ...(noReviewer ? { noReviewer: true } : {}),
   };

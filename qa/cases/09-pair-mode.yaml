@@ -11,18 +11,26 @@ cases:
       rpc:
         - pair.config.get
         - pair.config.set
+        - pair.config.set.restricted
         - pair.bind
+        - pair.bind.restricted
         - pair.unbind
+        - pair.unbind.keep
         - pair.get
         - pair.list
         - pair.dispatch
         - pair.steer
+        - pair.steer.active
         - pair.diff
+        - pair.takeover
+        - pair.verify
+        - pair.verify.active
         - pair.merge
         - pair.merged
         - pair.reject
         - pair.rollback
         - pair.rollback.preview
+        - pair.rollback.confirmed
         - pair.reset
       cli:
         - "h2 pair config"
@@ -34,6 +42,8 @@ cases:
         - "h2 pair dispatch"
         - "h2 pair steer"
         - "h2 pair diff"
+        - "h2 pair takeover"
+        - "h2 pair verify"
         - "h2 pair merge"
         - "h2 pair merged"
         - "h2 pair reject"
@@ -49,16 +59,28 @@ cases:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
       - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "Use pair.config.set.restricted and pair.bind.restricted on a Linux sandbox. Probe read, edit, command, unknown tools and direct writes in both checkouts. Repeat with CLI or sandbox disabled."
+      - "Dispatch a local edit plus two --source imports sharing the same path. Append another batch and compare pair diff with --external-repo. Test missing and modified evidence, then successful local merge and rollback."
       - "After binding, edit tracked and untracked source files. Dispatch, merge, then cancel another task and dispatch again. Check stable worker and reviewer addresses, inherited inputs, delta-only diff and unchanged owner index."
       - "Check the owner checkout is unchanged. Reject the candidate, dispatch a repair in the same checkout and inspect the new diff."
       - "Enable herdr2.workerCache before binding. Fail verification with a partial edit. Inspect its recovery ref, then compare retry and --new-task prompts and cache directories."
+      - "Run a verification that writes a file and exits zero. Compare the candidate SHA, worker checkout, verification checkout and owner. Repeat a clean check with the private cache enabled."
+      - "Take over the latest failed or rejected dispatch, restart the isolated Core, edit the retained checkout and verify twice. Try a stale task, a non-owner caller and an old dispatch ID. Preview discard, edit again and try the old confirmation."
+      - "Preview discard, edit an extra file, then confirm with the previous ID and expectedTree. Preview snapshot and fast-forward reversals after local edits and a branch switch."
+      - "Use unbind --keep-sub with ACP and CLI workers. Close Main, restart the sandbox, rebind and finally close the detached worker. Repeat with an unavailable state file or a changed checkout marker."
       - "Stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
+      - "Restricted mode allows the read probe, denies the other requests and protects both mounts. Unsupported configurations fail without fallback."
+      - "External batches retain separate digests and paths. Missing or edited evidence prevents approval. Local merge and rollback list external repositories for manual checks."
+      - "Verify runs in a fresh checkout, reports its commit, removes the directory and rejects non-cache edits even on exit zero. The worker and owner retain their files."
+      - "Main takeover blocks new dispatches. Only the matching task can be verified, only the latest verified candidate can be integrated, and a changed live tree invalidates discard confirmation."
       - "Default `h2 pair bind` eagerly allocates a headless ACP sub-agent (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`), while `--lazy` defers spawn (`subAddr: null`) until first dispatch."
       - "Rollback previews use v2-discard-preview, v2-worktree-revert-preview or v2-revert-preview and leave both checkouts unchanged."
       - "Integration, rollback and cancellation retain the healthy sub-agent, reviewer and checkout path. New tasks start at review round one with refreshed content. Rework retains edits."
       - "Rework retains edits. A new task gets a clean checkout and a bounded baseline notice. Private build caches survive refresh and never enter the candidate."
+      - "Stale confirmations fail. Previews preserve the owner index, branch and files. Mixed landings report manual reversal. Older remotes must reject unsupported confirmed discard and keep operations."
+      - "The reviewer stops and the detached worker keeps its cwd. State write failure leaves the binding intact. Only the original managed checkout is released after exit and eligible edits have a recovery ref."
       - "Only owner acceptance changes the target. Revert preserves unrelated commits. Mixed manual commits refuse automatic rollback."
       - "Main terminal labels mirror `pair.agent`, `pair.sub`, and `pair.status`, and `refs/herdr2/pair/...` refs are garbage-collected on eviction/unbind/close."
 
@@ -139,14 +161,20 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon with Git workspace and bound ACP sub-agent."
     steps:
-      - "Run `h2 pair dispatch --no-wait` and verify background finalization settles `status`, `postRef`, `files`, and `verify`."
+      - "Run a background dispatch, then induce a pin failure in both wait modes with a nested repository without commits. Remove the nested test repo and retry after reset."
+      - "In an isolated test session, block patch output with a file in place of the temporary patch directory. Retry once cleared. Separately restart the test daemon twice during an active worker turn under a kept main."
+      - "Reject edits to A and B. Dispatch a strict B-only repair that also undoes A. Repeat with a subdirectory binding and a sibling containing the same file name."
+      - "Revert all edits in a strict round. Reach the review limit, change the file hints and advance the main turn. Simulate a recovery ref lock failure before switching tasks, release it, and retry. Run a failing Verify that generates a file before exiting."
       - "Run a slow task with short `--timeout`, verifying `core.interrupt` stops the sub-agent before post-checkpoint."
       - "Trigger two consecutive failing `--verify` dispatches with `--files` hints while touching an out-of-scope file."
       - "For a legacy record, modify the same lines touched by a dispatch's sub-authored `.patch`, verify `h2 pair rollback --dry-run` reports the conflict and `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
       - "For a legacy record, delete or tamper with a dispatch `.patch` file and verify rollback refuses (`unavailable`, no fallback), and that `--dry-run --force` previews the full-snapshot restore against the current worktree."
     oracles:
       - "Failed verification reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
-      - "Async `--no-wait` dispatches hold the per-main lock until settled and transition binding status back to `ready`."
+      - "Both wait modes clear activeDispatchId on pin failure and record the error. Reset and retry preserve partial edits without a stale busy state."
+      - "A failed patch write leaves no temporary candidate ref. Two restarts retire the running dispatch once, preserve its edits and keep a single history entry."
+      - "Strict repair restores A to its pre-round contents, preserves B and excludes the sibling. Repairs retain taskId across distinct dispatch IDs."
+      - "A fully reverted strict round cannot report done or pending. A failed recovery save preserves the task and its files. Neither disjoint paths nor another main turn clear review_handoff. An explicit new task refreshes the checkout and resets failures. Failed Verify with workspace drift cannot promote generated files via automatic repair."
       - "Legacy post-dispatch edits are protected from silent loss unless `--force` is passed; missing, truncated, hash-mismatched, or ambiguous patches refuse rollback outright (CLI/MCP previews go through `pair.rollback.preview`)."
 
   - id: TC-PAIR-005
@@ -169,7 +197,10 @@ cases:
       - "Test `parsePairSlashCommand` on valid subcommands (`status`, `diff --path`, `rollback <id> --force`, `unbind --keep-sub`, `<preset> --lazy`) and typos (`/pair statu`, `--bogus`), and check `/` completion items."
       - "Render `pair-pending:<main>` in Agents sidebar with error/ready states and test click launch failure notification."
       - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, and expandable dispatch history Diff/Verify inspection."
+      - "Run scripts/pair_task.test.ts. Check idle/pending, blocked, returned, Main verification, applied and merged in both languages. Switch tasks during a request, simulate an old Core and a rejected merge."
+      - "Open /pair rollback in Peek and compare its preview with the Pair dialog. Check conflicts before confirmation."
     oracles:
+      - "Only the displayed dispatch is targeted. Stale or failed actions refresh status without repeating writes. Applied shows uncommitted edits and merged shows the landed SHA. Older targets omit unsupported actions."
       - "Unknown `/pair` subcommands/flags return `{ action: \"invalid\" }` instead of binding bogus presets, and `/pair` appears in `/` completions on Pair-capable sessions."
       - "Sidebar `pair-pending` rows display sub-agent brand icons, reflect `error` status accurately, and emit error notifications on failed launches."
 
@@ -232,12 +263,12 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon + window with a Pair-capable main session and mock ACP presets (codex + claude)."
     steps:
-      - "Open PairDialog: verify the Reviewer toggle is OFF by default; enabling it auto-picks a cross-vendor preset (codex→claude / claude→codex) and shows the Strictly Read-Only card (kind pills, preset pills, model dropdown, effort/fast, 1..5 max-rounds with 2 (Default), CLI args when kind=cli)."
+      - "Open PairDialog: verify the Reviewer toggle is OFF by default; enabling it auto-picks a cross-vendor preset (codex→claude / claude→codex) and shows the access policy card (prompt with local checks or restricted ACP) (kind pills, preset pills, model dropdown, effort/fast, 1..5 max-rounds with 2 (Default), CLI args when kind=cli)."
       - "Bind with reviewer (`--reviewer --reviewer-kind --review-rounds [--reviewer-model/--reviewer-effort/--reviewer-fast/--reviewer-arg|--clear-reviewer-args]`, `--no-reviewer` when off) and verify the toast suffix ` + 审:<agent> (<rounds>轮)`."
       - "During a dispatch review round verify: main pane Pair pill shows `副手 · <sub> + 审:<rev> · reviewing…` (cyan dot) and peeks the reviewer on click; Agents sidebar nests the reviewer row with the cyan Review badge; PairDialog status shows Reviewing…/审查中… and `reviewerTotalUsage` telemetry; history rows render ✓/⚠/⚡/! review badges with expandable findings."
       - "Close the reviewer via its hover ×, context menu (Close & disable reviewer), or `pair-reviewer-pending:<main>` row: reviewer pane/peek closes, only `pair.reviewer.*` labels clear on main (`pair.agent`/`pair.sub` survive), and the sub-agent keeps running."
       - "Close the main agent: both sub-agent and reviewer close with it and neither enters the Recycle Bin."
-      - "Composer `/pair <preset> --reviewer <rev> --review-rounds <n>` and `/pair bind <preset> --no-reviewer` forward reviewer flags; out-of-range rounds are rejected."
+      - "Composer `/pair <preset> --reviewer <rev> --reviewer-access restricted --review-rounds <n>` and `/pair bind <preset> --no-reviewer` forward reviewer flags. Check `/pair diff --external-repo NAME` forwards the filter. Out-of-range rounds are rejected."
     oracles:
       - "Reviewer UI is strictly additive: with the toggle off, `pair bind` sends `--no-reviewer` and no reviewer rows/badges/labels appear anywhere."
       - "Disabling the reviewer never unbinds the sub-agent or disturbs an in-flight dispatch; closing the main always cascades to both pair children without recycle-bin entries."

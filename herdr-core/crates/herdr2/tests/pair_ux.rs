@@ -294,6 +294,7 @@ done
     s.json(&["pair", "merge", "--main", &main_t]);
     assert_eq!(d1["verify"]["ok"], true, "{d1}");
     assert_eq!(d1["verify"]["autoRetried"], true, "{d1}");
+    assert_eq!(d1["verify"]["verifiedCommit"], d1["candidate"]["commit"]);
     assert!(d1["summary"].as_str().unwrap_or("").contains("after 1 auto-fix"), "{d1}");
     assert_eq!(read_file(&repo_dir.join("hello.txt")), "fixed\n", "{d1}");
 
@@ -365,9 +366,9 @@ fn verify_runs_exactly_once_despite_sub_executing_same_command_twice() {
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // The verify command appends to a counter file. The sub-agent executes the exact command
-    // twice (2 appends), then Core must execute it exactly once more (3rd append) instead of
+    // twice (2 appends), then Core must execute it once in a fresh checkout (3rd append) instead of
     // trusting the sub's clean runs.
-    let verify_cmd = "printf 'run\\n' >> verify-runs.txt";
+    let verify_cmd = "printf 'run\\n' >> verify-runs.txt && wc -l < verify-runs.txt";
     let task = format!("SH:{verify_cmd}\nSH:{verify_cmd}");
     let d = s.json(&[
         "pair",
@@ -383,10 +384,13 @@ fn verify_runs_exactly_once_despite_sub_executing_same_command_twice() {
         task.as_str(),
     ]);
     assert_eq!(d["status"], "workspace_changed", "{d}");
-    assert_eq!(d["verify"]["ok"], true, "{d}");
+    assert_eq!(d["verify"]["ok"], false, "{d}");
+    assert_eq!(d["verify"]["exitCode"], 0, "{d}");
+    assert_eq!(d["verify"]["changedFiles"], serde_json::json!(["verify-runs.txt"]));
+    assert!(d["verify"]["output"].as_str().unwrap().starts_with('3'), "{d}");
     assert!(not_deduped(&d["verify"]), "verify must be Core-executed, not deduped: {d}");
     let runs = read_file(&std::path::Path::new(d["worktree"].as_str().unwrap()).join("verify-runs.txt"));
-    assert_eq!(runs.lines().count(), 3, "2 sub runs + exactly 1 Core run expected: {runs}{d}");
+    assert_eq!(runs.lines().count(), 2, "Core must leave both worker runs untouched: {runs}{d}");
 }
 
 #[test]

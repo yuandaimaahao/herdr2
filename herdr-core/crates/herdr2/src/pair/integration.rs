@@ -15,11 +15,10 @@ use crate::runtime::Core;
 /// Locates the record a v2 owner operation applies to, enforcing the state machine.
 fn resolve_v2_record(
     this: &PairRuntime,
-    _core: &Core,
     main_addr: &str,
     dispatch_id: Option<&str>,
     require_pending: bool,
-) -> Result<(String, String, String, Option<worktree::Candidate>, String, Option<String>), RpcError> {
+) -> Result<(String, PairDispatchRecord), RpcError> {
     let inner = this.inner.lock().unwrap_or_else(|p| p.into_inner());
     let b = inner.state.bindings.get(main_addr).ok_or_else(|| {
         RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
@@ -34,6 +33,9 @@ fn resolve_v2_record(
     if b.history.last().is_none_or(|r| r.id != rec.id) || b.active_worktree != rec.worktree {
         return Err(RpcError::invalid_params("stale dispatch"));
     }
+    if rec.by_main && require_pending && dispatch_id != Some(rec.id.as_str()) {
+        return Err(RpcError::invalid_params("give the verified Main dispatch ID with --id"));
+    }
     if rec.candidate.is_none() {
         return Err(RpcError::new(
             "invalid_state",
@@ -46,6 +48,8 @@ fn resolve_v2_record(
             "invalid_state",
             format!("dispatch {} is `{}`, not `pending`", rec.id, rec.status),
             match rec.status.as_str() {
+                _ if b.takeover.is_some() => "fix the retained checkout and run pair verify".to_string(),
+                "changes_requested" if b.review_handoff_turn.is_some() => "use pair takeover for the current task".to_string(),
                 "verify_failed" => "re-dispatch so the sub-agent repairs the work, or run `h2 pair reject` to return it to the worker for edits".to_string(),
                 "changes_requested" => "re-dispatch the review findings, or run `h2 pair reject` to return the work to the worker".to_string(),
                 "merged" => "already integrated; see `h2 pair rollback` to undo it".to_string(),
@@ -54,18 +58,20 @@ fn resolve_v2_record(
             },
         ));
     }
-    Ok((
-        b.cwd.clone(),
-        rec.id.clone(),
-        rec.worktree.clone().unwrap_or_default(),
-        rec.candidate.clone(),
-        rec.status.clone(),
-        rec.patch_file.clone(),
-    ))
+    if require_pending
+        && rec.by_main
+        && !rec
+            .verify
+            .as_ref()
+            .is_some_and(|v| v.ok && v.verified_commit.as_ref() == rec.candidate.as_ref().map(|c| &c.commit))
+    {
+        return Err(RpcError::invalid_params("missing or outdated Main verification"));
+    }
+    Ok((b.cwd.clone(), rec.clone()))
 }
 
 /// Acquires the per-main dispatch lock so concurrent merge/reject/dispatch calls serialize.
-fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, RpcError> {
+pub(super) fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, RpcError> {
     let lock = this.dispatch_lock_for(main_addr);
     lock.try_lock_owned().map_err(|_| {
         RpcError::new(
@@ -77,6 +83,30 @@ fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sync::OwnedMu
 }
 
 impl PairRuntime {
+    async fn check_external(&self, core: &Core, main: &str, record: &PairDispatchRecord) -> Result<(), RpcError> {
+        if record.external_patches.is_empty() {
+            return Ok(());
+        }
+        let patches = record.external_patches.clone();
+        if let Err(issue) = tokio::task::spawn_blocking(move || super::evidence::check(&patches))
+            .await
+            .map_err(|e| RpcError::internal(e.to_string()))?
+        {
+            self.update_binding_state(core, main, |b| {
+                if let Some(r) = b.history.last_mut().filter(|r| r.id == record.id) {
+                    r.status = "changes_requested".into();
+                    r.summary = issue.clone();
+                    r.evidence_issues.push(issue.clone());
+                    if let Some(review) = r.review.as_mut() {
+                        review.verdict = "changes_requested".into();
+                        review.summary = issue.clone();
+                    }
+                }
+            });
+            return Err(RpcError::new("invalid_state", issue, "export the external patches again and repeat review"));
+        }
+        Ok(())
+    }
     /// Integrate a pinned candidate on behalf of its owner. Rechecks drift (verify-generated or reviewer edits beyond the cache policy
     /// invalidate the approval), validates base/target/identity via the shared worktree API,
     /// and preserves unrelated dirty/staged/untracked owner work. Overlap or divergence returns
@@ -84,16 +114,17 @@ impl PairRuntime {
     pub async fn merge(&self, core: &Arc<Core>, p: PairMergeParams) -> Result<PairMergeResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        if let Some(caller) = p.caller.as_deref()
-            && caller.rsplit('/').next() != Some(main_addr.as_str())
-        {
-            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
-        }
+        super::takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let _guard = lock_pair(self, &main_addr)?;
 
-        let (cwd, dispatch_id, worktree_dir, candidate, _status, _patch) =
-            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), true)?;
-        let candidate = candidate.expect("resolve_v2_record validated candidate presence");
+        let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
+        self.check_external(core, &main_addr, &record).await?;
+        let dispatch_id = record.id;
+        let worktree_dir = record.worktree.unwrap_or_default();
+        let candidate = record.candidate.expect("validated candidate");
+        if record.by_main && p.candidate.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            return Err(RpcError::invalid_params("give the verified Main candidate SHA with --candidate"));
+        }
         if let Some(explicit) = p.candidate.as_deref().map(str::trim).filter(|s| !s.is_empty())
             && explicit != candidate.commit
         {
@@ -129,6 +160,7 @@ impl PairRuntime {
                 files.extend(drift.modified.iter().cloned());
                 files.extend(drift.deleted.iter().cloned());
                 return Ok(PairMergeResult {
+                    external_repos: record.external_repos,
                     dispatch_id,
                     main_addr: main_addr.clone(),
                     merged: false,
@@ -140,7 +172,11 @@ impl PairRuntime {
                         files.join(", ")
                     )),
                     files,
-                    hint: Some("re-dispatch the drift as a new round, or run `h2 pair reject`".into()),
+                    hint: Some(if record.by_main {
+                        "run pair verify again in the retained Main checkout".into()
+                    } else {
+                        "re-dispatch the drift as a new round, or run `h2 pair reject`".into()
+                    }),
                 });
             }
         }
@@ -165,6 +201,7 @@ impl PairRuntime {
                 };
                 self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
                 Ok(PairMergeResult {
+                    external_repos: record.external_repos,
                     dispatch_id,
                     main_addr: main_addr.clone(),
                     merged: true,
@@ -190,6 +227,7 @@ impl PairRuntime {
                 };
                 self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate);
                 Ok(PairMergeResult {
+                    external_repos: record.external_repos,
                     dispatch_id,
                     main_addr: main_addr.clone(),
                     merged: true,
@@ -204,6 +242,7 @@ impl PairRuntime {
                 })
             }
             MergeOutcome::ManualRequired { reason, files } => Ok(PairMergeResult {
+                external_repos: record.external_repos,
                 dispatch_id: dispatch_id.clone(),
                 main_addr: main_addr.clone(),
                 merged: false,
@@ -230,17 +269,13 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("`commit` (the real integrated commit SHA) is required"));
         }
         let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        if let Some(caller) = p.caller.as_deref()
-            && caller.rsplit('/').next() != Some(main_addr.as_str())
-        {
-            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
-        }
+        super::takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let _guard = lock_pair(self, &main_addr)?;
 
-        let (cwd, dispatch_id, _worktree_dir, candidate, _status, _patch) =
-            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), true)?;
-        let candidate = candidate.expect("resolve_v2_record validated candidate presence");
-
+        let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
+        self.check_external(core, &main_addr, &record).await?;
+        let dispatch_id = record.id;
+        let candidate = record.candidate.expect("validated candidate");
         let owner = cwd.clone();
         let base = candidate.base_commit.clone();
         let branch = candidate.target_branch.clone();
@@ -256,6 +291,7 @@ impl PairRuntime {
         let exact = !landed.manual;
         let manual = landed.manual;
         let result = PairMergedResult {
+            external_repos: record.external_repos,
             dispatch_id: dispatch_id.clone(),
             main_addr: main_addr.clone(),
             landed_commit: landed.landed_commit.clone(),
@@ -274,15 +310,11 @@ impl PairRuntime {
     pub async fn reject(&self, core: &Arc<Core>, p: PairRejectParams) -> Result<PairRejectResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        if let Some(caller) = p.caller.as_deref()
-            && caller.rsplit('/').next() != Some(main_addr.as_str())
-        {
-            return Err(RpcError::invalid_params("only the bound main agent may integrate this candidate"));
-        }
+        super::takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let _guard = lock_pair(self, &main_addr)?;
 
-        let (_cwd, dispatch_id, _worktree_dir, _candidate, status, patch_file) =
-            resolve_v2_record(self, core, &main_addr, p.dispatch_id.as_deref(), false)?;
+        let (_, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), false)?;
+        let PairDispatchRecord { id: dispatch_id, status, patch_file, .. } = record;
         if !matches!(
             status.as_str(),
             "workspace_changed" | "pending" | "verify_failed" | "changes_requested" | "blocked"
@@ -320,6 +352,10 @@ impl PairRuntime {
         let mut repo_root: Option<std::path::PathBuf> = None;
         self.update_binding_state(core, main_addr, |b| {
             if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                b.takeover = None;
+                b.review_handoff_turn = None;
+                b.review_round = 0;
+                b.review_base_ref = None;
                 rec.status = new_status.to_string();
                 rec.landed = landed.clone();
             }

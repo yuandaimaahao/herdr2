@@ -23,7 +23,7 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | bind | dispatch | steer | diff | takeover | verify | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
 - **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status                                   # Check current binding
@@ -37,12 +37,15 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   EOF
   h2 pair diff --live                              # Snapshot the active checkout, including untracked edits
   h2 pair diff --path src/rate_limit.rs            # Inspect full patch for a file if truncated
-  h2 pair steer 'Use token bucket instead of fixed window'
+  h2 pair diff --id ID --attempt                   # Rework delta when activeTask.nextActions includes attempt
+  h2 pair steer --id ID 'Use token bucket instead of fixed window'
   h2 pair merge --id <dispatch_id> --candidate <sha>    # Confirm the reviewed candidate
   h2 pair merged --commit <landed_sha>                  # After manual conflict resolution
   h2 pair reject                                        # Keep this checkout for rework
-  h2 pair rollback                                      # Discard pending work, undo a snapshot delta or revert an isolated commit
-  h2 pair rollback --dry-run                        # Preview mode/affectedFiles/conflicts/warnings without touching anything
+  h2 pair rollback --dry-run                        # Inspect actual files, conflicts and warnings
+  h2 pair rollback --id ID --expected-tree DIGEST    # Confirm discard using the returned expectedTree
+  h2 pair rollback --id ID                           # Undo a clean landing after preview
+  h2 pair unbind --keep-sub                          # Detach an idle worker, stop review and keep its cwd until exit
   h2 pair rollback --force                              # Legacy records only, restores the entire snapshot
   h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
   ```
@@ -54,15 +57,29 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
 3. If `status == "blocked"`, inspect `pendingPermission` / `pendingQuestion` and either approve (`h2 approve <sub_addr>`) or ask the user.
 4. **2-Round Rework Limit**: If the same subtask fails acceptance or verification after **2 rounds** of delegation, stop delegating that subtask—take over directly in the main session (or `rollback` and simplify the spec) and explain clearly to the user.
 
-A retry after a timeout or error continues in the retained checkout. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.
+A new task uses its first dispatch ID as `taskId`. Each repair has a distinct `dispatchId` and retains that task ID. For `--strict-files`, list relative paths or globs from the bound working directory. Repository paths beginning with that directory’s prefix are also accepted. Only out-of-scope changes since this dispatch started are restored. If every edit is reverted, check `revertedUnhintedFiles` and correct the scope before retrying. Always inspect the cumulative candidate. Each Verify uses a disposable checkout at `verify.verifiedCommit`. Inspect `verify.reason` and `verify.changedFiles`. Use a read-only check or redirect outputs to a cache or temporary path. The checkout shares the repository and does not sandbox absolute paths or network effects.
+
+### Main takeover
+
+1. Use `h2 pair takeover --id ID` on the latest failed or rejected worker dispatch. For MCP use `action=takeover` and `dispatch_id`. This stops both paired agents and retains their worktree. Inspect the recovery ref and findings, then edit in `execCwd`.
+2. Read `binding.activeTask` from Pair status. Run `h2 pair verify --id ID --task-id TASK` or MCP `action=verify` with `dispatch_id` and `task_id`. Supply `--verify 'command'` or `verify_cmd` if the original task had no check. A failed check leaves Main in control. A successful check of changed files returns a new pending dispatch without a reviewer verdict.
+3. Inspect `h2 pair diff --id NEW_ID` before `h2 pair merge --id NEW_ID --candidate SHA`. To keep editing a pending candidate, reject it first. To discard the takeover, run `h2 pair rollback --dry-run` and confirm using the returned `--id ID --expected-tree TREE`. Check `binding.takeover` after reconnecting.
+
+A retry after a timeout or error continues in the retained checkout. Check `lastError` and the latest history record for failed background calls. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.
+
+### External review material
+
+Use `h2 pair patch export --id ID --source REPO --stdin` or `--from-file PATH` for each external diff. Use the same label in the receipt's `repos` list and pass `--append` after the first batch. Main checks `externalPatches` and `h2 pair diff --id ID --external-repo REPO` (MCP `external_repo`). A missing, truncated or modified attachment requires re-export and a fresh review. Check `evidenceIssues`. Local Verify, merge and rollback do not establish the state of an external repository.
 
 ## 4. Independent Reviewer Agent (optional, off by default)
 
-When the user enables a reviewer (`h2 pair bind --reviewer <AGENT>`, rounds via `--review-rounds 1..=5`, default 2; remove with `--no-reviewer`), Core automatically runs an **independent reviewer** (full local/remote read & diagnostic tool access governed by strict prompt-only read-only discipline plus a post-turn local git snapshot guard) after every dispatch whose `--verify` passes:
+When the user enables a reviewer (`h2 pair bind --reviewer <AGENT>`, rounds via `--review-rounds 1..=5`, default 2; remove with `--no-reviewer`), Core automatically runs an **independent reviewer** for eligible dispatches after verification.
+
+Default `prompt` mode uses read-only instructions and checks local changes after review. Tools can still write. Select `--reviewer-access restricted` (MCP `reviewer_access`) for ACP on Linux with bwrap and sandbox enabled. Core rejects non-read permission requests and mounts both local checkouts read-only. Unsupported configurations fail. Run diagnostics via Verify and arrange read-only access separately on each remote service.
 
 0. Choose `--review auto|force|skip` and optionally `--verify-timeout <seconds>`. Core captures the entire isolated Git candidate before Verify. Verify runs independently even if the worker already ran the command. Changes after pinning invalidate approval. Clean or refresh the candidate and rerun the checks.
 
 1. The reviewer audits requirement completeness, logic/concurrency/edge-case bugs, and caller contract regressions (never style nitpicks) against the task spec and checkpoint diff, returning `review.verdict` + `findings` on the dispatch result.
 2. `status == "changes_requested"` with `review.handoffToMain == false`: **audit the findings first** — drop false positives — then dispatch ONLY the valid issues as rework to the same sub-agent (the reviewer verifies resolution next round, so don't delegate brand-new unrelated work in the same round).
-3. `review.handoffToMain == true` (max rounds reached): **stop dispatching this subtask**. Fix the remaining valid findings directly in the main session in one pass, then report to the user. Further re-dispatches of the same subtask return a `review_handoff` error until `--new-task` (unrelated subtask) or a new user turn.
+3. `review.handoffToMain == true` (max rounds reached): **stop dispatching this subtask**. Follow the Main takeover steps above, then report the actual integration result. Further re-dispatches of the same subtask return a `review_handoff` error even if the user sends another message or the file list changes. Use `--new-task` only for an unrelated assignment after resolving any pending candidate.
 4. Reviewer failures keep the isolated checkout available for rework. A failed review cannot authorize a merge.

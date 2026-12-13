@@ -2,14 +2,12 @@
 //! AI digests, collateral-file reverts, verify auto-retry policy, and summary formatting.
 
 use super::types::*;
-use super::{
-    DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES, MAX_VERIFY_OUTPUT_BYTES, dispatch_elapsed_ms,
-};
+use super::{DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES};
 use crate::checkpoint::{self, CheckpointFileStat};
 use serde_json::json;
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) fn is_lockfile_path(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path);
@@ -111,7 +109,7 @@ pub(crate) fn filter_patch_for_path(patch: &str, target: &str) -> String {
 }
 
 /// Truncate keeping the head (first `error[E...]`) and the tail (test summaries).
-fn head_and_tail_truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
+pub(super) fn head_and_tail_truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
     if s.len() <= max_bytes {
         return (s.to_string(), false);
     }
@@ -174,7 +172,7 @@ pub(crate) fn detect_zero_tests_filtered(output: &str) -> bool {
 
 /// Flips an exit-0 verify to a failure when the test filter matched nothing, appending an
 /// explicit `[zero-tests]` note so the failure reason (and the no-auto-retry policy) stays visible.
-fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
+pub(super) fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
     if ok && detect_zero_tests_filtered(combined) {
         (
             format!(
@@ -184,155 +182,6 @@ fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
         )
     } else {
         (combined.to_string(), ok)
-    }
-}
-
-pub(crate) async fn run_verify_command_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> PairVerifyResult {
-    let effective_timeout_secs = if timeout_secs == 0 { 86_400 } else { timeout_secs };
-    let started = Instant::now();
-    let started_ms = crate::runtime::now_ms();
-    let mut command = if cfg!(windows) {
-        let mut c = crate::platform::bg_tokio_command("cmd");
-        c.args(["/C", cmd]);
-        c
-    } else {
-        let mut c = crate::platform::bg_tokio_command("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.envs(crate::worktree::reuse::cache_env(cwd));
-    command.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    // Merge stdout & stderr into a single chronological OS pipe so compiler diagnostics and test
-    // output appear in their natural order (e.g. Cargo's `Compiling ... Finished ...` before `running N tests`).
-    let merged_pipe = std::io::pipe().ok().and_then(|(reader, writer)| {
-        let writer_err = writer.try_clone().ok()?;
-        Some((reader, writer, writer_err))
-    });
-    if let Some((reader, writer_out, writer_err)) = merged_pipe {
-        command.stdout(std::process::Stdio::from(writer_out)).stderr(std::process::Stdio::from(writer_err));
-        let mut child = match command.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("failed to spawn verify command: {e}"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-                    auto_retried: false,
-                    skipped_duplicate: false,
-                    digest: None,
-                };
-            }
-        };
-        // Drop parent's inherited command writer handles so EOF is observed once child exits.
-        drop(command);
-        let read_task = tokio::task::spawn_blocking(move || {
-            use std::io::Read as _;
-            let mut r = reader;
-            let mut buf = Vec::new();
-            let _ = r.read_to_end(&mut buf);
-            buf
-        });
-        match tokio::time::timeout(Duration::from_secs(effective_timeout_secs), child.wait()).await {
-            Ok(Ok(status)) => {
-                let raw_bytes = tokio::time::timeout(Duration::from_secs(2), read_task)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or_default();
-                let combined = String::from_utf8_lossy(&raw_bytes);
-                let (combined, ok) = zero_tests_guard(&combined, status.success());
-                let (output, truncated) = head_and_tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: status.code(),
-                    ok,
-                    output,
-                    truncated,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-                    auto_retried: false,
-                    skipped_duplicate: false,
-                    digest: None,
-                };
-            }
-            Ok(Err(e)) => {
-                let _ = child.kill().await;
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("verify wait failed: {e}"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-                    auto_retried: false,
-                    skipped_duplicate: false,
-                    digest: None,
-                };
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                return PairVerifyResult {
-                    cmd: cmd.to_string(),
-                    exit_code: None,
-                    ok: false,
-                    output: format!("verify command timed out after {effective_timeout_secs}s"),
-                    truncated: false,
-                    duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-                    auto_retried: false,
-                    skipped_duplicate: false,
-                    digest: None,
-                };
-            }
-        }
-    }
-    match tokio::time::timeout(Duration::from_secs(effective_timeout_secs), command.output()).await {
-        Ok(Ok(out)) => {
-            let mut combined = String::from_utf8_lossy(&out.stderr).to_string();
-            let out_str = String::from_utf8_lossy(&out.stdout);
-            if !out_str.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&out_str);
-            }
-            let (combined, ok) = zero_tests_guard(&combined, out.status.success());
-            let (output, truncated) = head_and_tail_truncate_utf8(combined.trim(), MAX_VERIFY_OUTPUT_BYTES);
-            PairVerifyResult {
-                cmd: cmd.to_string(),
-                exit_code: out.status.code(),
-                ok,
-                output,
-                truncated,
-                duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-                auto_retried: false,
-                skipped_duplicate: false,
-                digest: None,
-            }
-        }
-        Ok(Err(e)) => PairVerifyResult {
-            cmd: cmd.to_string(),
-            exit_code: None,
-            ok: false,
-            output: format!("failed to spawn verify command: {e}"),
-            truncated: false,
-            duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-            auto_retried: false,
-            skipped_duplicate: false,
-            digest: None,
-        },
-        Err(_) => PairVerifyResult {
-            cmd: cmd.to_string(),
-            exit_code: None,
-            ok: false,
-            output: format!("verify command timed out after {effective_timeout_secs}s"),
-            truncated: false,
-            duration_ms: dispatch_elapsed_ms(started_ms, started, crate::runtime::now_ms()),
-            auto_retried: false,
-            skipped_duplicate: false,
-            digest: None,
-        },
     }
 }
 
@@ -374,7 +223,7 @@ fn file_matches_hint_exact(path: &str, hint: &str) -> bool {
     false
 }
 
-fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
+pub(super) fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
     if pat.is_empty() {
         return text.is_empty();
     }
@@ -445,6 +294,7 @@ pub(crate) fn restore_paths_from_pre_ref(
         "core.autocrlf=false",
         "diff",
         "--binary",
+        "--no-renames",
         "--full-index",
         "--no-color",
         "--no-ext-diff",
@@ -485,7 +335,12 @@ pub(crate) fn restore_paths_from_pre_ref(
 /// verify timeouts, zero-tests filter mismatches (a code edit cannot fix a bad test filter),
 /// or verify-command misuse errors no code edit can fix.
 pub(crate) fn should_auto_retry_verify(v: &PairVerifyResult) -> bool {
-    if v.ok || v.output.trim().is_empty() || v.exit_code == Some(127) || v.output.contains("[zero-tests]") {
+    if v.reason.as_deref().is_some_and(|r| r != "failed")
+        || v.ok
+        || v.output.trim().is_empty()
+        || v.exit_code == Some(127)
+        || v.output.contains("[zero-tests]")
+    {
         return false;
     }
     !(v.output.contains("timed out after ")
@@ -622,7 +477,7 @@ pub(crate) fn build_dispatch_summary(
         });
     }
     if breaker_tripped {
-        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — rollback and finish in main session".into());
+        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover and verify in main".into());
     }
     if let Some(first) = summary_line.and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty())) {
         parts.push(first.chars().take(120).collect());
@@ -692,7 +547,7 @@ pub(crate) async fn merge_fix_reply_and_usage(
     fix_usage: &mut PairTokenUsage,
     sub_live: &mut bool,
     turn_entries: &mut Vec<crate::transcript::Entry>,
-) {
+) -> bool {
     match ctx.sub_target {
         crate::runtime::TargetKey::Agent(sub_id) => {
             let outcome = {
@@ -720,6 +575,7 @@ pub(crate) async fn merge_fix_reply_and_usage(
             if let Some(extra) = extra {
                 append_fix_reply(sub_reply, &extra);
             }
+            outcome.cancelled
         }
         crate::runtime::TargetKey::Terminal(sub_tid) => {
             let st = ctx.core.lock();
@@ -730,6 +586,7 @@ pub(crate) async fn merge_fix_reply_and_usage(
             if !tail.trim().is_empty() {
                 append_fix_reply(sub_reply, &tail);
             }
+            false
         }
     }
 }
@@ -835,6 +692,7 @@ mod tests {
             auto_retried: false,
             skipped_duplicate: false,
             digest: Some("off-by-one in loop bound".into()),
+            ..Default::default()
         };
         let summary = build_dispatch_summary(
             "verify_failed",
@@ -849,7 +707,7 @@ mod tests {
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(summary.contains("verify failed (exit 101)"), "{summary}");
         assert!(
-            summary.contains("CIRCUIT BREAKER: >=2 consecutive failures — rollback and finish in main session"),
+            summary.contains("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover and verify in main"),
             "{summary}"
         );
         assert!(summary.ends_with("loop bound off by one"), "{summary}");
@@ -905,6 +763,7 @@ mod tests {
             auto_retried: false,
             skipped_duplicate: false,
             digest: None,
+ ..Default::default()
         };
         assert!(!should_auto_retry_verify(&v), "bad test filter must not waste an auto-fix round");
     }

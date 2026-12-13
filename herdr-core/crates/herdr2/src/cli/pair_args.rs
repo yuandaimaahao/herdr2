@@ -1,0 +1,493 @@
+use super::*;
+
+#[derive(Args)]
+pub struct PairCli {
+    #[command(subcommand)]
+    pub sub: PairSub,
+}
+
+#[derive(Subcommand)]
+pub enum PairSub {
+    /// Read global and per-workspace default Pair Mode configuration.
+    Config {
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Update global Pair Mode default sub-agent configuration (`pair.json`).
+    ConfigSet {
+        /// Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        #[arg(long, value_enum)]
+        kind: Option<PairSubKind>,
+        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+        #[arg(long)]
+        cli: bool,
+        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+        #[arg(long = "arg")]
+        argv: Vec<String>,
+        /// Clear the configured custom CLI command/arguments.
+        #[arg(long)]
+        clear_args: bool,
+        /// Default model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+        #[arg(long)]
+        fast: Option<bool>,
+        /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
+        #[arg(long, value_enum)]
+        permissions: Option<PermissionMode>,
+        /// Enable or disable OS process sandboxing for paired sub-agents.
+        #[arg(long)]
+        sandbox: Option<bool>,
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
+        #[arg(long)]
+        auto_checkpoint: Option<bool>,
+        /// Enable or disable first-turn distilled context sync from main -> sub.
+        #[arg(long)]
+        auto_sync_context: Option<bool>,
+        /// Default wait timeout in seconds per dispatch.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
+        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+        #[arg(long)]
+        idle_ttl: Option<u64>,
+        /// Auto-bind newly opened main sessions with the default sub-agent.
+        #[arg(long)]
+        auto_bind: Option<bool>,
+        /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+        #[arg(long, value_enum)]
+        reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
+        /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+        #[arg(long, value_name = "AGENT")]
+        reviewer: Option<String>,
+        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+        #[arg(long)]
+        reviewer_enabled: Option<bool>,
+        /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
+        #[arg(long)]
+        no_reviewer: bool,
+        /// Reviewer execution plane: `acp` (default) or `cli`.
+        #[arg(long, value_enum)]
+        reviewer_kind: Option<PairSubKind>,
+        /// Shorthand for `--reviewer-kind cli`.
+        #[arg(long)]
+        reviewer_cli: bool,
+        /// Reviewer custom CLI command/argument (repeatable).
+        #[arg(long = "reviewer-arg", value_name = "ARG")]
+        reviewer_argv: Vec<String>,
+        /// Clear the reviewer's custom CLI command/arguments.
+        #[arg(long)]
+        clear_reviewer_args: bool,
+        /// Reviewer model override.
+        #[arg(long)]
+        reviewer_model: Option<String>,
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        reviewer_effort: Option<String>,
+        /// Reviewer fast execution mode.
+        #[arg(long)]
+        reviewer_fast: Option<bool>,
+        /// Review rounds per subtask (`1..=5`, default 2).
+        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+        review_rounds: Option<u32>,
+        /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<String>,
+        /// Remove the per-workspace default override for `<DIR>`.
+        #[arg(long, value_name = "DIR")]
+        clear_workspace: Option<String>,
+        /// Clear the configured default sub-agent.
+        #[arg(long)]
+        clear_default: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`).
+    Bind {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
+        #[arg(long)]
+        main: Option<String>,
+        /// ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        #[arg(long, value_enum)]
+        kind: Option<PairSubKind>,
+        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+        #[arg(long)]
+        cli: bool,
+        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+        #[arg(long = "arg")]
+        argv: Vec<String>,
+        /// Clear the bound custom CLI command/arguments.
+        #[arg(long)]
+        clear_args: bool,
+        /// Optional model override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+        #[arg(long)]
+        fast: Option<bool>,
+        /// ACP permission policy (`approve-all` by default).
+        #[arg(long, value_enum)]
+        permissions: Option<PermissionMode>,
+        /// Run the sub-agent under Herdr2's OS sandbox (default true).
+        #[arg(long)]
+        sandbox: Option<bool>,
+        /// Legacy checkpoint preference. Worktree isolation is always enabled.
+        #[arg(long)]
+        auto_checkpoint: Option<bool>,
+        /// Sync recent main-session context to the sub-agent on first dispatch (default true).
+        #[arg(long)]
+        auto_sync_context: Option<bool>,
+        /// Default wait timeout in seconds per dispatch.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
+        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+        #[arg(long)]
+        idle_ttl: Option<u64>,
+        /// Optional system prompt appended to the sub-agent.
+        #[arg(long)]
+        system_prompt: Option<String>,
+        /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+        #[arg(long, value_enum)]
+        reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
+        /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+        #[arg(long, value_name = "AGENT")]
+        reviewer: Option<String>,
+        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+        #[arg(long)]
+        reviewer_enabled: Option<bool>,
+        /// Disable and remove the bound reviewer.
+        #[arg(long)]
+        no_reviewer: bool,
+        /// Reviewer execution plane: `acp` (default) or `cli`.
+        #[arg(long, value_enum)]
+        reviewer_kind: Option<PairSubKind>,
+        /// Shorthand for `--reviewer-kind cli`.
+        #[arg(long)]
+        reviewer_cli: bool,
+        /// Reviewer custom CLI command/argument (repeatable).
+        #[arg(long = "reviewer-arg", value_name = "ARG")]
+        reviewer_argv: Vec<String>,
+        /// Clear the reviewer's custom CLI command/arguments.
+        #[arg(long)]
+        clear_reviewer_args: bool,
+        /// Reviewer model override.
+        #[arg(long)]
+        reviewer_model: Option<String>,
+        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`).
+        #[arg(long)]
+        reviewer_effort: Option<String>,
+        /// Reviewer fast execution mode.
+        #[arg(long)]
+        reviewer_fast: Option<bool>,
+        /// Review rounds per subtask (`1..=5`, default 2).
+        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+        review_rounds: Option<u32>,
+        /// Optional working directory override.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Defer spawning the sub-agent until first dispatch instead of allocating its session immediately.
+        #[arg(long)]
+        lazy: bool,
+        /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
+        #[arg(long)]
+        spawn_reviewer: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Unbind the paired sub-agent from a main session (optionally keeping its process alive).
+    Unbind {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Detach the live worker and keep its checkout until exit. Stops the reviewer.
+        #[arg(long)]
+        keep_sub: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Show the paired sub-agent status, config, and recent dispatch history for a main session.
+    #[command(visible_alias = "get")]
+    Status {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// List all active 1-to-1 pair bindings and default Pair Mode configuration.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result.
+    Dispatch {
+        /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
+        task: Option<String>,
+        /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
+        #[arg(long)]
+        stdin: bool,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Optional concise title for history/UI display.
+        #[arg(long)]
+        title: Option<String>,
+        /// Focus file paths (comma-separated or repeatable).
+        #[arg(long = "files", value_delimiter = ',')]
+        files: Vec<String>,
+        /// Acceptance criteria for the delegated task.
+        #[arg(long)]
+        acceptance: Option<String>,
+        /// Guardrails or out-of-scope constraints.
+        #[arg(long)]
+        constraints: Option<String>,
+        /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
+        #[arg(long)]
+        check: Option<String>,
+        /// Optional shell verification command run independently after the sub-agent completes.
+        #[arg(long)]
+        verify: Option<String>,
+        /// Force or skip first-turn main->sub context sync.
+        #[arg(long)]
+        sync_context: Option<bool>,
+        /// Require relative `--files` paths. Restore only this round’s out-of-scope edits before verification.
+        #[arg(long)]
+        strict_files: bool,
+        /// Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled).
+        #[arg(long)]
+        auto_fix: Option<bool>,
+        /// Return immediately without waiting for the sub-agent turn to settle.
+        #[arg(long)]
+        no_wait: bool,
+        /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
+        #[arg(long)]
+        new_task: bool,
+        /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
+        #[arg(long, value_enum, value_name = "auto|force|skip")]
+        review: Option<PairReviewMode>,
+        /// Timeout in seconds for waiting on this dispatch.
+        #[arg(long)]
+        timeout: Option<f64>,
+        /// Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap).
+        #[arg(long)]
+        verify_timeout: Option<u64>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Send mid-turn steering guidance to the paired sub-agent.
+    Steer {
+        /// Only act on this dispatch ID.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Steering guidance text.
+        text: String,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Queue behind the current turn instead of interrupting immediately.
+        #[arg(long)]
+        no_interrupt: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`.
+    Diff {
+        /// Show this worker round only, relative to its recorded starting tree.
+        #[arg(long,conflicts_with_all=["live","external_repo"])]
+        attempt: bool,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Read staged, unstaged and untracked edits in the active isolated worktree.
+        #[arg(long)]
+        live: bool,
+        /// Read only the named external repository's saved review patches.
+        #[arg(long, conflicts_with = "live")]
+        external_repo: Option<String>,
+        /// Filter unified diff to a specific relative file path.
+        #[arg(long)]
+        path: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Take over a failed or rejected dispatch in its original isolated checkout.
+    Takeover {
+        /// Bound main agent or terminal. Defaults to the calling session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Latest worker dispatch ID.
+        #[arg(long, alias = "id")]
+        dispatch_id: String,
+        /// Target remote machine.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Verify Main edits after takeover. A successful candidate still requires explicit merge.
+    Verify {
+        /// Only act on this dispatch ID.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Bound main agent or terminal. Defaults to the calling session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Task ID returned by takeover.
+        #[arg(long)]
+        task_id: String,
+        /// Required when the original task has no verification command.
+        #[arg(long)]
+        verify: Option<String>,
+        /// Verification timeout in seconds. Zero disables the time limit.
+        #[arg(long = "verify-timeout")]
+        verify_timeout_sec: Option<u64>,
+        /// Target remote machine.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree.
+    Merge {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
+        #[arg(long)]
+        candidate: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: record the real commit produced by a manual integration of a pending candidate.
+    Merged {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Real commit now on the target branch representing the integrated work.
+        #[arg(long)]
+        commit: String,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded).
+    Reject {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches.
+    Rollback {
+        /// Confirm the live checkout fingerprint from --dry-run (required for Main edits).
+        #[arg(long)]
+        expected_tree: Option<String>,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
+        #[arg(long)]
+        force: bool,
+        /// Preview mode/affectedFiles/conflicts/warnings without touching the workspace.
+        #[arg(long)]
+        dry_run: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Terminate the live paired sub-agent and clear its context while keeping the binding.
+    Reset {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper).
+    Patch {
+        #[command(subcommand)]
+        action: PairPatchSub,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PairPatchSub {
+    /// Idempotently snapshot pre-edit Git working tree(s) into `<dispatch_id>.ledger.tsv` without touching `HEAD` or `.git/index`.
+    Record {
+        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
+        #[arg(long)]
+        id: Option<String>,
+        /// Git repository directory/directories to record (defaults to `.`).
+        repos: Vec<String>,
+    },
+    /// Export the incremental unified diff (scoped to `--files` when given) into `<temp>/herdr2-pair-diffs/<id>.patch`.
+    Export {
+        /// Dispatch ID (`dp_...`). Defaults to `$H2_PAIR_DISPATCH_ID`.
+        #[arg(long)]
+        id: Option<String>,
+        /// Additional Git repository directory/directories (repeatable; uses recorded ledger repos by default).
+        #[arg(long = "repo", value_name = "DIR")]
+        repos: Vec<String>,
+        /// Comma-separated or repeatable list of files modified by this sub-agent (excludes unrelated concurrent edits).
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+        /// External repository label for --stdin or --from-file. Use one label per repository.
+        #[arg(long)]
+        source: Option<String>,
+        /// Append to an existing `<id>.patch` (e.g. combining local + remote multi-repo patches).
+        #[arg(long)]
+        append: bool,
+        /// Read raw unified diff text from stdin (e.g. piped from `buildlink exec` / `ssh`) instead of local Git repos.
+        #[arg(long, conflicts_with = "from_file")]
+        stdin: bool,
+        /// Import raw unified diff text from a local file (e.g. transferred from a remote host) instead of local Git repos.
+        #[arg(long = "from-file", value_name = "PATH", conflicts_with = "stdin")]
+        from_file: Option<String>,
+        /// Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility).
+        #[arg(long)]
+        keep_ledger: bool,
+    },
+}

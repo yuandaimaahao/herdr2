@@ -369,7 +369,8 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
     let repo_dir = s.root.join("repo-ho");
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
-    let main_t = spawn_mock_claude_terminal(&s, repo_str);
+    let main_t = run_fake(&s, &["--cwd", repo_str, "--prompt", "first turn"]);
+    wait_until("main ready", || get(&s, &main_t)["turn"].as_u64().is_some_and(|t| t >= 1));
 
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
@@ -419,6 +420,25 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
     let (_, err3) =
         s.err(&["--json", "pair", "dispatch", "--main", &main_t, "--files", "hello.txt", "SH:echo h3 >> hello.txt"]);
     assert_eq!(err3["error"]["kind"], "review_handoff", "same-subtask re-dispatch must be blocked: {err3}");
+
+    // A path hint is not consent to carry the failed task into a different assignment.
+    let (_, disjoint) = s.err(&[
+        "--json",
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--files",
+        "other.txt",
+        "SH:echo unrelated > other.txt",
+    ]);
+    assert_eq!(disjoint["error"]["kind"], "review_handoff", "{disjoint}");
+
+    s.json(&["send", &main_t, "next user message"]);
+    wait_until("main advanced", || get(&s, &main_t)["turn"].as_u64().is_some_and(|t| t >= 2));
+    let (_, advanced) =
+        s.err(&["--json", "pair", "dispatch", "--main", &main_t, "--files", "other.txt", "SH:touch wrong"]);
+    assert_eq!(advanced["error"]["kind"], "review_handoff", "{advanced}");
 
     // The old edits belong to the failed task, the new owner file belongs to the next baseline.
     let before = review_prompt_log(&plan);
@@ -807,7 +827,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
         "{prompt_log}"
     );
     assert!(
-        prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
+        prompt_log.contains("Patch for this dispatch (local candidate when present, otherwise exported diff):"),
         "{prompt_log}"
     );
 
@@ -995,7 +1015,7 @@ fn local_candidate_does_not_require_manual_patch_export() {
     );
     let prompt_log = review_prompt_log(&plan);
     assert!(
-        prompt_log.contains("Authoritative incremental patch file (THIS dispatch ONLY, authored by sub-agent):"),
+        prompt_log.contains("Patch for this dispatch (local candidate when present, otherwise exported diff):"),
         "{prompt_log}"
     );
 }
@@ -1061,3 +1081,9 @@ fn isolated_pair_does_not_follow_uncommitted_owner_symlinks() {
     assert_eq!(std::fs::read_to_string(fw_repo.join("hello.txt")).unwrap(), "initial\nprior-dirty\n");
     assert_eq!(std::fs::read_to_string(sep_repo.join("hello.txt")).unwrap(), "initial\n");
 }
+
+#[path = "pair/takeover.rs"]
+mod takeover;
+
+#[path = "pair/evidence.rs"]
+mod evidence;

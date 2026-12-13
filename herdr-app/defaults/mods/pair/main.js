@@ -1,8 +1,10 @@
 // 1-to-1 Master / Sub-Agent (Pair Mode) binding and management dialog.
 // Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent may be headless ACP (a*, default) or background CLI PTY (t*).
-// An optional strictly read-only Reviewer agent can ride alongside the sub-agent (config card in reviewer_ui.js).
+// Optional reviewer access settings live in reviewer_ui.js.
 // Props: { overlay, main }.
 
+import { taskUi } from "./task_ui.js";
+import { renderRollbackPreview } from "./rollback_ui.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
@@ -10,7 +12,6 @@ import {
   ACP_PRESETS,
   CLI_PRESETS,
   EFFORT_LABELS,
-  statusMeta,
   resolvePairModelCapabilities,
   clampReviewRounds,
   pickHeterogeneousReviewerAgent,
@@ -108,6 +109,9 @@ export default class PairDialog extends View {
     this.reviewerMaxRounds = 2;
     this.reviewerModelPickerOpen = false;
 
+    this.taskRead = 0;
+    this.verifyInput = InputState.new({value: "",placeholder: tr("Verification command", "验证命令")});
+    this.steerInput = InputState.new({value: "",placeholder: tr("Additional instructions", "补充指令")});
     this.commitInput = InputState.new({
       value: "",
       placeholder: tr("Commit SHA after manual integration", "手动合入后的提交 SHA"),
@@ -159,6 +163,16 @@ export default class PairDialog extends View {
 
     cx.spawn(async (cx) => {
       await this.refresh(cx);
+      if (p.previewRollback && this.binding) {
+        const id = p.dispatchId || taskUi.latest(this.binding)?.id;
+        if (id) await this.doRollbackDispatch(cx, id, Boolean(p.force));
+      }
+    });
+    cx.timer?.every(2400, (tcx) => {
+      if (this.busy || this.loading || this.readingTask || this.rollbackPreview || !this.binding) return;
+      if (!this.binding.activeDispatchId && !this.binding.pendingPermission && !this.binding.pendingQuestion) return;
+      this.readingTask = true;
+      taskUi.refresh(this, tcx).finally(() => { this.readingTask = false; });
     });
   }
 
@@ -243,6 +257,7 @@ export default class PairDialog extends View {
   }
 
   async refresh(cx) {
+    this.taskRead++;
     this.loading = true;
     this.error = null;
     // Seed Grok/Cursor models from live ACP sessions immediately, before `drove probe` resolves.
@@ -308,8 +323,7 @@ export default class PairDialog extends View {
         });
       }
 
-      this.bound = Boolean(statusData?.bound);
-      this.binding = statusData?.binding ?? null;
+      taskUi.install(this, statusData);
       this.pairConfig = cfgData ?? {};
       this.autoBindNew = Boolean(cfgData?.autoBindNewSessions);
       const curTerm = terminals().find((x) => x.address === this.mainFull);
@@ -348,6 +362,7 @@ export default class PairDialog extends View {
       if (revCaps.disableEffort) this.reviewerEffort = "";
       if (revCaps.disableFast) this.reviewerFast = false;
     } catch (e) {
+      this.taskStale = true;
       this.error = String(e?.message || e);
     } finally {
       this.loading = false;
@@ -445,70 +460,14 @@ export default class PairDialog extends View {
     }
   }
 
-  async toggleHistoryExpand(cx, rec) {
-    if (!rec?.id) return;
-    if (this.expandedDispatchId === rec.id) {
-      this.expandedDispatchId = null;
-      cx.notify();
-      return;
-    }
-    this.expandedDispatchId = rec.id;
-    cx.notify();
-    this.commitInput.set_value("");
-    if ((rec.candidate || rec.patchFile || (rec.preRef && rec.postRef)) && !this.diffCache[rec.id]) {
-      this.diffCache[rec.id] = { loading: true, patch: "" };
-      cx.notify();
-      try {
-        const d = await this.callPair(["diff", "--main", this.mainLocal, "--dispatch-id", rec.id]);
-        this.diffCache[rec.id] = { loading: false, patch: String(d?.patch || ""), truncated: Boolean(d?.truncated) };
-      } catch (e) {
-        this.diffCache[rec.id] = { loading: false, patch: "", error: String(e?.message || e) };
-      }
-      cx.notify();
-    }
+  toggleHistoryExpand(cx, rec) {
+    return taskUi.expand(this, cx, rec);
   }
 
-  async decideCandidate(cx, rec, action) {
-    if (this.busy || rec?.status !== "pending" || !rec.candidate?.commit) return;
-    this.busy = action;
-    this.error = this.notice = null;
-    this.dismissRollbackPreview(cx);
-    cx.notify();
-    try {
-      const args = [action, "--main", this.mainLocal, "--dispatch-id", rec.id];
-      if (action === "merge") args.push("--candidate", rec.candidate.commit);
-      if (action === "merged") {
-        const sha = String(this.commitInput.value() || "").trim();
-        if (!sha) throw new Error(tr("Enter the landed commit SHA.", "请填写实际合入的提交 SHA。"));
-        args.push("--commit", sha);
-      }
-      const result = await this.callPair(args);
-      this.commitInput.set_value("");
-      await this.refresh(cx);
-      if (action === "merge" && !result.merged) {
-        this.error = [result.reason, result.files?.join(", "), result.hint].filter(Boolean).join(" · ");
-      } else {
-        this.notice = action === "reject"
-          ? tr("Checkout kept for rework.", "已保留工作区，可继续派发返工。")
-          : tr("Integrated", "已合入") + " " + result.landedCommit;
-      }
-    } catch (e) {
-      this.error = [e.message, e.hint].filter(Boolean).join(" · ");
-    } finally {
-      this.busy = null;
-      cx.notify();
-    }
-  }
-
-  // Rollback flow: ALWAYS stop at the dry-run preview first (`pair rollback --dry-run`) and show
-  // the affected files with Confirm / Dismiss — there is NO automatic fall-through to a real
-  // rollback. Every follow-up binds to the dispatch id the preview reported (so state cannot
-  // shift between preview and action); a preview without an id is refused outright. Force
-  // (full snapshot overwrite) additionally requires an explicit second confirmation, and is
-  // only offered when the core error/hint says `--force` is available (external-only
-  // dispatches stay refused with no force path).
+  // Confirm only the previewed dispatch and checkout. Force needs its own preview.
   async doRollbackDispatch(cx, dispatchId = null, force = false) {
     if (this.busy) return;
+    this.taskRead++;
     this.busy = "rollback";
     this.error = null;
     this.notice = null;
@@ -532,18 +491,30 @@ export default class PairDialog extends View {
         cx.notify();
         return;
       }
+      if (pv.mode === "v2-discard-preview" && !pv.expectedTree && !pv.conflicts?.length) {
+        this.error = tr("Update Core to confirm the live checkout.", "请更新 Core 后再确认丢弃当前工作区。");
+        return;
+      }
+      if (pv.mode === "already_rolled_back" && pv.status === "rolled_back" && (!dispatchId || dispatchId === boundId)) {
+        this.notice = tr("Already rolled back.", "该派发已回滚。");
+        await taskUi.refresh(this, cx);
+        return;
+      }
+      const supported = ["patch", "v2-revert-preview", "v2-worktree-revert-preview", "v2-discard-preview", "v2-manual-preview"];
+      if ((dispatchId && dispatchId !== boundId) || pv.status !== "dry_run" || (force ? pv.mode !== "force" : !supported.includes(pv.mode))) {
+        this.error = tr("Preview does not match this dispatch. Refresh first.", "预览与当前派发不匹配，请刷新。");
+        return;
+      }
       this.rollbackPreview = {
         dispatchId: boundId,
-        mode: String(pv?.mode || (force ? "force" : "patch")),
+        expectedTree: pv?.expectedTree,
+        mode: pv.mode,
         affectedFiles: Array.isArray(pv?.affectedFiles) ? pv.affectedFiles.map(String) : [],
         conflicts: Array.isArray(pv?.conflicts) ? pv.conflicts.map(String) : [],
         warnings: Array.isArray(pv?.warnings) ? pv.warnings.map(String) : [],
         force: Boolean(force),
       };
-      if (this.rollbackPreview.conflicts.length > 0) {
-        // Conflict preview: rendered WITH Force & Dismiss, bound to the preview dispatch id
-        // (even when the rollback targeted "latest"). Force re-previews and then requires
-        // its own second confirmation.
+      if (this.rollbackPreview.conflicts.length > 0 || pv.mode === "v2-manual-preview") {
         this.error = tr(
           `Rollback preview found conflicts for ${boundId}: ${this.rollbackPreview.conflicts.join("; ")}`,
           `派发 ${boundId} 的回滚预览发现冲突：${this.rollbackPreview.conflicts.join("；")}`,
@@ -558,8 +529,6 @@ export default class PairDialog extends View {
         cx.notify();
         return;
       }
-      // Ordinary clean preview: affectedFiles + Confirm / Dismiss stay on screen until the
-      // user confirms; no automatic execution.
       cx.notify();
     } catch (e) {
       const msg = String(e?.message || e);
@@ -577,16 +546,25 @@ export default class PairDialog extends View {
     }
   }
 
-  // Unguarded core of the real rollback call (also used by doRollbackDispatch after its preview).
   async runRollback(cx, dispatchId = null, force = false) {
     const args = ["rollback", "--main", this.mainLocal];
     if (dispatchId) args.push("--dispatch-id", dispatchId);
     if (force) args.push("--force");
+    const preview = this.rollbackPreview;
+    if (!preview || dispatchId !== preview.dispatchId || force !== preview.force || preview.conflicts.length || (force && this.rollbackForceConfirmId !== dispatchId)) {
+      throw new Error(tr("Preview again before confirming.", "请重新预览后再确认。"));
+    }
+    if (preview.expectedTree) {
+      args.push("--expected-tree", preview.expectedTree);
+    }
     const res = await this.callPair(args);
     this.rollbackConflictId = null;
     this.rollbackPreview = null;
     this.rollbackForceConfirmId = null;
-    const msg = res?.mode === "v2-revert" ? tr("Revert committed.", "已提交撤销改动。")
+    if (res.dispatchId !== dispatchId || res.status !== "rolled_back") throw new Error(tr("Check rollback status.", "请核对回滚结果。"));
+    const msg = res.mode === "already_rolled_back" ? tr("Already rolled back.", "该派发已回滚。")
+      : res?.mode === "v2-revert" ? tr("Revert committed.", "已提交撤销改动。")
+      : res?.mode === "v2-worktree-revert" ? tr("Undid the applied changes.", "已撤销应用到工作区的改动。")
       : res?.mode === "v2-discard" ? tr("Isolated checkout discarded.", "已丢弃隔离工作区。")
       : tr(
       `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (sub-authored patch reversed)" : " (full snapshot)"}.`,
@@ -601,6 +579,7 @@ export default class PairDialog extends View {
 
   async executeRollback(cx, dispatchId = null, force = false) {
     if (this.busy) return;
+    this.taskRead++;
     this.busy = "rollback";
     this.error = null;
     this.notice = null;
@@ -608,7 +587,9 @@ export default class PairDialog extends View {
     try {
       await this.runRollback(cx, dispatchId, force);
     } catch (e) {
-      this.error = String(e?.message || e);
+      this.dismissRollbackPreview(cx);
+      await taskUi.refresh(this, cx);
+      this.error = [e.message, e.hint].filter(Boolean).join(" · ");
     } finally {
       this.busy = null;
       cx.notify();
@@ -641,6 +622,7 @@ export default class PairDialog extends View {
       }
       await this.refresh(cx);
     } catch (e) {
+      await taskUi.refresh(this, cx);
       this.error = String(e?.message || e);
     } finally {
       this.busy = null;
@@ -856,18 +838,17 @@ export default class PairDialog extends View {
     const subLive = Boolean(this.binding?.subLive && subAddrFull);
     const reviewerAddrFull = this.binding?.reviewerAddr ? qualifyAddress(this.binding.reviewerAddr, this.machine) : null;
     const reviewerLive = Boolean(this.binding?.reviewerLive && reviewerAddrFull);
-    const st = statusMeta(this.binding?.status);
+    const st = taskUi.worker(this.binding);
+    const latest = taskUi.latest(this.binding);
+    const taskCard = taskUi.render(this, t);
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
-    const hasRollback = (Array.isArray(this.binding?.history) ? this.binding.history : []).some((r) => Boolean(r?.preRef || r?.candidate) && r.status !== "rolled_back");
+    const hasRollback = !this.binding?.activeTask && (latest?.preRef || latest?.candidate) && latest.status !== "rolled_back";
     const usageRow = renderUsageRow(this, t);
     const historySection = renderHistorySection(this, t);
     const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
     const winH = rawWinH > 200 ? rawWinH : 740;
-    const chromeH = 130 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
+    const chromeH = 170 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
-    // Always pass an explicit height to `#pair-dialog-scroll`: `overflow_y_scrollbar()` wraps its
-    // content in `Scrollable` (`.size_full()` + `overflow_y_scroll`), which collapses to 0px inside
-    // a fit-content (`h_auto`) dialog unless given a definite height.
     const scrollViewportH = Math.min(maxBodyH, 580);
 
     return v_flex()
@@ -976,101 +957,6 @@ export default class PairDialog extends View {
                 .child(this.notice),
             ),
           )
-          .when(Boolean(this.rollbackPreview?.dispatchId), (el) =>
-            el.child(
-              v_flex()
-                .id("pair-rollback-preview")
-                .px(10)
-                .py(7)
-                .rounded(7)
-                .bg("#f59e0b14")
-                .border_1()
-                .border_color("#f59e0b55")
-                .gap(3)
-                .child(
-                  div()
-                    .text_size(12)
-                    .font_semibold()
-                    .text_color("#f59e0b")
-                    .child(
-                      (() => {
-                        const pv = this.rollbackPreview;
-                        if (pv?.conflicts?.length) {
-                          return tr("Rollback preview — conflicts found", "回滚预览 —— 发现冲突");
-                        }
-                        if (pv?.mode === "v2-discard-preview") return tr("Discard the isolated checkout", "丢弃隔离工作区");
-                        if (pv?.mode === "v2-revert-preview") return tr("Create a revert commit", "生成撤销提交");
-                        if (pv?.force) {
-                          return tr(
-                            "Force rollback preview — confirm to overwrite the full pre-dispatch snapshot",
-                            "强制回滚预览 —— 再次确认才会覆盖完整快照",
-                          );
-                        }
-                        return tr("Rollback preview — sub-authored patch", "回滚预览 —— 副手补丁反转");
-                      })(),
-                    ),
-                )
-                .child(
-                  div()
-                    .text_size(11.5)
-                    .text_color(t.muted)
-                    .child(
-                      tr(
-                        `Dispatch ${this.rollbackPreview?.dispatchId || "?"} (${this.rollbackPreview?.mode || "?"}) · ${this.rollbackPreview?.affectedFiles?.length || 0} file(s)${this.rollbackPreview?.affectedFiles?.length ? `: ${this.rollbackPreview.affectedFiles.join(", ")}` : ""}`,
-                        `派发 ${this.rollbackPreview?.dispatchId || "?"}（${this.rollbackPreview?.mode || "?"}）· ${this.rollbackPreview?.affectedFiles?.length || 0} 个文件${this.rollbackPreview?.affectedFiles?.length ? `：${this.rollbackPreview.affectedFiles.join("、")}` : ""}`,
-                      ),
-                    ),
-                )
-                .children(
-                  (this.rollbackPreview?.conflicts || [])
-                    .slice(0, 3)
-                    .map((c) => div().text_size(11).text_color("#ef4444").child(`✗ ${c}`)),
-                )
-                .children(
-                  (this.rollbackPreview?.warnings || [])
-                    .slice(0, 3)
-                    .map((w) => div().text_size(11).text_color(t.dim).child(`⚠ ${w}`)),
-                )
-                .child(
-                  h_flex()
-                    .gap(6)
-                    .pt(2)
-                    .when(Boolean(this.rollbackPreview?.conflicts?.length) && !this.rollbackPreview?.mode?.startsWith("v2-"), (row) =>
-                      // Conflict preview: Force & Dismiss, bound to the preview dispatch id.
-                      row.child(
-                        this.pill("pair-act-rb-force", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {
-                          this.doRollbackDispatch(cx, this.rollbackPreview?.dispatchId || null, true);
-                        }, "#ef4444"),
-                      ),
-                    )
-                    .when(
-                      !this.rollbackPreview?.conflicts?.length && this.rollbackForceConfirmId === this.rollbackPreview?.dispatchId,
-                      (row) =>
-                        // Force preview awaiting its explicit second confirmation.
-                        row.child(
-                          this.pill("pair-act-rb-confirm", tr("Confirm Force Rollback", "确认强制回滚"), true, (_e, cx) => {
-                            this.executeRollback(cx, this.rollbackPreview?.dispatchId || null, true);
-                          }, "#ef4444"),
-                        ),
-                    )
-                    .when(
-                      !this.rollbackPreview?.conflicts?.length && this.rollbackForceConfirmId !== this.rollbackPreview?.dispatchId,
-                      (row) =>
-                        // Ordinary clean preview: Confirm writes, and only on click.
-                        row.child(
-                          this.pill("pair-act-rb-confirm", tr("Confirm Rollback", "确认回滚"), true, (_e, cx) => {
-                            this.executeRollback(cx, this.rollbackPreview?.dispatchId || null, false);
-                          }),
-                        ),
-                    )
-                    .child(
-                      this.pill("pair-act-rb-cancel", tr("Dismiss", "取消"), false, (_e, cx) => {
-                        this.dismissRollbackPreview(cx);
-                      }),
-                    ),
-                ),
-            ),
-          )
       )
       // Scrollable body: explicit viewport height so `Scrollable` (`size_full`) always has a definite scroll box inside fit-content Dialogs.
       .child(
@@ -1087,6 +973,8 @@ export default class PairDialog extends View {
               .px(16)
               .py(4)
               .gap(12)
+              .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
+              .when(Boolean(taskCard), (el) => el.child(taskCard))
               .child(
                 v_flex()
                   .gap(6)
@@ -1232,7 +1120,7 @@ export default class PairDialog extends View {
                     this.toggleRow(
                       "pair-tg-reviewer",
                       tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
-                      tr("Bind a strictly read-only reviewer that audits sub-agent work and drives up to N fix rounds.", "额外绑定一只强制只读的审查员 Agent，自动审查副手产出并按轮次驱动返修。"),
+                      tr("Review the work before integration. Choose access below.", "合入前独立审查副手产出，可在下方选择权限。"),
                       this.reviewerEnabled,
                       (_e, cx) => { this.toggleReviewer(cx); },
                     ),
@@ -1245,7 +1133,7 @@ export default class PairDialog extends View {
       )
       // Pinned footer: the action pills stay visible and clickable while the body scrolls.
       .child(
-        h_flex()
+        v_flex()
           .flex_none()
           .w_full()
           .px(16)
@@ -1253,11 +1141,10 @@ export default class PairDialog extends View {
           .pb(14)
           .border_t(1)
           .border_color(t.border)
-          .items_center()
-          .justify_between()
           .gap(8)
           .child(
             h_flex()
+              .flex_wrap()
               .gap(6)
               .when(subLive, (el) =>
                 el.child(
@@ -1278,14 +1165,14 @@ export default class PairDialog extends View {
               .when(this.bound && hasRollback, (el) =>
                 el.child(
                   this.pill("pair-act-rb", tr("Rollback Last", "回滚上次"), false, (_e, cx) => {
-                    this.doRollbackDispatch(cx, null, false);
+                    this.doRollbackDispatch(cx, latest.id, false);
                   }),
                 ),
               )
               .when(this.rollbackConflictId === "__latest__", (el) =>
                 el.child(
                   this.pill("pair-act-rbf", tr("Force Rollback", "强制回滚"), true, (_e, cx) => {
-                    this.doRollbackDispatch(cx, null, true);
+                    this.doRollbackDispatch(cx, latest?.id, true);
                   }, "#ef4444"),
                 ),
               )
@@ -1299,13 +1186,14 @@ export default class PairDialog extends View {
               .when(this.bound, (el) =>
                 el.child(
                   this.pill("pair-act-unbind", tr("Unbind", "解绑"), false, (_e, cx) => {
-                    this.doSimpleAction(cx, "unbind", ["unbind", "--main", this.mainLocal], tr("Unbound paired sub-agent.", "已解绑副 Agent。"), true);
+                    return taskUi.unbind(this, cx, latest);
                   }),
                 ),
               ),
           )
           .child(
             h_flex()
+              .flex_wrap()
               .gap(6)
               .when(Boolean(this.mainCwd), (el) =>
                 el.child(

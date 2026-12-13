@@ -6150,6 +6150,16 @@
               "null"
             ]
           },
+          "activeTask": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTaskView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "activeWorktree": {
             "description": "Daemon-owned isolated worktree the active subtask executes in (v2 isolation). The\nsub-agent spawns with this cwd while `cwd` above stays the owner checkout.",
             "type": [
@@ -6238,7 +6248,7 @@
             ]
           },
           "lastReviewMainTurn": {
-            "description": "Main-session turn of the most recent reviewer turn (new user turn starts a fresh review cycle).",
+            "description": "Main-session turn of the most recent reviewer turn.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -6404,6 +6414,16 @@
               "null"
             ]
           },
+          "takeover": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTakeover"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "totalDispatches": {
             "default": 0,
             "description": "Total completed dispatches executed under this binding.",
@@ -6463,6 +6483,10 @@
       },
       "PairDiffResult": {
         "properties": {
+          "attempt": {
+            "description": "Only edits made during this worker's rework round.",
+            "type": "boolean"
+          },
           "dispatchId": {
             "type": "string"
           },
@@ -6513,6 +6537,17 @@
       "PairDispatchRecord": {
         "description": "Historical record of one delegated task execution.",
         "properties": {
+          "attemptBase": {
+            "description": "Immutable tree at worker handoff for a rework round, retained by preRef.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "byMain": {
+            "description": "Main verified this round directly after taking ownership.",
+            "type": "boolean"
+          },
           "candidate": {
             "anyOf": [
               {
@@ -6534,10 +6569,23 @@
             "minimum": 0,
             "type": "integer"
           },
+          "evidenceIssues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "externalFiles": {
             "description": "Remote or external file paths touched outside the local `<cwd>` Git repository.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "externalPatches": {
+            "description": "Separate, hash-bound review material. Never integrated into the local candidate.",
+            "items": {
+              "$ref": "#/components/schemas/PairExternalPatch"
             },
             "type": "array"
           },
@@ -6569,7 +6617,7 @@
             "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
           },
           "patchFile": {
-            "description": "Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).",
+            "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
             "type": [
               "string",
               "null"
@@ -6639,6 +6687,13 @@
           "task": {
             "type": "string"
           },
+          "taskId": {
+            "description": "First dispatch of the current task. Stable across rework, absent on older cores.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "taskTitle": {
             "type": "string"
           },
@@ -6667,6 +6722,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "verifyCmd": {
+            "description": "Requested check, retained even when the worker failed before verification.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "worktree": {
@@ -6732,10 +6794,23 @@
             "minimum": 0,
             "type": "integer"
           },
+          "evidenceIssues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "externalFiles": {
             "description": "Remote or external file paths touched outside the local `<cwd>` Git repository.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "externalPatches": {
+            "description": "Separate, hash-bound review material. Never integrated into the local candidate.",
+            "items": {
+              "$ref": "#/components/schemas/PairExternalPatch"
             },
             "type": "array"
           },
@@ -6756,7 +6831,7 @@
             "type": "string"
           },
           "patchFile": {
-            "description": "Local temporary unified `.patch` file capturing ONLY this dispatch's incremental changes (local and/or remote).",
+            "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
             "type": [
               "string",
               "null"
@@ -6837,6 +6912,13 @@
           "summary": {
             "type": "string"
           },
+          "taskId": {
+            "description": "First dispatch of the current task. Stable across rework, absent on older cores.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "unhintedFiles": {
             "description": "Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.",
             "items": {
@@ -6879,6 +6961,52 @@
           "status",
           "summary",
           "elapsedMs"
+        ],
+        "type": "object"
+      },
+      "PairExternalPatch": {
+        "properties": {
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "batch": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "patchFile": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "batch",
+          "source",
+          "sha256",
+          "files",
+          "patchFile",
+          "truncated"
         ],
         "type": "object"
       },
@@ -6935,10 +7063,241 @@
         ],
         "type": "object"
       },
+      "PairMainVerifyResult": {
+        "description": "Historical record of one delegated task execution.",
+        "properties": {
+          "attemptBase": {
+            "description": "Immutable tree at worker handoff for a rework round, retained by preRef.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "byMain": {
+            "description": "Main verified this round directly after taking ownership.",
+            "type": "boolean"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Candidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pinned candidate commit snapshot of the full isolated tree (v2 isolation). Present from\nfirst successful pin until the dispatch concludes (`merged` / `rejected` / `rolled_back`)."
+          },
+          "createdMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "elapsedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evidenceIssues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "externalFiles": {
+            "description": "Remote or external file paths touched outside the local `<cwd>` Git repository.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "externalPatches": {
+            "description": "Separate, hash-bound review material. Never integrated into the local candidate.",
+            "items": {
+              "$ref": "#/components/schemas/PairExternalPatch"
+            },
+            "type": "array"
+          },
+          "externalRepos": {
+            "description": "Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "landed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LandedRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "patchFile": {
+            "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patchHash": {
+            "description": "SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses\nto reverse a patch whose on-disk content no longer matches this hash.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patchTruncated": {
+            "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
+            "type": "boolean"
+          },
+          "postRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revertedUnhintedFiles": {
+            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible."
+          },
+          "reviewSkippedReason": {
+            "description": "Why the independent reviewer did not run (skipped by `review_mode` / no local file changes).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"dispatching\" | \"done\" | \"pending\" | \"workspace_changed\" | \"merged\" | \"rejected\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
+            "type": "string"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "taskId": {
+            "description": "First dispatch of the current task. Stable across rework, absent on older cores.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskTitle": {
+            "type": "string"
+          },
+          "unhintedFiles": {
+            "description": "Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verify": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerifyResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verifyCmd": {
+            "description": "Requested check, retained even when the worker failed before verification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "description": "Daemon-owned isolated worktree this dispatch executed in (v2 isolation).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mainAddr",
+          "dispatchId",
+          "id",
+          "taskTitle",
+          "task",
+          "status",
+          "summary",
+          "createdMs",
+          "elapsedMs"
+        ],
+        "type": "object"
+      },
       "PairMergeResult": {
         "properties": {
           "dispatchId": {
             "type": "string"
+          },
+          "externalRepos": {
+            "description": "External repositories to check separately. This operation covers the managed local checkout only.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "files": {
             "items": {
@@ -6999,6 +7358,13 @@
           "exact": {
             "description": "`true` when the recorded landing exactly matches the pinned candidate (auto-revert safe).",
             "type": "boolean"
+          },
+          "externalRepos": {
+            "description": "External repositories to check separately. This operation covers the managed local checkout only.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "landedCommit": {
             "type": "string"
@@ -7192,9 +7558,27 @@
         ],
         "type": "object"
       },
+      "PairReviewerAccess": {
+        "oneOf": [
+          {
+            "const": "prompt",
+            "description": "Read-only instructions and local post-turn checks.",
+            "type": "string"
+          },
+          {
+            "const": "restricted",
+            "description": "ACP read permission requests only, read-only Linux mounts for the checkout and owner.",
+            "type": "string"
+          }
+        ]
+      },
       "PairReviewerSpec": {
-        "description": "Optional independent read-only Reviewer agent bound alongside a paired sub-agent.\nThe reviewer audits each completed dispatch (requirement completeness, logic/concurrency/\nedge-case bugs, caller contract regressions) and never edits workspace files itself.",
+        "description": "Independent reviewer with an explicit access policy.\nThe reviewer audits each completed dispatch (requirement completeness, logic/concurrency/\nedge-case bugs, caller contract regressions).",
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/PairReviewerAccess",
+            "default": "prompt"
+          },
           "agent": {
             "default": "",
             "description": "ACP reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).",
@@ -7263,6 +7647,13 @@
           },
           "dispatchId": {
             "type": "string"
+          },
+          "expectedTree": {
+            "description": "Live checkout fingerprint to pass back when confirming discard.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "mainAddr": {
             "type": "string"
@@ -7457,6 +7848,146 @@
         ],
         "type": "object"
       },
+      "PairTakeover": {
+        "description": "Exclusive owner of the retained checkout until integration or discard.",
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/PairReviewFinding"
+            },
+            "type": "array"
+          },
+          "recoveryRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "verifyCmd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "taskId",
+          "dispatchId",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "PairTakeoverResult": {
+        "description": "Exclusive owner of the retained checkout until integration or discard.",
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "execCwd": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/PairReviewFinding"
+            },
+            "type": "array"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "recoveryRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "verifyCmd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "dispatchId",
+          "findings",
+          "mainAddr",
+          "worktree",
+          "execCwd",
+          "baseCommit",
+          "files",
+          "patch",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "PairTaskView": {
+        "description": "Current task identity and allowed operations, computed on the target Core.",
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "execCwd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextActions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "round": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "dispatchId",
+          "phase",
+          "round",
+          "nextActions"
+        ],
+        "type": "object"
+      },
       "PairTokenUsage": {
         "description": "Per-dispatch or cumulative token & context window telemetry for a paired ACP sub-agent.",
         "properties": {
@@ -7515,6 +8046,12 @@
       },
       "PairUnbindResult": {
         "properties": {
+          "keptSub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "killedSub": {
             "type": [
               "string",
@@ -7523,6 +8060,12 @@
           },
           "mainAddr": {
             "type": "string"
+          },
+          "retainedWorktree": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "unbound": {
             "type": "boolean"
@@ -7540,6 +8083,13 @@
           "autoRetried": {
             "description": "`true` when Core sent one automatic self-fix prompt and re-ran verification after it.",
             "type": "boolean"
+          },
+          "changedFiles": {
+            "description": "Non-cache edits made by the command in the disposable checkout.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "cmd": {
             "type": "string"
@@ -7569,6 +8119,13 @@
           "output": {
             "type": "string"
           },
+          "reason": {
+            "description": "passed, failed, timeout, zero_tests, workspace_changed or environment_error.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "skippedDuplicate": {
             "description": "Legacy wire-compat field: `true` only on historical records where verification was skipped\nbecause the sub-agent had already run this exact command cleanly. Core now always executes\nthe verify command itself, so new results always carry `false`.",
             "type": "boolean"
@@ -7576,6 +8133,13 @@
           "truncated": {
             "default": false,
             "type": "boolean"
+          },
+          "verifiedCommit": {
+            "description": "Candidate commit or unchanged task base selected for this check.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -21991,6 +22555,537 @@
       }
     },
     {
+      "description": "Bind a restricted ACP reviewer. Older daemons reject this method instead of dropping the access policy.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.bind.restricted",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "ACP sub-agent preset or command spec. Omit to use configured default for this workspace.",
+          "name": "agent",
+          "required": false,
+          "schema": {
+            "description": "ACP sub-agent preset or command spec. Omit to use configured default for this workspace.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Custom CLI command/arguments when `kind` is `cli`.",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Custom CLI command/arguments when `kind` is `cli`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "autoCheckpoint",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "autoSyncContext",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional workspace directory override (defaults to main session's cwd).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Optional workspace directory override (defaults to main session's cwd).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "dispatchTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "effort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "fast",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "idleTtlSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).",
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)."
+          }
+        },
+        {
+          "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+          "name": "lazy",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Target main agent (`t*`, `a*`, or name). Defaults to caller.",
+          "name": "main",
+          "required": false,
+          "schema": {
+            "description": "Target main agent (`t*`, `a*`, or name). Defaults to caller.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "permissions",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PermissionMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "description": "Full reviewer spec override (takes precedence over the individual `reviewer_*` fields).",
+          "name": "reviewer",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewerSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full reviewer spec override (takes precedence over the individual `reviewer_*` fields)."
+          }
+        },
+        {
+          "name": "reviewerAccess",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewerAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reviewerAgent",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerArgv",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerEffort",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Enable an independent reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+          "name": "reviewerEnabled",
+          "required": false,
+          "schema": {
+            "description": "Enable an independent reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerFast",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerKind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "description": "Review rounds per subtask (`1..=5`, default 2).",
+          "name": "reviewerMaxRounds",
+          "required": false,
+          "schema": {
+            "description": "Review rounds per subtask (`1..=5`, default 2).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "reviewerModel",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "sandbox",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).",
+          "name": "spawnReviewer",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "systemPrompt",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "verifyTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairBindingView"
+        }
+      }
+    },
+    {
+      "description": "Persist defaults requiring restricted ACP review.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.config.set.restricted",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "autoBindNewSessions",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "clearDefault",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Workspace directory (`cwd`) key to remove from `workspaces`.",
+          "name": "clearWorkspace",
+          "required": false,
+          "schema": {
+            "description": "Workspace directory (`cwd`) key to remove from `workspaces`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "defaultSub",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.",
+          "name": "workspace",
+          "required": false,
+          "schema": {
+            "description": "Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Sub-agent spec to save for `workspace`.",
+          "name": "workspaceSub",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sub-agent spec to save for `workspace`."
+          }
+        },
+        {
+          "name": "workspaces",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PairSubSpec"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairConfig"
+        }
+      }
+    },
+    {
       "description": "Bind a headless ACP sub-agent configuration 1-to-1 to a main CLI or ACP session (lazy-spawned on first dispatch).",
       "errors": [
         {
@@ -22234,6 +23329,20 @@
           }
         },
         {
+          "name": "reviewerAccess",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewerAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
           "name": "reviewerAgent",
           "required": false,
           "schema": {
@@ -22267,11 +23376,11 @@
           }
         },
         {
-          "description": "Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+          "description": "Enable an independent reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
           "name": "reviewerEnabled",
           "required": false,
           "schema": {
-            "description": "Enable an independent read-only reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
+            "description": "Enable an independent reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).",
             "type": [
               "boolean",
               "null"
@@ -22373,6 +23482,103 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairBindingView"
+        }
+      }
+    },
+    {
+      "description": "Detach the live worker and retain its checkout until exit. Stops the reviewer.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.unbind.keep",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Also terminate any live paired sub-agent process (default true).",
+          "name": "killSub",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Also terminate any live paired sub-agent process (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairUnbindResult"
         }
       }
     },
@@ -22708,12 +23914,12 @@
           }
         },
         {
-          "description": "Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).",
+          "description": "Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.",
           "name": "newTask",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Start a fresh review cycle for an unrelated subtask (resets review rounds even in the same main turn).",
+            "description": "Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.",
             "type": "boolean"
           }
         },
@@ -22738,12 +23944,12 @@
           }
         },
         {
-          "description": "Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).",
+          "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before verification (default false).",
           "name": "strictFiles",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Treat `files_hint` as a hard scope: revert every file changed outside it before verification (default false).",
+            "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before verification (default false).",
             "type": "boolean"
           }
         },
@@ -22838,6 +24044,122 @@
       }
     },
     {
+      "description": "Match the observed dispatch before running pair.steer.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.steer.active",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Match the dispatch observed by the caller before acting.",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Match the dispatch observed by the caller before acting.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Interrupt current sub-agent turn immediately and steer (default true).",
+          "name": "interrupt",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Interrupt current sub-agent turn immediately and steer (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairSteerResult"
+        }
+      }
+    },
+    {
       "description": "Send mid-turn steering guidance to a live paired ACP sub-agent.",
       "errors": [
         {
@@ -22876,6 +24198,18 @@
           "name": "caller",
           "required": false,
           "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Match the dispatch observed by the caller before acting.",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Match the dispatch observed by the caller before acting.",
             "type": [
               "string",
               "null"
@@ -22963,6 +24297,15 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Only edits made during this worker's rework round.",
+          "name": "attempt",
+          "required": false,
+          "schema": {
+            "description": "Only edits made during this worker's rework round.",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "caller",
           "required": false,
           "schema": {
@@ -22978,6 +24321,18 @@
           "required": false,
           "schema": {
             "description": "Dispatch ID to inspect (defaults to latest dispatch).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Select a single external repository, in export order.",
+          "name": "externalRepo",
+          "required": false,
+          "schema": {
+            "description": "Select a single external repository, in export order.",
             "type": [
               "string",
               "null"
@@ -23031,6 +24386,362 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairDiffResult"
+        }
+      }
+    },
+    {
+      "description": "Main takes over a retained worker checkout after a failed or rejected dispatch.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.takeover",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Latest failed or rejected dispatch to take over.",
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "description": "Latest failed or rejected dispatch to take over.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairTakeoverResult"
+        }
+      }
+    },
+    {
+      "description": "Match the observed dispatch before running pair.verify.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.verify.active",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Match the dispatch observed by the caller before acting.",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Match the dispatch observed by the caller before acting.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "taskId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Override the last verification command. Required if none exists.",
+          "name": "verifyCmd",
+          "required": false,
+          "schema": {
+            "description": "Override the last verification command. Required if none exists.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "verifyTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMainVerifyResult"
+        }
+      }
+    },
+    {
+      "description": "Verify Main edits in a disposable checkout and pin a new candidate for explicit approval.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.verify",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Match the dispatch observed by the caller before acting.",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Match the dispatch observed by the caller before acting.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "taskId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Override the last verification command. Required if none exists.",
+          "name": "verifyCmd",
+          "required": false,
+          "schema": {
+            "description": "Override the last verification command. Required if none exists.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "verifyTimeoutSec",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMainVerifyResult"
         }
       }
     },
@@ -23349,6 +25060,137 @@
       }
     },
     {
+      "description": "Discard the previewed checkout only after matching its dispatch ID and fingerprint.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "pair.rollback.confirmed",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Dispatch ID to roll back (defaults to latest dispatch).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID to roll back (defaults to latest dispatch).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+          "name": "dryRun",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+          "name": "expectedTree",
+          "required": false,
+          "schema": {
+            "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
+          "name": "force",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Legacy records only. Restore the full pre-dispatch snapshot.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRollbackResult"
+        }
+      }
+    },
+    {
       "description": "Discard isolated edits or revert a safe landed commit. Legacy rollback reverses a verified patch and requires explicit force to restore a snapshot.",
       "errors": [
         {
@@ -23427,6 +25269,18 @@
             "default": false,
             "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
             "type": "boolean"
+          }
+        },
+        {
+          "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+          "name": "expectedTree",
+          "required": false,
+          "schema": {
+            "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -23546,6 +25400,18 @@
             "default": false,
             "description": "Preview mode/affectedFiles/conflicts/warnings without touching the workspace, index, or pair state.",
             "type": "boolean"
+          }
+        },
+        {
+          "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+          "name": "expectedTree",
+          "required": false,
+          "schema": {
+            "description": "Checkout fingerprint returned by --dry-run, required for Main takeovers.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
