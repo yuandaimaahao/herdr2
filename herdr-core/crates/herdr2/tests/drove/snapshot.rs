@@ -86,6 +86,7 @@ fn drove_harness_commit_delivery() {
     let owner = s.root.join("owner");
     let tree = s.root.join("source");
     assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
+    workspace::trust(&s, &owner);
     std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\n").unwrap();
     delivery::init(&tree.join("frameworks/base"));
     let setup = s
@@ -105,7 +106,7 @@ fn drove_harness_commit_delivery() {
     let pending = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
     let task = &pending["tasks"][0];
     assert_eq!(task["status"], "awaiting_approval", "{pending}");
-    assert!(task["delivery"]["harnessBase"].is_string());
+    assert!(task["delivery"]["providerBase"].is_string());
     let cid = delivery::candidate(task);
     let path = tree.join("frameworks/base/output");
     assert!(!path.exists());
@@ -117,6 +118,35 @@ fn drove_harness_commit_delivery() {
     assert_eq!(diff["patch"], saved["patch"]);
     let reverted = s.json(&["drove", "rollback", "edit", "--run", run, "--candidate", cid]);
     assert!(reverted["revertCommit"].is_null());
-    assert!(reverted["harnessReverts"]["frameworks/base"]["after"].is_string(), "{reverted}");
+    assert!(reverted["providerReverts"]["frameworks/base"]["after"].is_string(), "{reverted}");
     assert!(!path.exists());
+}
+
+#[test]
+fn workspace_provider_exec_uses_pinned_manifest() {
+    let s = drove_session();
+    wait_web_port(&s);
+    configure_fake_coder(&s);
+    let owner = workspace::fixture(&s);
+    workspace::trust(&s, &owner);
+    let plan = s.root.join("provider.json");
+    let spec = json!({"objective":"external delivery","tasks":[{
+        "key":"edit","kind":"exec","title":"write note","isolation":"worktree",
+        "exec":{"cmd":"echo test > note"},"spec":{"target":"doc/note","change":"add note","acceptance":"test"}
+    }]});
+    std::fs::write(&plan, spec.to_string()).unwrap();
+    let started = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", owner.to_str().unwrap()]);
+    let run = started["run"]["id"].as_str().unwrap();
+    let pending = s.json(&["drove", "wait", "--run", run, "--timeout", "15"]);
+    let task = &pending["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{pending}");
+    let id = delivery::candidate(task);
+    assert!(task["delivery"]["providerBase"].is_string());
+    assert!(!owner.join("published").exists());
+    s.json(&["drove", "merge", "edit", "--run", run, "--candidate", id]);
+    assert_eq!(std::fs::read_to_string(owner.join("published")).unwrap(), "test\n");
+    s.json(&["drove", "rollback", "edit", "--run", run, "--candidate", id]);
+    assert!(!owner.join("published").exists());
+    let calls = std::fs::read_to_string(owner.join("calls")).unwrap();
+    assert!(calls.contains("capabilities"), "{calls}");
 }

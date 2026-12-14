@@ -21,7 +21,7 @@ pub(super) fn init(dir: &Path) {
 
 pub(super) fn candidate(task: &Value) -> &str {
     let d = &task["delivery"];
-    d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap()
+    d["candidate"]["commit"].as_str().or_else(|| d["providerHash"].as_str()).unwrap()
 }
 
 /// Exercise the actual coordinator CLI for each approval, including manual registration

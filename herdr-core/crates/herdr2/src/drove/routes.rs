@@ -610,18 +610,18 @@ pub(super) async fn worker_done_http(
             super::fail_or_retry_task(core, &run.id, &task.id, &att.id, FailureKind::WorkerReported, &reason, max_r)
                 .await;
         }
-        let mut retired_ephemeral_aosp = false;
+        let mut retired_external = false;
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if super::integrate::is_aosp_harness(&run.cwd) {
+            if super::integrate::is_external(&run.cwd) {
                 super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
                 super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
-                retired_ephemeral_aosp = true;
+                retired_external = true;
             } else if !super::delivery::retained(core, &run, wt) {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
         }
-        if !retired_ephemeral_aosp {
+        if !retired_external {
             mark_worker_idle(core, &worker.id);
         }
         super::ai::spawn_run_narrator(core.clone(), run.id.clone());
@@ -674,15 +674,15 @@ pub(super) async fn worker_done_http(
         }
         let paths = super::delivery::pin(&run, d)?;
         candidate_guard.0 = d.candidate.clone().map(|c| (run.cwd.clone(), c));
-        // Remote/harness workers still need an explicit receipt for changes outside local Git.
-        if d.harness_base.is_some() && !paths.is_empty() {
+        // External workers still need an explicit receipt for changes outside local Git.
+        if d.provider_base.is_some() && !paths.is_empty() {
             if task.review.is_some() {
-                super::delivery::export_harness_review(
+                super::delivery::export_provider_review(
                     &run,
                     d,
-                    d.harness_hash
+                    d.provider_hash
                         .as_deref()
-                        .ok_or_else(|| ApiErr::new(409, "invalid_state", "missing Harness candidate"))?,
+                        .ok_or_else(|| ApiErr::new(409, "invalid_state", "missing provider candidate"))?,
                 )?;
             }
         } else if d.base.is_empty() || paths.is_empty() {
@@ -776,7 +776,7 @@ pub(super) async fn worker_done_http(
     if let Some(d) = &delivery {
         super::delivery::check_gate(core, &run, &refreshed_task, d, "review")?;
     }
-    let keep_wt = worker.worktree.is_some() && !super::integrate::is_aosp_harness(&run.cwd);
+    let keep_wt = worker.worktree.is_some() && !super::integrate::is_external(&run.cwd);
     let mut merged_or_touched = files_modified;
     let _ = super::review_patch::persist_unconsumed_external_patch(
         &core.drove,
@@ -1028,7 +1028,7 @@ pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Va
     let _ = stop_run_workers(core, &run.id).await;
     for t in &cancelled_tasks {
         if let Some(d) = &t.delivery
-            && (d.candidate.is_some() || d.harness_hash.is_some())
+            && (d.candidate.is_some() || d.provider_hash.is_some())
         {
             super::delivery::release(&run, d);
         }

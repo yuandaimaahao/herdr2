@@ -88,11 +88,11 @@ Roles (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plu
 - Read the workspace notice on reuse. A Git agent retry restores eligible unfinished edits only on the original branch and baseline. Inspect `git show refs/herdr2/recovery/ATTEMPT_ID` if the baseline changed. Set `git config --local herdr2.workerCache true` before starting workers to persist per-checkout Cargo, Go and npm caches across refreshes.
 - New Git writers in the same ready batch share a baseline. The repository Git setting `herdr2.workspaceBase` selects `auto` (default, working files if dirty), `snapshot` or `head`. Snapshot merges apply only worker changes without moving HEAD or touching the real index. Downstream tasks see accepted changes.
 
-Writers require a named Git branch with a commit or a supported isolated AOSP harness checkout. A single writer still requires isolation. Resolve any preflight error before retrying.
+Writers require a named Git branch with a commit or a trusted workspace provider with isolation support. A single writer still requires isolation. Resolve any preflight error before retrying.
 
 ---
 
-A compatible AOSP Harness returns `delivery.harnessBase` and a pinned manifest digest in `delivery.harnessHash`. Use that digest for approval. Keep the source repositories on the configured feature branch. Harness integrates each repository by fast-forward and reports per-repository revert IDs in `harnessReverts`. The archived review diff is for inspection. Use the main Harness for explicit builds after merge.
+A v1 workspace provider must be authorized in the JSON array `workspace-providers.json` beside Core config.toml. Use the canonical owner root and respect trust errors. A compatible provider returns `delivery.providerBase` and a pinned manifest digest in `delivery.providerHash`. Use that digest for approval. For AOSP Harness, keep the source repositories on the configured feature branch. Harness integrates each repository by fast-forward and reports per-repository revert IDs in `providerReverts`. The archived review diff is for inspection. Use the main Harness for explicit builds after merge.
 
 ## 3. Event Loop & Handling Worker Messages
 

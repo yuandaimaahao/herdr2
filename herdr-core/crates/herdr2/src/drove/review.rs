@@ -1143,7 +1143,7 @@ pub(super) async fn run_adversarial_review_gate(
                 a.failure = Some(AttemptFailure { kind: FailureKind::ReviewRejected, message: failure_msg });
             });
             if let Some(worker) = author_worker {
-                if super::integrate::is_aosp_harness(&run.cwd) && worker.worktree.is_some() {
+                if super::integrate::is_external(&run.cwd) && worker.worktree.is_some() {
                     super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
                 } else {
                     mark_worker_idle(core, &worker.id);

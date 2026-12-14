@@ -1,0 +1,454 @@
+//! Workspace provider v1. Only the owner can select an executable. Worker directories
+//! have an adjacent routing record, never an executable discovered by walking up.
+mod legacy;
+use super::{ChangedFile, RepositoryCommit, visibility::LiveDiff};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const HOOK: &str = ".herdr2/workspace-provider";
+const REQUIRED: &[&str] = &[
+    "preflight",
+    "prepare",
+    "snapshot",
+    "diff",
+    "live",
+    "status",
+    "verify",
+    "merge",
+    "preview-rollback",
+    "rollback",
+    "release",
+];
+const PREFIX: &str = "herdr2-wt-provider-";
+
+fn declared(root: &Path) -> bool {
+    root.join(HOOK).symlink_metadata().is_ok()
+}
+
+pub(crate) fn bound(root: &Path) -> bool {
+    declared(root) || legacy::bound(root)
+}
+pub(crate) fn supported(root: &Path) -> bool {
+    declared(root) || legacy::supported(root)
+}
+pub(crate) fn managed(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PREFIX)) || legacy::managed(path)
+}
+pub(crate) fn task_prefix(root: &Path) -> &'static str {
+    if declared(root) { PREFIX } else { legacy::PREFIX }
+}
+pub(crate) fn check_command(cmd: &str) -> bool {
+    cmd == "provider:check" || legacy::check_command(cmd)
+}
+pub(crate) fn marker_id(marker: &str) -> Option<&str> {
+    marker.strip_prefix("provider=").or_else(|| legacy::marker_id(marker))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Route {
+    owner: PathBuf,
+    #[serde(default)]
+    worker_hint: String,
+    #[serde(default)]
+    review_hint: String,
+    #[serde(default)]
+    path_roots: BTreeMap<String, String>,
+}
+fn record(dir: &Path) -> PathBuf {
+    dir.with_file_name(format!(".{}.workspace.json", dir.file_name().unwrap_or_default().to_string_lossy()))
+}
+fn route(dir: &Path) -> Option<Route> {
+    serde_json::from_slice(&fs::read(record(dir)).ok()?).ok()
+}
+pub(crate) fn external(cwd: &str) -> bool {
+    let path = Path::new(cwd);
+    declared(path) || record(path).is_file() || legacy::detect(cwd)
+}
+fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let bin = root.join(HOOK);
+    if !bin.is_file() || bin.canonicalize().ok().as_ref() != Some(&bin) {
+        return Err("workspace provider must be a regular owner file without symlinks".into());
+    }
+    let config =
+        crate::paths::Paths::from_env().map_err(|e| e.message)?.config.with_file_name("workspace-providers.json");
+    let allowed =
+        fs::read(&config).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()).unwrap_or_default();
+    if !allowed.contains(&root) {
+        return Err(format!(
+            "untrusted workspace provider. After reviewing the hook, add {} to the JSON array in {}",
+            root.display(),
+            config.display()
+        ));
+    }
+    Ok(bin)
+}
+
+fn command(root: &Path, op: &str, mut params: Value) -> Result<Command, String> {
+    let mut cmd = crate::platform::bg_command(trusted_hook(root)?);
+    params["version"] = 1.into();
+    params["op"] = op.into();
+    cmd.current_dir(root).arg(params.to_string()).stdin(std::process::Stdio::null());
+    Ok(cmd)
+}
+
+fn decode<T: DeserializeOwned>(op: &str, bytes: &[u8]) -> Result<T, String> {
+    let data: Value = serde_json::from_slice(bytes).map_err(|e| format!("provider {op}: {e}"))?;
+    if data["version"] != 1 || data["op"] != op {
+        return Err(format!("provider {op}: incompatible response version or operation"));
+    }
+    if data["ok"] != true {
+        return Err(format!("provider {op}: {}", data["error"].as_str().unwrap_or("operation failed")));
+    }
+    serde_json::from_value(data).map_err(|e| format!("provider {op}: {e}"))
+}
+
+fn call<T: DeserializeOwned>(root: &Path, op: &str, params: Value) -> Result<T, String> {
+    let out = command(root, op, params)?.output().map_err(|e| format!("provider {op}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "provider {op}: {} {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        ));
+    }
+    decode(op, &out.stdout)
+}
+
+fn negotiate(root: &Path) -> Result<(), String> {
+    let result: Value = call(root, "capabilities", json!({}))?;
+    let ops = result["capabilities"].as_array().ok_or("missing workspace provider capabilities")?;
+    for op in REQUIRED {
+        if !ops.iter().any(|s| s.as_str() == Some(op)) {
+            return Err(format!("workspace provider missing capability {op}"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn preflight(root: &Path) -> Result<(), String> {
+    if !declared(root) {
+        return legacy::pair_preflight(root);
+    }
+    negotiate(root)?;
+    call::<Value>(root, "preflight", json!({})).map(drop)
+}
+
+pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<String, String> {
+    if !declared(root) {
+        legacy::prepare(&root.to_string_lossy(), dir, hints)?;
+        return Ok(legacy::worker_hint().into());
+    }
+    if dir.exists() || record(dir).exists() {
+        return Err("provider destination exists".into());
+    }
+    let data: Value = call(root, "prepare", json!({"worktree":dir,"hints":hints}))?;
+    if !dir.is_dir() || dir.is_symlink() {
+        return Err("provider did not create the requested isolated directory".into());
+    }
+    let route = Route {
+        owner: root.canonicalize().map_err(|e| e.to_string())?,
+        worker_hint: data["workerHint"].as_str().unwrap_or_default().into(),
+        review_hint: data["reviewHint"].as_str().unwrap_or_default().into(),
+        path_roots: match data.get("pathRoots") {
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("invalid provider pathRoots: {e}"))?,
+            None => BTreeMap::new(),
+        },
+    };
+    for (prefix, logical) in &route.path_roots {
+        if !prefix.starts_with('/')
+            || prefix.trim_matches('/').is_empty()
+            || logical.starts_with('/')
+            || [prefix, logical]
+                .iter()
+                .any(|s| s.contains(['\\', '\0']) || s.split('/').any(|v| matches!(v, "." | "..")))
+        {
+            return Err("invalid provider path mapping".into());
+        }
+    }
+    let f = fs::OpenOptions::new().write(true).create_new(true).open(record(dir)).map_err(|e| e.to_string())?;
+    serde_json::to_writer(f, &route).map_err(|e| e.to_string())?;
+    Ok(route.worker_hint)
+}
+
+pub(crate) fn checkout(root: &Path, dir: &Path) -> Result<String, String> {
+    if !dir.is_dir() || dir.is_symlink() {
+        return Err("missing provider checkout".into());
+    }
+    if let Some(route) = route(dir) {
+        if root.canonicalize().ok() != Some(route.owner) {
+            return Err("provider owner changed".into());
+        }
+        trusted_hook(root)?;
+        return Ok(route.worker_hint);
+    }
+    if declared(root) {
+        return Err("missing provider routing record".into());
+    }
+    legacy::checkout(root, dir)
+}
+
+pub(crate) fn review_hint(run: &str, work: &str) -> Option<String> {
+    if declared(Path::new(run)) {
+        return route(Path::new(work))
+            .filter(|r| Some(&r.owner) == Path::new(run).canonicalize().ok().as_ref())
+            .map(|r| r.review_hint)
+            .filter(|s| !s.is_empty());
+    }
+    legacy::review_hint(run, work)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Status {
+    pub tree_sha: Option<String>,
+    pub changed_files: Vec<String>,
+    pub file_hashes: BTreeMap<String, String>,
+    pub patch: String,
+    pub truncated: bool,
+}
+pub(crate) fn status(run: &str, work: &str, stat_only: bool) -> Option<Status> {
+    let dir = Path::new(work);
+    let root = Path::new(run);
+    let saved = route(dir);
+    let owner = if run == work { saved.as_ref().map_or(root, |r| r.owner.as_path()) } else { root };
+    if let Some(r) = &saved
+        && owner.canonicalize().ok().as_ref() != Some(&r.owner)
+    {
+        return None;
+    }
+    if !declared(owner) && saved.is_none() {
+        return legacy::status(run, work, stat_only);
+    }
+    let path = (owner != dir).then_some(dir);
+    call(owner, "status", json!({"worktree":path,"statOnly":stat_only})).ok()
+}
+
+pub(crate) fn cleanup(root: &Path, dir: &Path) {
+    if !declared(root) && !record(dir).exists() {
+        return legacy::cleanup(&root.to_string_lossy(), dir);
+    }
+    if checkout(root, dir).is_ok() && call::<Value>(root, "release", json!({"worktree":dir})).is_ok() {
+        let _ = fs::remove_file(record(dir));
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Pin {
+    pub id: String,
+    pub tree: String,
+    pub target: String,
+    pub files: Vec<ChangedFile>,
+    pub repos: BTreeMap<String, RepositoryCommit>,
+}
+pub(crate) fn create(root: &Path, dir: &Path, base: Option<&str>) -> Result<Pin, String> {
+    if record(dir).exists() && !declared(root) {
+        return Err("workspace provider disappeared".into());
+    }
+    let pin: Pin = if declared(root) {
+        checkout(root, dir)?;
+        call(root, "snapshot", json!({"worktree":dir,"base":base}))?
+    } else {
+        legacy::candidate(root, "create", None, Some(dir), base, None)?
+    };
+    super::require_branch_name(&pin.target)?;
+    if pin.repos.is_empty() {
+        return Err("provider returned no repositories".into());
+    }
+    for (label, sha) in [("manifest", &pin.id), ("tree", &pin.tree)] {
+        super::require_hex_sha(label, sha)?
+    }
+    for repo in pin.repos.values() {
+        super::require_hex_sha("repository base", &repo.base)?;
+        super::require_hex_sha("repository commit", &repo.commit)?;
+        super::require_hex_sha("repository tree", &repo.tree)?;
+    }
+    Ok(pin)
+}
+#[derive(Deserialize)]
+struct Diff {
+    files: Vec<ChangedFile>,
+    patch: String,
+    truncated: bool,
+}
+fn read_diff(
+    root: &Path,
+    op: &str,
+    id: &str,
+    dir: Option<&Path>,
+    from: Option<&str>,
+    path: Option<&str>,
+) -> Result<LiveDiff, String> {
+    if let Some(dir) = dir
+        && record(dir).exists()
+    {
+        checkout(root, dir)?;
+    }
+    let d: Diff = if declared(root) {
+        call(root, op, json!({"id":id,"worktree":dir,"from":from,"path":path}))?
+    } else {
+        legacy::candidate(root, op, Some(id), dir, from, path)?
+    };
+    Ok(LiveDiff { files: d.files, patch: d.patch, truncated: d.truncated })
+}
+pub(crate) fn diff(root: &Path, id: &str, from: Option<&str>, path: Option<&str>) -> Result<LiveDiff, String> {
+    read_diff(root, "diff", id, None, from, path)
+}
+pub(crate) fn live(root: &Path, dir: &Path, base: &str, path: Option<&str>) -> Result<LiveDiff, String> {
+    read_diff(root, "live", base, Some(dir), None, path)
+}
+
+pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Result<(), String> {
+    if let Some(work) = dir
+        && record(work).exists()
+        && !declared(root)
+    {
+        return Err("workspace provider disappeared".into());
+    }
+    if !declared(root) {
+        return legacy::candidate::<Value>(root, op, Some(id), dir, None, None).map(drop);
+    }
+    if let Some(dir) = dir {
+        checkout(root, dir)?;
+    }
+    let operation = if op == "check" { "verify" } else { op };
+    call::<Value>(root, operation, json!({"id":id,"worktree":dir}))?;
+    if op == "release"
+        && let Some(dir) = dir
+    {
+        let _ = fs::remove_file(record(dir));
+    }
+    Ok(())
+}
+pub(crate) fn verify_command(root: &Path, dir: &Path, id: &str) -> Result<(tokio::process::Command, bool), String> {
+    if record(dir).exists() && !declared(root) {
+        return Err("workspace provider disappeared".into());
+    }
+    if !declared(root) {
+        return legacy::verify_command(root, dir, id).map(|c| (c, false));
+    }
+    checkout(root, dir)?;
+    Ok((command(root, "verify", json!({"id":id,"worktree":dir}))?.into(), true))
+}
+pub(crate) fn verified(data: &str, v1: bool) -> bool {
+    if v1 {
+        decode::<Value>("verify", data.as_bytes()).is_ok()
+    } else {
+        serde_json::from_str::<Value>(data).is_ok_and(|v| v["ok"] == true)
+    }
+}
+#[derive(Deserialize)]
+pub(crate) struct Revert {
+    pub receipt: String,
+    pub landed: BTreeMap<String, Value>,
+}
+pub(crate) fn rollback(root: &Path, id: &str) -> Result<Revert, String> {
+    if declared(root) {
+        call(root, "rollback", json!({"id":id}))
+    } else {
+        legacy::candidate(root, "rollback", Some(id), None, None, None)
+    }
+}
+
+pub(crate) fn legacy_merge(root: &str, dir: &str) -> Result<(Vec<String>, bool), String> {
+    if declared(Path::new(root)) {
+        return Err("provider requires a pinned manifest".into());
+    }
+    legacy::merge(root, dir)
+}
+pub(crate) struct Blocker {
+    pub code: String,
+    pub message: String,
+    pub fix_hint: String,
+    pub op: Option<String>,
+    pub files: Vec<String>,
+}
+pub(crate) fn drove_preflight(root: &str) -> Result<(), Blocker> {
+    if !declared(Path::new(root)) {
+        return legacy::preflight(root);
+    }
+    preflight(Path::new(root)).map_err(|message| Blocker {
+        code: "provider_not_ready".into(),
+        message,
+        fix_hint: "Check workspace provider trust, version and availability".into(),
+        op: None,
+        files: vec![],
+    })
+}
+
+pub(crate) fn logical_path(path: &str) -> &str {
+    legacy::logical_path(path)
+}
+pub(crate) fn external_roots(dir: &Path) -> Vec<(String, String)> {
+    if !record(dir).exists() {
+        return if declared(dir) { vec![] } else { legacy::external_roots(dir) };
+    }
+    let Some(r) = route(dir) else { return vec![] };
+    if trusted_hook(&r.owner).is_err() {
+        return vec![];
+    }
+    let mut roots: Vec<_> = r.path_roots.into_iter().collect();
+    roots.sort_by_key(|r| std::cmp::Reverse(r.0.len()));
+    roots
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn readonly_roots(dir: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<_> = legacy::readonly_root(dir).into_iter().collect();
+    if let Some(r) = route(dir) {
+        for path in r.path_roots.keys() {
+            if let Ok(target) = Path::new(path).canonicalize()
+                && target.is_dir()
+                && target.parent().is_some()
+                && !target.starts_with(dir)
+                && !roots.contains(&target)
+            {
+                roots.push(target)
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_must_confirm_requested_operation_and_version() {
+        for invalid in [
+            r#"{"ok":true,"version":2,"op":"merge"}"#,
+            r#"{"ok":true,"version":1,"op":"verify"}"#,
+            r#"{"ok":false,"version":1,"op":"merge"}"#,
+            r#"{"version":1,"op":"merge"}"#,
+            r#"{"version":1,"op":"merge","ok":true} {}"#,
+        ] {
+            assert!(decode::<Value>("merge", invalid.as_bytes()).is_err(), "{invalid}");
+        }
+        assert!(!verified(r#"{"ok":true}"#, true));
+        assert!(verified(r#"{"ok":true}"#, false));
+    }
+
+    #[test]
+    fn old_candidate_records_retain_repository_identity() {
+        let base = "1".repeat(40);
+        let commit = "2".repeat(40);
+        let tree = "3".repeat(40);
+        let data = json!({"harnessRepos":{"doc":{"base":base,"commit":commit,"tree":tree}},
+                        "baseCommit":"0".repeat(64),"commit":"1".repeat(64),"tree":"2".repeat(64),
+                        "targetBranch":"main","changedFiles":[]});
+        let parsed: super::super::Candidate = serde_json::from_value(data).unwrap();
+        parsed.validate().unwrap();
+        let value = serde_json::to_value(parsed).unwrap();
+        assert_eq!(value["providerRepos"]["doc"]["commit"], commit);
+        assert!(value.get("harnessRepos").is_none());
+        assert_eq!(marker_id("harness=old"), Some("old"));
+        assert!(check_command("harness:check"));
+    }
+}

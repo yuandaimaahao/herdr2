@@ -89,7 +89,7 @@ impl Store {
                     || delivery::reserved(t)
                     || t.exec_phase == Some(TaskPhase::Integrating)
                     || (t.status == TaskStatus::Succeeded
-                        && t.delivery.as_ref().is_some_and(|d| d.landed.is_some() || d.harness_hash.is_some()))
+                        && t.delivery.as_ref().is_some_and(|d| d.landed.is_some() || d.provider_hash.is_some()))
             })
             .map(|t| t.key.as_str())
             .collect();

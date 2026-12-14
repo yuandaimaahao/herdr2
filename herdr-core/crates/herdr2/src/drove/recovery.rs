@@ -58,13 +58,18 @@ pub async fn worktree_for_task(
         if !Path::new(&d.worktree).is_dir() {
             return Err("Rework checkout missing".into());
         }
-        (d.worktree.clone(), crate::worktree::reuse::continuation(&d.base))
+        let notice = if d.provider_base.is_some() {
+            crate::worktree::provider::checkout(Path::new(&run.cwd), Path::new(&d.worktree))?
+        } else {
+            crate::worktree::reuse::continuation(&d.base)
+        };
+        (d.worktree.clone(), notice)
     } else {
         let (cwd, wt, notice) = integrate::prepare_task_worktree(core, run, task, reuse_worktree, batch).await?;
         let Some(wt) = wt else { return Ok((cwd, None, notice)) };
         (wt, notice)
     };
-    let cwd = if integrate::is_aosp_harness(&run.cwd) {
+    let cwd = if integrate::is_external(&run.cwd) {
         root.clone()
     } else {
         let owner = crate::worktree::normalize_owner(Path::new(&run.cwd))?;

@@ -4259,24 +4259,7 @@ impl AppWindow {
         for (addr, space, tab) in orphans {
             self.start_adoption(addr, space, tab, window, cx);
         }
-        let mut unmounted_acp: Vec<String> = self.live.iter()
-            .filter(|(a, r)| is_acp_addr(a) || r.get("acp").and_then(Value::as_bool) == Some(true))
-            .filter(|(a, r)| {
-                self.model.acp_pane_of(a).is_none()
-                    && !self.changing_terminals.contains(*a)
-                    && !self.closing_terminals.contains_key(*a)
-                    && (should_auto_mount_acp(r) || self.is_cross_space_shell_launched_acp(a, r))
-            })
-            .filter(|(a, _)| {
-                let machine = a.split_once('/').map(|(m, _)| m);
-                self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.available)
-            })
-            .map(|(a, _)| a.clone())
-            .collect();
-        unmounted_acp.sort();
-        for addr in unmounted_acp {
-            let _ = self.keep_terminal_with_focus(&addr, "tab", false, window, cx);
-        }
+        self.auto_mount_unmounted_agents(window, cx);
         evicted_side_chat || evicted_ephemeral_ended
     }
 
@@ -5190,7 +5173,9 @@ impl AppWindow {
             if let Some(sp) = chosen {
                 (sp.id.clone(), sp.machine.clone(), None)
             } else if let Some(folder) = agent_cwd {
-                let space = self.model.fresh_id_on("sp", addr_machine);
+                let space = self
+                    .pending_created_space_for(&folder, addr_machine)
+                    .unwrap_or_else(|| self.model.fresh_id_on("sp", addr_machine));
                 (space, addr_machine.map(str::to_owned), Some((folder, addr_machine.map(str::to_owned))))
             } else {
                 return Err(if self.model.active_space().is_some() {
@@ -5218,9 +5203,11 @@ impl AppWindow {
             if let Some(sp) = chosen {
                 (sp.id.clone(), sp.machine.clone(), None)
             } else {
-                let space = self.model.fresh_id_on("sp", addr_machine);
                 let folder = agent_cwd
                     .unwrap_or_else(|| if addr_machine.is_some() { String::new() } else { home() });
+                let space = self
+                    .pending_created_space_for(&folder, addr_machine)
+                    .unwrap_or_else(|| self.model.fresh_id_on("sp", addr_machine));
                 (space, addr_machine.map(str::to_owned), Some((folder, addr_machine.map(str::to_owned))))
             }
         };
@@ -5377,6 +5364,7 @@ impl AppWindow {
                 }
             }
             TerminalChange::Park => {
+                self.mark_live_parked(&address);
                 if let Some(pane) = self.model.any_pane_of(&address) { self.model.remove_pane(&pane); }
             }
         }

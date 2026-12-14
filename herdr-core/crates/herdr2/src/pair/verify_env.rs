@@ -135,33 +135,26 @@ async fn execute(
 ) -> Result<PairVerifyResult, String> {
     let timeout = if timeout_secs == 0 { Duration::MAX } else { Duration::from_secs(timeout_secs) };
     let ctx = iso.clone();
-    if super::harness::managed(&ctx.worktree_dir) {
-        if cmd != "harness:check" {
-            return Err("use harness:check for the isolated manifest; run integrated builds separately".into());
+    if super::provider::managed(&ctx.worktree_dir) {
+        if !super::provider::check_command(cmd) {
+            return Err("use provider:check for the isolated manifest; run integrated builds separately".into());
         }
-        if !worktree::harness::supported(&ctx.repo_root) {
-            return Err("Harness binding or candidate support unavailable".into());
-        }
-        let mut command = crate::platform::bg_tokio_command(ctx.repo_root.join("bin/harness"));
-        command
-            .current_dir(&ctx.repo_root)
-            .args(["candidate", "check", "--id", &commit, "--worktree"])
-            .arg(&ctx.worktree_dir);
+        let (command, v1) = worktree::provider::verify_command(&ctx.repo_root, &ctx.worktree_dir, &commit)?;
         let run = child::run_controlled(command, timeout, child::never_cancelled()).await?;
         if run.timed_out {
             return Ok(PairVerifyResult {
-                output: format!("Harness check timed out after {timeout_secs}s"),
+                output: format!("Provider check timed out after {timeout_secs}s"),
                 reason: Some("timeout".into()),
                 ..Default::default()
             });
         }
-        if !run.success || !serde_json::from_str::<serde_json::Value>(&run.stdout).is_ok_and(|v| v["ok"] == true) {
+        if !run.success || !worktree::provider::verified(&run.stdout, v1) {
             return Err(verify::head_and_tail_truncate_utf8(&run.combined(), MAX_VERIFY_OUTPUT_BYTES).0);
         }
         return Ok(PairVerifyResult {
             ok: true,
             exit_code: Some(0),
-            output: "Harness manifest and isolated trees match. No build or device test ran.".into(),
+            output: "Provider manifest and isolated trees match. No build or device test ran.".into(),
             reason: Some("passed".into()),
             ..Default::default()
         });

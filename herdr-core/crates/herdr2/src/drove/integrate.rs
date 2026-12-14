@@ -1,153 +1,13 @@
-//! Worktree isolation & per-run serialized merge-back (Git + AOSP `./bin/harness`).
+//! Worktree isolation & per-run serialized merge-back (Git + external workspace providers).
 
 use super::http::ApiErr;
 use super::types::*;
 use crate::runtime::Core;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub fn is_aosp_harness(cwd: &str) -> bool {
-    Path::new(cwd).join("bin/harness").is_file()
-}
-
-/// Structured result returned by `./bin/harness diff --json`.
-#[derive(Clone, Debug, Default)]
-pub struct AospDiffResult {
-    pub tree_sha: Option<String>,
-    pub changed_files: Vec<String>,
-    pub file_hashes: BTreeMap<String, String>,
-    pub patch: String,
-    pub truncated: bool,
-}
-
-fn parse_last_json_object(stdout: &str) -> Option<serde_json::Value> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && val.is_object()
-    {
-        return Some(val);
-    }
-    for line in trimmed.lines().rev() {
-        let candidate = line.trim();
-        if candidate.starts_with('{')
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate)
-            && val.is_object()
-        {
-            return Some(val);
-        }
-    }
-    None
-}
-
-/// Invokes `./bin/harness diff --json` on an AOSP harness workspace (or isolated worktree)
-/// without mutating `.git/index`. Returns `None` if `cwd` is not an AOSP harness or uses an
-/// older template that does not yet implement the `diff` subcommand.
-pub fn run_aosp_harness_diff(run_cwd: &str, work_cwd: &str, stat_only: bool) -> Option<AospDiffResult> {
-    let base_cwd = if is_aosp_harness(run_cwd) {
-        run_cwd
-    } else if is_aosp_harness(work_cwd) {
-        work_cwd
-    } else {
-        return None;
-    };
-    let bin = Path::new(base_cwd).join("bin/harness");
-    let mut cmd = super::bg_std_command(bin);
-    cmd.arg("diff").arg("--json");
-    if stat_only {
-        cmd.arg("--stat-only");
-    }
-    if !work_cwd.trim().is_empty()
-        && (work_cwd != base_cwd || Path::new(work_cwd).join(".harness-worktree.json").is_file())
-    {
-        cmd.arg("--worktree").arg(work_cwd);
-    }
-    let out = cmd.current_dir(base_cwd).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = parse_last_json_object(&String::from_utf8_lossy(&out.stdout))?;
-    if val.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return None;
-    }
-    let tree_sha = val
-        .get("tree_sha")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let changed_files = val
-        .get("changed_files")
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut file_hashes = BTreeMap::new();
-    if let Some(obj) = val.get("file_hashes").and_then(serde_json::Value::as_object) {
-        for (k, v) in obj {
-            if let Some(h) = v.as_str() {
-                file_hashes.insert(k.clone(), h.to_string());
-            }
-        }
-    }
-    let patch = val.get("patch").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-    let truncated = val.get("truncated").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Some(AospDiffResult { tree_sha, changed_files, file_hashes, patch, truncated })
-}
-
-/// Metadata extracted from `<work_cwd>/.harness-worktree.json` when an AOSP Harness isolated
-/// worktree runs in remote `buildlink` mode.
-#[derive(Clone, Debug)]
-pub struct AospBuildlinkWorktreeMeta {
-    pub remote_worktree: String,
-    pub remote_root: Option<String>,
-    pub repos: Vec<String>,
-}
-
-/// Reads `<work_cwd>/.harness-worktree.json` when present and returns remote `buildlink` worktree
-/// routing details so Reviewers and path guardrails can resolve `<remote_root>.worktrees/drove-<id>`.
-pub fn read_aosp_buildlink_worktree_meta(work_cwd: &str) -> Option<AospBuildlinkWorktreeMeta> {
-    let meta_path = Path::new(work_cwd).join(".harness-worktree.json");
-    let raw = std::fs::read_to_string(meta_path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    if val.get("mode").and_then(serde_json::Value::as_str) != Some("buildlink") {
-        return None;
-    }
-    let remote_worktree = val
-        .get("remote_worktree")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let remote_root = val
-        .get("remote_root")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let repos = val
-        .get("repos")
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(AospBuildlinkWorktreeMeta { remote_worktree, remote_root, repos })
-}
+use crate::worktree::provider;
+pub(crate) use provider::{external as is_external, status as provider_status};
 
 pub fn is_git_repo(cwd: &str) -> bool {
     super::bg_std_command("git")
@@ -197,35 +57,26 @@ pub async fn prepare_task_worktree(
     let lock = core.drove.run_merge_lock(&run.id);
     let _guard = lock.lock().await;
     let wt_parent = wt_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from(&run_cwd));
-    let mut aosp_hints: Vec<String> = Vec::new();
+    let mut hints: Vec<String> = Vec::new();
     if !task.spec.target.trim().is_empty() {
-        aosp_hints.push(task.spec.target.trim().to_string());
+        hints.push(task.spec.target.trim().to_string());
     }
     if let Some(own) = task.spec.ownership.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && !aosp_hints.iter().any(|h| h == own)
+        && !hints.iter().any(|h| h == own)
     {
-        aosp_hints.push(own.to_string());
+        hints.push(own.to_string());
     }
 
     tokio::task::spawn_blocking(move || {
-        if is_aosp_harness(&run_cwd) {
-            let bin = Path::new(&run_cwd).join("bin/harness");
-            let mut cmd = super::bg_std_command(bin);
-            cmd.args(["worktree", "add", &wt_dir.display().to_string()]);
-            for hint in &aosp_hints {
-                cmd.args(["--hint", hint]);
-            }
-            let out = cmd.current_dir(&run_cwd).output().map_err(|e| format!("spawn harness worktree add: {e}"))?;
-            if !out.status.success() {
-                return Err(format!("harness worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-            }
+        if is_external(&run_cwd) {
+            let notice = provider::prepare(Path::new(&run_cwd), &wt_dir, &hints)?;
             let s = wt_dir.display().to_string();
-            return Ok((s.clone(), Some(s), String::new()));
+            return Ok((s.clone(), Some(s), notice));
         }
 
         if !is_git_repo(&run_cwd) {
             return Err(format!(
-                "worktree isolation requested, but {} is neither a git repo nor an AOSP harness workspace",
+                "worktree isolation requested, but {} is neither a git repo nor a provider workspace",
                 run_cwd
             ));
         }
@@ -414,45 +265,18 @@ pub(super) struct MergeOutcome {
     pub base_diverged: bool,
 }
 
-pub(super) fn merge_harness(cwd: &str, wt: &str) -> Result<(), ApiErr> {
-    if !is_aosp_harness(cwd) {
-        return Err(ApiErr::new(409, "invalid_state", "expected harness workspace"));
+pub(super) fn merge_legacy_provider(cwd: &str, wt: &str) -> Result<bool, ApiErr> {
+    if !is_external(cwd) {
+        return Err(ApiErr::new(409, "invalid_state", "expected external workspace"));
     }
-    merge_worktree_stage_one(cwd, wt).map(|_| ())
+    merge_worktree_stage_one(cwd, wt).map(|outcome| outcome.base_diverged)
 }
 
 fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<MergeOutcome, ApiErr> {
-    if is_aosp_harness(run_cwd) {
-        let bin = Path::new(run_cwd).join("bin/harness");
-        let merge_out = super::bg_std_command(&bin)
-            .args(["worktree", "merge", wt_dir])
-            .current_dir(run_cwd)
-            .output()
-            .map_err(|e| ApiErr::new(500, "internal", format!("harness merge failed: {e}")))?;
-        if !merge_out.status.success() {
-            let err_txt = String::from_utf8_lossy(&merge_out.stderr).trim().to_string();
-            let detail = if err_txt.is_empty() {
-                String::from_utf8_lossy(&merge_out.stdout).trim().to_string()
-            } else {
-                err_txt
-            };
-            return Err(ApiErr::new(422, "merge_conflict", format!("Harness worktree merge failed: {detail}")));
-        }
-        let mut outcome = MergeOutcome::default();
-        if let Some(val) = parse_last_json_object(&String::from_utf8_lossy(&merge_out.stdout)) {
-            if let Some(arr) = val.get("changed_files").and_then(serde_json::Value::as_array) {
-                outcome.changed_files = arr
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect();
-            }
-            outcome.base_diverged = val.get("base_diverged").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        }
-        let _ = super::bg_std_command(bin).args(["worktree", "remove", wt_dir]).current_dir(run_cwd).output();
-        return Ok(outcome);
+    if is_external(run_cwd) {
+        return provider::legacy_merge(run_cwd, wt_dir)
+            .map(|(changed_files, base_diverged)| MergeOutcome { changed_files, base_diverged })
+            .map_err(|e| ApiErr::new(422, "merge_conflict", e));
     }
 
     let wt_base_tree = git_stdout_trimmed(wt_dir, &["rev-parse", "--verify", "HEAD^{tree}"], None).ok();
@@ -554,7 +378,7 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<MergeOutcome,
 
 fn merge_worktree_blocking(run_cwd: &str, wt_dir: &str, keep_for_reuse: bool) -> Result<Vec<String>, ApiErr> {
     let outcome = merge_worktree_stage_one(run_cwd, wt_dir)?;
-    if !is_aosp_harness(run_cwd) {
+    if !is_external(run_cwd) {
         if keep_for_reuse {
             reset_worktree_clean(wt_dir);
         } else {
@@ -720,23 +544,8 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
         let _ = crate::worktree::discard_owned_worktree(Path::new(run_cwd), wt_dir);
         return;
     }
-    if is_aosp_harness(run_cwd) {
-        let bin = Path::new(run_cwd).join("bin/harness");
-        let wt_str = wt_dir.display().to_string();
-        let out =
-            super::bg_std_command(&bin).args(["worktree", "remove", "--force", &wt_str]).current_dir(run_cwd).output();
-        // Fallback for older aosp-harness templates that do not yet recognize `--force`.
-        if let Ok(o) = &out
-            && !o.status.success()
-        {
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            if stderr.contains("unrecognized") || stderr.contains("unknown") {
-                let _ = super::bg_std_command(&bin).args(["worktree", "remove", &wt_str]).current_dir(run_cwd).output();
-            }
-        }
-        if wt_dir.exists() {
-            let _ = std::fs::remove_dir_all(wt_dir);
-        }
+    if is_external(run_cwd) {
+        provider::cleanup(Path::new(run_cwd), wt_dir);
         return;
     }
     let _ = super::bg_std_command("git")
@@ -753,7 +562,7 @@ pub(super) async fn create_breaker_worktree(
     source_cwd: &str,
     tag: &str,
 ) -> Result<String, String> {
-    if is_aosp_harness(&run.cwd) || !is_git_repo(source_cwd) {
+    if is_external(&run.cwd) || !is_git_repo(source_cwd) {
         return Err(format!("breaker worktree requires a standard Git repository ({source_cwd})"));
     }
     let run_cwd = run.cwd.clone();
@@ -905,7 +714,8 @@ pub struct DroveWorktreeBlocker {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroveWorktreePreflightOk {
-    pub is_aosp: bool,
+    #[serde(alias = "isAosp")]
+    pub is_external: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirty_files: Vec<String>,
     pub total_dirty: usize,
@@ -947,54 +757,17 @@ fn find_nested_unborn_git_dirs(origin_cwd: &str) -> Vec<String> {
 /// Git worktree isolation. Fails fast with actionable guidance instead of creating failing tasks.
 #[allow(clippy::result_large_err)]
 pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePreflightOk, DroveWorktreeBlocker> {
-    if is_aosp_harness(origin_cwd) {
-        let bin = Path::new(origin_cwd).join("bin/harness");
-        let Ok(out) =
-            super::bg_std_command(bin).args(["worktree", "preflight", "--json"]).current_dir(origin_cwd).output()
-        else {
-            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if out.status.success() {
-            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
-        }
-        // Gracefully fall back for older aosp-harness templates that lack `worktree preflight`.
-        if stderr.contains("invalid choice") || stderr.contains("unrecognized arguments") {
-            return Ok(DroveWorktreePreflightOk { is_aosp: true, ..Default::default() });
-        }
-        if let Some(val) = parse_last_json_object(&stdout)
-            && val.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
-        {
-            let code = val.get("code").and_then(serde_json::Value::as_str).unwrap_or("aosp_not_ready").to_string();
-            let message = val
-                .get("message")
-                .or_else(|| val.get("error"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("AOSP Harness 工作区未满足并行 Worktree 条件")
-                .to_string();
-            let fix_hint = val
-                .get("fix_hint")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("请先运行 `./bin/harness check` 修复工作区状态后重试。")
-                .to_string();
-            let op = val.get("op").and_then(serde_json::Value::as_str).map(String::from);
-            let files = val
-                .get("files")
-                .and_then(serde_json::Value::as_array)
-                .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).map(String::from).collect())
-                .unwrap_or_default();
-            return Err(DroveWorktreeBlocker { code, cwd: origin_cwd.to_string(), message, fix_hint, op, files });
-        }
-        let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-        return Err(DroveWorktreeBlocker {
-            code: "aosp_not_ready".into(),
-            cwd: origin_cwd.to_string(),
-            message: format!("AOSP Harness worktree preflight 失败：{detail}"),
-            fix_hint: "请运行 `./bin/harness doctor` 与 `./bin/harness check` 检查源码树绑定及分支状态。".into(),
-            op: None,
-            files: Vec::new(),
-        });
+    if is_external(origin_cwd) {
+        return provider::drove_preflight(origin_cwd)
+            .map(|()| DroveWorktreePreflightOk { is_external: true, ..Default::default() })
+            .map_err(|b| DroveWorktreeBlocker {
+                code: b.code,
+                cwd: origin_cwd.into(),
+                message: b.message,
+                fix_hint: b.fix_hint,
+                op: b.op,
+                files: b.files,
+            });
     }
     if !Path::new(origin_cwd).is_dir() {
         return Err(DroveWorktreeBlocker {
@@ -1189,15 +962,15 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
             dirty_files.join(", ")
         )
     });
-    Ok(DroveWorktreePreflightOk { is_aosp: false, dirty_files, total_dirty, dirty_warning })
+    Ok(DroveWorktreePreflightOk { is_external: false, dirty_files, total_dirty, dirty_warning })
 }
 
 /// Validates that `origin_cwd` is a clean Git repository with at least one commit and no in-progress
 /// merge/rebase/conflict before creating a forked worktree. Returns `HEAD` SHA when ready.
 pub(crate) fn check_fork_worktree_ready(origin_cwd: &str) -> Result<String, WorktreeBlocker> {
-    if is_aosp_harness(origin_cwd) {
+    if is_external(origin_cwd) {
         return Err(WorktreeBlocker {
-            code: "aosp_harness",
+            code: "external_workspace",
             cwd: origin_cwd.to_string(),
             op: None,
             files: Vec::new(),

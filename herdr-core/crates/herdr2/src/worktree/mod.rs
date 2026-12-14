@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) mod harness;
+pub(crate) mod provider;
 pub(crate) mod visibility;
 pub(crate) use visibility::live_diff;
 pub(crate) mod reuse;
@@ -38,9 +38,9 @@ const PATHSPEC_CHUNK: usize = 200;
 // Public serializable types
 // ---------------------------------------------------------------------------
 
-/// The immutable Git objects retained by Harness in one source repository.
+/// The immutable Git objects retained by a workspace provider in one source repository.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct HarnessCommit {
+pub struct RepositoryCommit {
     pub base: String,
     pub commit: String,
     pub tree: String,
@@ -51,9 +51,10 @@ pub struct HarnessCommit {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
-    /// For Harness only. Top-level commit and baseCommit are manifest SHA-256 digests.
+    /// For external providers only. Top-level commit and baseCommit are manifest SHA-256 digests.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub harness_repos: std::collections::BTreeMap<String, HarnessCommit>,
+    #[serde(alias = "harnessRepos")]
+    pub provider_repos: std::collections::BTreeMap<String, RepositoryCommit>,
     /// Immutable base commit the worker worktree was created from.
     pub base_commit: String,
     /// For a workspace snapshot, the actual target HEAD when the baseline was captured.
@@ -78,7 +79,7 @@ impl Candidate {
     /// Validates every deserialized object id and the target branch before any Git use, so a
     /// tampered candidate can never smuggle options or revisions into a Git invocation.
     pub fn validate(&self) -> Result<(), String> {
-        for repo in self.harness_repos.values() {
+        for repo in self.provider_repos.values() {
             require_hex_sha("repo base", &repo.base)?;
             require_hex_sha("repo commit", &repo.commit)?;
             require_hex_sha("repo tree", &repo.tree)?;
@@ -438,7 +439,7 @@ pub fn pin_candidate(worktree_dir: &Path, base_commit: &str, target_branch: &str
     git(worktree_dir, &["update-ref", &ref_name, &commit], &[])?;
     let changed_files = changed_files_between(worktree_dir, base_commit, &tree)?;
     Ok(Some(Candidate {
-        harness_repos: Default::default(),
+        provider_repos: Default::default(),
         base_commit: base_commit.to_string(),
         snapshot_parent: snapshot::snapshot_parent(worktree_dir, base_commit),
         commit,
@@ -981,7 +982,7 @@ pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String
 /// Deletes the hidden ref retaining a candidate commit.
 pub fn drop_candidate_ref(repo_root: &Path, candidate: &Candidate) -> Result<(), String> {
     candidate.validate()?;
-    if !candidate.harness_repos.is_empty() {
+    if !candidate.provider_repos.is_empty() {
         return Ok(());
     }
     let ref_name = candidate.ref_name();

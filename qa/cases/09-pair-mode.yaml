@@ -180,6 +180,7 @@ cases:
     steps:
       - "Run a background dispatch, then induce a pin failure in both wait modes with a nested repository without commits. Remove the nested test repo and retry after reset."
       - "In an isolated test session, block patch output with a file in place of the temporary patch directory. Confirm the Git candidate can still be inspected. Separately restart the test daemon twice during an active worker turn under a kept main."
+      - "Run workspace_provider_without_git_is_explicit_and_versioned. Attempt dispatch without trust, then with wrong version, missing capability and finally a valid provider."
       - "Run the ignored aosp_harness_commit_delivery test with HARNESS_TEMPLATE_DIR set. Edit two isolated repositories, change one after pinning, reject and repair before approving the new digest."
       - "Reject edits to A and B. Dispatch a strict B-only repair that also undoes A. Repeat with a subdirectory binding and a sibling containing the same file name."
       - "Revert all edits in a strict round. Reach the review limit, change the file hints and advance the main turn. Simulate a recovery ref lock failure before switching tasks, release it, and retry. Run a failing Verify that generates a file before exiting."
@@ -191,6 +192,7 @@ cases:
       - "Failed verification reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
       - "Both wait modes clear activeDispatchId on pin failure and record the error. Reset and retry preserve partial edits without a stale busy state."
       - "The Git candidate has no patchFile and its diff survives a blocked patch directory. Two restarts retire the running dispatch once, preserve its edits and keep a single history entry."
+      - "Untrusted hooks never execute. Missing merge capability or wrong version prevents prepare. A trusted non-Git fixture supports verification, diff, merge, rollback and release."
       - "Harness frozen and live diffs differ after drift. The first merge fails. Repair retains the checkout, the second merge lands both commits and rollback restores both trees."
       - "Strict repair restores A to its pre-round contents, preserves B and excludes the sibling. Repairs retain taskId across distinct dispatch IDs."
       - "A fully reverted strict round cannot report done or pending. A failed recovery save preserves the task and its files. Neither disjoint paths nor another main turn clear review_handoff. An explicit new task refreshes the checkout and resets failures. Failed Verify with workspace drift cannot promote generated files via automatic repair."

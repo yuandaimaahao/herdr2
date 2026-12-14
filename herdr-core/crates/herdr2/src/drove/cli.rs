@@ -38,7 +38,7 @@ pub struct CandidateArgs {
     /// Target remote machine.
     #[arg(long)]
     on: Option<String>,
-    /// Exact candidate commit or harness digest from h2 drove diff TASK.
+    /// Exact candidate commit or provider digest from h2 drove diff TASK.
     #[arg(long)]
     candidate: String,
 }
@@ -1627,7 +1627,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             let label = if live {
                 "LIVE (unverified)"
             } else {
-                d["candidate"]["commit"].as_str().or_else(|| d["harnessHash"].as_str()).unwrap_or("")
+                d["candidate"]["commit"].as_str().or_else(|| d["providerHash"].as_str()).unwrap_or("")
             };
             let mut human = format!(
                 "{tid}  {label}  {}\n{}",

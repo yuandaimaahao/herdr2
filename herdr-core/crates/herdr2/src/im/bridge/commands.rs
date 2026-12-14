@@ -481,6 +481,7 @@ impl ConversationBridge {
             });
             if let Some(name) = &agent_name {
                 term_payload["name"] = json!(name);
+                term_payload["labels"] = json!({ "herdr.name": name });
             }
             if let Some(dir) = &target_cwd {
                 term_payload["cwd"] = json!(dir);
@@ -508,7 +509,7 @@ impl ConversationBridge {
                         tokio::spawn(async move {
                             let _ = gw_clone.send_typing(&peer, true).await;
                             match parse_target_kind(&addr) {
-                                Some((None, TargetKey::Terminal(tid))) => {
+                                Some((None, TargetKey::Terminal(tid))) if bridge.inproc_core().is_some() => {
                                     let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv_clone);
                                     let use_quiet = !matches!(
                                         cli_kind,
@@ -543,7 +544,7 @@ impl ConversationBridge {
                                     baseline.sent_started = fm.started;
                                     bridge.watch_pty_reply(&cfg_clone, &gw_clone, &peer, tid, &addr, baseline).await;
                                 }
-                                Some((Some(_), TargetKey::Terminal(_))) => {
+                                Some((_, TargetKey::Terminal(_))) => {
                                     // Wait briefly for remote CLI prompt readiness before submitting first message
                                     let _ = bridge
                                         .call_rpc("terminal.wait", json!({ "terminal": addr, "timeout": 12.0 }))
@@ -642,6 +643,7 @@ impl ConversationBridge {
         });
         if let Some(name) = &agent_name {
             run_payload["name"] = json!(name);
+            run_payload["labels"] = json!({ "herdr.name": name });
         }
         if !prompt.is_empty() {
             run_payload["prompt"] = json!(prompt);

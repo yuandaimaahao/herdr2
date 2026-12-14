@@ -217,7 +217,7 @@ pub struct ReviewerDirtyBackup {
 impl ReviewerDirtyBackup {
     pub fn capture(cwd: &str, baseline: &DirtyBaseline) -> Self {
         let can_backup_all =
-            baseline.is_git || baseline.is_aosp || (!baseline.truncated && baseline.hashes.len() <= 128);
+            baseline.is_git || baseline.is_external || (!baseline.truncated && baseline.hashes.len() <= 128);
         if !can_backup_all {
             return Self::default();
         }
@@ -232,7 +232,7 @@ impl ReviewerDirtyBackup {
             };
             files.insert(rel.clone(), snapshot);
         }
-        Self { files, complete_plain_backup: !baseline.is_git && !baseline.is_aosp }
+        Self { files, complete_plain_backup: !baseline.is_git && !baseline.is_external }
     }
 }
 
@@ -332,21 +332,8 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
         ""
     };
     let cwd_disambiguation = if inp.work_cwd != inp.run_cwd {
-        if let Some(bl_wt) = super::integrate::read_aosp_buildlink_worktree_meta(inp.work_cwd) {
-            let base_root = bl_wt.remote_root.as_deref().unwrap_or("<primary_remote_root>");
-            let repos_note = if bl_wt.repos.is_empty() {
-                String::new()
-            } else {
-                format!(" (isolated repo(s): [{}])", bl_wt.repos.join(", "))
-            };
-            format!(
-                "IMPORTANT REMOTE WORKTREE PATH RULE: Candidate changes live on the remote `buildlink` server inside isolated worktree `{}`{repos_note} (local overlay `{}`; your process cwd `{}` binds `buildlink` MCP to base root `{base_root}`). Whenever calling `buildlink` read/search tools (`server_read`, `server_read_many`, `server_search`, `server_find`, `server_ls`, `server_stat`) on an isolated candidate repo, ALWAYS pass `root: \"{}\"` (or full remote path `{}/<repo>/...`) — NEVER omit `root` on isolated repos, which would read unmerged stale files from `{base_root}`.\n",
-                bl_wt.remote_worktree,
-                inp.work_cwd,
-                inp.run_cwd,
-                bl_wt.remote_worktree,
-                bl_wt.remote_worktree.trim_end_matches('/'),
-            )
+        if let Some(hint) = crate::worktree::provider::review_hint(inp.run_cwd, inp.work_cwd) {
+            hint
         } else {
             format!(
                 "IMPORTANT PATH RULE: Candidate changes live in isolated worktree `{}` (your process cwd is base repo `{}`). When reading local files or searching symbols, ALWAYS pass absolute paths under `{}/...` — NEVER relative paths (which would read unmerged stale files in `{}`).\n",
@@ -535,8 +522,8 @@ pub(crate) fn capture_candidate_patch(work_cwd: &str, baseline: &DirtyBaseline) 
 }
 
 pub(crate) fn git_tree_sha(work_cwd: &str) -> Option<String> {
-    if super::integrate::is_aosp_harness(work_cwd)
-        && let Some(aosp_diff) = super::integrate::run_aosp_harness_diff(work_cwd, work_cwd, true)
+    if super::integrate::is_external(work_cwd)
+        && let Some(aosp_diff) = super::integrate::provider_status(work_cwd, work_cwd, true)
     {
         return aosp_diff.tree_sha;
     }

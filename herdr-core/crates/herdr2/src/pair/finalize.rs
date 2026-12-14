@@ -405,7 +405,7 @@ pub(super) async fn finalize_dispatch(
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
     // A candidate is already retained by Git. Only legacy exports use a file slot.
     let preview = if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
-        let (patch_text, capped) = harness::preview(iso, cand, None).await?;
+        let (patch_text, capped) = provider::preview(iso, cand, None).await?;
         let stats = diff_parse::parse_unified_diff_stats(&patch_text);
         for file in &mut files {
             if let Some(stat) = stats.iter().find(|s| s.path == file.path) {
@@ -658,7 +658,7 @@ pub(super) async fn finalize_dispatch(
             && let Some(attempt_base) = start.attempt_base()
             && attempt_base != cand.base_commit
         {
-            let (delta, capped) = harness::preview(iso, cand, Some(attempt_base)).await?;
+            let (delta, capped) = provider::preview(iso, cand, Some(attempt_base)).await?;
             patch_truncated |= capped;
             Some(delta)
         } else {
@@ -691,9 +691,9 @@ pub(super) async fn finalize_dispatch(
         )
         .await;
         let mut rev_res = rev_res;
-        if patch_truncated && pinned.as_ref().is_some_and(|c| !c.harness_repos.is_empty()) {
+        if patch_truncated && pinned.as_ref().is_some_and(|c| !c.provider_repos.is_empty()) {
             rev_res.verdict = "changes_requested".into();
-            rev_res.summary = "Harness review diff truncated. Split the task before approval.".into();
+            rev_res.summary = "Provider review diff truncated. Split the task before approval.".into();
         }
         review = Some(rev_res);
         reviewer_drift = rev_drift;
@@ -732,8 +732,8 @@ pub(super) async fn finalize_dispatch(
     let recovery = if matches!(status_str, "timeout" | "error" | "verify_failed" | "cancelled")
         && let Some(iso) = &ctx.isolation
     {
-        if harness::managed(&iso.worktree_dir) {
-            format!(" Harness checkout retained: {}", iso.worktree_dir.display())
+        if provider::managed(&iso.worktree_dir) {
+            format!(" Provider checkout retained: {}", iso.worktree_dir.display())
         } else {
             match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
                 Ok(Some(name)) => format!(" Recovery: {name}"),
@@ -771,7 +771,7 @@ pub(super) async fn finalize_dispatch(
     );
     let stored_candidate = if keep_candidate { pinned.clone() } else { None };
     if let (Some(iso), Some(c)) = (&ctx.isolation, &stored_candidate)
-        && c.harness_repos.is_empty()
+        && c.provider_repos.is_empty()
     {
         post_ref = Some(scope::retain_commit(&ctx.core.pair, &ctx.main_addr, &ctx.dispatch_id, iso, c)?);
     }

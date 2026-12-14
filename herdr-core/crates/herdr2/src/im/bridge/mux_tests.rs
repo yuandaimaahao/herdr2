@@ -218,6 +218,8 @@ impl MockServer {
                 json!({"path": format!("/home/zzh/inbox/{}", params["name"].as_str().unwrap_or_default()), "bytes": 128})
             }
             ("agent.send", _) => json!({"turn": 8, "sent": true}),
+            ("terminal.run", _) => json!({"address": "t99", "cwd": params["cwd"].clone()}),
+            ("terminal.wait", _) => json!({"state": "idle"}),
             ("terminal.send", _) => json!({"turn": 7, "started": true}),
             ("events.subscribe", _) => json!({"seq": 9, "agents": [], "terminals": [], "channel": 7}),
             ("fs.read_bytes", "ubuntu-wsl") => {
@@ -582,4 +584,59 @@ async fn inflight_turns_persist_and_recover_with_feishu_header() {
     );
     let after = std::fs::read_to_string(&inflight).unwrap_or_default();
     assert!(!after.contains("ubuntu-wsl/a9"), "completed turn cleared: {after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mux_cmd_new_cli_local_dispatches_prompt_over_rpc_and_sets_herdr_name() {
+    let live = live_snapshot();
+    let (mux, local, _wsl, _dev) = build_mux();
+    let (root, paths) = scratch("cmd-new-cli-local");
+    let im_paths = ImPaths::from_paths(&paths);
+    im_paths.ensure_dirs().unwrap();
+    let gw = Arc::new(MockGateway::default());
+    let live_cache = Arc::new(Mutex::new(herdr_proto::events::EventLines::new(&live)));
+    let mut cfg = feishu_cfg();
+    cfg.default_executor = "cli".into();
+    cfg.default_preset = Some("agy".into());
+    cfg.default_cwd = Some(root.display().to_string());
+    let host: Arc<dyn BridgeHost> =
+        Arc::new(MockHost { cfg, gw: gw.clone(), target: Mutex::new(None), im_paths: im_paths.clone() });
+    let bridge = ConversationBridge::new_mux(
+        mux,
+        root.join("cfg").join("config.toml"),
+        paths.state.clone(),
+        live_cache,
+        Arc::clone(&host),
+    );
+
+    let msg = InboundMessage {
+        account_id: "feishu".into(),
+        peer_id: "peer1".into(),
+        sender_id: "ou_user".into(),
+        sender_name: Some("user".into()),
+        is_group: false,
+        message_id: "m-new".into(),
+        thread_id: None,
+        text: "/new --name feishu-bot 修复登录问题".into(),
+        attachments: Vec::new(),
+    };
+    bridge.handle_message(msg).await;
+
+    assert!(
+        wait_for(Duration::from_secs(5), || local.saw("terminal.run").is_some()),
+        "terminal.run must run on the local line"
+    );
+    let run_params = local.saw("terminal.run").unwrap();
+    assert_eq!(run_params["keep"], json!(true));
+    assert_eq!(run_params["no_parent"], json!(true));
+    assert_eq!(run_params["name"], json!("feishu-bot"));
+    assert_eq!(run_params["labels"]["herdr.name"], json!("feishu-bot"));
+
+    assert!(
+        wait_for(Duration::from_secs(5), || local.saw("terminal.send").is_some()),
+        "terminal.send must deliver initial prompt over RPC in Mux mode without panicking"
+    );
+    let send_params = local.saw("terminal.send").unwrap();
+    assert_eq!(send_params["terminal"], json!("t99"));
+    assert_eq!(send_params["text"], json!("修复登录问题"));
 }

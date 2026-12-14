@@ -529,22 +529,22 @@ async fn finish_unsettled_attempt(
     core.drove.cleanup_attempt(&attempt.id);
     core.ai.evict_session(&format!("drove:loop:{}", attempt.id));
     if keep_worker_idle {
-        let mut retired_ephemeral_aosp = false;
+        let mut retired_ephemeral_external = false;
         if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let run_opt = core.drove.store.get_run(&attempt.run_id);
-            let is_aosp = run_opt.as_ref().is_some_and(|r| super::integrate::is_aosp_harness(&r.cwd));
-            if is_aosp {
+            let is_external = run_opt.as_ref().is_some_and(|r| super::integrate::is_external(&r.cwd));
+            if is_external {
                 if let Some(ref r) = run_opt {
                     super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
                 }
                 retire_ephemeral_worktree_worker(core, &worker.id, false).await;
-                retired_ephemeral_aosp = true;
+                retired_ephemeral_external = true;
             } else if !run_opt.as_ref().is_some_and(|run| super::delivery::retained(core, run, wt)) {
                 let wt_str = wt.to_string();
                 let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
         }
-        if !retired_ephemeral_aosp {
+        if !retired_ephemeral_external {
             mark_worker_idle(core, &worker.id);
         }
     } else {
@@ -993,7 +993,7 @@ pub fn mark_worker_idle(core: &Arc<Core>, worker_id: &str) {
     }
 }
 
-/// Retires a worker whose ephemeral AOSP Harness worktree has been removed (or quarantined after
+/// Retires a worker whose ephemeral provider worktree has been removed (or quarantined after
 /// circuit-breaker handoff) so future tasks never warm-reuse a live ACP process stuck in an
 /// unlinked local `cwd` or bound to a deleted remote `buildlink --root <remote_root>.worktrees/...`.
 ///

@@ -1820,11 +1820,11 @@
             "description": "Candidate commit SHA (exactly one parent: the base).",
             "type": "string"
           },
-          "harnessRepos": {
+          "providerRepos": {
             "additionalProperties": {
-              "$ref": "#/components/schemas/HarnessCommit"
+              "$ref": "#/components/schemas/RepositoryCommit"
             },
-            "description": "For Harness only. Top-level commit and baseCommit are manifest SHA-256 digests.",
+            "description": "For external providers only. Top-level commit and baseCommit are manifest SHA-256 digests.",
             "type": "object"
           },
           "snapshotParent": {
@@ -5143,26 +5143,6 @@
           "bytes",
           "native_fork",
           "prompt_sent"
-        ],
-        "type": "object"
-      },
-      "HarnessCommit": {
-        "description": "The immutable Git objects retained by Harness in one source repository.",
-        "properties": {
-          "base": {
-            "type": "string"
-          },
-          "commit": {
-            "type": "string"
-          },
-          "tree": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "base",
-          "commit",
-          "tree"
         ],
         "type": "object"
       },
@@ -9192,6 +9172,26 @@
         },
         "required": [
           "removed"
+        ],
+        "type": "object"
+      },
+      "RepositoryCommit": {
+        "description": "The immutable Git objects retained by a workspace provider in one source repository.",
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "tree": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "commit",
+          "tree"
         ],
         "type": "object"
       },

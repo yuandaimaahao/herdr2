@@ -545,6 +545,104 @@ impl AppWindow {
                 .detach();
         }
     }
+
+    /// Auto-mounts unmounted live root ACP agents and kept root CLI agents (e.g. sessions
+    /// started from Feishu/IM or `h2 terminal run --keep`) into matching or newly created spaces.
+    pub(super) fn auto_mount_unmounted_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unmounted: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(a, r)| {
+                let is_acp = is_acp_addr(a) || r.get("acp").and_then(Value::as_bool) == Some(true);
+                let unmounted_pane = if is_acp {
+                    self.model.acp_pane_of(a).is_none()
+                } else {
+                    self.model.pane_of(a).is_none()
+                };
+                unmounted_pane
+                    && !self.changing_terminals.contains(*a)
+                    && !self.closing_terminals.contains_key(*a)
+                    && if is_acp {
+                        should_auto_mount_acp(r) || self.is_cross_space_shell_launched_acp(a, r)
+                    } else {
+                        should_auto_mount_cli(r)
+                    }
+            })
+            .filter(|(a, _)| {
+                let machine = a.split_once('/').map(|(m, _)| m);
+                self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.available)
+            })
+            .map(|(a, _)| a.clone())
+            .collect();
+        unmounted.sort();
+        for addr in unmounted {
+            let _ = self.keep_terminal_with_focus(&addr, "tab", false, window, cx);
+        }
+    }
+
+    /// Reuses an in-flight `TerminalChange::Keep` space id when multiple unmounted agents in
+    /// the same folder arrive in one `reconcile` batch, avoiding duplicate workspaces.
+    pub(super) fn pending_created_space_for(&self, folder: &str, machine: Option<&str>) -> Option<String> {
+        if folder.is_empty() {
+            return None;
+        }
+        self.pending_terminals.values().find_map(|pending| {
+            let TerminalChange::Keep {
+                space,
+                create_space: Some((pending_folder, pending_machine)),
+                ..
+            } = &pending.change
+            else {
+                return None;
+            };
+            (pending_machine.as_deref() == machine && same_path(pending_folder, folder))
+                .then(|| space.clone())
+        })
+    }
+
+    /// Re-stamps local live state after `TerminalChange::Park` finishes so a stale listing
+    /// received while the park RPC was in flight cannot immediately auto-mount it back.
+    pub(super) fn mark_live_parked(&mut self, address: &str) {
+        if let Some(obj) = self.live.get_mut(address).and_then(Value::as_object_mut) {
+            obj.insert("keep".into(), json!(false));
+            let labels = obj.entry("labels").or_insert_with(|| json!({}));
+            if let Some(map) = labels.as_object_mut() {
+                map.insert("herdr.space".into(), json!(""));
+                map.insert("herdr.tab".into(), json!(""));
+                map.insert("herdr.parked".into(), json!("1"));
+            }
+        }
+    }
+}
+
+/// Returns whether `reconcile` should auto-mount an unmounted live CLI agent PTY into its own tab.
+/// Mirrors `should_auto_mount_acp`, additionally requiring `keep: true` and an agent program so
+/// plain shells and short-lived background commands stay unmounted unless labeled with `herdr.space`.
+pub(super) fn should_auto_mount_cli(rec: &Value) -> bool {
+    if rec["state"] != "live" || is_trashed_record(rec) {
+        return false;
+    }
+    if rec.get("keep").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1") {
+        return false;
+    }
+    if is_side_chat_record(rec) || is_acp_subagent(rec) {
+        return false;
+    }
+    if rec
+        .pointer("/labels/herdr.space")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return false;
+    }
+    rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true)
+        || rec
+            .pointer("/report/app")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
 }
 
 thread_local! {

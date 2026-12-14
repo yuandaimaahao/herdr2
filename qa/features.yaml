@@ -344,7 +344,7 @@ features:
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
       `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
       stagnant output hash tracking, disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
-      pinned Harness manifests with per-repository reverts,
+      workspace provider v1 with per-repository reverts,
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
       `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
@@ -355,7 +355,8 @@ features:
       - "herdr-core/crates/herdr2/src/drove/verify.rs"
       - "herdr-core/crates/herdr2/src/drove/verify/checkout.rs"
       - "herdr-core/crates/herdr2/src/drove/delivery.rs"
-      - "herdr-core/crates/herdr2/src/worktree/harness.rs"
+      - "herdr-core/crates/herdr2/src/worktree/provider.rs"
+      - "herdr-core/crates/herdr2/src/worktree/provider/**/*.rs"
       - "herdr-core/crates/herdr2/src/drove/store/rollback.rs"
       - "herdr-core/crates/herdr2/src/drove/integrate.rs"
       - "herdr-core/crates/herdr2/src/drove/review.rs"
@@ -746,7 +747,7 @@ features:
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
       Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity.
       Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit.
-      Pair reads pinned Git diffs without local patch files. AOSP Harness uses per-repository commits, manifest approval and guarded rollback.
+      Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts.
       PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main verification to dispatch IDs.
       Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
       Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.

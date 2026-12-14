@@ -82,9 +82,9 @@ pub(super) async fn run(
         Source::Task(Some(d)) => Some(d.candidate.as_ref().map_or(&d.base, |c| &c.commit).clone()),
         Source::Replay(commit) => Some(commit.to_owned()),
     };
-    if super::super::integrate::is_aosp_harness(&run.cwd) || pinned.as_deref() == Some("") {
+    if super::super::integrate::is_external(&run.cwd) || pinned.as_deref() == Some("") {
         return Err(unavailable(
-            "Verification requires an isolated Git snapshot. This harness cannot clone the candidate.".into(),
+            "Verification requires an isolated Git snapshot. This provider cannot clone the candidate.".into(),
         ));
     }
     let check_source = pinned.is_none();

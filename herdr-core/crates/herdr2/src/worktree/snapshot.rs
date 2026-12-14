@@ -321,7 +321,7 @@ pub(crate) fn replay(owner: &Path, candidate: &Candidate) -> Result<Option<Candi
         &actor_env(),
     )?;
     Ok(Some(Candidate {
-        harness_repos: Default::default(),
+        provider_repos: Default::default(),
         snapshot_parent: snapshot_parent(repo, &base_commit),
         base_commit,
         commit,

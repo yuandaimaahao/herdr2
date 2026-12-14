@@ -104,7 +104,7 @@ impl super::PairRuntime {
         let ctx = &decision.ctx;
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if decision.freshly_created
-            && super::harness::managed(&ctx.worktree_dir)
+            && super::provider::managed(&ctx.worktree_dir)
             && let Some(old) =
                 inner.state.bindings.get(&main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned()
         {
@@ -141,10 +141,10 @@ pub(crate) fn ensure_dispatch_isolation(
     binding: &PairBinding,
     new_task: bool,
 ) -> Result<IsolationDecision, RpcError> {
-    if super::harness::bound(std::path::Path::new(&binding.cwd))
-        || binding.active_worktree.as_ref().is_some_and(|d| super::harness::managed(std::path::Path::new(d)))
+    if super::provider::bound(std::path::Path::new(&binding.cwd))
+        || binding.active_worktree.as_ref().is_some_and(|d| super::provider::managed(std::path::Path::new(d)))
     {
-        return super::harness::prepare(state_dir, binding, new_task);
+        return super::provider::prepare(state_dir, binding, new_task);
     }
     let norm = crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)).map_err(|e| {
         RpcError::new(
@@ -350,8 +350,8 @@ pub(super) async fn check_drift(
 }
 
 pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candidate>) -> Option<String> {
-    if super::harness::managed(&i.worktree_dir) {
-        return super::harness::action(
+    if super::provider::managed(&i.worktree_dir) {
+        return super::provider::action(
             &i.repo_root,
             "check",
             candidate.map_or(&i.base_commit, |c| &c.commit),
