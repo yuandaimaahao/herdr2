@@ -337,3 +337,170 @@ fn acp_code_blocks_render_copy_buttons_for_top_level_and_nested_markdown(cx: &mu
     visual.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn acp_multi_question_card_renders_per_question_steps_and_supports_arrow_navigation(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref as _;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let program = json!({
+        "key":"codex","name":"Codex","icon":null,"tint":true,"tile":"#112233",
+        "color":"#10a37f","shell":false,"agent":true
+    });
+    let mut values = fixture(
+        true,
+        json!({ "terminal": "a15", "acp": true, "tab": true, "pane": "p2" }),
+        updates("current", "current"),
+    );
+    values.insert("terminals".into(), json!([
+        {
+            "address": "a15", "acp": true, "name": "Codex", "title": "Codex",
+            "argv": ["codex-acp"], "parent": null, "labels": {}, "state": "live", "status": "idle",
+            "turn": 1, "available_commands": [], "report": { "app": "codex" },
+            "program": program, "cwd": "/fixture/project"
+        }
+    ]));
+    values.insert("agents".into(), json!([
+        {
+            "address": "a15", "agent": "codex", "acp": true, "pane": "p2", "space": "s1",
+            "space_name": "Local", "tab": "tab1", "tab_index": 1, "tab_name": "Codex",
+            "status": "idle", "app": "codex", "program": program, "title": "Codex",
+            "seq": 1, "focused": true
+        }
+    ]));
+
+    let assistant_text = concat!(
+        "请确认你的选择（连同上一条的 2 项）：\n\n",
+        "1. **横屏 90° 偏转（Case 2 & 3）**：本轮按 方案 1（`I` 模式内置横屏 90° 补偿 + 设置面板左/右/不旋转切换），还是 方案 2（先只做 `I` 模式 + 黑边裁剪，横屏留到下一轮）？\n",
+        "2. **`FancPlatApi.aar` 衔接**：方式 A 还是 方式 B？\n",
+        "3. **AirPlay 是否自动切 `I` 模式**：保持不自动覆盖（用户手动选 `iOS(I)` 并记住），还是 AirPlay 启动时自动切 `I`？"
+    );
+
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let calls_ref = calls.clone();
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-multi-q-card.json"))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(
+                module(values, calls.clone()).async_function("h2", move |a| {
+                    let first = a.get(0).map(from_host).unwrap_or(Value::Null);
+                    let reply = if first
+                        .as_array()
+                        .is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("send"))
+                    {
+                        calls.borrow_mut().effects.push(("h2.send".into(), vec![first.clone()]));
+                        json!({"code": 0, "stdout": "{}", "stderr": ""})
+                    } else if first == json!(["read", "--json", "a15"]) {
+                        json!({
+                            "code": 0,
+                            "stdout": serde_json::to_string(&json!({
+                                "complete": true,
+                                "entries": [
+                                    {"kind": "user", "turn": 1, "text": "继续", "ts_ms": 1700000000000i64},
+                                    {"kind": "assistant", "turn": 1, "text": assistant_text, "ts_ms": 1700000001000i64}
+                                ],
+                                "text": ""
+                            }))
+                            .unwrap(),
+                            "stderr": ""
+                        })
+                    } else if first == json!(["get", "--json", "a15"]) {
+                        json!({
+                            "code": 0,
+                            "stdout": serde_json::to_string(&json!({
+                                "address": "a15", "state": "live", "status": "idle", "turn": 1,
+                                "cwd": "/fixture/project", "inbox_len": 0, "config_options": []
+                            }))
+                            .unwrap(),
+                            "stderr": ""
+                        })
+                    } else {
+                        json!({"code": 0, "stdout": "{}", "stderr": ""})
+                    };
+                    Ok(async move { Ok(to_host(&reply)) })
+                }),
+            )
+            .unwrap(),
+    );
+
+    let root_dir = staged.0.join("mods/peek");
+    let runtime = staged.runtime();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&root_dir, window, cx).unwrap()));
+    let view: gpui::Entity<gpui_shell::ScriptView> = window
+        .read_with(cx, |root, cx| root.0.read(cx).content().clone().downcast().unwrap())
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    let draw = |visual: &mut VisualTestContext| {
+        for _ in 0..3 {
+            visual.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+    };
+    draw(&mut visual);
+
+    let tree_step1 = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree_step1.contains("acp-question-card"), "question card must render: {tree_step1}");
+    assert!(tree_step1.contains("acp-q-stepper"), "3-question card must show stepper: {tree_step1}");
+    assert!(tree_step1.contains("1 / 3"), "initial step must be 1 / 3: {tree_step1}");
+    assert!(tree_step1.contains("方案 1") && tree_step1.contains("方案 2"), "step 1 must show Q1 options: {tree_step1}");
+    assert!(tree_step1.contains("acp-q-next"), "non-last step must show Next button: {tree_step1}");
+    assert!(!tree_step1.contains("acp-q-submit"), "non-last step must not show Submit button: {tree_step1}");
+
+    // Step 1: Down selects 方案 2, Enter advances to Step 2
+    visual.simulate_keystrokes("down enter");
+    draw(&mut visual);
+    let tree_step2 = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree_step2.contains("2 / 3"), "Enter on step 1 must advance to 2 / 3: {tree_step2}");
+    assert!(tree_step2.contains("方式 A") && tree_step2.contains("方式 B"), "step 2 must show Q2 options: {tree_step2}");
+
+    // Step 2: keep default 方式 A, Enter advances to Step 3
+    visual.simulate_keystrokes("enter");
+    draw(&mut visual);
+    let tree_step3 = visual.update(|_, cx| {
+        view.read(cx)
+            .snapshot()
+            .map(gpui_shell::RenderSnapshot::debug_tree)
+            .unwrap_or_default()
+    });
+    assert!(tree_step3.contains("3 / 3"), "Enter on step 2 must advance to 3 / 3: {tree_step3}");
+    assert!(tree_step3.contains("保持不自动覆盖") && tree_step3.contains("AirPlay 启动时自动切"), "step 3 must show Q3 options: {tree_step3}");
+    assert!(tree_step3.contains("acp-q-submit"), "last step must show Submit button: {tree_step3}");
+
+    // Step 3: Down selects AirPlay 启动时自动切 `I`, Enter submits all 3 answers
+    visual.simulate_keystrokes("down enter");
+    draw(&mut visual);
+
+    let sent = calls_ref
+        .borrow()
+        .effects
+        .iter()
+        .find(|(k, _)| k == "h2.send")
+        .and_then(|(_, args)| args.first())
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.last())
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .expect("submitting step 3 must invoke h2 send");
+    assert!(sent.contains("→ 方案 2"), "Q1 answer should be 方案 2: {sent}");
+    assert!(sent.contains("→ 方式 A"), "Q2 answer should be 方式 A: {sent}");
+    assert!(sent.contains("→ AirPlay 启动时自动切 `I`"), "Q3 answer should be AirPlay 启动时自动切 `I`: {sent}");
+
+    visual.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

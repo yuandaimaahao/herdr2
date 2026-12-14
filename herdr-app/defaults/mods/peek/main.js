@@ -5,11 +5,12 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
-import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, isQuestionItemAnswered, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
+import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 import { escapeXml } from "@herdr/shared/svg_utils.js";
 import { renderAcpPredictBanner } from "./predict_banner.js";
+import { renderAcpQuestionCard } from "./question_card.js";
 
 const MAX_MERMAID_SVG_CACHE = 64;
 const MAX_MATH_SVG_CACHE = 128;
@@ -366,6 +367,12 @@ export default class Peek extends View {
     });
     this.questionCustomInput.on("focus", (_e, cx) => {
       this.questionCustomFocused = true;
+      const q = this.activeQuestionFor();
+      const qItem = q?.questions?.[this.questionDraft?.stepIndex || 0];
+      if (qItem && this.questionDraft) {
+        if (!this.questionDraft.focusById) this.questionDraft.focusById = {};
+        this.questionDraft.focusById[qItem.id] = qItem.options.length;
+      }
       if (this.openConfigId) this.closeConfigPopover(cx);
       cx.notify();
     });
@@ -382,6 +389,9 @@ export default class Peek extends View {
       cx?.stop_propagation?.();
       this.submitOrAdvanceQuestion(cx);
     });
+    if (typeof this.questionCustomInput.set_before_key === "function") {
+      this.questionCustomInput.set_before_key((e, cx) => this.handleQuestionCustomKeyDown(e, cx));
+    }
     this.input.set_auto_grow(2, 8);
     if (typeof this.input.set_submit_on_enter === "function") {
       this.input.set_submit_on_enter(true);
@@ -1162,8 +1172,11 @@ export default class Peek extends View {
     const q = normalizePendingQuestion(raw, this.entries, st);
     if (!q || this.dismissedQuestionId === q.request_id) return null;
     if (!this.questionDraft || this.questionDraft.requestId !== q.request_id) {
+      this.inputFocused = false;
       this.questionDraft = createQuestionDraft(q);
       this.loadQuestionStepIntoInput(q);
+      if (q.questions[0]?.options?.length > 0) this.handle?.focus?.();
+      else this.questionCustomInput?.focus?.();
     }
     return q;
   }
@@ -1204,6 +1217,11 @@ export default class Peek extends View {
       this.questionDraft.answers[qItem.id] = { selected: [], customText: "" };
     }
     const entry = this.questionDraft.answers[qItem.id];
+    const optIdx = qItem.options.findIndex((o) => o.value === optValue);
+    if (optIdx >= 0) {
+      if (!this.questionDraft.focusById) this.questionDraft.focusById = {};
+      this.questionDraft.focusById[qItem.id] = optIdx;
+    }
     if (qItem.multi_select) {
       const pos = entry.selected.indexOf(optValue);
       if (pos >= 0) entry.selected.splice(pos, 1);
@@ -1217,7 +1235,49 @@ export default class Peek extends View {
         this.questionCustomSyncing = false;
       }
     }
+    this.questionCustomFocused = false;
+    this.handle?.focus?.();
     (cx ?? this.cx)?.notify?.();
+  }
+
+  moveActiveQuestionFocus(delta, cx = this.cx) {
+    const q = this.activeQuestionFor();
+    if (!q || !this.questionDraft) return false;
+    const idx = Math.max(0, Math.min(this.questionDraft.stepIndex || 0, Math.max(0, q.questions.length - 1)));
+    const qItem = q.questions[idx];
+    if (!qItem) return false;
+    const res = stepQuestionFocus(qItem, this.questionDraft, delta);
+    if (!res) return false;
+    if (res.isCustom) {
+      this.questionCustomInput?.focus?.();
+    } else {
+      const nextVal = String(this.questionDraft.answers?.[qItem.id]?.customText ?? "");
+      if (String(this.questionCustomInput?.value?.() ?? "") !== nextVal) {
+        this.questionCustomSyncing = true;
+        this.questionCustomInput?.set_value?.(nextVal);
+        this.questionCustomSyncing = false;
+      }
+      this.questionCustomFocused = false;
+      this.handle?.focus?.();
+    }
+    (cx ?? this.cx)?.notify?.();
+    return true;
+  }
+
+  handleQuestionCustomKeyDown(e, cx) {
+    const noMods = !e?.modifiers?.shift && !e?.modifiers?.control && !e?.modifiers?.alt && !e?.modifiers?.platform;
+    if (!noMods) return false;
+    const q = this.activeQuestionFor();
+    if (!q) return false;
+    if (e?.key === "escape") {
+      this.cancelActiveQuestion(q, this.activeTerminal(), cx);
+      return true;
+    }
+    const qItem = q.questions?.[this.questionDraft?.stepIndex || 0];
+    if ((e?.key === "up" || e?.key === "down") && qItem?.options?.length > 0) {
+      return this.moveActiveQuestionFocus(e.key === "up" ? -1 : 1, cx);
+    }
+    return false;
   }
 
   switchQuestionStep(q, nextIdx, cx) {
@@ -1226,6 +1286,12 @@ export default class Peek extends View {
     const clamped = Math.max(0, Math.min(nextIdx, Math.max(0, q.questions.length - 1)));
     this.questionDraft.stepIndex = clamped;
     this.loadQuestionStepIntoInput(q);
+    if (q.questions[clamped]?.options?.length > 0) {
+      this.questionCustomFocused = false;
+      this.handle?.focus?.();
+    } else {
+      this.questionCustomInput?.focus?.();
+    }
     (cx ?? this.cx)?.notify?.();
   }
 
@@ -6816,343 +6882,19 @@ export default class Peek extends View {
   }
 
   renderQuestionCard(t, activeQuestion, terminal, mono = "JetBrains Mono") {
-    const isDark = Boolean(readSettings()?.dark ?? true);
-    const accentBorder = isDark ? "#3b82f6" : (t.accent ?? "#2563eb");
-    const questions = activeQuestion.questions ?? [];
-    const totalSteps = questions.length;
-    const stepIdx = Math.max(0, Math.min(this.questionDraft?.stepIndex || 0, Math.max(0, totalSteps - 1)));
-    const qItem = questions[stepIdx] ?? questions[0];
-    if (!qItem) return null;
-    if (typeof this.questionCustomInput?.set_placeholder === "function") {
-      this.questionCustomInput.set_placeholder(
-        tr("Type your own answer or ask a question", "输入你自己的回答或提问"),
-      );
-    }
-
-    const entryDraft = this.questionDraft?.answers?.[qItem.id] ?? { selected: [], customText: "" };
-    const selectedSet = new Set(Array.isArray(entryDraft.selected) ? entryDraft.selected : []);
-    const customVal = String(entryDraft.customText ?? "").trim();
-    const customActive = this.questionCustomFocused || Boolean(customVal);
-    const showCustomRow = Boolean(qItem.allow_custom || qItem.options.length === 0);
-    const customRowNum = qItem.options.length + 1;
-    const subPreview = buildQuestionSubmission(activeQuestion, this.questionDraft);
-    const canSubmit = Boolean(subPreview) && !this.busyAction;
-    const onLastStep = stepIdx >= totalSteps - 1;
-
-    return v_flex()
-      .id("acp-question-card")
-      .w_full()
-      .max_w(LANE_MAX_W)
-      .px(18)
-      .py(16)
-      .gap(12)
-      .rounded(14)
-      .border(1.5)
-      .border_color(accentBorder)
-      .bg(t.popover ?? t.surface)
-      .shadow_xl()
-      .on_mouse_down("left", stopMouse)
-      .on_scroll_wheel(stopScroll)
-      .when(totalSteps > 1, (card) =>
-        card.child(
-          h_flex()
-            .id("acp-q-stepper")
-            .w_full()
-            .gap(6)
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .pb(4)
-            .border_b(1)
-            .border_color(withAlpha(t.border, "99"))
-            .child(
-              h_flex()
-                .gap(5)
-                .flex_wrap()
-                .items_center()
-                .children(
-                  questions.map((qStep, idx) => {
-                    const active = idx === stepIdx;
-                    const answered = isQuestionItemAnswered(qStep, this.questionDraft?.answers?.[qStep.id]);
-                    const tabLabel = qStep.header || `${tr("Question", "问题")} ${idx + 1}`;
-                    return h_flex()
-                      .id(`acp-q-tab-${idx}`)
-                      .h(24)
-                      .px(9)
-                      .gap(5)
-                      .items_center()
-                      .rounded(999)
-                      .border_1()
-                      .border_color(active ? accentBorder : t.border)
-                      .bg(active ? withAlpha(accentBorder, isDark ? "22" : "14") : t.raised)
-                      .text_size(11.5)
-                      .when(active, (s) => s.font_semibold())
-                      .text_color(active ? t.foreground : t.muted)
-                      .cursor_pointer()
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                      .on_mouse_down("left", stopMouse)
-                      .on_click((_e, cx) => this.switchQuestionStep(activeQuestion, idx, cx))
-                      .when(answered && !active, (s) => s.child(svg(ICONS.check).size(11).text_color(accentBorder)))
-                      .child(`${idx + 1}. ${tabLabel}`);
-                  }),
-                ),
-            )
-            .child(
-              div()
-                .font_family(mono)
-                .text_size(11)
-                .text_color(t.dim)
-                .child(`${stepIdx + 1} / ${totalSteps}`),
-            ),
-        ),
-      )
-      .child(
-        v_flex()
-          .w_full()
-          .gap(4)
-          .child(
-            div()
-              .id("acp-q-prompt")
-              .w_full()
-              .text_size(13.5)
-              .line_height("21px")
-              .font_semibold()
-              .text_color(t.foreground)
-              .whitespace_normal()
-              .child(qItem.question),
-          )
-          .when(Boolean(qItem.multi_select), (el) =>
-            el.child(
-              div()
-                .text_size(11.5)
-                .text_color(t.muted)
-                .child(tr("Select one or more options", "可多选（点击切换选中状态）")),
-            ),
-          ),
-      )
-      .child(
-        v_flex()
-          .id("acp-q-options")
-          .w_full()
-          .gap(8)
-          .children(
-            qItem.options.map((opt, idx) => {
-              const selected = (qItem.multi_select || !customVal) && selectedSet.has(opt.value);
-              const showDesc = Boolean(opt.description && opt.description !== opt.label);
-              return h_flex()
-                .id(`acp-q-opt-${idx}`)
-                .w_full()
-                .gap(10)
-                .items_center()
-                .cursor_pointer()
-                .on_mouse_down("left", stopMouse)
-                .on_click((_e, cx) => this.selectQuestionOption(activeQuestion, qItem, opt.value, cx))
-                .child(
-                  div()
-                    .w(20)
-                    .flex_none()
-                    .text_right()
-                    .text_size(12.5)
-                    .text_color(selected ? t.foreground : t.muted)
-                    .child(`${idx + 1}.`),
-                )
-                .child(
-                  v_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .px(16)
-                    .py(showDesc ? 8 : 7)
-                    .gap(2)
-                    .justify_center()
-                    .rounded(showDesc ? 16 : 999)
-                    .border(selected ? 1.5 : 1)
-                    .border_color(selected ? accentBorder : t.border)
-                    .bg(
-                      selected
-                        ? withAlpha(accentBorder, isDark ? "1e" : "12")
-                        : withAlpha(t.raised ?? t.background, isDark ? "55" : "88"),
-                    )
-                    .hover((s) =>
-                      s
-                        .border_color(selected ? accentBorder : withAlpha(accentBorder, "88"))
-                        .bg(selected ? withAlpha(accentBorder, isDark ? "28" : "18") : t.hover),
-                    )
-                    .child(
-                      h_flex()
-                        .w_full()
-                        .gap(8)
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          div()
-                            .flex_1()
-                            .min_w(0)
-                            .text_size(13)
-                            .font_medium()
-                            .text_color(t.foreground)
-                            .whitespace_normal()
-                            .child(opt.label),
-                        )
-                        .when(Boolean(qItem.multi_select && selected), (s) =>
-                          s.child(svg(ICONS.check).size(13).flex_none().text_color(accentBorder)),
-                        ),
-                    )
-                    .when(showDesc, (s) =>
-                      s.child(
-                        div()
-                          .w_full()
-                          .text_size(11.5)
-                          .text_color(t.muted)
-                          .whitespace_normal()
-                          .child(opt.description),
-                      ),
-                    ),
-                );
-            }),
-          )
-          .when(showCustomRow, (list) =>
-            list.child(
-              h_flex()
-                .id("acp-q-custom-row")
-                .w_full()
-                .gap(10)
-                .items_center()
-                .child(
-                  div()
-                    .w(20)
-                    .flex_none()
-                    .text_right()
-                    .text_size(12.5)
-                    .text_color(customActive ? t.foreground : t.muted)
-                    .child(`${customRowNum}.`),
-                )
-                .child(
-                  h_flex()
-                    .id("acp-q-custom-box")
-                    .flex_1()
-                    .min_w(0)
-                    .min_h(36)
-                    .px(14)
-                    .py(4)
-                    .items_center()
-                    .rounded(8)
-                    .border(customActive ? 1.5 : 1)
-                    .border_color(customActive ? accentBorder : t.border)
-                    .bg(isDark ? withAlpha("#000000", "28") : (t.canvas ?? t.background))
-                    .cursor_text()
-                    .on_mouse_down("left", stopMouse)
-                    .on_click(() => this.questionCustomInput?.focus?.())
-                    .on_key_down((e, cx) => {
-                      if (e.key === "escape") {
-                        this.cancelActiveQuestion(activeQuestion, terminal, cx);
-                        cx.stop_propagation();
-                      }
-                    })
-                    .child(
-                      Input.new(this.questionCustomInput)
-                        .w_full()
-                        .text_size(13)
-                        .text_color(t.foreground),
-                    ),
-                ),
-            ),
-          ),
-      )
-      .child(
-        h_flex()
-          .id("acp-q-footer")
-          .w_full()
-          .pt(4)
-          .items_center()
-          .justify_between()
-          .child(
-            div()
-              .id("acp-q-cancel")
-              .px(4)
-              .py(4)
-              .rounded(6)
-              .text_size(12.5)
-              .font_medium()
-              .text_color(accentBorder)
-              .cursor_pointer()
-              .hover((s) => s.opacity(0.8))
-              .on_mouse_down("left", stopMouse)
-              .on_click((_e, cx) => this.cancelActiveQuestion(activeQuestion, terminal, cx))
-              .child(tr("Cancel", "取消")),
-          )
-          .child(
-            h_flex()
-              .gap(8)
-              .items_center()
-              .when(totalSteps > 1 && stepIdx > 0, (el) =>
-                el.child(
-                  h_flex()
-                    .id("acp-q-back")
-                    .h(32)
-                    .px(12)
-                    .items_center()
-                    .justify_center()
-                    .rounded(8)
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.raised)
-                    .text_size(12.5)
-                    .font_medium()
-                    .text_color(t.foreground)
-                    .cursor_pointer()
-                    .hover((s) => s.bg(t.hover))
-                    .on_mouse_down("left", stopMouse)
-                    .on_click((_e, cx) => this.switchQuestionStep(activeQuestion, stepIdx - 1, cx))
-                    .child(tr("Back", "上一步")),
-                ),
-              )
-              .when(totalSteps > 1 && !onLastStep, (el) =>
-                el.child(
-                  h_flex()
-                    .id("acp-q-next")
-                    .h(32)
-                    .px(14)
-                    .items_center()
-                    .justify_center()
-                    .rounded(8)
-                    .border_1()
-                    .border_color(accentBorder)
-                    .bg(withAlpha(accentBorder, isDark ? "22" : "14"))
-                    .text_size(12.5)
-                    .font_medium()
-                    .text_color(accentBorder)
-                    .cursor_pointer()
-                    .hover((s) => s.bg(withAlpha(accentBorder, isDark ? "34" : "22")))
-                    .on_mouse_down("left", stopMouse)
-                    .on_click((_e, cx) => this.switchQuestionStep(activeQuestion, stepIdx + 1, cx))
-                    .child(tr("Next", "下一步")),
-                ),
-              )
-              .child(
-                h_flex()
-                  .id("acp-q-submit")
-                  .h(32)
-                  .px(16)
-                  .items_center()
-                  .justify_center()
-                  .rounded(8)
-                  .border_1()
-                  .border_color(canSubmit ? accentBorder : t.border)
-                  .bg(canSubmit ? accentBorder : t.raised)
-                  .text_size(12.5)
-                  .font_medium()
-                  .text_color(canSubmit ? "#ffffff" : t.dim)
-                  .when(canSubmit, (btn) =>
-                    btn
-                      .cursor_pointer()
-                      .hover((s) => s.opacity(0.9))
-                      .on_mouse_down("left", stopMouse)
-                      .on_click((_e, cx) => this.submitActiveQuestion(activeQuestion, terminal, cx)),
-                  )
-                  .child(tr("Submit", "提交")),
-              ),
-          ),
-      );
+    return renderAcpQuestionCard(this, {
+      t,
+      activeQuestion,
+      terminal,
+      mono,
+      isDark: Boolean(readSettings()?.dark ?? true),
+      LANE_MAX_W,
+      ICONS,
+      tr,
+      withAlpha,
+      stopMouse,
+      stopScroll,
+    });
   }
 
   renderComposer(t, k, st, shortCwd, isTab = false, mono = "JetBrains Mono", inboxItems = [], activeQuestion = null) {
@@ -8208,9 +7950,29 @@ export default class Peek extends View {
             return;
           }
         }
-        if (activeQuestion && !this.questionCustomFocused && !this.inputFocused && !this.configFilterFocused && !this.inboxEditFocused) {
+        if (activeQuestion && !this.questionCustomFocused && !this.configFilterFocused && !this.inboxEditFocused) {
           const noMod = !e.modifiers?.control && !e.modifiers?.alt && !e.modifiers?.platform;
-          const qStep = activeQuestion.questions?.[this.questionDraft?.stepIndex || 0] ?? activeQuestion.questions?.[0];
+          const stepIdx = Math.max(0, Math.min(this.questionDraft?.stepIndex || 0, Math.max(0, activeQuestion.questions.length - 1)));
+          const qStep = activeQuestion.questions?.[stepIdx] ?? activeQuestion.questions?.[0];
+          if (noMod && qStep && (e.key === "up" || e.key === "down")) {
+            if (this.moveActiveQuestionFocus(e.key === "up" ? -1 : 1, cx)) {
+              cx.stop_propagation();
+              return;
+            }
+          }
+          if (noMod && qStep?.multi_select && e.key === "space") {
+            const fIdx = getQuestionFocusIndex(qStep, this.questionDraft);
+            if (fIdx >= 0 && fIdx < qStep.options.length) {
+              this.selectQuestionOption(activeQuestion, qStep, qStep.options[fIdx].value, cx);
+              cx.stop_propagation();
+              return;
+            }
+          }
+          if (noMod && activeQuestion.questions.length > 1 && (e.key === "left" || e.key === "right")) {
+            this.switchQuestionStep(activeQuestion, stepIdx + (e.key === "left" ? -1 : 1), cx);
+            cx.stop_propagation();
+            return;
+          }
           if (noMod && qStep && /^[1-9]$/.test(String(e.key ?? ""))) {
             const num = Number(e.key);
             if (num >= 1 && num <= qStep.options.length) {

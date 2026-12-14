@@ -47,6 +47,17 @@ function markerTokenValue(token) {
   return null;
 }
 
+function leadingIndent(rawLine) {
+  let n = 0;
+  const s = String(rawLine ?? "");
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === " ") n += 1;
+    else if (s[i] === "\t") n += 2;
+    else break;
+  }
+  return n;
+}
+
 /**
  * Splits a concise option title from its description on ` — ` / ` – ` / ` - `
  * or a colon, guarding URLs, drive letters and long left sides.
@@ -69,11 +80,298 @@ function splitOptionLabelDescription(text) {
 }
 
 /**
+ * Splits a trailing balanced parenthetical note (`方案 1（说明...）` or `Redis (fast)`)
+ * into `{ label, description }`, falling back to `splitOptionLabelDescription`.
+ */
+function splitTrailingParenDesc(rawOpt) {
+  const t = String(rawOpt ?? "").trim();
+  if (!t) return { label: "", description: null };
+  const last = t[t.length - 1];
+  const openChar = last === "）" ? "（" : last === ")" ? "(" : null;
+  if (openChar) {
+    let depth = 0;
+    let openIdx = -1;
+    for (let i = t.length - 1; i >= 0; i--) {
+      const ch = t[i];
+      if (ch === last) depth += 1;
+      else if (ch === openChar) {
+        depth -= 1;
+        if (depth === 0) {
+          openIdx = i;
+          break;
+        }
+      }
+    }
+    if (openIdx > 0) {
+      const head = t.slice(0, openIdx).trim();
+      const inner = t.slice(openIdx + 1, t.length - 1).trim();
+      if (head && head.length <= 36 && inner.length >= 3) {
+        return { label: head, description: inner };
+      }
+    }
+  }
+  return splitOptionLabelDescription(t);
+}
+
+/**
+ * Finds regex matches whose start index is outside parens/brackets and inline code spans.
+ */
+function findTopLevelMatches(text, regex) {
+  const s = String(text ?? "");
+  const topAt = new Uint8Array(s.length);
+  let depth = 0;
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "`") {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+    if (ch === "(" || ch === "（" || ch === "[" || ch === "【") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")" || ch === "）" || ch === "]" || ch === "】") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth === 0) topAt[i] = 1;
+  }
+  const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+  const re = new RegExp(regex.source, flags);
+  const matches = [];
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex += 1;
+      continue;
+    }
+    if (topAt[m.index]) {
+      matches.push({ index: m.index, end: m.index + m[0].length, text: m[0] });
+    }
+  }
+  return matches;
+}
+
+function splitTopLevel(text, regex) {
+  const s = String(text ?? "");
+  const matches = findTopLevelMatches(s, regex);
+  if (matches.length === 0) return [s];
+  const parts = [];
+  let cursor = 0;
+  for (const m of matches) {
+    parts.push(s.slice(cursor, m.index));
+    cursor = m.end;
+  }
+  parts.push(s.slice(cursor));
+  return parts;
+}
+
+function stripRecommendedPrefix(text) {
+  let s = String(text ?? "").trim();
+  let recommended = false;
+  const rec = s.match(/^(?:\(recommended\)|（推荐）|\[recommended\]|【推荐】)\s*/i);
+  if (rec) {
+    recommended = true;
+    s = s.slice(rec[0].length).trim();
+  }
+  return { text: s, recommended };
+}
+
+/**
+ * Removes leading question framing from the first choice in an inline `A 还是 B` / `A or B` question,
+ * e.g. `本轮按 方案 1（...）` paired with `方案 2（...）` -> `方案 1（...）`.
+ */
+function cleanInlineFirstChoice(firstRaw, secondRaw, lang) {
+  let first = String(firstRaw ?? "").trim();
+  const second = String(secondRaw ?? "").trim();
+  if (!first) return first;
+
+  const colons = findTopLevelMatches(first, /[：:]\s*/);
+  if (colons.length > 0) {
+    const afterColon = first.slice(colons[colons.length - 1].end).trim();
+    if (afterColon.length >= 2) first = afterColon;
+  }
+
+  const kwMatch = second.match(/^(方案|方式|选项|模式|策略|版本|方法|路径|做法|Option|Plan|Mode|Approach)\b/i);
+  if (kwMatch) {
+    const kwRe = new RegExp(kwMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const hits = findTopLevelMatches(first, kwRe);
+    if (hits.length > 0 && hits[0].index > 0 && hits[0].index <= 24) {
+      const aligned = first.slice(hits[0].index).trim();
+      if (aligned.length >= 2) return aligned;
+    }
+  }
+
+  if (lang === "zh") {
+    const lead = first.match(
+      /^(?:(?:我们|咱们|你|你们|这里|本轮|本次|目前|当前|现在|默认|先)?(?:是要|是否|要|是|按|选|选择|采用|使用|用|走|倾向于?|希望|需要|打算))\s*(.+)$/,
+    );
+    if (lead && lead[1].trim().length >= 2) return lead[1].trim();
+
+    const subjVerb = first.match(/^([^，,。；;（(\s]{1,8}?)(?:采用|使用|选择|用|选|按)\s+(.+)$/);
+    if (subjVerb && subjVerb[2].trim().length >= 2) return subjVerb[2].trim();
+  } else {
+    let cleaned = first.replace(/^(?:should|shall|do|does|would|will|can|could)\s+(?:we|you|i|it)\s+/i, "").trim();
+    const secondStartsVerb = /^(?:use|keep|stick|go|stay|switch|run|enable|disable|keep|migrate|build|add|remove|drop|leave|allow|skip)\b/i.test(second);
+    if (!secondStartsVerb) {
+      const verbLead = cleaned.match(/^(?:use|choose|pick|select|prefer|want|go\s+with)\s+(.+)$/i);
+      if (verbLead && verbLead[1].trim().length >= 2) cleaned = verbLead[1].trim();
+    }
+    if (cleaned.length >= 2) return cleaned;
+  }
+  return first;
+}
+
+function finalizeInlineOptions(rawParts) {
+  const cleaned = rawParts
+    .map((p) => String(p ?? "").replace(/\*\*/g, "").replace(/^[，,、；;]+|[，,、；;。?？]+$/g, "").trim())
+    .filter(Boolean);
+  if (cleaned.length < 2 || cleaned.length > 6) return [];
+
+  const parsed = cleaned.map((raw) => {
+    const { text, recommended } = stripRecommendedPrefix(raw);
+    const { label, description } = splitTrailingParenDesc(text);
+    return { raw: text, label: label || text, description, recommended };
+  });
+
+  const labelCounts = new Map();
+  for (const item of parsed) {
+    labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+  }
+  const seenValues = new Set();
+  const out = [];
+  for (const item of parsed) {
+    const collision = (labelCounts.get(item.label) ?? 0) > 1;
+    const label = collision ? item.raw : item.label;
+    const description = collision ? null : item.description;
+    if (!label || seenValues.has(label)) return [];
+    seenValues.add(label);
+    out.push({ value: label, label, description, recommended: item.recommended });
+  }
+  return out;
+}
+
+/**
+ * Extracts inline options from a self-contained choice question such as:
+ * - `本轮按 方案 1（...），还是 方案 2（...）？`
+ * - `方式 A 还是 方式 B？`
+ * - `保持不自动覆盖（...），还是 AirPlay 启动时自动切 I？`
+ * - `Use Redis or SQLite?`
+ * - `是否开启 TLS？（是 / 否）`
+ */
+function extractInlineQuestionOptions(bodyText) {
+  const raw = String(bodyText ?? "").trim();
+  if (!raw) return [];
+  const endsWithQ = /[?？]\s*$/.test(raw);
+  const body = raw.replace(/[?？]+\s*$/, "").trim();
+  if (!body) return [];
+
+  // 1. Chinese `还是` (outside parens/code)
+  const zhOr = findTopLevelMatches(body, /(?:[，,]\s*)?还是\s*/);
+  if (zhOr.length >= 1) {
+    const lastHit = zhOr[zhOr.length - 1];
+    const before = body.slice(0, lastHit.index).trim();
+    const after = body.slice(lastHit.end).trim();
+    if (before && after) {
+      let headParts = [before];
+      const enumParts = splitTopLevel(before, /\s*、\s*/).map((s) => s.trim()).filter(Boolean);
+      if (enumParts.length >= 2 && enumParts.length <= 5 && enumParts.every((p) => p.length <= 48)) {
+        headParts = enumParts;
+      }
+      headParts[0] = cleanInlineFirstChoice(headParts[0], headParts[1] ?? after, "zh");
+      const opts = finalizeInlineOptions([...headParts, after]);
+      if (opts.length >= 2) return opts;
+    }
+  }
+
+  // 2. English `or` (only on explicit `?` questions, outside parens/code)
+  if (endsWithQ) {
+    const enOr = findTopLevelMatches(body, /(?:,\s*|\s+)or\s+/i);
+    if (enOr.length >= 1) {
+      const lastHit = enOr[enOr.length - 1];
+      const before = body.slice(0, lastHit.index).trim();
+      const after = body.slice(lastHit.end).trim();
+      if (before && after && !/^(?:not|so|more|less|else|anything|something|what)$/i.test(after)) {
+        let headParts = [before];
+        const commaParts = splitTopLevel(before, /,\s*/).map((s) => s.trim()).filter(Boolean);
+        if (commaParts.length >= 2 && commaParts.length <= 5 && commaParts.every((p) => p.length <= 48)) {
+          headParts = commaParts;
+        }
+        headParts[0] = cleanInlineFirstChoice(headParts[0], headParts[1] ?? after, "en");
+        const opts = finalizeInlineOptions([...headParts, after]);
+        if (opts.length >= 2) return opts;
+      }
+    }
+  }
+
+  // 3. Trailing parenthetical slash choices: `是否开启 TLS？（是 / 否）`, `Enable TLS? (Yes / No)`
+  const parenTail = raw.match(/[（(]([^()（）]{2,80})[）)]\s*[?？]?\s*$/);
+  if (parenTail) {
+    const inner = parenTail[1].trim();
+    if (/[\/｜|]/.test(inner) && !/:\/\//.test(inner) && !/^\//.test(inner)) {
+      const parts = inner.split(/\s*[/｜|]\s*/).map((s) => s.trim()).filter(Boolean);
+      if (parts.length >= 2 && parts.length <= 6 && parts.every((p) => p.length <= 36 && !/^\./.test(p))) {
+        const opts = finalizeInlineOptions(parts);
+        if (opts.length >= 2) return opts;
+      }
+    }
+  }
+
+  // 4. Explicit top-level `A / B` short choice on a `?`/`？` line
+  if (endsWithQ && !/:\/\//.test(body)) {
+    const slashParts = splitTopLevel(body, /\s+\/\s+|\s*／\s*/).map((s) => s.trim()).filter(Boolean);
+    if (slashParts.length >= 2 && slashParts.length <= 5 && slashParts.every((p) => p.length <= 40 && !/^\//.test(p))) {
+      const opts = finalizeInlineOptions(slashParts);
+      if (opts.length >= 2) return opts;
+    }
+  }
+
+  return [];
+}
+
+function looksLikeQuestionOptionItem(opt) {
+  const raw = String(opt?.rawText ?? opt?.description ?? opt?.label ?? "").trim();
+  if (!raw) return false;
+  if (/[?？]\s*$/.test(raw)) return true;
+  if (findTopLevelMatches(raw, /(?:[，,]\s*)?还是\s*/).length > 0) return true;
+  if (/[（(]\s*(?:是\s*[/｜|]\s*否|yes\s*[/｜|]\s*no)\s*[）)]\s*$/i.test(raw)) return true;
+  return false;
+}
+
+/**
+ * Returns true when a parsed numbered/lettered list is actually a list of
+ * distinct questions (e.g. `1. Topic A: X or Y?\n2. Topic B: P or Q?`) rather
+ * than mutually exclusive options for a single question.
+ */
+function groupLooksLikeQuestionList(group) {
+  const opts = Array.isArray(group?.options) ? group.options : [];
+  if (opts.length < 2) return false;
+  const qCount = opts.filter(looksLikeQuestionOptionItem).length;
+  return qCount >= 2 && qCount * 2 >= opts.length;
+}
+
+function parseIndentedBulletOption(rawLine) {
+  const indent = leadingIndent(rawLine);
+  const trimmed = String(rawLine ?? "").trim();
+  const m = trimmed.match(/^[-*•]\s+(.+)$/);
+  if (!m) return null;
+  const wasBold = /^\*\*/.test(m[1].trim());
+  const rawText = m[1].replace(/\*\*/g, "").trim();
+  const { text, recommended } = stripRecommendedPrefix(rawText);
+  const { label, description } = splitTrailingParenDesc(text);
+  if (!label) return null;
+  return { value: label, label, description, recommended, marker: "bullet", token: null, indent, rawText, wasBold };
+}
+
+/**
  * Parses one plain-text option line: `[1] x`, `1. x`, `1) x`, `A. x`, `A) x`,
  * `1、x`, `选项 A：x`, `方案 1：x`, optionally behind bullets/bold and with a
  * leading `(Recommended)` marker or a trailing ` — description` split.
  */
 function parseChatOptionLine(rawLine) {
+  const indent = leadingIndent(rawLine);
   let s = String(rawLine ?? "").trim();
   if (!s) return null;
   s = s.replace(/^(?:[-*•❯›>]\s*)+/, "").trim();
@@ -101,16 +399,12 @@ function parseChatOptionLine(rawLine) {
     }
   }
   if (!m) return null;
-  let text = String(rest ?? "").replace(/\*\*/g, "");
-  let recommended = false;
-  const rec = text.match(/^(?:\(recommended\)|（推荐）|\[recommended\]|【推荐】)\s*/i);
-  if (rec) {
-    recommended = true;
-    text = text.slice(rec[0].length);
-  }
+  const wasBold = /^\*\*/.test(String(rest ?? "").trim());
+  const rawText = String(rest ?? "").replace(/\*\*/g, "").trim();
+  const { text, recommended } = stripRecommendedPrefix(rawText);
   const { label, description } = splitOptionLabelDescription(text);
   if (!label) return null;
-  return { value: label, label, description, recommended, marker: style, token };
+  return { value: label, label, description, recommended, marker: style, token, indent, rawText, wasBold };
 }
 
 function looksLikeQuestionPromptLine(rawLine) {
@@ -297,11 +591,12 @@ export function extractStructuredBlockQuestion(entries, st = null) {
 
 function relaxedGroupPasses(group, isLast) {
   if (!optionsLookConsistent(group.options)) return false;
-  const promptOk = looksLikeQuestionPromptLine(group.promptLine);
+  const isQuestionList = groupLooksLikeQuestionList(group);
+  const promptOk = looksLikeQuestionPromptLine(group.promptLine) || group.hasNestedSubOptions === true;
   const trailing = group.trailing ?? [];
   const closingAsk = trailing.find((l) => isClosingAskLine(l)) ?? "";
   const explicitAsk = trailing.some((l) => EXPLICIT_CHOICE_ASK_RE.test(cleanPromptishLine(l)));
-  const cue = promptOk || (isLast && Boolean(closingAsk));
+  const cue = promptOk || isQuestionList || (isLast && Boolean(closingAsk));
   if (!cue) return false;
   if (isInformationalHeadingLine(group.promptLine) && !explicitAsk) return false;
   if (!group.multi_select && closingAsk && /多选|可多选|multi[- ]?select|select all that apply/i.test(closingAsk)) {
@@ -312,6 +607,52 @@ function relaxedGroupPasses(group, isLast) {
     group.question = cleanPromptishLine(closingAsk);
   }
   return true;
+}
+
+/**
+ * Expands a group whose items are actually separate questions (e.g. a numbered
+ * list of `Topic: A or B?` questions) into individual step questions, or drops
+ * the group if none of those questions contain selectable choices so unrelated
+ * questions never appear as options of one question.
+ */
+function expandQuestionGroup(group) {
+  if (!groupLooksLikeQuestionList(group)) return [group];
+  const expanded = group.options.map((o) => {
+    const hasSplit = Boolean(o.description && o.description !== o.label);
+    const header = hasSplit && o.label.length <= 40 ? o.label : null;
+    const question = hasSplit ? `${o.label}：${o.description}` : o.label;
+    const bodyForOptions = hasSplit ? o.description : o.label;
+    const options = extractInlineQuestionOptions(bodyForOptions);
+    const multi = /多选|multi[- ]?select|select all that apply|可多选/i.test(o.rawText || question);
+    return {
+      header,
+      question,
+      multi_select: multi,
+      required: false,
+      allow_custom: true,
+      other_sentinel: null,
+      field_type: multi ? "array" : "string",
+      default_value: null,
+      options,
+    };
+  });
+  return expanded.some((q) => q.options.length >= 2) ? expanded : [];
+}
+
+function isFreshSequenceToken(token) {
+  const t = String(token ?? "").trim().toUpperCase();
+  return t === "1" || t === "A";
+}
+
+function canPromoteToNestedHeading(parentOpt, nextOpt, promptLine) {
+  if (!parentOpt || !nextOpt || nextOpt.marker === parentOpt.marker) return false;
+  const deeper = nextOpt.indent > parentOpt.indent;
+  const fresh = isFreshSequenceToken(nextOpt.token);
+  const headingCue =
+    /[?？:：]\s*$/.test(parentOpt.rawText || "") ||
+    parentOpt.wasBold ||
+    (parentOpt.marker?.startsWith("n:") && looksLikeQuestionPromptLine(promptLine));
+  return (deeper && (fresh || nextOpt.marker === "bullet" || headingCue)) || (fresh && headingCue);
 }
 
 /**
@@ -342,6 +683,45 @@ export function extractChatFallbackQuestion(entries, st = null) {
     return cands[cands.length - 1] ?? "";
   };
 
+  const makeGroup = (promptLine, header = null, hasNestedSubOptions = false) => {
+    const multi = /多选|multi[- ]?select|select all that apply|可多选/i.test(promptLine);
+    return {
+      id: `chat_q_${groups.length + 1}`,
+      header,
+      question: promptLine || "Please choose an option:",
+      multi_select: multi,
+      required: false,
+      allow_custom: true,
+      custom_field_id: `chat_q_${groups.length + 1}_other`,
+      other_sentinel: null,
+      field_type: multi ? "array" : "string",
+      default_value: null,
+      options: [],
+      promptLine,
+      hasNestedSubOptions,
+      trailing: [],
+      _trailingSet: false,
+    };
+  };
+
+  const promoteParentOpt = (parentOpt, firstSubOpt) => {
+    const hasSplit = Boolean(parentOpt.description && parentOpt.description !== parentOpt.label);
+    const header = hasSplit && parentOpt.label.length <= 40
+      ? parentOpt.label
+      : !hasSplit && parentOpt.label.length <= 36
+        ? parentOpt.label.replace(/[?？:：]\s*$/, "").trim() || null
+        : null;
+    const question = hasSplit ? `${parentOpt.label}：${parentOpt.description}` : parentOpt.label;
+    const multi = /多选|multi[- ]?select|select all that apply|可多选/i.test(parentOpt.rawText || question);
+    current.header = header;
+    current.question = question;
+    current.promptLine = question;
+    current.multi_select = multi;
+    current.field_type = multi ? "array" : "string";
+    current.hasNestedSubOptions = true;
+    current.options = [firstSubOpt];
+  };
+
   const commit = () => {
     if (current && current.options.length >= 2) groups.push(current);
     current = null;
@@ -369,8 +749,22 @@ export function extractChatFallbackQuestion(entries, st = null) {
       }
       continue;
     }
-    const opt = parseChatOptionLine(trimmed);
+    const opt = parseChatOptionLine(rawLine);
     if (opt) {
+      if (current && current.options.length === 1 && canPromoteToNestedHeading(current.options[0], opt, current.promptLine)) {
+        promoteParentOpt(current.options[0], opt);
+        continue;
+      }
+      if (
+        current &&
+        current.hasNestedSubOptions &&
+        current.options.length >= 2 &&
+        opt.marker !== current.options[0].marker &&
+        opt.indent <= current.options[0].indent
+      ) {
+        commit();
+        pendingPromptLines = [];
+      }
       if (!current) {
         const promptLine = promptFromPending();
         if (strict && !looksLikeQuestionPromptLine(promptLine) && !hadQuestionTool) {
@@ -379,33 +773,43 @@ export function extractChatFallbackQuestion(entries, st = null) {
         }
         assignTrailing();
         trailingLines = [];
-        const multi = /多选|multi[- ]?select|select all that apply|可多选/i.test(promptLine);
-        current = {
-          id: `chat_q_${groups.length + 1}`,
-          header: null,
-          question: promptLine || "Please choose an option:",
-          multi_select: multi,
-          required: false,
-          allow_custom: true,
-          custom_field_id: `chat_q_${groups.length + 1}_other`,
-          other_sentinel: null,
-          field_type: multi ? "array" : "string",
-          default_value: null,
-          options: [],
-          promptLine,
-          trailing: [],
-          _trailingSet: false,
-        };
+        current = makeGroup(promptLine);
       }
       current.options.push(opt);
-    } else {
-      if (current) {
-        commit();
-        pendingPromptLines = [];
-      }
-      pendingPromptLines.push(trimmed);
-      trailingLines.push(trimmed);
+      continue;
     }
+
+    // Handle indented bullet sub-options under a numbered question heading (e.g. `1. Question?\n   - Opt A\n   - Opt B`).
+    const bulletOpt = parseIndentedBulletOption(rawLine);
+    if (bulletOpt && current) {
+      if (current.options.length === 1 && canPromoteToNestedHeading(current.options[0], bulletOpt, current.promptLine)) {
+        promoteParentOpt(current.options[0], bulletOpt);
+        continue;
+      }
+      if (current.hasNestedSubOptions && current.options[0]?.marker === "bullet" && bulletOpt.indent >= current.options[0].indent) {
+        current.options.push(bulletOpt);
+        continue;
+      }
+    }
+
+    // Handle indented continuation lines on a numbered item (e.g. `1. **Topic**\n   方式 A 还是 方式 B？`).
+    const indent = leadingIndent(rawLine);
+    if (current && current.options.length >= 1 && !bulletOpt && indent > current.options[current.options.length - 1].indent) {
+      const lastOpt = current.options[current.options.length - 1];
+      const cont = trimmed.replace(/\*\*/g, "").trim();
+      if (cont) {
+        lastOpt.description = lastOpt.description ? `${lastOpt.description} ${cont}` : cont;
+        lastOpt.rawText = `${lastOpt.rawText} ${cont}`;
+        continue;
+      }
+    }
+
+    if (current) {
+      commit();
+      pendingPromptLines = [];
+    }
+    pendingPromptLines.push(trimmed);
+    trailingLines.push(trimmed);
   }
   commit();
   assignTrailing();
@@ -420,7 +824,10 @@ export function extractChatFallbackQuestion(entries, st = null) {
   const kept = strict ? groups : groups.filter((g, gi) => relaxedGroupPasses(g, gi === groups.length - 1));
   if (kept.length === 0) return null;
 
-  const questions = kept.map((g, i) => {
+  const expandedGroups = kept.flatMap(expandQuestionGroup);
+  if (expandedGroups.length === 0) return null;
+
+  const questions = expandedGroups.map((g, i) => {
     const id = `chat_q_${i + 1}`;
     return {
       id,
@@ -510,6 +917,7 @@ function isRecommendedOption(opt) {
  */
 export function createQuestionDraft(questionObj) {
   const byId = {};
+  const focusById = {};
   const list = Array.isArray(questionObj?.questions) ? questionObj.questions : [];
   for (const q of list) {
     let selected = [];
@@ -529,12 +937,69 @@ export function createQuestionDraft(questionObj) {
       if (rec) selected = [rec.value];
     }
     byId[q.id] = { selected, customText };
+    const preIdx = selected.length > 0 ? q.options.findIndex((o) => o.value === selected[0]) : -1;
+    focusById[q.id] = preIdx >= 0 ? preIdx : 0;
   }
   return {
     requestId: questionObj?.request_id ?? "",
     stepIndex: 0,
     answers: byId,
+    focusById,
   };
+}
+
+/**
+ * Returns the active row index (`0..options.length-1` for options, or `options.length`
+ * for the custom-answer row when present) for keyboard ↑↓ navigation.
+ */
+export function getQuestionFocusIndex(qItem, draft) {
+  if (!qItem) return 0;
+  const optCount = Array.isArray(qItem.options) ? qItem.options.length : 0;
+  const hasCustom = Boolean(qItem.allow_custom || optCount === 0);
+  const totalRows = optCount + (hasCustom ? 1 : 0);
+  if (totalRows <= 0) return 0;
+  const stored = draft?.focusById?.[qItem.id];
+  if (typeof stored === "number" && Number.isInteger(stored) && stored >= 0 && stored < totalRows) {
+    return stored;
+  }
+  const entry = draft?.answers?.[qItem.id];
+  if (!qItem.multi_select && String(entry?.customText ?? "").trim() && hasCustom) {
+    return optCount;
+  }
+  const firstSel = Array.isArray(entry?.selected) ? entry.selected[0] : null;
+  if (firstSel != null) {
+    const idx = qItem.options.findIndex((o) => o.value === firstSel);
+    if (idx >= 0) return idx;
+  }
+  return 0;
+}
+
+/**
+ * Moves the keyboard cursor by `delta` (`-1` for ↑, `+1` for ↓) with wrap-around
+ * across options and the optional custom-answer row. On single-select questions,
+ * landing on an option immediately selects it and clears any custom text.
+ */
+export function stepQuestionFocus(qItem, draft, delta) {
+  if (!qItem || !draft) return null;
+  const optCount = Array.isArray(qItem.options) ? qItem.options.length : 0;
+  const hasCustom = Boolean(qItem.allow_custom || optCount === 0);
+  const totalRows = optCount + (hasCustom ? 1 : 0);
+  if (totalRows <= 0) return null;
+  if (!draft.focusById) draft.focusById = {};
+  if (!draft.answers[qItem.id]) draft.answers[qItem.id] = { selected: [], customText: "" };
+
+  const curIdx = getQuestionFocusIndex(qItem, draft);
+  const step = delta < 0 ? -1 : 1;
+  const nextIdx = (curIdx + step + totalRows) % totalRows;
+  draft.focusById[qItem.id] = nextIdx;
+
+  const isCustom = hasCustom && nextIdx === optCount;
+  const option = !isCustom ? (qItem.options[nextIdx] ?? null) : null;
+  if (!isCustom && option && !qItem.multi_select) {
+    draft.answers[qItem.id].selected = [option.value];
+    draft.answers[qItem.id].customText = "";
+  }
+  return { nextIdx, isCustom, option };
 }
 
 /**

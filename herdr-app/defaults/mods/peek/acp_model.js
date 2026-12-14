@@ -8,6 +8,8 @@ export {
   extractStructuredBlockQuestion,
   normalizePendingQuestion,
   createQuestionDraft,
+  getQuestionFocusIndex,
+  stepQuestionFocus,
   isQuestionItemAnswered,
   buildQuestionSubmission,
 } from "./question_model.js";

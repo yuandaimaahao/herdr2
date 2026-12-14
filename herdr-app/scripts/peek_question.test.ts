@@ -5,6 +5,8 @@ import {
   extractChatFallbackQuestion,
   normalizePendingQuestion,
   createQuestionDraft,
+  getQuestionFocusIndex,
+  stepQuestionFocus,
   buildQuestionSubmission,
 } from "../defaults/mods/peek/acp_model.js";
 import {
@@ -323,5 +325,216 @@ describe("informational lists must not become question cards", () => {
       mode: "elicitation",
       content: { q1: "mcp" },
     });
+  });
+});
+
+describe("numbered multi-question lists split into per-question steps", () => {
+  test("splits numbered Chinese inline-choice questions (user-reported 3-question screenshot) into 3 steps", () => {
+    const entries = turn(
+      [
+        "请确认你的选择（连同上一条的 2 项）：",
+        "",
+        "1. **横屏 90° 偏转（Case 2 & 3）**：本轮按 方案 1（`I` 模式内置横屏 90° 补偿 + 设置面板左/右/不旋转切换），还是 方案 2（先只做 `I` 模式 + 黑边裁剪，横屏留到下一轮）？",
+        "2. **`FancPlatApi.aar` 衔接**：方式 A 还是 方式 B？",
+        "3. **AirPlay 是否自动切 `I` 模式**：保持不自动覆盖（用户手动选 `iOS(I)` 并记住），还是 AirPlay 启动时自动切 `I`？",
+      ].join("\n"),
+    );
+    const q = normalizePendingQuestion(null, entries, "idle")!;
+    expect(q).not.toBeNull();
+    expect(q.mode).toBe("chat_fallback");
+    expect(q.questions).toHaveLength(3);
+
+    expect(q.questions[0].header).toBe("横屏 90° 偏转（Case 2 & 3）");
+    expect(q.questions[0].options.map((o: any) => o.label)).toEqual(["方案 1", "方案 2"]);
+    expect(q.questions[0].options[0].description).toBe("`I` 模式内置横屏 90° 补偿 + 设置面板左/右/不旋转切换");
+    expect(q.questions[0].options[1].description).toBe("先只做 `I` 模式 + 黑边裁剪，横屏留到下一轮");
+
+    expect(q.questions[1].header).toBe("`FancPlatApi.aar` 衔接");
+    expect(q.questions[1].options.map((o: any) => o.label)).toEqual(["方式 A", "方式 B"]);
+
+    expect(q.questions[2].header).toBe("AirPlay 是否自动切 `I` 模式");
+    expect(q.questions[2].options.map((o: any) => o.label)).toEqual(["保持不自动覆盖", "AirPlay 启动时自动切 `I`"]);
+    expect(q.questions[2].options[0].description).toBe("用户手动选 `iOS(I)` 并记住");
+    expect(q.questions[2].options[1].description).toBeNull();
+
+    const draft = createQuestionDraft(q);
+    draft.answers[q.questions[0].id].selected = ["方案 2"];
+    draft.answers[q.questions[1].id].selected = ["方式 B"];
+    draft.answers[q.questions[2].id].selected = ["AirPlay 启动时自动切 `I`"];
+    const sub = buildQuestionSubmission(q, draft)!;
+    expect(sub.mode).toBe("chat_fallback");
+    expect(sub.text).toContain("横屏 90° 偏转（Case 2 & 3）");
+    expect(sub.text).toContain("→ 方案 2");
+    expect(sub.text).toContain("→ 方式 B");
+    expect(sub.text).toContain("→ AirPlay 启动时自动切 `I`");
+  });
+
+  test("splits two-line numbered inline-choice questions and English `or` / `(Yes / No)` questions", () => {
+    const zhTwoLine = turn(
+      [
+        "请确认：",
+        "1. **缓存层**",
+        "   使用 Redis 还是 SQLite？",
+        "2. **TLS 开关**",
+        "   是否默认开启？（是 / 否）",
+      ].join("\n"),
+    );
+    const qZh = normalizePendingQuestion(null, zhTwoLine, "done")!;
+    expect(qZh.questions).toHaveLength(2);
+    expect(qZh.questions[0].options.map((o: any) => o.label)).toEqual(["Redis", "SQLite"]);
+    expect(qZh.questions[1].options.map((o: any) => o.label)).toEqual(["是", "否"]);
+
+    const en = turn(
+      [
+        "Please confirm:",
+        "1. **Auth method**: Should we use OAuth2 or JWT?",
+        "2. **Cache layer**: Use Redis, or stick with in-memory?",
+        "3. **TLS**: Enable TLS by default? (Yes / No)",
+      ].join("\n"),
+    );
+    const qEn = normalizePendingQuestion(null, en, "idle")!;
+    expect(qEn.questions).toHaveLength(3);
+    expect(qEn.questions[0].options.map((o: any) => o.label)).toEqual(["OAuth2", "JWT"]);
+    expect(qEn.questions[1].options.map((o: any) => o.label)).toEqual(["Use Redis", "stick with in-memory"]);
+    expect(qEn.questions[2].options.map((o: any) => o.label)).toEqual(["Yes", "No"]);
+  });
+
+  test("extracts numbered questions with nested lettered or bullet sub-options into separate steps", () => {
+    const lettered = turn(
+      [
+        "请确认以下 2 项：",
+        "",
+        "1. **横屏 90° 偏转（Case 2 & 3）**",
+        "   - A. 方案 1：内置横屏 90° 补偿",
+        "   - B. 方案 2：先只做黑边裁剪",
+        "",
+        "2. **`FancPlatApi.aar` 衔接**",
+        "   - A. 方式 A",
+        "   - B. 方式 B",
+      ].join("\n"),
+    );
+    const q1 = normalizePendingQuestion(null, lettered, "idle")!;
+    expect(q1.questions).toHaveLength(2);
+    expect(q1.questions[0].header).toBe("横屏 90° 偏转（Case 2 & 3）");
+    expect(q1.questions[0].options.map((o: any) => o.label)).toEqual(["方案 1", "方案 2"]);
+    expect(q1.questions[1].header).toBe("`FancPlatApi.aar` 衔接");
+    expect(q1.questions[1].options.map((o: any) => o.label)).toEqual(["方式 A", "方式 B"]);
+
+    const bullets = turn(
+      [
+        "请确认以下问题：",
+        "1. 横屏 90° 偏转如何处理？",
+        "   - 方案 1（内置补偿）",
+        "   - 方案 2（先只做黑边裁剪）",
+        "2. AirPlay 是否自动切模式？",
+        "   - 保持不自动覆盖",
+        "   - 自动切 I 模式",
+      ].join("\n"),
+    );
+    const q2 = normalizePendingQuestion(null, bullets, "done")!;
+    expect(q2.questions).toHaveLength(2);
+    expect(q2.questions[0].options.map((o: any) => o.label)).toEqual(["方案 1", "方案 2"]);
+    expect(q2.questions[0].options[0].description).toBe("内置补偿");
+    expect(q2.questions[1].options.map((o: any) => o.label)).toEqual(["保持不自动覆盖", "自动切 I 模式"]);
+  });
+
+  test("pure open-ended numbered questions without selectable options never become fake options", () => {
+    const openEnded = turn(
+      [
+        "请确认以下 3 个问题：",
+        "1. 默认监听端口是多少？",
+        "2. 配置文件路径放在哪里？",
+        "3. 日志需要保留几天？",
+      ].join("\n"),
+    );
+    expect(normalizePendingQuestion(null, openEnded, "idle")).toBeNull();
+    expect(normalizePendingQuestion(null, openEnded, "blocked")).toBeNull();
+  });
+
+  test("mixed multi-question list keeps open-ended step with custom input when other steps have choices", () => {
+    const mixed = turn(
+      [
+        "请确认：",
+        "1. 鉴权方式：OAuth2 还是 JWT？",
+        "2. 默认监听端口是多少？",
+      ].join("\n"),
+    );
+    const q = normalizePendingQuestion(null, mixed, "idle")!;
+    expect(q.questions).toHaveLength(2);
+    expect(q.questions[0].options.map((o: any) => o.label)).toEqual(["OAuth2", "JWT"]);
+    expect(q.questions[1].options).toEqual([]);
+    expect(q.questions[1].allow_custom).toBe(true);
+  });
+});
+
+describe("keyboard ↑↓ focus stepping on question cards", () => {
+  test("single-select wraps across options and custom row, selecting landed options and clearing customText", () => {
+    const q = normalizePendingQuestion(
+      null,
+      turn("请选择方案：\n1. 方案 A\n2. (Recommended) 方案 B"),
+      "idle",
+    )!;
+    const qItem = q.questions[0];
+    const draft = createQuestionDraft(q);
+    expect(getQuestionFocusIndex(qItem, draft)).toBe(1);
+
+    // Down from last option -> custom row (index 2)
+    const toCustom = stepQuestionFocus(qItem, draft, 1)!;
+    expect(toCustom.isCustom).toBe(true);
+    expect(toCustom.nextIdx).toBe(2);
+    draft.answers[qItem.id].customText = "自定义";
+
+    // Down from custom row -> wraps to option 0 and selects it, clearing customText
+    const toFirst = stepQuestionFocus(qItem, draft, 1)!;
+    expect(toFirst.isCustom).toBe(false);
+    expect(toFirst.nextIdx).toBe(0);
+    expect(draft.answers[qItem.id].selected).toEqual(["方案 A"]);
+    expect(draft.answers[qItem.id].customText).toBe("");
+
+    // Up from option 0 -> wraps to custom row (index 2)
+    const upToCustom = stepQuestionFocus(qItem, draft, -1)!;
+    expect(upToCustom.isCustom).toBe(true);
+    expect(upToCustom.nextIdx).toBe(2);
+
+    // Up from custom row -> option 1
+    const upToSecond = stepQuestionFocus(qItem, draft, -1)!;
+    expect(upToSecond.isCustom).toBe(false);
+    expect(upToSecond.nextIdx).toBe(1);
+    expect(draft.answers[qItem.id].selected).toEqual(["方案 B"]);
+  });
+
+  test("multi-select moves focus without altering selections, and allow_custom=false wraps directly", () => {
+    const q = normalizePendingQuestion(
+      {
+        request_id: "q-m",
+        questions: [
+          {
+            id: "checks",
+            question: "Enable checks?",
+            multi_select: true,
+            allow_custom: false,
+            options: [
+              { value: "lint", label: "Lint" },
+              { value: "test", label: "Test" },
+            ],
+          },
+        ],
+      },
+      [],
+      "blocked",
+    )!;
+    const qItem = q.questions[0];
+    const draft = createQuestionDraft(q);
+    expect(getQuestionFocusIndex(qItem, draft)).toBe(0);
+    expect(draft.answers.checks.selected).toEqual([]);
+
+    const step1 = stepQuestionFocus(qItem, draft, 1)!;
+    expect(step1.nextIdx).toBe(1);
+    expect(step1.isCustom).toBe(false);
+    expect(draft.answers.checks.selected).toEqual([]);
+
+    const wrap = stepQuestionFocus(qItem, draft, 1)!;
+    expect(wrap.nextIdx).toBe(0);
+    expect(wrap.isCustom).toBe(false);
   });
 });
