@@ -189,6 +189,8 @@ Pair 和 Drove 使用同一套[工作区协议](../workspace-provider-v1.md)。�
 
 普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。在可信的主 Harness 目录运行 `./bin/harness candidate --help` 确认支持新版协议。完成本机 AOSP 或 Buildlink 绑定后，在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
 
+CLI 副手等待启动确认时，派单返回 `blocked` 和 `pendingPermission`。核对弹窗并获得授权后，运行 `h2 approve <副手地址>`，Core 会继续原派单。用 `h2 deny <副手地址>` 拒绝。通过 `h2 pair status` 跟踪原 `dispatchId`，无需重复派单。
+
 ```bash
 h2 pair dispatch --verify provider:check "修复侧栏状态恢复，并补充测试"
 h2 pair diff --id "$ID" --path frameworks/base
@@ -291,6 +293,8 @@ MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`、`verify_cmd`，
 
 ### 6.3 常用 `h2 pair` CLI 命令参考
 
+每次派单交付**一个可独立验证的结果**。主会话说明预期行为、涉及模块、约束、验收标准和验证命令，副手自行定位实现、调用方和测试。默认无需列出文件。已知入口时可用 `--files` 提供线索，需要限制修改范围时再加 `--strict-files`。
+
 ```bash
 # 为当前主会话绑定一个 Codex 无头副手（开启 Fast 模式）
 h2 pair bind --agent codex --fast true
@@ -298,10 +302,9 @@ h2 pair bind --agent codex --fast true
 # 查看当前配对状态、累计用量与最近派单记录
 h2 pair status
 
-# 委派具体编码与单测任务，并附带独立验收命令
+# 委派一个完整可验证的结果，并附带独立验收命令（文件清单可选）
 h2 pair dispatch "实现令牌桶限流中间件并补齐边界单测" \
-  --files src/rate_limit.rs,tests/rate_limit_test.rs \
-  --acceptance "全部限流单测通过，不破坏现有中间件签名" \
+  --acceptance "超出限额返回 HTTP 429，额度恢复后允许请求，保持中间件签名不变" \
   --verify "cargo test rate_limit"
 
 # 主 Agent 每轮会看到简短的改动摘要。按需检查副手当前工作区，可加 --path 过滤

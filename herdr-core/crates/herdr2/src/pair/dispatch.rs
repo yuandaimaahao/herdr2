@@ -8,7 +8,20 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
-        meter::scope(core, &main_addr, self.dispatch_inner(core, p, main_addr.clone())).await
+        // Return the startup question to the caller while Core retains this attempt and its lock.
+        let core = core.clone();
+        let (blocked, question) = tokio::sync::oneshot::channel();
+        let mut delivery = tokio::spawn(async move {
+            meter::scope(&core, &main_addr, core.pair.dispatch_inner(&core, p, main_addr.clone(), blocked)).await
+        });
+        let completed = tokio::select! {
+            result = &mut delivery => result,
+            message = question => match message {
+                Ok(result) => return Ok(result),
+                Err(_) => delivery.await,
+            },
+        };
+        completed.map_err(|e| RpcError::internal(format!("dispatch interrupted: {e}")))?
     }
 
     async fn dispatch_inner(
@@ -16,6 +29,7 @@ impl PairRuntime {
         core: &Arc<Core>,
         p: PairDispatchParams,
         main_addr: String,
+        blocked: tokio::sync::oneshot::Sender<PairDispatchResult>,
     ) -> Result<PairDispatchResult, RpcError> {
         let lock = self.dispatch_lock_for(&main_addr);
         let guard = lock.try_lock_owned().map_err(|_| {
@@ -275,9 +289,6 @@ impl PairRuntime {
                     match wait_for_cli_dispatch_ready(core, sub_tid, use_quiet).await {
                         CliReadyOutcome::Ready => {}
                         CliReadyOutcome::StartupDialog(dialog_tail) => {
-                            if let Some(ref pre) = pre_ref {
-                                spawn_delete_pair_refs(binding.cwd.clone(), vec![pre.clone()]);
-                            }
                             let inferred_keys = infer_startup_dialog_keys(&dialog_tail);
                             let mut options = Vec::new();
                             if let Some(ref ok_k) = inferred_keys.0 {
@@ -295,7 +306,7 @@ impl PairRuntime {
                                 });
                             }
                             let prompt_desc = format!(
-                                "CLI sub-agent {sub_addr} is waiting on a startup confirmation dialog (e.g. folder trust check). Approve via `h2 approve {sub_addr}` or accept in terminal, then re-dispatch."
+                                "CLI sub-agent {sub_addr} is waiting on a startup confirmation dialog (e.g. folder trust check). Approve via `h2 approve {sub_addr}` to resume this dispatch or use `h2 deny {sub_addr}` to cancel."
                             );
                             let pp = PublicPermission {
                                 request_id: format!("pty-startup-{dispatch_id}"),
@@ -304,6 +315,11 @@ impl PairRuntime {
                                 kind: Some("startup_dialog".into()),
                                 options,
                             };
+                            let (answer, decision) = tokio::sync::oneshot::channel();
+                            self.startup_prompts
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .insert(pp.request_id.clone(), answer);
                             if let Some(t) = core.lock().pty_reg.terminals.get_mut(&sub_tid) {
                                 t.pending_permission = Some(pp.clone());
                                 t.pending_perm_keys = Some(inferred_keys);
@@ -312,12 +328,11 @@ impl PairRuntime {
                             let summary =
                                 format!("sub-agent blocked awaiting startup confirmation dialog · {prompt_desc}");
                             let (sub_reply, _) = truncate_utf8(dialog_tail.trim(), MAX_SUB_REPLY_BYTES);
-                            attempt.finish(PairStatus::Blocked, &summary);
-                            return Ok(PairDispatchResult {
-                                task_id: Some(task_id),
-                                dispatch_id,
-                                main_addr,
-                                sub_addr,
+                            let _ = blocked.send(PairDispatchResult {
+                                task_id: Some(task_id.clone()),
+                                dispatch_id: dispatch_id.clone(),
+                                main_addr: main_addr.clone(),
+                                sub_addr: sub_addr.clone(),
                                 status: "blocked".into(),
                                 worktree: Some(iso_dir.clone()),
                                 candidate: None,
@@ -343,10 +358,17 @@ impl PairRuntime {
                                 pre_ref: None,
                                 post_ref: None,
                                 checkpoint_skipped,
-                                pending_permission: Some(pp),
+                                pending_permission: Some(pp.clone()),
                                 pending_question: None,
                                 elapsed_ms,
                             });
+                            self.notify_change(core);
+                            if let Err(reason) =
+                                self.await_startup(core, sub_tid, &pp.request_id, decision, use_quiet).await
+                            {
+                                attempt.finish(PairStatus::Error, &reason);
+                                return Err(RpcError::new("send_failed", reason, ""));
+                            }
                         }
                         CliReadyOutcome::Failed(msg) => {
                             if let Some(ref pre) = pre_ref {

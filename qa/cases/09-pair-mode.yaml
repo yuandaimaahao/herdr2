@@ -66,6 +66,7 @@ cases:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
       - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "Inspect the initial CLI and ACP instructions and the next turn reminder. Dispatch without file hints, with --files and with --strict-files --files. Inspect the worker transcript for each dispatch."
       - "Try pair plan across low and high risk, missing verification, pending, reviewer handoff and takeover. Compare pair stats against ACP main and worker usage, missing costs and repeated dispatch IDs."
       - "Run pair explore while a candidate is pending. Probe writes to both checkouts, forbidden tools and invalid citations. Repeat without sandbox or bwrap."
       - "Inspect a pinned SHA, acknowledge it, reject it and revert part of it in rework. Repeat with another base, new task, stale SHA and changed external evidence."
@@ -84,6 +85,7 @@ cases:
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
       - "Plan is advisory. Pending or blocked work takes priority. Stats sum distinct attempts, show shared turns separately and leave unknown costs null."
+      - "Main can delegate an outcome with acceptance criteria and verification without listing files. The worker locates implementation and tests. Explicit and inferred hints are suggestions. Strict mode limits edits to the specified paths."
       - "Explore reads the owner baseline without replacing the pending worker, checkout or history. Missing controls fail closed."
       - "Inspect lists reversions. Changed task, evidence or baseline requires a full read. Acknowledging a candidate never authorizes merge."
       - "Compact output omits the worker reply, logs, diff and history. Candidate SHA, check results, review handoff, pending requests and scope or evidence counts remain visible. Section reads use the exact ID, preserve history and never dispatch or merge. Missing IDs fail."

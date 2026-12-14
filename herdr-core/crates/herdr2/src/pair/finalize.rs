@@ -406,14 +406,7 @@ pub(super) async fn finalize_dispatch(
     // A candidate is already retained by Git. Only legacy exports use a file slot.
     let preview = if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
         let (patch_text, capped) = provider::preview(iso, cand, None).await?;
-        let stats = diff_parse::parse_unified_diff_stats(&patch_text);
-        for file in &mut files {
-            if let Some(stat) = stats.iter().find(|s| s.path == file.path) {
-                file.added = stat.added;
-                file.deleted = stat.deleted;
-                file.binary = stat.binary;
-            }
-        }
+        isolation::fill_diff_stats(&mut files, &patch_text);
         let (preview, truncated) =
             patch_file::truncate_patch_bytes_safely(patch_text.as_bytes(), patch_file::MAX_SAVED_PATCH_BYTES);
         Some((preview, truncated || capped))

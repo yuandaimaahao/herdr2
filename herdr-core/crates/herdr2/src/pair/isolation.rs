@@ -333,6 +333,18 @@ pub(crate) fn changed_file_stats(files: &[crate::worktree::ChangedFile]) -> Vec<
         .collect()
 }
 
+pub(super) fn fill_diff_stats(files: &mut [crate::checkpoint::CheckpointFileStat], patch: &str) {
+    let stats: std::collections::HashMap<_, _> =
+        super::diff_parse::parse_unified_diff_stats(patch).into_iter().map(|s| (s.path.clone(), s)).collect();
+    for file in files {
+        if let Some(stat) = stats.get(&file.path) {
+            file.added = stat.added;
+            file.deleted = stat.deleted;
+            file.binary = stat.binary;
+        }
+    }
+}
+
 /// Maps a pinned candidate's changed files to checkpoint-style file stats.
 pub(crate) fn candidate_file_stats(
     candidate: &crate::worktree::Candidate,

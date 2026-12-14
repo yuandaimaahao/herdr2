@@ -144,3 +144,47 @@ pub(super) async fn wait_for_cli_dispatch_ready(core: &Arc<Core>, sub_tid: u32, 
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
 }
+
+impl PairRuntime {
+    pub(crate) fn resolve_startup(&self, request: &str, approved: bool) {
+        if let Some(sender) = self.startup_prompts.lock().unwrap_or_else(|p| p.into_inner()).remove(request) {
+            let _ = sender.send(approved);
+        }
+    }
+
+    pub(super) async fn await_startup(
+        &self,
+        core: &Arc<Core>,
+        tid: u32,
+        request: &str,
+        mut decision: tokio::sync::oneshot::Receiver<bool>,
+        use_quiet: bool,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + crate::templates::startup_dialog_timeout();
+        let approved = loop {
+            tokio::select! {
+                result = &mut decision => break result.unwrap_or(false),
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                    if Instant::now() >= deadline || !core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| t.is_live()) {
+                        break false;
+                    }
+                }
+            }
+        };
+        self.resolve_startup(request, false);
+        if !approved {
+            if let Some(t) = core.lock().pty_reg.terminals.get_mut(&tid)
+                && t.pending_permission.as_ref().is_some_and(|p| p.request_id == request)
+            {
+                t.pending_permission = None;
+                t.pending_perm_keys = None;
+            }
+            return Err("CLI startup confirmation denied, expired or disconnected".into());
+        }
+        match wait_for_cli_dispatch_ready(core, tid, use_quiet).await {
+            CliReadyOutcome::Ready => Ok(()),
+            CliReadyOutcome::Failed(reason) => Err(reason),
+            CliReadyOutcome::StartupDialog(_) => Err("CLI still requires confirmation; inspect the terminal".into()),
+        }
+    }
+}

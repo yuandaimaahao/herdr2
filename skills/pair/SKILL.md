@@ -14,11 +14,12 @@ When a paired sub-agent (headless ACP `a*` by default, or background CLI PTY `t*
   - Tiny 1–2 line edits where writing a delegation spec would cost more than editing directly.
   - Diff review, edge-case auditing, and final acceptance reporting to the user.
 - **Delegate to Paired Sub-Agent**:
-  - Feature implementation once the spec & touched files are clear.
+  - Feature implementation once the outcome and acceptance criteria are clear. The worker locates the implementation, callers and tests.
   - Multi-file mechanical refactors and boilerplate generation.
   - Unit/integration test authoring and compile/test fix loops.
-  - **Slice by Verifiable Closure (Not Rigid File Counts)**: Scope each dispatch to **one complete, independently verifiable slice**—bundle coupled types/interfaces, implementations, affected call sites, and unit tests into a single dispatch so the workspace compiles and passes `--verify` cleanly (never split coupled edits into uncompilable half-steps; split only across independent stages).
-- **Spec the Contract, Not the Code**: in each dispatch specify interfaces, invariants, target files, and the **exact** verify command (e.g. the precise `cargo test <module>::` filter) — never paste full implementation code for the sub-agent to transcribe. An over-broad verify filter wastes a dispatch; a wrong filter that matches zero tests fails verification (`[zero-tests]`).
+  - Keep coupled changes together so each dispatch delivers one independently verifiable outcome. Split work only at points where the workspace builds and tests pass.
+- **Define the outcome.** Describe the expected behavior, relevant module, interface constraints and acceptance criteria. Include an exact verification command that runs the intended tests. A filter matching zero tests fails verification (`[zero-tests]`). Leave implementation details to the worker.
+- **File hints are optional.** Skip the file list by default. Use `--files` (MCP `files_hint`) for known starting points. Add `--strict-files` (MCP `strict_files`) when edits must stay within specific paths or globs.
 - **No Hard Execution Time Limit**: Paired sub-agents have **no hard wall-clock execution timeout**—as long as the sub-agent is actively working (streaming tokens/thoughts, calling tools, printing output, or running child build/test processes), Herdr2 waits until completion.
 
 ### Choosing a workflow
@@ -38,10 +39,9 @@ For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`,
   h2 pair bind --agent codex                       # Bind headless ACP sub-agent (default)
   h2 pair bind --agent claude --cli                # Or bind background CLI PTY sub-agent (t*)
   h2 pair dispatch --stdin --compact \
-    --files 'src/types.rs,src/rate_limit.rs,src/router.rs,tests/rate_limit_test.rs' \
-    --acceptance 'All unit tests pass; no breaking signature changes' \
+    --acceptance 'Reject excess requests with HTTP 429 and preserve the middleware signature' \
     --verify 'cargo test rate_limit' <<'EOF'
-  Implement rate limiter middleware across router call sites and add unit tests.
+  Add per-client rate limiting to the router and cover the limit and reset boundaries.
   EOF
   h2 pair result --id ID --section verify          # Check the retained log on failure
   h2 pair result --id ID --section review          # Inspect findings before deciding on rework

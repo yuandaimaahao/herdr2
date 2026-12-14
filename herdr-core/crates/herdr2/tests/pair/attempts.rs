@@ -609,6 +609,11 @@ fn aosp_harness_commit_delivery() {
     assert!(live["patch"].as_str().unwrap().contains("+revised"), "{live}");
     let diff = s.json(&["pair", "diff", "--main", &main]);
     assert!(diff["patch"].as_str().unwrap().contains("+policy"), "{diff}");
+    for result in [&live, &diff] {
+        let files = result["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2, "{result}");
+        assert!(files.iter().all(|file| file["added"] == 1), "{result}");
+    }
     let (_, err) = s.err(&[
         "--json",
         "pair",
@@ -630,6 +635,7 @@ fn aosp_harness_commit_delivery() {
     assert_eq!(result["merged"], true, "{result}");
     assert_eq!(std::fs::read_to_string(tree.join("system/sepolicy/new")).unwrap(), "revised\n");
     let preview = s.json(&["pair", "rollback", "--dry-run", "--main", &main]);
+    assert!(preview["warnings"][0].as_str().unwrap().contains("provider"), "{preview}");
     assert!(preview["conflicts"].as_array().is_none_or(Vec::is_empty), "{preview}");
     let undo = s.json(&["pair", "rollback", "--main", &main]);
     assert_eq!(undo["restoredFiles"], true, "{undo}");

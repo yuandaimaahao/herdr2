@@ -567,7 +567,17 @@ finally:
 
     // 2. P0-1 regression: Dispatch while eager-bound CLI sits on `❯ No, exit / Yes, I trust this folder`.
     //    Must NOT send Enter into `No, exit` (must stay alive and return `status == "blocked"` with `down,enter`).
-    let d_blocked = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "CLI_CMD:normal"]);
+    let d_blocked = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--sync-context",
+        "false",
+        "--verify",
+        "grep -q normal-ok normal.txt",
+        "CLI_CMD:normal",
+    ]);
     assert_eq!(d_blocked["status"], "blocked", "startup dialog must surface as blocked, not kill CLI: {d_blocked}");
     assert!(
         d_blocked["pendingPermission"]["options"]
@@ -578,6 +588,9 @@ finally:
     let sub_still_live = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": sub_t }));
     assert_eq!(sub_still_live["state"], "live", "CLI sub-agent must stay alive on startup dialog: {sub_still_live}");
 
+    let (_, duplicate) = s.err(&["--json", "pair", "dispatch", "--main", &main_t, "CLI_CMD:normal"]);
+    assert!(duplicate.to_string().contains("busy"), "{duplicate}");
+
     // Approve via `h2 approve <sub_t>` -> sends `down,enter` -> unlocks CLI!
     let app = s.json(&["approve", &sub_t]);
     assert_eq!(app["outcome"], "approved", "{app}");
@@ -586,20 +599,15 @@ finally:
         info["reported"] == true
     });
 
-    // Retry dispatch -> succeeds cleanly!
-    let d_ok = s.json(&[
-        "pair",
-        "dispatch",
-        "--main",
-        &main_t,
-        "--sync-context",
-        "false",
-        "--verify",
-        "grep -q 'normal-ok' normal.txt",
-        "CLI_CMD:normal",
-    ]);
-    assert_eq!(d_ok["status"], "pending", "{d_ok}");
-    assert_eq!(d_ok["verify"]["ok"], true, "{d_ok}");
+    wait_until("approval resumes the original dispatch", || {
+        let st = s.json(&["pair", "status", "--main", &main_t]);
+        st["binding"]["history"][0]["status"] == "pending"
+    });
+    let st = s.json(&["pair", "status", "--main", &main_t]);
+    let records = st["binding"]["history"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["id"], d_blocked["dispatchId"]);
+    assert_eq!(records[0]["verify"]["ok"], true, "{st}");
 
     // 3. P1-6 regression: Rebinding without `--cwd` must preserve `custom_repo_str` (not overwrite with `main_dir_str`).
     let rebound = s.json(&[
