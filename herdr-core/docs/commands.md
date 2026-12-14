@@ -2913,13 +2913,17 @@ Arguments:
   [TARGET]  How ssh reaches it: `vps`, `can@10.0.0.7`, `can@10.0.0.7:2222`, a Host from ~/.ssh/config
 
 Options:
-      --json               JSON output even in a terminal
-      --via <COMMAND>      Reach it with this command instead of ssh: it is given a shell line to run there as its last argument, like ssh (`ssh -p 2222 -i key user@ip`, `fly ssh console -a app --pty=false -C`)
-      --temp               Mark it short-lived (a sandbox for a task), so clients can show it apart from machines that stay. h2 treats it like any other; remove it with `h2 machine rm`
-      --install            Copy this h2 there when it has none or one too old, without asking
-      --name <NAME>        What to call it here (default: the target's host)
-      --session <SESSION>  The h2 session on that machine (default: its default)
-  -h, --help               Print help
+      --json                  JSON output even in a terminal
+  -p, --port <PORT>           SSH port (1-65535) when not included in `target`
+  -u, --user <USER>           SSH username when not included in `target`
+      --via <COMMAND>         Reach it with this command instead of ssh: it is given a shell line to run there as its last argument, like ssh (`ssh -p 2222 -i key user@ip`, `fly ssh console -a app --pty=false -C`)
+      --temp                  Mark it short-lived (a sandbox for a task), so clients can show it apart from machines that stay. h2 treats it like any other; remove it with `h2 machine rm`
+      --install               Copy this h2 there when it has none or one too old, without asking
+      --password-file <FILE>  Read the SSH password from a local file once to authenticate and install your SSH public key
+      --consume               Delete `--password-file` immediately after reading it
+      --name <NAME>           What to call it here (default: the target's host)
+      --session <SESSION>     The h2 session on that machine (default: its default)
+  -h, --help                  Print help
 ```
 
 ## h2 machine login

@@ -118,18 +118,74 @@ pub fn sync_endpoints(paths: &crate::paths::Paths, machines: &[Machine]) {
 /// `can@rohan:2222`, as people write a port, in the form ssh takes it
 /// (`ssh://can@rohan:2222`): ssh reads a plain `rohan:2222` as a host name.
 pub fn ssh_target(target: String) -> String {
+    if target.starts_with("ssh://") {
+        return target;
+    }
     let host = target.rsplit_once('@').map_or(target.as_str(), |(_, host)| host);
+    if let Some((_, port)) = host.strip_prefix('[').and_then(|s| s.rsplit_once("]:"))
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("ssh://{target}");
+    }
     match host.split_once(':') {
         Some((h, port))
-            if !target.starts_with("ssh://")
-                && !h.is_empty()
-                && !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit()) =>
+            if !h.is_empty() && !h.starts_with('[') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
         {
             format!("ssh://{target}")
         }
         _ => target,
     }
+}
+
+/// Combines a base SSH target with optional `--user` and `--port`, normalizing
+/// to `ssh://[user@]host:port` whenever a port is present.
+pub fn compose_ssh_target(target: String, user: Option<&str>, port: Option<u16>) -> Result<String, RpcError> {
+    let target = target.trim().to_string();
+    if target.is_empty() {
+        return Err(RpcError::invalid_params("ssh target is empty"));
+    }
+    if let Some(u) = user
+        && (u.is_empty()
+            || u.starts_with('-')
+            || u.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | ':')))
+    {
+        return Err(RpcError::invalid_params(format!("bad ssh user {u:?}")));
+    }
+    if port == Some(0) {
+        return Err(RpcError::invalid_params("ssh port must be between 1 and 65535"));
+    }
+    let (had_scheme, rest) = match target.strip_prefix("ssh://") {
+        Some(r) => (true, r),
+        None => (false, target.as_str()),
+    };
+    let (existing_user, host_port) = match rest.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, rest),
+    };
+    let final_user = existing_user.or(user);
+    let has_port = if let Some((_, p)) = host_port.strip_prefix('[').and_then(|s| s.rsplit_once("]:")) {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+    } else if let Some((h, p)) = host_port.split_once(':') {
+        !h.is_empty() && !h.starts_with('[') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    };
+    let host_port = match port {
+        Some(p) if !has_port => {
+            if host_port.contains(':') && !host_port.starts_with('[') {
+                format!("[{host_port}]:{p}")
+            } else {
+                format!("{host_port}:{p}")
+            }
+        }
+        _ => host_port.to_string(),
+    };
+    let combined = match final_user {
+        Some(u) => format!("{u}@{host_port}"),
+        None => host_port,
+    };
+    Ok(if had_scheme { format!("ssh://{combined}") } else { ssh_target(combined) })
 }
 
 /// A free name from the target's host: `can@rohan.lan` -> `rohan`; IPs stay whole.
@@ -175,7 +231,7 @@ pub fn check_target(to: Reach) -> Result<(), RpcError> {
 /// One login per target, shared: a person logs in once in a terminal (codes,
 /// passwords), and the core's connections ride that login. Short, private path.
 #[cfg(unix)]
-fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf {
+pub(crate) fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     target.hash(&mut h);
@@ -187,7 +243,7 @@ fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf
 /// command. Only `login` creates the shared login: one made by the line (or
 /// an install) would end with it, and take every connection riding it along
 /// (an update restarting h2 there ended its own upload that way).
-fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::process::Command {
+pub(crate) fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::process::Command {
     if let Some(fake) = std::env::var_os("H2_SSH") {
         return std::process::Command::new(fake);
     }
@@ -268,10 +324,16 @@ fn pipe(
     } else {
         let session = session.map(|s| format!("H2_SESSION={s} ")).unwrap_or_default();
         format!(
-            "sh -c 'p=$(command -v herdr2) || p=$(command -v h2) || {{ [ -x \"$HOME/.local/bin/herdr2-core\" ] && p=$HOME/.local/bin/herdr2-core; }} || p=$HOME/.local/bin/herdr2; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
+            "sh -c 'p=$(command -v h2) || p=$(command -v herdr2-core) || {{ [ -x \"$HOME/.local/bin/h2\" ] && p=$HOME/.local/bin/h2; }} || {{ [ -x \"$HOME/.local/bin/herdr2-core\" ] && p=$HOME/.local/bin/herdr2-core; }} || p=$(command -v herdr2) || p=$HOME/.local/bin/herdr2; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
         )
     };
-    let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
+    let options = [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=accept-new",
+        "ConnectTimeout=10",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+    ];
     let mut cmd = tokio::process::Command::from(to.command(paths, &options, &remote)?);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
@@ -377,17 +439,19 @@ async fn dial_once(
             .await
             .ok()
             .flatten();
+            let is_desktop_app = !windows && err.contains("unknown argument \"connect\"");
             if !windows {
                 // Windows may find Git's sh but fail in its shim or mangle
                 // the script's quoting. Only our marker proves the script ran.
-                *probe_windows = status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
+                *probe_windows =
+                    status != Some(255) && !err.contains(NOT_HERE) && !is_desktop_app && !wants_login(&err);
             }
             let missing_windows = windows && err.contains(NOT_HERE);
             if missing_windows && !is_windows(target) {
                 WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
             }
             // Some connection wrappers collapse all remote failures to exit code 1.
-            if status == Some(127) || err.contains(NOT_HERE) {
+            if status == Some(127) || err.contains(NOT_HERE) || is_desktop_app {
                 return Err(RpcError::new(
                     "h2_missing",
                     format!("h2 is not installed on {target}"),
@@ -468,7 +532,8 @@ fn run_raw(
     input: &[u8],
 ) -> Result<std::process::Output, RpcError> {
     use std::io::Write;
-    let mut cmd = to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], command)?;
+    let mut cmd =
+        to.command(paths, &["BatchMode=yes", "StrictHostKeyChecking=accept-new", "ConnectTimeout=10"], command)?;
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
     let mut stdin = child.stdin.take().expect("piped");
@@ -603,21 +668,26 @@ fn install_with_skills(
     };
     let unix_skill_step = match skill_sync {
         RemoteSkillSync::InstallDetectedAndSync => {
-            "$d/herdr2 skill install --all --detected-only > /dev/null 2>&1 || true; \
-             $d/herdr2 skill sync > /dev/null 2>&1 || true;"
+            "\"$dest\" skill install --all --detected-only > /dev/null 2>&1 || true; \
+             \"$dest\" skill sync > /dev/null 2>&1 || true;"
         }
-        RemoteSkillSync::SyncInstalledOnly => "$d/herdr2 skill sync > /dev/null 2>&1 || true;",
+        RemoteSkillSync::SyncInstalledOnly => "\"$dest\" skill sync > /dev/null 2>&1 || true;",
     };
     // Into a temp file beside the target, checked whole and running, then swapped.
+    // Preserve an existing desktop app at `$d/herdr2` by installing core to `$d/herdr2-core` + `$d/h2`.
     // Also best-effort install/sync bundled skills on the remote host.
     let script = format!(
         "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.herdr2.new.*; t=$d/.herdr2.new.$$; \
          head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this h2 does not run there\" >&2; exit 4; }}; \
-         mv -f $t $d/herdr2; command -v h2 > /dev/null 2>&1 || [ -e $d/h2 ] || ln -s herdr2 $d/h2; \
-         {session}$d/herdr2 server restart > /dev/null; \
+         if {{ [ -e $d/herdr2-core ] && [ ! -L $d/herdr2-core ]; }} || {{ [ -x $d/herdr2 ] && ! $d/herdr2 --version 2>/dev/null | grep -q \"^h2 \"; }}; then \
+           mv -f $t $d/herdr2-core; ln -sfn herdr2-core $d/h2; dest=$d/herdr2-core; \
+         else \
+           mv -f $t $d/herdr2; command -v h2 > /dev/null 2>&1 || [ -e $d/h2 ] || ln -s herdr2 $d/h2; dest=$d/herdr2; \
+         fi; \
+         {session}\"$dest\" server restart > /dev/null; \
          {unix_skill_step} \
-         $d/herdr2 --version"
+         \"$dest\" --version"
     );
     run_there(paths, to, &format!("sh -c '{script}'"), &exe)
 }
@@ -693,7 +763,7 @@ fn install_windows(
     scp.arg("-o")
         .arg(format!("ControlPath={}", control_path(paths, target).display()))
         .args(["-o", "ControlMaster=no"]);
-    scp.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+    scp.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"]);
     scp.arg(scratch.0.join("h2-install.zip")).arg(&script).arg(format!("{target}:"));
     let to = Reach { target, via: false };
     let out = scp.output().map_err(|e| unreachable(to, &format!("cannot run scp: {e}")))?;
@@ -786,8 +856,32 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "sh -c 'p=$(command -v herdr2) || p=$(command -v h2) || {{ [ -x \"$HOME/.local/bin/herdr2-core\" ] && p=$HOME/.local/bin/herdr2-core; }} || p=$HOME/.local/bin/herdr2; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; H2_SESSION=dev exec \"$p\" connect'"
+                "sh -c 'p=$(command -v h2) || p=$(command -v herdr2-core) || {{ [ -x \"$HOME/.local/bin/h2\" ] && p=$HOME/.local/bin/h2; }} || {{ [ -x \"$HOME/.local/bin/herdr2-core\" ] && p=$HOME/.local/bin/herdr2-core; }} || p=$(command -v herdr2) || p=$HOME/.local/bin/herdr2; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; H2_SESSION=dev exec \"$p\" connect'"
             )
         );
+    }
+
+    #[test]
+    fn compose_ssh_target_merges_user_port_and_ipv6() {
+        assert_eq!(
+            compose_ssh_target("139.196.19.176".into(), Some("zzh0838"), Some(6000)).unwrap(),
+            "ssh://zzh0838@139.196.19.176:6000"
+        );
+        assert_eq!(
+            compose_ssh_target("zzh0838@139.196.19.176".into(), Some("ignored"), Some(6000)).unwrap(),
+            "ssh://zzh0838@139.196.19.176:6000"
+        );
+        assert_eq!(
+            compose_ssh_target("zzh0838@139.196.19.176:6000".into(), None, Some(2222)).unwrap(),
+            "ssh://zzh0838@139.196.19.176:6000"
+        );
+        assert_eq!(
+            compose_ssh_target("139.196.19.176".into(), Some("zzh0838"), None).unwrap(),
+            "zzh0838@139.196.19.176"
+        );
+        assert_eq!(ssh_target("user@[::1]:2222".into()), "ssh://user@[::1]:2222");
+        assert_eq!(compose_ssh_target("::1".into(), Some("root"), Some(2222)).unwrap(), "ssh://root@[::1]:2222");
+        assert!(compose_ssh_target("host".into(), Some("bad user"), None).is_err());
+        assert!(compose_ssh_target("host".into(), None, Some(0)).is_err());
     }
 }

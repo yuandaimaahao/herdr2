@@ -679,10 +679,13 @@ The main ones:
   (sections: look, keyboard, machines, ai, agents, drove, im, skills, alerts, updates; Machines lists, renames and removes SSH machines; AI configures the shared Core AI assistant & KV-cache metrics; Agents & ACP configures managed ACP adapters, permissions, and Pair Mode defaults; Drove configures roles, AI policies, and optional Magpie quota; IM Bots configures native Feishu/WeChat/QQ/Telegram bots; Skills installs or syncs companion skills; Updates configures `releases_url` & UI hot-update policy; settings edit the same files you do),
   `app.welcome`, `app.reset`, `app.reload_mods` (hot-reload all UI mods in a fresh script VM without restarting the window or terminals), `app.restart` (restart the Herdr2 window cleanly while terminals stay alive in `h2` core), `app.check_updates` (check for app, UI bundle, and `h2` core updates now), `app.apply_ui_update` (apply a staged UI bundle hot-update live in ~200ms without restarting), `app.update` (apply a staged app update and restart), `app.update_core` (update `h2` core in the background without interrupting terminals),
   `app.theme {name}`, `app.language {language}` (`"en"` or `"zh-CN"`), `app.shell` (`{shell}`: set the default local terminal shell — `"auto"`, `"powershell"`, `"pwsh"`, `"git-bash"`, `"cmd"`, or a custom executable path), `app.editor` (`{editor}`: set the external code editor command — `"code"`, `"code-insiders"`, `"cursor"`, `"windsurf"`, `"trae"`, or a custom executable path), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`.
-  Add machine lists all named ssh-config hosts in a scrollable list. Machines
-  that need a password, a new host key or `herdr2-core` (`h2`) installed show what to run
-  in your own terminal; the picker updates once it is added. Other machines are
-  added quietly. If a Linux server reports that programs stop at logout, its
+  Add machine lists all named ssh-config hosts in a scrollable list and provides a
+  structured SSH form (host or pasted `ssh -p ... user@host` command, port, username,
+  optional alias, SSH key path, or one-time password auth that installs your SSH public
+  key automatically without saving the password). Missing or outdated remote `herdr2-core`
+  (`h2`) binaries are installed automatically; machines that still need interactive
+  terminal input show the `h2 machine add --install ...` command to copy, and the picker
+  updates once added. If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
   Settings > Machines and the sidebar opens that card; it clears automatically

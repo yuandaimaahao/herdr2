@@ -6,7 +6,8 @@ import { join } from "node:path";
 const source = await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8");
 
 function setup(result: any, installResult?: any) {
-  const calls: string[][] = [];
+  const calls: { args: string[]; opts?: any }[] = [];
+  const writtenFiles: Record<string, string> = {};
   const overlays: unknown[] = [];
   const machines: any[] = [];
   const probes: unknown[] = [];
@@ -14,19 +15,28 @@ function setup(result: any, installResult?: any) {
   let task: Promise<void>;
   const values = {
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
-    InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
-    home: () => "/home/test", readTextFile: async () => null,
+    InputState: { new: () => ({ on() {}, focus() {}, set_value() {}, set_masked() {}, value: () => "" }) }, Input: {},
+    home: () => "/home/test", appHome: () => "/home/test/.config/herdr2-app",
+    readTextFile: async () => null,
+    writeTextFile: async (path: string, text: string) => { writtenFiles[path] = text; },
+    settings: () => ({ language: "en" }),
     theme() {}, props: () => ({}), closeOverlay() {},
     openOverlay: (...args: unknown[]) => overlays.push(args),
     exec: async (_cmd: string, _args: string[], options: any) => {
       probes.push(options.on);
       return { stdout: "Darwin\n/remote/h2\n" };
     },
-    hc: async (args: string[]) => {
-      calls.push(args);
+    hc: async (args: string[], opts?: any) => {
+      calls.push({ args, opts });
       if (args[1] === "add") {
         const res = args.includes("--install") && installResult !== undefined ? installResult : result;
-        if (res.code === 0) machines.push({ target: args[2], name: args[2] });
+        if (res.code === 0) {
+          const viaIdx = args.indexOf("--via");
+          const nameIdx = args.indexOf("--name");
+          const target = viaIdx >= 0 ? args[viaIdx + 1] : args[2];
+          const name = nameIdx >= 0 ? args[nameIdx + 1] : target;
+          machines.push({ target, name });
+        }
         return res;
       }
       return { code: 0, stdout: JSON.stringify({ machines }) };
@@ -40,11 +50,27 @@ function setup(result: any, installResult?: any) {
   };
   view.init({}, cx);
   return {
-    view, calls, overlays, machines, probes,
+    view,
+    get calls() { return calls.map((c) => c.args); },
+    rawCalls: calls,
+    writtenFiles,
+    overlays, machines, probes,
     async add(target = "my-host") {
       await task;
       view.typed = target;
       view.add(` ${target} `, cx);
+      await task;
+    },
+    async submitForm(fields: Partial<{ host: string; port: string; user: string; alias: string; authMode: string; identity: string; password: string }>) {
+      await task;
+      if (fields.host !== undefined) view.typed = fields.host;
+      if (fields.port !== undefined) view.port = fields.port;
+      if (fields.user !== undefined) view.user = fields.user;
+      if (fields.alias !== undefined) view.alias = fields.alias;
+      if (fields.authMode !== undefined) view.authMode = fields.authMode;
+      if (fields.identity !== undefined) view.identity = fields.identity;
+      if (fields.password !== undefined) view.password = fields.password;
+      view.submitForm(cx);
       await task;
     },
     async poll() { timers.forEach((fn) => fn(cx)); await task; },
@@ -65,7 +91,7 @@ for (const kind of ["h2_missing", "hc_missing", "incompatible"]) {
   });
 }
 
-for (const kind of ["login_needed", "auth_failed", "host_key"]) {
+for (const kind of ["needs_login", "login_needed", "auth_failed", "host_key"]) {
   test(`${kind} does not auto-retry with --install`, async () => {
     const s = setup(
       { code: 1, stdout: JSON.stringify({ error: { kind, message: "auth needed" } }) },
@@ -175,7 +201,10 @@ async function hostsUnder(prefix: string) {
       View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {}, InputState: {}, Input: {},
       hc() {}, theme() {}, props: () => ({}), closeOverlay() {}, openOverlay() {},
       home: () => home,
+      appHome: () => `${home}/.config/herdr2-app`,
+      settings: () => ({ language: "en" }),
       readTextFile: (file: string) => readFile(file, "utf8"),
+      writeTextFile: async () => {},
       exec: async (program: string, args: string[]) => {
         const p = Bun.spawnSync([program, ...args]);
         return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
@@ -195,4 +224,81 @@ test("every file a wildcard Include matches is listed", async () => {
 
 test("a wildcard Include is listed under a home with a space", async () => {
   expect(await hostsUnder("herdr ssh ")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
+});
+
+test("structured form supports host, port, username, alias and normalizes ssh:// target", async () => {
+  const s = setup({ code: 0, stdout: "{}" });
+  await s.submitForm({ host: "139.196.19.176", port: "6000", user: "zzh0838", alias: "devbox" });
+  const addCall = s.calls.find((args) => args[1] === "add");
+  expect(addCall).toEqual(["machine", "add", "ssh://zzh0838@139.196.19.176:6000", "--name", "devbox", "--json"]);
+  expect(s.view.isAdded("zzh0838@139.196.19.176:6000")).toBe(true);
+  expect(s.view.isAdded("ssh://zzh0838@139.196.19.176:6000")).toBe(true);
+  expect(s.view.typed).toBe("");
+  expect(s.view.port).toBe("");
+  expect(s.view.user).toBe("");
+});
+
+test("pasting `ssh -p 6000 zzh0838@139.196.19.176` parses port and user cleanly", async () => {
+  const s = setup({ code: 0, stdout: "{}" });
+  await s.submitForm({ host: "ssh -p 6000 zzh0838@139.196.19.176" });
+  const addCall = s.calls.find((args) => args[1] === "add");
+  expect(addCall).toEqual(["machine", "add", "ssh://zzh0838@139.196.19.176:6000", "--json"]);
+});
+
+test("identity key uses --via with IdentitiesOnly and port", async () => {
+  const s = setup({ code: 0, stdout: "{}" });
+  await s.submitForm({ host: "139.196.19.176", port: "6000", user: "zzh0838", identity: "~/.ssh/work_key" });
+  const addCall = s.calls.find((args) => args[1] === "add")!;
+  expect(addCall[0]).toBe("machine");
+  expect(addCall[1]).toBe("add");
+  expect(addCall[2]).toBe("--via");
+  expect(addCall[3]).toContain("-i /home/test/.ssh/work_key");
+  expect(addCall[3]).toContain("-p 6000");
+  expect(addCall[3]).toContain("zzh0838@139.196.19.176");
+  expect(addCall).toContain("--name");
+  expect(addCall).toContain("139.196.19.176");
+});
+
+test("password mode writes temp file with --password-file --consume and uses long install timeout", async () => {
+  const s = setup(
+    { code: 1, stdout: JSON.stringify({ error: { kind: "h2_missing", message: "missing h2" } }) },
+    { code: 0, stdout: "{}" },
+  );
+  await s.submitForm({
+    host: "139.196.19.176",
+    port: "6000",
+    user: "zzh0838",
+    authMode: "password",
+    password: "my-secret-password",
+  });
+  const addCalls = s.rawCalls.filter((c) => c.args[1] === "add");
+  expect(addCalls.length).toBe(2);
+  // First call passes --password-file <path> --consume and never puts password in argv.
+  expect(addCalls[0].args.join(" ")).not.toContain("my-secret-password");
+  const pwIdx = addCalls[0].args.indexOf("--password-file");
+  expect(pwIdx).toBeGreaterThan(0);
+  const pwPath = addCalls[0].args[pwIdx + 1];
+  expect(s.writtenFiles[pwPath]).toBe("my-secret-password");
+  expect(addCalls[0].args).toContain("--consume");
+  // Second call (--install) does not resend password and passes extended timeout.
+  expect(addCalls[1].args).toContain("--install");
+  expect(addCalls[1].args).not.toContain("--password-file");
+  expect(addCalls[1].opts?.timeout).toBe(300_000);
+  expect(s.view.password).toBe("");
+});
+
+test("password auth failure surfaces the direct auth error instead of terminal fallback", async () => {
+  const s = setup({
+    code: 1,
+    stdout: JSON.stringify({ error: { kind: "auth_failed", message: "SSH authentication to ssh://zzh0838@139.196.19.176:6000 failed: Permission denied" } }),
+  });
+  await s.submitForm({
+    host: "139.196.19.176",
+    port: "6000",
+    user: "zzh0838",
+    authMode: "password",
+    password: "wrong",
+  });
+  expect(s.view.state["ssh://zzh0838@139.196.19.176:6000"]).toContain("Permission denied");
+  expect(s.view.pending.size).toBe(0);
 });

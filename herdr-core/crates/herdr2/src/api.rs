@@ -1434,8 +1434,13 @@ fn free_name(core: &Core, st: &crate::runtime::State, name: &str) -> Result<(), 
 
 async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
     let (target, via) = match (p.target, p.via) {
-        (Some(target), None) => (crate::machines::ssh_target(target), false),
-        (None, Some(command)) => (command, true),
+        (Some(target), None) => (crate::machines::compose_ssh_target(target, p.user.as_deref(), p.port)?, false),
+        (None, Some(command)) => {
+            if p.port.is_some() || p.user.is_some() {
+                return Err(RpcError::invalid_params("--port and --user cannot be combined with --via"));
+            }
+            (command, true)
+        }
         _ => return Err(RpcError::invalid_params("give either target or via")),
     };
     let to = crate::machines::Reach { target: &target, via };

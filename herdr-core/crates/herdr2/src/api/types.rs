@@ -816,6 +816,14 @@ pub struct MachineAddParams {
     #[arg(required_unless_present = "via", conflicts_with = "via")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// SSH port (1-65535) when not included in `target`.
+    #[arg(short = 'p', long, conflicts_with = "via")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// SSH username when not included in `target`.
+    #[arg(short = 'u', long, conflicts_with = "via")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     /// Reach it with this command instead of ssh: it is given a shell line to
     /// run there as its last argument, like ssh (`ssh -p 2222 -i key user@ip`,
     /// `fly ssh console -a app --pty=false -C`).
@@ -833,6 +841,16 @@ pub struct MachineAddParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub install: bool,
+    /// Read the SSH password from a local file once to authenticate and install your SSH public key.
+    #[arg(long = "password-file", value_name = "FILE")]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub password_file: Option<std::path::PathBuf>,
+    /// Delete `--password-file` immediately after reading it.
+    #[arg(long)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub consume: bool,
     /// What to call it here (default: the target's host).
     #[arg(long)]
     pub name: Option<String>,

@@ -263,15 +263,20 @@ pub(crate) fn environment_key_eq(key: &std::ffi::OsStr, name: &str) -> bool {
 }
 
 /// Starts a background `std::process::Command` without popping up a console window on Windows.
-pub fn bg_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
+pub fn hide_window(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+pub fn bg_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    hide_window(&mut cmd);
     cmd
 }
 

@@ -103,7 +103,7 @@ Use the `h2` CLI directly together with your host's shell / background command r
 
 - `h2 exec [--on box] [--cwd dir] <cmd>`: execute plain non-agent commands directly (no ACP, no PTY); returns exact stdout/stderr and exit code (`-i` feeds stdin).
 - `h2 file read|write|edit [--on box] <path>`: read lines (`--offset`/`--limit`), atomically write stdin, or exact-match replace (`--old`/`--new`).
-- `h2 machine add|ls|login|update|rename|rm`: orchestrate agents across SSH or custom `--via` hosts (`box/a7` addresses).
+- `h2 machine add|ls|login|update|rename|rm`: orchestrate agents across SSH (`--port`, `--user`, `--password-file <file> --consume`, `--install`) or custom `--via` hosts (`box/a7` addresses).
 - `h2 server start|stop|status|restart`, `h2 update`, `h2 connect`, `h2 schema`: manage daemon, self-updates, stdio JSON-RPC bridge, and OpenRPC schema.
 - `h2 adapter status [--refresh] | install | update | config [--all|--detected] [--on <machine>]`: inspect, auto-install, update, or configure managed ACP adapters (`claude`, `codex`, `pi`, `glm`) from the official ACP Registry into `~/.local/share/herdr2/adapters/`.
 - `h2 checkpoint ls|snap|diff|rollback|bisect <target>`: inspect hidden Git ref snapshots (`refs/herdr2/checkpoints/<session>/<addr>/<turn>`), view pure authored turn diffs (`--from`/`--to`), locate regressions (`bisect --query`), or roll back conversation + files (`--to <turn> [--no-files] [--confirm]`).

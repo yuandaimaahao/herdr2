@@ -47,6 +47,7 @@ pub mod review;
 pub mod rpc;
 pub mod runtime;
 pub mod server;
+pub mod ssh_auth;
 pub mod status;
 pub mod stitch;
 pub mod sweep;

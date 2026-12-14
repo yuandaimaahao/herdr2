@@ -16066,6 +16066,21 @@
           }
         },
         {
+          "description": "SSH port (1-65535) when not included in `target`.",
+          "name": "port",
+          "required": false,
+          "schema": {
+            "description": "SSH port (1-65535) when not included in `target`.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The h2 session on that machine (default: its default).",
           "name": "session",
           "required": false,
@@ -16097,6 +16112,18 @@
             "default": false,
             "description": "Mark it short-lived (a sandbox for a task), so clients can show it apart\nfrom machines that stay. h2 treats it like any other; remove it with\n`h2 machine rm`.",
             "type": "boolean"
+          }
+        },
+        {
+          "description": "SSH username when not included in `target`.",
+          "name": "user",
+          "required": false,
+          "schema": {
+            "description": "SSH username when not included in `target`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

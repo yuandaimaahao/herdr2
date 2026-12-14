@@ -699,3 +699,110 @@ fn ai_config_is_shared_and_auto_synced_across_all_connected_machines() {
     assert_eq!(legacy_after["baseUrl"], "https://legacy.example.com/v1");
     assert!(!legacy_after["keyMasked"].is_null());
 }
+
+#[test]
+fn machine_add_supports_port_user_and_password_file_askpass() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    let (_, ssh) = fake_ssh(&s, &[("rohan", &rohan)]);
+    let captured_pw = s.root.join("captured-pw");
+    let captured_target = s.root.join("captured-target");
+    let wrapper = executable(
+        &s,
+        &format!(
+            r#"#!/bin/sh
+if [ -n "$SSH_ASKPASS" ] && [ -n "$H2_INTERNAL_ASKPASS_FILE" ]; then
+  echo "$1" > '{target}'
+  pw=$("$SSH_ASKPASS" "zzh@rohan's password: ") || exit 255
+  printf '%s' "$pw" > '{pw}'
+  [ "$pw" = "s3cr3t pass" ] || {{ echo "Permission denied (publickey,password)." >&2; exit 255; }}
+  exit 0
+fi
+[ "$1" = "ssh://zzh@rohan:6000" ] || {{ echo "unexpected target: $1" >&2; exit 255; }}
+exec {ssh} rohan "$2"
+"#,
+            target = captured_target.display(),
+            pw = captured_pw.display()
+        ),
+    );
+    s.env.push(("H2_SSH".into(), wrapper));
+
+    let pw_file = s.root.join("pw.txt");
+    std::fs::write(&pw_file, "s3cr3t pass\n").unwrap();
+    let added = s.json(&[
+        "machine",
+        "add",
+        "rohan",
+        "--port",
+        "6000",
+        "--user",
+        "zzh",
+        "--password-file",
+        pw_file.to_str().unwrap(),
+        "--consume",
+    ]);
+    assert_eq!(added["target"], "ssh://zzh@rohan:6000", "{added}");
+    assert_eq!(added["name"], "rohan", "{added}");
+    assert!(!pw_file.exists(), "--consume must delete password file");
+    assert_eq!(std::fs::read_to_string(&captured_target).unwrap().trim(), "ssh://zzh@rohan:6000");
+    assert_eq!(std::fs::read_to_string(&captured_pw).unwrap(), "s3cr3t pass");
+
+    // Wrong password returns auth_failed immediately and still consumes the file.
+    let bad_pw = s.root.join("bad-pw.txt");
+    std::fs::write(&bad_pw, "wrong\n").unwrap();
+    let (_, err) = s.err(&[
+        "--json",
+        "machine",
+        "add",
+        "rohan",
+        "--port",
+        "6000",
+        "--user",
+        "zzh",
+        "--password-file",
+        bad_pw.to_str().unwrap(),
+        "--consume",
+    ]);
+    assert_eq!(err["error"]["kind"], "auth_failed", "{err}");
+    assert!(!bad_pw.exists(), "--consume must delete password file even on auth failure");
+}
+
+#[test]
+fn desktop_app_herdr2_on_remote_does_not_shadow_core_and_install_preserves_it() {
+    let mut remote = Session::new();
+    let fake_bin = remote.root.join(".local/bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    // Simulate a remote machine where `~/.local/bin/herdr2` is the desktop app,
+    // which rejects `connect` and prints `herdr2 2.0.44` for `--version`.
+    let desktop_app = fake_bin.join("herdr2");
+    std::fs::write(
+        &desktop_app,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'herdr2 2.0.44'; exit 0; fi\necho 'herdr2: unknown argument \"connect\"' >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&desktop_app, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let mut s = Session::new();
+    let wrapper = executable(
+        &s,
+        &format!(
+            "#!/bin/sh\nHOME='{home}' PATH='{bin}':/usr/bin:/bin XDG_CONFIG_HOME='{home}/config' XDG_STATE_HOME='{home}/state' XDG_RUNTIME_DIR='{home}/run' H2_SESSION=test exec sh -c \"$2\"\n",
+            home = remote.root.display(),
+            bin = fake_bin.display(),
+        ),
+    );
+    s.env.push(("H2_SSH".into(), wrapper));
+
+    // Step 1: With only the desktop app installed, `machine add` detects `h2_missing`.
+    let (_, missing) = s.err(&["--json", "machine", "add", "desktop-only"]);
+    assert_eq!(missing["error"]["kind"], "h2_missing", "{missing}");
+
+    // Step 2: `--install` installs `herdr2-core` + `h2 -> herdr2-core` without clobbering the desktop app `herdr2`.
+    let added = s.json(&["machine", "add", "desktop-only", "--install"]);
+    assert_eq!(added["name"], "desktop-only", "{added}");
+    remote.bin = fake_bin.join("herdr2-core");
+    assert!(remote.bin.exists(), "installed core alongside desktop app");
+    assert!(fake_bin.join("h2").exists(), "linked h2 to herdr2-core");
+    let app_script = std::fs::read_to_string(&desktop_app).unwrap();
+    assert!(app_script.contains("herdr2 2.0.44"), "desktop app binary must not be overwritten");
+}

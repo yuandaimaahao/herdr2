@@ -47,10 +47,21 @@ pub(super) fn machine(
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(match action {
         MachineCmd::Add(p) => {
-            let target =
-                p.via.clone().or_else(|| p.target.clone().map(crate::machines::ssh_target)).unwrap_or_default();
+            let target = match (&p.via, &p.target) {
+                (Some(via), None) => {
+                    if p.port.is_some() || p.user.is_some() {
+                        return Err(RpcError::invalid_params("--port and --user cannot be combined with --via"));
+                    }
+                    via.clone()
+                }
+                (None, Some(t)) => crate::machines::compose_ssh_target(t.clone(), p.user.as_deref(), p.port)?,
+                _ => String::new(),
+            };
             let reach = crate::machines::Reach { target: &target, via: p.via.is_some() };
-            if at_terminal() {
+            if let Some(pw_path) = p.password_file.as_deref() {
+                let password = crate::ssh_auth::read_password_file(pw_path, p.consume)?;
+                crate::ssh_auth::login_with_password(paths, reach, &password)?;
+            } else if at_terminal() {
                 crate::machines::login(paths, reach)?;
             }
             let m = match call("machine.add", to(&p)) {

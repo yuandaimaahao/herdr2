@@ -358,6 +358,9 @@ pub fn command_names() -> Vec<String> {
 
 pub fn main() -> i32 {
     let daemon = crate::platform::daemon_startup();
+    if !daemon && let Some(askpass_file) = std::env::var_os(crate::ssh_auth::ASKPASS_ENV) {
+        return crate::ssh_auth::run_askpass(&askpass_file);
+    }
     client::remember_exe();
     if !daemon {
         let raw_args: Vec<_> = std::env::args_os().skip(1).collect();
