@@ -80,11 +80,15 @@ A new task uses its first dispatch ID as `taskId`. Each repair has a distinct `d
 
 A retry after a timeout or error continues in the retained checkout. Check `lastError` and the latest history record for failed background calls. Use `--new-task` to start unrelated work. Read the workspace notice before reusing earlier assumptions. Inspect a failure snapshot with `git show refs/herdr2/recovery/DISPATCH_ID`. Set `git config --local herdr2.workerCache true` before binding to enable private Cargo, Go and npm caches.
 
+### External workspaces
+
+Pair uses workspace provider v1 for projects with `.herdr2/workspace-provider`. After reviewing this executable, the owner can authorize the exact physical workspace root in the JSON array `workspace-providers.json` next to Core config.toml. Respect trust errors. Plain Git needs no provider configuration. Use the task’s workspace instructions and `--verify provider:check` for candidate integrity.
+
 ### AOSP Harness and Buildlink
 
-Start Main in a trusted, configured Harness root with `bin/harness candidate` support. Pair automatically prepares worktrees for the feature repositories. Edit inside the assigned checkout, using its own Buildlink configuration for remote sources. Leave Git commits to Harness. Use feature-relative paths like `frameworks/base/foo` in file hints. Strict scope applies to the full candidate and preserves out-of-scope edits for repair. Only `--verify harness:check` is supported here. It checks candidate integrity. Report compilation and device tests separately.
+Start Main in a trusted, configured Harness root with `bin/harness candidate` support. Pair automatically prepares worktrees for the feature repositories. Edit inside the assigned checkout, using its own Buildlink configuration for remote sources. Leave Git commits to Harness. Use feature-relative paths like `frameworks/base/foo` in file hints. Strict scope applies to the full candidate and preserves out-of-scope edits for repair. Only `--verify provider:check` is supported here. It checks candidate integrity. Report compilation and device tests separately.
 
-Use `candidate.harnessRepos` for individual base, commit and tree IDs. With this field populated, `candidate.commit` identifies the entire manifest. Inspect `diff --attempt`, then the cumulative diff. Use the full digest for `merge --id ID --candidate DIGEST`. Manual single-commit confirmation is unavailable for multiple repositories. If interrupted, inspect each repository before retrying. For an authorized post-merge Buildlink build, run `./bin/harness candidate build --id "$DIGEST" --run "$BATCH" --command "$BUILD_CMD"` in the owner directory. Resume with `candidate job` and `candidate logs` using the same ID and batch.
+Use `candidate.providerRepos` for individual base, commit and tree IDs. With this field populated, `candidate.commit` identifies the entire manifest. Inspect `diff --attempt`, then the cumulative diff. Use the full digest for `merge --id ID --candidate DIGEST`. Manual single-commit confirmation is unavailable for multiple repositories. If interrupted, inspect each repository before retrying. For an authorized post-merge Buildlink build, run `./bin/harness candidate build --id "$DIGEST" --run "$BATCH" --command "$BUILD_CMD"` in the owner directory. Resume with `candidate job` and `candidate logs` using the same ID and batch.
 
 ### External review material
 

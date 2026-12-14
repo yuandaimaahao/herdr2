@@ -219,7 +219,7 @@ fn next_actions(run: &Run, tasks: &[Task], pending: &[Message], settled: bool, v
             }
             TaskStatus::AwaitingApproval => {
                 if let Some(d) = &t.delivery {
-                    let candidate = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.harness_hash.as_deref());
+                    let candidate = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
                     let kind = if d.integration_interrupted == Some(true) {
                         "inspect_integration"
                     } else {

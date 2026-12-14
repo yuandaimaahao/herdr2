@@ -57,12 +57,12 @@ fn outside(path: &str, hints: &[String]) -> bool {
 pub(super) struct Start {
     before: String,
     cleanup: Option<(PathBuf, String)>,
-    harness: bool,
+    provider: bool,
 }
 
 impl Start {
     pub(super) fn attempt_base(&self) -> Option<&str> {
-        (self.harness || self.cleanup.is_some()).then_some(&self.before)
+        (self.provider || self.cleanup.is_some()).then_some(&self.before)
     }
 
     pub(super) fn retained(&self) -> Option<(&str, &str)> {
@@ -74,7 +74,7 @@ impl Start {
     }
 
     pub(super) fn base(iso: &IsolationCtx) -> Self {
-        Self { before: iso.base_commit.clone(), cleanup: None, harness: false }
+        Self { before: iso.base_commit.clone(), cleanup: None, provider: false }
     }
     pub(super) async fn capture(iso: &IsolationCtx, reference: Option<String>) -> Result<Self, RpcError> {
         let Some(reference) = reference else {
@@ -82,15 +82,15 @@ impl Start {
         };
         let iso = iso.clone();
         tokio::task::spawn_blocking(move || {
-            if super::harness::managed(&iso.worktree_dir) {
-                let pin = super::harness::pin(&iso).map_err(RpcError::internal)?;
-                return Ok(Self { before: pin.commit, cleanup: None, harness: true });
+            if super::provider::managed(&iso.worktree_dir) {
+                let pin = super::provider::pin(&iso).map_err(RpcError::internal)?;
+                return Ok(Self { before: pin.commit, cleanup: None, provider: true });
             }
             let (before, _) = worktree::pin_tree(&iso.worktree_dir, &iso.base_commit)
                 .map_err(|e| RpcError::internal(format!("failed pinning attempt start: {e}")))?;
             crate::checkpoint::run_git_bytes(&iso.repo_root, &["update-ref", &reference, &before, ""], &[], None)
                 .map_err(RpcError::internal)?;
-            Ok(Self { before, harness: false, cleanup: Some((iso.repo_root, reference)) })
+            Ok(Self { before, provider: false, cleanup: Some((iso.repo_root, reference)) })
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))?
@@ -130,12 +130,12 @@ pub(super) async fn pin(iso: &IsolationCtx, start: &Start, hints: &[String], str
     let before = start.before.clone();
     tokio::task::spawn_blocking(move || {
         let dir = &iso.worktree_dir;
-        if super::harness::managed(dir) {
-            let c = super::harness::pin(&iso).map_err(RpcError::internal)?;
+        if super::provider::managed(dir) {
+            let c = super::provider::pin(&iso).map_err(RpcError::internal)?;
             let changes = if before == iso.base_commit {
                 c.changed_files.clone()
             } else {
-                super::harness::diff(&iso.repo_root, &c.commit, Some(&before), None).map_err(RpcError::internal)?.files
+                super::provider::diff(&iso.repo_root, &c.commit, Some(&before), None).map_err(RpcError::internal)?.files
             };
             // A retry must not carry out-of-scope edits from a failed strict round.
             let scope = if strict { &c.changed_files } else { &changes };
@@ -146,7 +146,7 @@ pub(super) async fn pin(iso: &IsolationCtx, start: &Start, hints: &[String], str
                 .collect();
             if strict && !unhinted.is_empty() {
                 return Err(RpcError::invalid_params(format!(
-                    "Harness scope exceeded, retained for repair: {}",
+                    "Provider scope exceeded, retained for repair: {}",
                     unhinted.join(", ")
                 )));
             }

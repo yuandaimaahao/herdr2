@@ -39,7 +39,7 @@ impl PairRuntime {
         if let Some(repo) = p.external_repo.as_deref() {
             return evidence::diff(main_addr, rec, Some(repo), p.path.as_deref());
         }
-        if let Some(c) = rec.candidate.as_ref().filter(|c| !c.harness_repos.is_empty()) {
+        if let Some(c) = rec.candidate.as_ref().filter(|c| !c.provider_repos.is_empty()) {
             let from = if p.attempt {
                 Some(rec.attempt_base.clone().ok_or_else(|| RpcError::invalid_params("no recorded rework baseline"))?)
             } else {
@@ -49,7 +49,7 @@ impl PairRuntime {
             let post_ref = c.commit.clone();
             let id = post_ref.clone();
             let d = tokio::task::spawn_blocking(move || {
-                harness::diff(Path::new(&cwd), &id, from.as_deref(), p.path.as_deref())
+                provider::diff(Path::new(&cwd), &id, from.as_deref(), p.path.as_deref())
             })
             .await
             .map_err(|e| RpcError::internal(e.to_string()))?
@@ -193,9 +193,9 @@ impl PairRuntime {
         let dir = view.worktree.clone();
         let base = view.base.clone();
         let live = tokio::task::spawn_blocking(move || {
-            if harness::managed(Path::new(&dir)) {
+            if provider::managed(Path::new(&dir)) {
                 let root = Path::new(&view.owner);
-                return harness::live(root, Path::new(&dir), &base, p.path.as_deref());
+                return provider::live(root, Path::new(&dir), &base, p.path.as_deref());
             }
             crate::worktree::live_diff(Path::new(&view.owner), Path::new(&dir), &base, p.path.as_deref())
         })
@@ -490,13 +490,13 @@ impl PairRuntime {
             };
             let result = tokio::task::spawn_blocking(move || {
                 let owner = Path::new(&cwd);
-                if landed.candidate.as_ref().is_some_and(|c| !c.harness_repos.is_empty()) {
+                if landed.candidate.as_ref().is_some_and(|c| !c.provider_repos.is_empty()) {
                     if dry_run {
-                        harness::action(owner, "preview-rollback", &landed.landed_commit, None)
+                        provider::action(owner, "preview-rollback", &landed.landed_commit, None)
                             .map(|()| (touched.clone(), None))
                     } else {
-                        crate::worktree::harness::rollback(owner, &landed.landed_commit)
-                            .map(|r| (touched.clone(), Some(format!("harness:{}", r.receipt))))
+                        crate::worktree::provider::rollback(owner, &landed.landed_commit)
+                            .map(|r| (touched.clone(), Some(format!("provider:{}", r.receipt))))
                     }
                 } else if manual {
                     Err(format!(
@@ -588,10 +588,10 @@ impl PairRuntime {
             .ok_or_else(|| RpcError::invalid_params("checkout changed, preview again"))?;
         let (expected_tree, touched) = tokio::task::spawn_blocking(move || {
             let iso = takeover::checkout(&binding)?;
-            if harness::managed(&iso.worktree_dir) {
-                let c = harness::pin(&iso).map_err(RpcError::internal)?;
+            if provider::managed(&iso.worktree_dir) {
+                let c = provider::pin(&iso).map_err(RpcError::internal)?;
                 if !dry_run && p.expected_tree.as_ref() != Some(&c.tree) {
-                    return Err(RpcError::invalid_params("preview Harness discard and pass --expected-tree"));
+                    return Err(RpcError::invalid_params("preview Provider discard and pass --expected-tree"));
                 }
                 return Ok((dry_run.then_some(c.tree), c.changed_files.into_iter().map(|f| f.path).collect()));
             }

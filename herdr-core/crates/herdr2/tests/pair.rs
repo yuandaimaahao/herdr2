@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/provider.rs"]
+mod workspace;
 
 use common::*;
 use serde_json::Value;

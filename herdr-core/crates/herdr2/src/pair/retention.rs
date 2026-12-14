@@ -116,7 +116,7 @@ impl PairRuntime {
         };
         let dir = Path::new(path);
         validate_path(&self.state_dir(), dir)?;
-        let marker = if harness::managed(dir) {
+        let marker = if provider::managed(dir) {
             let id = b
                 .history
                 .iter()
@@ -125,8 +125,8 @@ impl PairRuntime {
                 .and_then(|r| r.candidate.as_ref())
                 .map(|c| &c.commit)
                 .or(b.active_worktree_base.as_ref())
-                .ok_or("missing Harness manifest")?;
-            format!("harness={id}")
+                .ok_or("missing Provider manifest")?;
+            format!("provider={id}")
         } else {
             marker(dir)?
         };
@@ -276,9 +276,9 @@ impl RetiredCheckout {
             return Ok(());
         }
         validate_path(state, dir)?;
-        if harness::managed(dir) {
-            let id = self.marker.strip_prefix("harness=").ok_or("missing Harness ownership marker")?;
-            return harness::action(Path::new(&self.owner), "release", id, Some(dir));
+        if provider::managed(dir) {
+            let id = crate::worktree::provider::marker_id(&self.marker).ok_or("missing Provider ownership marker")?;
+            return provider::action(Path::new(&self.owner), "release", id, Some(dir));
         }
         let root = worktree::normalize_owner(Path::new(&self.owner))?.repo_root;
         worktree::validate_owned_worktree(&root, dir)?;

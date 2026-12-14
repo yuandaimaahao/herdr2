@@ -1,0 +1,59 @@
+# Herdr2 工作区协议 v1
+
+Pair 与 Drove 共同使用工作区提供者。普通 Git 项目沿用内置实现。外部工具自行管理仓库布局、远端连接、锁、候选对象、构建任务和回执。Core 管理派单、隔离目录、审批和历史。
+
+## 启用
+
+1. 外部工作区在主目录提供可执行文件 `.herdr2/workspace-provider`。入口及其上级目录不能是软链接。它拥有运行 Core 的用户权限，仅对可信项目启用。
+2. 审查入口和它调用的程序后，在 Core 所在机器的配置文件 `config.toml` 同目录维护 `workspace-providers.json`。Linux 默认位置为 `~/.config/herdr2/workspace-providers.json`，设置了 `XDG_CONFIG_HOME` 时使用其下的 `herdr2/`。将主目录的绝对物理路径加入 JSON 数组。保留原有条目。配置每次调用读取，授权范围仅为所列目录。更换该目录内的代码后仍然有效。
+3. 从主目录启动 Main。使用 `h2 pair dispatch --verify provider:check "任务说明"`，或按通常方式启动 Drove worktree 任务。声明了入口但未受信任、协议不兼容或能力缺失时停止准备。未配置授权时，Pair 仍可绑定，派单会返回原因。
+
+示例配置
+
+```json
+["/home/dev/projects/alpha", "/opt/workspaces/phone"]
+```
+
+升级已有工程前先完成或撤销活跃候选。旧版模板通过独立兼容模块保留原有调用方式。旧检查名 `harness:check` 仍可用。旧状态文件的 `harnessRepos`、`harnessBase` 和 `harnessHash` 在读取时可识别。新响应使用 `providerRepos`、`providerBase`、`providerHash`、`providerReverts` 和 `isExternal`。读取响应的脚本需要更新字段名。
+
+## 调用格式
+
+Core 在主目录直接启动入口，每次传一个 UTF-8 JSON 参数。stdout 只输出一个 JSON 对象。成功需要退出码 0、原样返回 version 与 op，并给出布尔值 ok。错误可写入 error 或 stderr。不要在参数、返回值或日志中传递凭据。工具不得自行切换到另一个工作区。示例请求和响应如下。
+
+```json
+{"version":1,"op":"capabilities"}
+```
+
+```json
+{"version":1,"op":"capabilities","ok":true,"capabilities":["preflight","prepare","snapshot","diff","live","status","verify","merge","preview-rollback","rollback","release"]}
+```
+
+以下为交付流程所需的全部操作。可选参数可能为 null。worktree 始终是 Core 指定的本机绝对目录。提供者负责把它映射到实际源码位置。
+
+| op | 请求 | 响应与约束 |
+| --- | --- | --- |
+| preflight | 无 | 检查绑定、分支、工具和连接 |
+| prepare | worktree、hints | 在指定位置创建隔离目录。可返回 workerHint、reviewHint、pathRoots。后者将独立目录的绝对路径映射到逻辑仓名。Core 在目录旁记录路由，不从副手文件中选择可执行程序 |
+| snapshot | worktree、可选 base | 返回 id、tree、target、repos、files。首次基线的 files 应为空。后续使用同一基线，不能移动正式分支 |
+| status | 可选 worktree、statOnly | 返回 treeSha、changedFiles、fileHashes、patch、truncated。用于 Drove 工作区观察 |
+| diff | id、可选 from 和 path | 从固定对象生成 files、patch 和 truncated。from 表示前一轮清单 |
+| live | id、worktree、可选 path | 相对基线展示当前隔离区，返回值与 diff 相同 |
+| verify | id、worktree | 校验指定对象与工作区一致。通过只表示内容一致 |
+| merge | id、worktree | 仅合入指定版本。写入前检查每个目标，保存逐仓回执，避免重试重复合入 |
+| preview-rollback | id | 只读预检回滚 |
+| rollback | id | 仅撤销对应落地提交，返回 receipt 及 landed 中每仓的 before、after |
+| release | worktree、可选 id | 销毁指定隔离区。Pair 传入 id 时要求内容匹配。Drove 清理临时目录时可省略 id。保留历史查询所需对象 |
+
+id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制标识。repos 按逻辑仓名索引。files 是包含 path 和 change 的对象数组，change 取 added、modified、deleted。target 表示目标分支。必须拒绝错误基线、来源变更和其他工作区的摘要。多仓操作中断时先查回执及实际状态，禁止推测成功。
+
+外部提供者还可声明 `job.start`、`job.status`、`job.logs`。当前由适配器直接提供，以 id 和 batch 关联任务，启动时另传 command。Core 尚未提供通用任务调度或桌面进度。真实编译与设备操作单独授权。
+
+## 复验
+
+从 `herdr-core/` 执行以下命令。第一组使用不依赖 Git 或 Android 的独立测试提供者，覆盖信任、版本、能力、派单和审批。第二组使用并列放置的 AOSP Harness 模板及临时 Git 子仓。
+
+```bash
+cargo test --locked -p herdr2 --test pair --test drove workspace_provider
+HARNESS_TEMPLATE_DIR="$(realpath ../../aosp-harness/harness)" \
+  cargo test --locked -p herdr2 --test pair --test drove harness_commit_delivery -- --ignored
+```

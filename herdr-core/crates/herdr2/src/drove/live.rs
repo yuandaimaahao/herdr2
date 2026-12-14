@@ -28,7 +28,7 @@ pub(super) fn view(run: &Run, t: &Task) -> Option<View> {
         status: json!(t.status).as_str()?.into(),
         worktree: d.worktree.clone(),
         base: d.base.clone(),
-        candidate: d.candidate.as_ref().map(|c| c.commit.clone()).or_else(|| d.harness_hash.clone()),
+        candidate: d.candidate.as_ref().map(|c| c.commit.clone()).or_else(|| d.provider_hash.clone()),
         ..View::default()
     })
 }
@@ -39,11 +39,11 @@ fn unavailable(message: impl Into<String>) -> ApiErr {
 
 fn snapshot(run: &Run, d: &Delivery, patch: bool) -> Result<(Vec<String>, String, bool), ApiErr> {
     if d.base.is_empty() {
-        if d.worktree == run.cwd || !Path::new(&d.worktree).is_dir() || !integrate::is_aosp_harness(&run.cwd) {
-            return Err(unavailable("No isolated harness worktree"));
+        if d.worktree == run.cwd || !Path::new(&d.worktree).is_dir() || !integrate::is_external(&run.cwd) {
+            return Err(unavailable("No isolated provider worktree"));
         }
-        let diff = integrate::run_aosp_harness_diff(&run.cwd, &d.worktree, !patch)
-            .ok_or_else(|| unavailable("Harness diff unavailable"))?;
+        let diff = integrate::provider_status(&run.cwd, &d.worktree, !patch)
+            .ok_or_else(|| unavailable("Provider diff unavailable"))?;
         let (text, truncated) = crate::pair::patch_file::truncate_patch_bytes_safely(
             diff.patch.as_bytes(),
             crate::pair::patch_file::MAX_SAVED_PATCH_BYTES,
@@ -99,7 +99,7 @@ fn inspect_blocking(core: &Core, run: &Run, task_id: Option<String>) -> Result<V
             if v.base.is_empty() {
                 match snapshot(run, t.delivery.as_ref()?, false) {
                     Ok((files, _, false)) => v.files = files,
-                    _ => v.error = Some("Harness file list unavailable or incomplete".into()),
+                    _ => v.error = Some("Provider file list unavailable or incomplete".into()),
                 }
             }
             Some(v)

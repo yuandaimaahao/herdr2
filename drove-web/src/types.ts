@@ -444,8 +444,8 @@ export interface Task {
   delivery?: {
     worktree: string;
     candidate?: { commit: string; targetBranch: string; baseCommit?: string; snapshotParent?: string } | null;
-    harnessHash?: string | null;
-    harnessBase?: string | null;
+    providerHash?: string | null;
+    providerBase?: string | null;
   };
   result?: TaskResult;
   failures: number; createdAt: string; updatedAt: string;

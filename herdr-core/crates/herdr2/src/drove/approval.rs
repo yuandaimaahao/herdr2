@@ -165,7 +165,7 @@ pub(super) fn check_overlap(run: &Run, c: &crate::worktree::Candidate, baseline:
 
 fn inspect(core: &Core, run: &Run, t: &Task, check: bool) -> Result<Value, ApiErr> {
     let d = t.delivery.as_ref().ok_or_else(|| conflict("Missing delivery"))?;
-    let token = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.harness_hash.as_deref());
+    let token = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
     let mut row = json!({
         "taskId": t.id, "key": t.key, "candidate": token, "attemptId": d.attempt_id,
         "risk": "high", "reason": "non_git", "eligible": false

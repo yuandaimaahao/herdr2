@@ -2,6 +2,10 @@
 
 目标是让 Main 用同一套派单、看差异、返工和确认合入操作处理本机 Git 与远端多仓代码。Sub 在任务隔离区改文件，代码保留在源端 Git 对象库。首次登录、确认绑定设备和授权部署仍由用户控制。
 
+## 工作区协议升级
+
+Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新版模板的入口是 `.herdr2/workspace-provider`。首次启用需要在用户配置中授权主目录。旧模板由独立兼容模块处理，协议字段和启用步骤以 v1 文档为准。
+
 ## 实施顺序与验收
 
 1. **本机 Git 交付**。以已有隐藏候选 Commit 为准，删除 Pair 为本机审查生成的 .local.patch。Reviewer 从已固定的对象取得累计差异和本轮差异。按派单保留历史引用，合入或返工后仍可查询，按历史生命周期释放。用真实 Git 测试篡改工作区、历史查询、返工和回滚。旧记录和独立外部仓导入仍可读。
@@ -29,9 +33,9 @@
 
 使用包含本次变更的 Herdr2 Core 和 AOSP Harness 模板。已部署的工作区先按模板升级流程更新，再在可信的主目录用 `./bin/harness candidate --help` 核对能力。旧 Harness 的 Pair 隔离会明确报错，Drove 兼容原流程。首次绑定、服务端连接和设备授权仍由使用者完成。
 
-1. 从主 Harness 启动 Main 并绑定副手。派单使用 `h2 pair dispatch --verify harness:check "任务说明"`。该验证只检查 Git 对象与任务隔离树是否对应，不代表编译通过。
+1. 从主 Harness 启动 Main 并绑定副手。派单使用 `h2 pair dispatch --verify provider:check "任务说明"`。该验证只检查 Git 对象与任务隔离树是否对应，不代表编译通过。
 2. 用 `h2 pair diff --id "$ID"` 审查派单。返工可以加 `--attempt`，查看具体子仓用 `--path frameworks/base`。Git 对象保留在源码机，差异只在查看或审查时生成。
-3. 取本轮 `dispatchId` 和 `candidate.commit` 执行 `h2 pair merge --id "$ID" --candidate "$DIGEST"`。多仓的 `DIGEST` 为清单 SHA-256，各仓完整 Git SHA 见 `candidate.harnessRepos`。主仓有改动、切换分支或隔离树变化时停止合入。
+3. 取本轮 `dispatchId` 和 `candidate.commit` 执行 `h2 pair merge --id "$ID" --candidate "$DIGEST"`。多仓的 `DIGEST` 为清单 SHA-256，各仓完整 Git SHA 见 `candidate.providerRepos`。主仓有改动、切换分支或隔离树变化时停止合入。
 4. 如需远端编译，在主目录执行 `./bin/harness candidate build --id "$DIGEST" --run "$BATCH" --command "$BUILD_CMD"`。断线后执行 `./bin/harness candidate job --id "$DIGEST" --run "$BATCH"` 和相同参数的 `candidate logs`。同一批次只提交一次。若没有收到 Job ID，先用对应 profile 的 `buildlink jobs list` 核对。
 5. 撤销前先执行 `h2 pair rollback --dry-run`。未合入的候选须携带预览返回的 `expectedTree` 及派单 ID 确认丢弃。合入后的回滚须逐仓核对正式树，出现后续提交时停止。
 

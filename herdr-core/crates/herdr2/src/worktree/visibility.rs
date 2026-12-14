@@ -107,8 +107,12 @@ pub(crate) fn observe(rows: &mut [View]) {
     let mut counts = BTreeMap::new();
     let mut groups = Vec::new();
     for row in rows.iter_mut() {
-        if row.base.is_empty() {
-            // AOSP files, if requested, must come from the explicit harness command.
+        if row.base.is_empty() || super::provider::managed(Path::new(&row.worktree)) {
+            // A manifest digest is not a local Git object. Only explicit live requests
+            // may invoke remote tools, never the automatic prompt context scan.
+            if !row.base.is_empty() {
+                row.error = Some("use pair diff --live for the provider checkout".into());
+            }
             groups.push(PathBuf::from(&row.owner));
             continue;
         }

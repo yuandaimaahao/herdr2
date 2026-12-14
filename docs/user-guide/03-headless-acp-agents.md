@@ -185,18 +185,20 @@ Pair 和 Drove 共用仓库的 Git 配置。默认的 `auto` 在有本地改动�
 
 #### Pair 在本机和远端 AOSP 上如何交付代码
 
+Pair 和 Drove 使用同一套[工作区协议](../workspace-provider-v1.md)。如果工程提供 `.herdr2/workspace-provider`，先审查入口，再把主目录的绝对物理路径加入 Core 配置目录的 `workspace-providers.json` 数组。普通 Git 无需配置。旧版 Harness 可继续使用兼容入口。
+
 普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。在可信的主 Harness 目录运行 `./bin/harness candidate --help` 确认支持新版协议。完成本机 AOSP 或 Buildlink 绑定后，在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
 
 ```bash
-h2 pair dispatch --verify harness:check "修复侧栏状态恢复，并补充测试"
+h2 pair dispatch --verify provider:check "修复侧栏状态恢复，并补充测试"
 h2 pair diff --id "$ID" --path frameworks/base
 h2 pair diff --id "$ID"
 h2 pair merge --id "$ID" --candidate "$DIGEST"
 ```
 
-`ID` 取派单返回的 `dispatchId`，`DIGEST` 取同轮 `candidate.commit` 的完整清单摘要。各仓实际提交在 `candidate.harnessRepos`。返工时可先用 `diff --attempt` 检查本轮，再检查累计差异。使用 `--strict-files` 时，路径从仓名开始，累计越界会保留现场并阻止交付。合入前保持正式仓干净，分支和基线不变。多仓操作中断后先核对各仓 HEAD，回滚前用 `h2 pair rollback --dry-run` 预览。
+`ID` 取派单返回的 `dispatchId`，`DIGEST` 取同轮 `candidate.commit` 的完整清单摘要。各仓实际提交在 `candidate.providerRepos`。返工时可先用 `diff --attempt` 检查本轮，再检查累计差异。使用 `--strict-files` 时，路径从仓名开始，累计越界会保留现场并阻止交付。合入前保持正式仓干净，分支和基线不变。多仓操作中断后先核对各仓 HEAD，回滚前用 `h2 pair rollback --dry-run` 预览。
 
-此模式的 `harness:check` 只核验候选和隔离树。完整合入后，在主 Harness 目录用已确认的编译命令执行 `./bin/harness candidate build --id "$DIGEST" --run debug --command "$BUILD_CMD"`。重连后用相同摘要和批次执行 `candidate job` 查询状态，执行 `candidate logs` 续读日志。设备部署需要单独授权。
+此模式的 `provider:check` 只核验候选和隔离树。完整合入后，在主 Harness 目录用已确认的编译命令执行 `./bin/harness candidate build --id "$DIGEST" --run debug --command "$BUILD_CMD"`。重连后用相同摘要和批次执行 `candidate job` 查询状态，执行 `candidate logs` 续读日志。设备部署需要单独授权。
 
 #### 审查权限和外部补丁
 

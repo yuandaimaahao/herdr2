@@ -42,7 +42,7 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     if dir == run.cwd {
         return Err("Worker cannot use the owner checkout".into());
     }
-    let (base, branch) = if integrate::is_aosp_harness(&run.cwd) {
+    let (base, branch) = if integrate::is_external(&run.cwd) {
         (String::new(), String::new())
     } else if let Some(d) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
         (d.base.clone(), d.branch.clone())
@@ -54,13 +54,13 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         worktree::validate_owned_worktree(Path::new(&run.cwd), Path::new(dir))?;
     }
     let owner = Path::new(&run.cwd);
-    let harness_base = if base.is_empty() && worktree::harness::supported(owner) {
+    let provider_base = if base.is_empty() && worktree::provider::supported(owner) {
         if let Some(prior) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
-            prior.harness_base.clone()
+            prior.provider_base.clone()
         } else {
-            let baseline = worktree::harness::create(owner, Path::new(dir), None)?;
+            let baseline = worktree::provider::create(owner, Path::new(dir), None)?;
             if !baseline.files.is_empty() {
-                return Err("Harness baseline contains edits".into());
+                return Err("Provider baseline contains edits".into());
             }
             Some(baseline.id)
         }
@@ -68,14 +68,14 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         None
     };
     Ok(Some(Delivery {
-        harness_base,
+        provider_base,
         base,
         branch,
         worktree: dir.into(),
         worker_id: attempt.worker_id.clone(),
         attempt_id: attempt.id.clone(),
         candidate: None,
-        harness_hash: None,
+        provider_hash: None,
         refresh_required: false,
         integration_interrupted: None,
         landed: None,
@@ -83,15 +83,15 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     }))
 }
 
-fn harness(run: &Run, dir: &str) -> Result<(String, super::integrate::AospDiffResult), ApiErr> {
+fn legacy_diff(run: &Run, dir: &str) -> Result<(String, crate::worktree::provider::Status), ApiErr> {
     let mut diff =
-        integrate::run_aosp_harness_diff(&run.cwd, dir, false).ok_or_else(|| drift("harness", "unavailable diff"))?;
+        integrate::provider_status(&run.cwd, dir, false).ok_or_else(|| drift("provider", "unavailable diff"))?;
     diff.changed_files.sort();
     if diff.truncated
         || (diff.tree_sha.as_deref().unwrap_or_default().is_empty()
             && (diff.file_hashes.is_empty() || diff.changed_files.iter().any(|p| !diff.file_hashes.contains_key(p))))
     {
-        return Err(drift("harness", "incomplete tree identity"));
+        return Err(drift("provider", "incomplete tree identity"));
     }
     let hash = super::crypto::sha256_hex(
         json!([diff.tree_sha, diff.changed_files, diff.file_hashes, diff.patch]).to_string().as_bytes(),
@@ -100,26 +100,26 @@ fn harness(run: &Run, dir: &str) -> Result<(String, super::integrate::AospDiffRe
 }
 
 fn manifest_patch(run: &Run, id: &str) -> Result<String, ApiErr> {
-    let diff = worktree::harness::diff(Path::new(&run.cwd), id, None, None).map_err(invalid)?;
+    let diff = worktree::provider::diff(Path::new(&run.cwd), id, None, None).map_err(invalid)?;
     if diff.truncated {
-        return Err(drift("review", "incomplete Harness diff"));
+        return Err(drift("review", "incomplete Provider diff"));
     }
     Ok(diff.patch)
 }
 
-pub(super) fn export_harness_review(run: &Run, d: &Delivery, expected: &str) -> Result<(), ApiErr> {
-    if d.harness_base.is_some() {
+pub(super) fn export_provider_review(run: &Run, d: &Delivery, expected: &str) -> Result<(), ApiErr> {
+    if d.provider_base.is_some() {
         let patch = manifest_patch(run, expected)?;
         super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &patch)
             .ok_or_else(|| invalid("Cannot export pinned review material"))?;
         return Ok(());
     }
-    let (hash, diff) = harness(run, &d.worktree)?;
+    let (hash, diff) = legacy_diff(run, &d.worktree)?;
     if hash != expected {
-        return Err(drift("review", "harness changed"));
+        return Err(drift("review", "provider changed"));
     }
     super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &diff.patch)
-        .ok_or_else(|| invalid("Cannot save harness candidate diff for review"))?;
+        .ok_or_else(|| invalid("Cannot save provider candidate diff for review"))?;
     Ok(())
 }
 
@@ -140,16 +140,16 @@ pub(super) fn pin(run: &Run, delivery: &mut Delivery) -> Result<Vec<String>, Api
         check(run, delivery, "before retry")?;
     }
     delivery.refresh_required = false;
-    if let Some(base) = delivery.harness_base.as_deref() {
-        let pin = worktree::harness::create(Path::new(&run.cwd), Path::new(&delivery.worktree), Some(base))
+    if let Some(base) = delivery.provider_base.as_deref() {
+        let pin = worktree::provider::create(Path::new(&run.cwd), Path::new(&delivery.worktree), Some(base))
             .map_err(invalid)?;
-        delivery.branch = pin.feature;
-        delivery.harness_hash = Some(pin.id);
+        delivery.branch = pin.target;
+        delivery.provider_hash = Some(pin.id);
         return Ok(pin.files.into_iter().map(|f| f.path).collect());
     }
     if delivery.base.is_empty() {
-        let (hash, diff) = harness(run, &delivery.worktree)?;
-        delivery.harness_hash = Some(hash);
+        let (hash, diff) = legacy_diff(run, &delivery.worktree)?;
+        delivery.provider_hash = Some(hash);
         return Ok(diff.changed_files);
     }
     let wt = Path::new(&delivery.worktree);
@@ -162,13 +162,13 @@ pub(super) fn pin(run: &Run, delivery: &mut Delivery) -> Result<Vec<String>, Api
 }
 
 pub(super) fn check(run: &Run, d: &Delivery, phase: &str) -> Result<(), ApiErr> {
-    if let Some(hash) = &d.harness_hash {
-        if d.harness_base.is_some() {
-            return worktree::harness::action(Path::new(&run.cwd), "check", hash, Some(Path::new(&d.worktree)))
+    if let Some(hash) = &d.provider_hash {
+        if d.provider_base.is_some() {
+            return worktree::provider::action(Path::new(&run.cwd), "check", hash, Some(Path::new(&d.worktree)))
                 .map_err(|e| drift(phase, e));
         }
-        if &harness(run, &d.worktree)?.0 != hash {
-            return Err(drift(phase, "harness tree changed"));
+        if &legacy_diff(run, &d.worktree)?.0 != hash {
+            return Err(drift(phase, "provider tree changed"));
         }
     } else {
         worktree::check_workspace(Path::new(&d.worktree), &d.base, d.candidate.as_ref())
@@ -202,7 +202,7 @@ pub(super) fn check_gate(core: &Core, run: &Run, task: &Task, d: &Delivery, phas
 }
 
 pub(super) async fn announce(core: &Arc<Core>, run: &Run, task: &Task, d: &Delivery) {
-    let id = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.harness_hash.as_deref()).unwrap_or("");
+    let id = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref()).unwrap_or("");
     notify_coordinator(core,run,"awaiting_approval","Candidate ready",
         &format!("[drove] {} awaits your decision. Inspect with h2 drove diff {}. Use --candidate {} with merge, merged --commit, reject or rollback.",task.key,task.id,id),
         Some(&task.id),Some(&d.attempt_id),Some(&d.worker_id),None).await;
@@ -247,13 +247,13 @@ async fn decide(
     }
     let d = task.delivery.clone().ok_or_else(|| invalid("No isolated delivery"))?;
     let candidate = d.candidate.as_ref();
-    let token = candidate.map(|c| c.commit.as_str()).or(d.harness_hash.as_deref());
+    let token = candidate.map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
     if action != "diff" {
         let expected = body["candidate"].as_str().filter(|v| !v.trim().is_empty()).ok_or_else(|| {
             ApiErr::new(
                 400,
                 "candidate_required",
-                "Pass the exact candidate commit or harness digest from h2 drove diff TASK",
+                "Pass the exact candidate commit or provider digest from h2 drove diff TASK",
             )
         })?;
         if Some(expected) != token {
@@ -263,12 +263,12 @@ async fn decide(
     if action == "diff" {
         let patch = if let Some(c) = candidate {
             worktree::diff_patch(Path::new(&run.cwd), c, &[]).map_err(invalid)?
-        } else if d.harness_base.is_some() {
-            manifest_patch(&run, d.harness_hash.as_deref().ok_or_else(stale)?)?
-        } else if d.harness_hash.is_some() {
-            let (hash, diff) = harness(&run, &d.worktree)?;
+        } else if d.provider_base.is_some() {
+            manifest_patch(&run, d.provider_hash.as_deref().ok_or_else(stale)?)?
+        } else if d.provider_hash.is_some() {
+            let (hash, diff) = legacy_diff(&run, &d.worktree)?;
             if Some(hash.as_str()) != token {
-                return Err(drift("diff", "harness changed"));
+                return Err(drift("diff", "provider changed"));
             }
             diff.patch
         } else {
@@ -329,11 +329,11 @@ async fn decide(
             let affected = store.claim_rollback(&run, &task)?;
             let owner = Path::new(&run.cwd);
             let applied = record.worktree_applied;
-            let mut harness_reverts = None;
-            let result = if d.harness_base.is_some() {
-                worktree::harness::rollback(owner, &record.landed_commit).map(|r| {
-                    harness_reverts = Some(r.landed);
-                    Some(format!("harness:{}", r.receipt))
+            let mut provider_reverts = None;
+            let result = if d.provider_base.is_some() {
+                worktree::provider::rollback(owner, &record.landed_commit).map(|r| {
+                    provider_reverts = Some(r.landed);
+                    Some(format!("provider:{}", r.receipt))
                 })
             } else if applied {
                 worktree::snapshot::revert_applied_delta(owner, &record).map(|_| None)
@@ -343,8 +343,8 @@ async fn decide(
             let reverted = result.as_ref().ok().map(|commit| commit.clone().unwrap_or_else(|| "worktree".into()));
             let mut response = store.finish_rollback(&task, Some(affected), reverted)?;
             let commit = result.map_err(invalid)?;
-            if let Some(reverts) = harness_reverts {
-                response["harnessReverts"] = json!(reverts);
+            if let Some(reverts) = provider_reverts {
+                response["providerReverts"] = json!(reverts);
                 response["revertCommit"] = serde_json::Value::Null;
             } else {
                 response["revertCommit"] = json!(commit);
@@ -451,10 +451,10 @@ async fn decide(
             };
             result.integration_interrupted = None;
             result.landed = Some(record);
-        } else if result.harness_hash.is_some() && operation == "merge" {
-            if let Some(base) = &result.harness_base {
-                let id = result.harness_hash.as_deref().ok_or_else(stale)?;
-                worktree::harness::action(owner, "merge", id, Some(Path::new(&result.worktree))).map_err(invalid)?;
+        } else if result.provider_hash.is_some() && operation == "merge" {
+            if let Some(base) = &result.provider_base {
+                let id = result.provider_hash.as_deref().ok_or_else(stale)?;
+                worktree::provider::action(owner, "merge", id, Some(Path::new(&result.worktree))).map_err(invalid)?;
                 result.landed = Some(worktree::LandedRecord {
                     base_commit: base.clone(),
                     landed_commit: id.to_owned(),
@@ -465,7 +465,7 @@ async fn decide(
                     worktree_applied: false,
                 });
             } else {
-                integrate::merge_harness(&root, &result.worktree)?;
+                integrate::merge_legacy_provider(&root, &result.worktree)?;
             }
         } else {
             return Err(invalid("No Git candidate for manual registration"));
@@ -488,7 +488,7 @@ async fn decide(
         )
         .ok_or_else(stale)?;
     let landed = integration?;
-    if landed.harness_hash.is_some() {
+    if landed.provider_hash.is_some() {
         super::pool::retire_ephemeral_worktree_worker(core, &landed.worker_id, false).await;
     }
     release(&run, &landed);

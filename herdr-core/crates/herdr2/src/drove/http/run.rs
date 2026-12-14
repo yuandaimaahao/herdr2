@@ -95,7 +95,7 @@ pub(super) async fn preflight_worktree_http(core: &Arc<Core>, body: &Value) -> R
         Ok(ok) => Ok(json!({
             "ok": true,
             "checked": true,
-            "isAosp": ok.is_aosp,
+            "isExternal": ok.is_external,
             "dirtyFiles": ok.dirty_files,
             "totalDirty": ok.total_dirty,
             "dirtyWarning": ok.dirty_warning,

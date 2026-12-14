@@ -183,11 +183,11 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                     }
                     super::routes::validate_task_output(&task, parsed_data.as_ref())?;
                     let files = super::delivery::pin(&run, &mut delivery)?;
-                    if let Some(hash) = delivery.harness_hash.as_ref()
+                    if let Some(hash) = delivery.provider_hash.as_ref()
                         && task.review.is_some()
                         && !files.is_empty()
                     {
-                        super::delivery::export_harness_review(&run, &delivery, hash)?;
+                        super::delivery::export_provider_review(&run, &delivery, hash)?;
                     }
                     super::verify::run_task_verify_gate(
                         &core,

@@ -1460,7 +1460,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID when using a task key
       --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
   -h, --help                   Print help
 ```
 
@@ -1478,7 +1478,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID when using a task key
       --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
       --commit <COMMIT>        Full SHA of the actual commit on the target branch
   -h, --help                   Print help
 ```
@@ -1601,7 +1601,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID when using a task key
       --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
       --reason <REASON>        Changes the worker should make in the retained checkout
   -h, --help                   Print help
 ```
@@ -1733,7 +1733,7 @@ Options:
       --json                   JSON output even in a terminal
       --run <RUN>              Run ID when using a task key
       --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or harness digest from h2 drove diff TASK
+      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
   -h, --help                   Print help
 ```
 

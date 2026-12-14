@@ -142,11 +142,11 @@ impl PairRuntime {
         // Drift recheck: the approval applied to the pinned tree. If the live worktree moved
         // after pinning (verify artifacts beyond the cache policy, reviewer edits, ...), the
         // approval is stale and must be re-established before the owner is written.
-        let harness = !candidate.harness_repos.is_empty();
-        if harness && p.candidate.as_deref() != Some(&candidate.commit) {
-            return Err(RpcError::invalid_params("confirm the Harness manifest with --candidate"));
+        let provider = !candidate.provider_repos.is_empty();
+        if provider && p.candidate.as_deref() != Some(&candidate.commit) {
+            return Err(RpcError::invalid_params("confirm the Provider manifest with --candidate"));
         }
-        if !harness && !worktree_dir.is_empty() {
+        if !provider && !worktree_dir.is_empty() {
             let dir = worktree_dir.clone();
             let cand = candidate.clone();
             let drift = tokio::task::spawn_blocking(move || worktree::check_drift(Path::new(&dir), &cand))
@@ -188,8 +188,8 @@ impl PairRuntime {
         let owner = cwd.clone();
         let cand = candidate.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            if harness {
-                super::harness::action(Path::new(&owner), "merge", &cand.commit, Some(Path::new(&worktree_dir)))?;
+            if provider {
+                super::provider::action(Path::new(&owner), "merge", &cand.commit, Some(Path::new(&worktree_dir)))?;
                 Ok(MergeOutcome::Merged { landed_commit: cand.commit, target_branch: cand.target_branch })
             } else {
                 worktree::merge_candidate(Path::new(&owner), &cand)
@@ -288,8 +288,8 @@ impl PairRuntime {
         let dispatch_id = record.id;
         let candidate = record.candidate.expect("validated candidate");
         let owner = cwd.clone();
-        if !candidate.harness_repos.is_empty() {
-            return Err(RpcError::invalid_params("a single manual commit cannot confirm a Harness manifest"));
+        if !candidate.provider_repos.is_empty() {
+            return Err(RpcError::invalid_params("a single manual commit cannot confirm a Provider manifest"));
         }
         let base = candidate.base_commit.clone();
         let branch = candidate.target_branch.clone();

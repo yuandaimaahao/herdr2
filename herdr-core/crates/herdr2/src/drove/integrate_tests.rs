@@ -277,15 +277,15 @@ JSON\n\
     // 2. Legacy harness without `preflight` gracefully falls back to Ok(is_aosp=true)
     std::fs::write(&mode_file, "legacy").unwrap();
     let legacy_ok = check_drove_worktree_ready(cwd).unwrap();
-    assert!(legacy_ok.is_aosp);
+    assert!(legacy_ok.is_external);
 
     // 3. Clean preflight passes
     std::fs::write(&mode_file, "ok").unwrap();
     let clean_ok = check_drove_worktree_ready(cwd).unwrap();
-    assert!(clean_ok.is_aosp);
+    assert!(clean_ok.is_external);
 
-    // 4. `run_aosp_harness_diff` parses tree_sha, changed_files, hashes, and unified diff
-    let diff = run_aosp_harness_diff(cwd, wt_dir.to_str().unwrap(), false).unwrap();
+    // 4. `provider_status` parses tree_sha, changed_files, hashes, and unified diff
+    let diff = provider_status(cwd, wt_dir.to_str().unwrap(), false).unwrap();
     assert_eq!(diff.tree_sha.as_deref(), Some("abc123"));
     assert_eq!(diff.changed_files, vec!["frameworks/base/Foo.java"]);
     assert_eq!(diff.file_hashes.get("frameworks/base/Foo.java").map(String::as_str), Some("h1"));

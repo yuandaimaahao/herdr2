@@ -2,50 +2,43 @@
 use super::isolation::{self, IsolationCtx, IsolationDecision};
 use super::types::PairBinding;
 use crate::rpc::RpcError;
-pub(super) use crate::worktree::harness::{action, bound, diff, live};
+pub(super) use crate::worktree::provider::{action, bound, check_command, diff, live, managed};
 use crate::worktree::{
     Candidate,
-    harness::{create, invoke},
+    provider::{self as backend, create},
 };
 use std::path::{Path, PathBuf};
-const PREFIX: &str = "herdr2-wt-harness-";
-
-pub(super) fn managed(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(PREFIX))
-}
 
 pub(super) fn pin(iso: &IsolationCtx) -> Result<Candidate, String> {
     let p = create(&iso.repo_root, &iso.worktree_dir, Some(&iso.base_commit))?;
-    if p.feature != iso.target_branch || p.repos.is_empty() {
-        return Err("Harness feature or repository set changed".into());
+    if p.target != iso.target_branch || p.repos.is_empty() {
+        return Err("Provider target or repository set changed".into());
     }
     let candidate = Candidate {
         base_commit: iso.base_commit.clone(),
         snapshot_parent: None,
         commit: p.id,
         tree: p.tree,
-        target_branch: p.feature,
+        target_branch: p.target,
         changed_files: p.files,
-        harness_repos: p.repos,
+        provider_repos: p.repos,
     };
     candidate.validate()?;
     Ok(candidate)
 }
 
 pub(super) fn retained(binding: &PairBinding, worktree_dir: PathBuf) -> Result<IsolationCtx, RpcError> {
-    if worktree_dir.is_symlink() || !worktree_dir.join(".harness-worktree.json").is_file() {
-        return Err(RpcError::internal("missing Harness checkout"));
-    }
+    let notice = backend::checkout(Path::new(&binding.cwd), &worktree_dir).map_err(RpcError::internal)?;
     Ok(IsolationCtx {
         repo_root: PathBuf::from(&binding.cwd),
         worktree_dir,
         base_commit: binding
             .active_worktree_base
             .clone()
-            .ok_or_else(|| RpcError::internal("missing Harness baseline"))?,
-        target_branch: binding.active_worktree_branch.clone().ok_or_else(|| RpcError::internal("missing feature"))?,
+            .ok_or_else(|| RpcError::internal("missing Provider baseline"))?,
+        target_branch: binding.active_worktree_branch.clone().ok_or_else(|| RpcError::internal("missing target"))?,
         exec_subdir: String::new(),
-        notice: "Continuing in the existing isolated Harness checkout. Re-read its metadata.".into(),
+        notice,
     })
 }
 
@@ -62,7 +55,7 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
             {
                 return Err(RpcError::new(
                     "pending_candidate",
-                    "resolve the existing Harness task first",
+                    "resolve the existing Provider task first",
                     "merge, reject, take over or roll back the active dispatch",
                 ));
             }
@@ -76,25 +69,27 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
     let setup = || -> Result<IsolationCtx, String> {
         let parent = isolation::worktrees_root(state);
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        let dir = parent.canonicalize().map_err(|e| e.to_string())?.join(crate::drove::crypto::rand_id(PREFIX));
-        invoke::<serde_json::Value>(root, &["worktree", "preflight", "--json"])?;
-        invoke::<serde_json::Value>(root, &["worktree", "add", &dir.to_string_lossy()])?;
+        let dir = parent
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join(crate::drove::crypto::rand_id(backend::task_prefix(root)));
+        backend::preflight(root)?;
+        let notice = backend::prepare(root, &dir, &[])?;
         let p = create(root, &dir, None).map_err(|e| format!("{}: {e}", dir.display()))?;
         if !p.files.is_empty() || p.repos.is_empty() {
-            return Err(format!("unclean Harness checkout {}", dir.display()));
+            return Err(format!("unclean Provider checkout {}", dir.display()));
         }
         Ok(IsolationCtx {
             repo_root: root.to_owned(),
             worktree_dir: dir,
             base_commit: p.id,
-            target_branch: p.feature,
+            target_branch: p.target,
             exec_subdir: String::new(),
-            notice: "New isolated AOSP Harness task. Read .harness-worktree.json before editing.".into(),
+            notice,
         })
     };
-    let ctx = setup().map_err(|e| {
-        RpcError::new("cannot_isolate", e, "check Harness setup, feature branches and Buildlink status")
-    })?;
+    let ctx = setup()
+        .map_err(|e| RpcError::new("cannot_isolate", e, "check workspace provider configuration and availability"))?;
     Ok(IsolationDecision { ctx, freshly_created: true, continuing: false })
 }
 
@@ -103,7 +98,7 @@ pub(super) async fn preview(iso: &IsolationCtx, c: &Candidate, from: Option<&str
     let c = c.clone();
     let from = from.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
-        if c.harness_repos.is_empty() {
+        if c.provider_repos.is_empty() {
             let mut candidate = c;
             if let Some(start) = from {
                 candidate.base_commit = start;

@@ -280,7 +280,7 @@ pub(crate) fn summarize_title(task: &str) -> String {
 
 pub(crate) enum WorkspaceMode {
     Git,
-    Harness,
+    Provider,
     #[cfg_attr(not(test), allow(dead_code))]
     Legacy,
 }
@@ -331,7 +331,7 @@ pub(crate) fn build_dispatch_prompt(
     if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!(
             "\n\nIndependent verification: `{vcmd}`\n\
-             (The harness always runs `verify_cmd` itself after your turn; your own run is never a substitute.)"
+             (Core always runs `verify_cmd` itself after your turn; your own run is never a substitute.)"
         ));
     }
     body.push_str(
@@ -341,8 +341,8 @@ pub(crate) fn build_dispatch_prompt(
         "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
-    if matches!(mode, WorkspaceMode::Harness) {
-        body.push_str("\n\nWorkspace: isolated AOSP Harness. Read .harness-worktree.json. Edit only its listed worktrees, via the scoped Buildlink tools for remote targets. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. harness:check checks only the manifest, not compilation. Report changed logical paths and validation.");
+    if matches!(mode, WorkspaceMode::Provider) {
+        body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. provider:check checks only the manifest, not compilation. Report changed logical paths and validation.");
     } else if matches!(mode, WorkspaceMode::Git) {
         // v2: the sub-agent executes in a daemon-owned isolated Git worktree. Core pins the
         // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
@@ -359,7 +359,7 @@ pub(crate) fn build_dispatch_prompt(
              - Local or symlinked Git repo(s) (single repo, submodules, `aosp/<repo>` trees, or sibling dirs):\n\
                1) Before your FIRST edit in each repo, snapshot its pre-turn tree (idempotent): `h2 pair patch record --id {id} <repo_dirs...>` (defaults to `.`).\n\
                2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
-             - Remote Git repo(s) without `h2` (e.g. `buildlink` / SSH):\n\
+             - Remote Git repo(s) without `h2` (e.g. SSH):\n\
                1) Before your first edit, record each target repo's pre-edit tree/commit so pre-existing dirty edits are excluded.\n\
                2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
              - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",

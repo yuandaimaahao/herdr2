@@ -4,9 +4,13 @@
 
 ### 中文
 
+- Pair 和 Drove 共用工作区协议 v1。外部工具可通过 `.herdr2/workspace-provider` 提供隔离、差异、合入与回滚。新版入口需授权主目录。多仓响应改为 `providerRepos`、`providerBase`、`providerHash` 和 `providerReverts`，预检返回 `isExternal`。
+
 - Pair 从固定的 Git 提交读取审查差异，省去本地补丁文件。已绑定新版 AOSP Harness 的 Pair 与 Drove 按多仓清单确认合入和回滚，支持本地源码与 Buildlink 远端源码。
 
 ### English
+
+- Pair and Drove share workspace provider v1. Authorize the owner root before using `.herdr2/workspace-provider`. Multi-repository responses use `providerRepos`, `providerBase`, `providerHash` and `providerReverts`. Preflight returns `isExternal`.
 
 - Pair reads review diffs from pinned Git commits without writing local patches. Pair and Drove can approve and revert a multi-repository manifest with a compatible AOSP Harness, locally or through Buildlink.
 

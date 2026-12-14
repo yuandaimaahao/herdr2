@@ -7,6 +7,8 @@ mod delivery;
 mod plan;
 #[path = "drove/snapshot.rs"]
 mod snapshot;
+#[path = "common/provider.rs"]
+mod workspace;
 
 use common::*;
 use serde_json::{Value, json};

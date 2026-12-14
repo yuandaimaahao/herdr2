@@ -25,8 +25,8 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
         .as_ref()
         .filter(|dir| Some(*dir) == latest.worktree.as_ref())
         .ok_or_else(|| invalid("no active checkout"))?;
-    if harness::managed(Path::new(dir)) {
-        return harness::retained(b, dir.into());
+    if provider::managed(Path::new(dir)) {
+        return provider::retained(b, dir.into());
     }
     let owner = worktree::normalize_owner(Path::new(&b.cwd)).map_err(RpcError::internal)?;
     let worktree_dir = PathBuf::from(dir);
@@ -130,9 +130,9 @@ impl PairRuntime {
         let (iso, recovery_ref, live) = tokio::task::spawn_blocking(move || {
             let iso = checkout(&snapshot)?;
             let dir = &iso.worktree_dir;
-            if harness::managed(dir) {
-                let c = harness::pin(&iso).map_err(RpcError::internal)?;
-                let live = harness::diff(&iso.repo_root, &c.commit, None, None).map_err(RpcError::internal)?;
+            if provider::managed(dir) {
+                let c = provider::pin(&iso).map_err(RpcError::internal)?;
+                let live = provider::diff(&iso.repo_root, &c.commit, None, None).map_err(RpcError::internal)?;
                 return Ok((iso, Some(c.commit), live));
             }
             let live = worktree::live_diff(&iso.repo_root, dir, &iso.base_commit, None).map_err(RpcError::internal)?;
@@ -281,7 +281,7 @@ impl PairRuntime {
         record.verify = Some(verify);
         record.files = candidate.map(isolation::candidate_file_stats).unwrap_or_default();
         record.post_ref = candidate
-            .filter(|c| c.harness_repos.is_empty())
+            .filter(|c| c.provider_repos.is_empty())
             .map(|c| scope::retain_commit(self, &b.main_addr, &record.id, &iso, c))
             .transpose()?;
         record.candidate = candidate.cloned();

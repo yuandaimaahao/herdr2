@@ -574,6 +574,7 @@ fn aosp_harness_commit_delivery() {
     let owner = s.root.join("owner");
     let tree = s.root.join("source");
     assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
+    workspace::trust(&s, &owner);
     std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\nsystem/sepolicy\tpolicy\n")
         .unwrap();
     for name in ["frameworks/base", "system/sepolicy"] {
@@ -594,13 +595,13 @@ fn aosp_harness_commit_delivery() {
         &main,
         &[
             "--verify",
-            "harness:check",
+            "provider:check",
             "SH:echo first >> aosp/frameworks/base/hello.txt; echo policy > aosp/system/sepolicy/new",
         ],
     );
     assert_eq!(first["status"], "pending", "{first}");
     assert!(first["patchFile"].is_null());
-    assert_eq!(first["candidate"]["harnessRepos"].as_object().unwrap().len(), 2);
+    assert_eq!(first["candidate"]["providerRepos"].as_object().unwrap().len(), 2);
     assert!(!tree.join("system/sepolicy/new").exists());
     let work = Path::new(first["worktree"].as_str().unwrap());
     std::fs::write(work.join("aosp/system/sepolicy/new"), "revised\n").unwrap();
@@ -646,4 +647,39 @@ fn aosp_harness_commit_delivery() {
     s.json(&["pair", "unbind", "--main", &main]);
     wait_until("retire discarded checkout", || !Path::new(next["worktree"].as_str().unwrap()).exists());
     assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\n");
+}
+
+#[test]
+fn workspace_provider_without_git_is_explicit_and_versioned() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let owner = workspace::fixture(&s);
+    let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+    let bind = ["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"];
+    s.json(&bind);
+    let attempt = ["pair", "dispatch", "--main", &main, "SH:echo unauthorized > note"];
+    let denied = s.h2(&attempt);
+    assert!(!denied.status.success());
+    assert!(!owner.join("calls").exists(), "untrusted provider executed");
+    workspace::trust(&s, &owner);
+    for mode in ["incompatible", "incomplete"] {
+        std::fs::write(owner.join("mode"), mode).unwrap();
+        let error = s.h2(&attempt);
+        assert!(!error.status.success(), "{mode}");
+        assert!(!std::fs::read_to_string(owner.join("calls")).unwrap().contains("prepare"));
+    }
+    std::fs::remove_file(owner.join("mode")).unwrap();
+    let result = dispatch(&s, &main, &["--verify", "provider:check", "SH:echo hello > note"]);
+    assert_eq!(result["status"], "pending", "{result}");
+    let id = result["candidate"]["commit"].as_str().unwrap();
+    assert_eq!(result["candidate"]["providerRepos"]["doc"]["commit"], id);
+    assert!(!owner.join("published").exists());
+    let diff = s.json(&["pair", "diff", "--main", &main]);
+    assert!(diff["patch"].as_str().unwrap().contains("+hello"));
+    s.json(&["pair", "merge", "--main", &main, "--candidate", id]);
+    assert_eq!(std::fs::read_to_string(owner.join("published")).unwrap(), "hello\n");
+    s.json(&["pair", "rollback", "--main", &main]);
+    assert!(!owner.join("published").exists());
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until("provider released checkout", || !Path::new(result["worktree"].as_str().unwrap()).exists());
 }
